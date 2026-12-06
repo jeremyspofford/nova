@@ -460,15 +460,35 @@ Gallery (design system): `states/chat-jump-latest-*` (phone 390x844 and a
 1440x600 desktop, where the gallery's conversation scrolls): scrolled up
 while a reply arrives, "Jump to latest" at the conversation's foot.
 
+## Review 4 (re-run and new scenes)
+
+All gates re-run on the production build (`vite build`) in headed Chromium
+1255 under Xvfb, on a real dev hub whose paired novad had been stopped (no
+seat connected): 229 ok, 0 failed; INP 16 ms and CLS 0 for every interaction.
+New gate 7, Start a session with the hub's long 503 (simulated):
+
+```
+ok   844x390: the form has 325px (325px without the notice), notice 114px, inside the scroll region, in view
+ok   667x375: the form has 278px (278px without the notice), notice 108px, inside the scroll region, in view
+ok   568x320: the form has 223px (223px without the notice), notice 126px, inside the scroll region, in view
+```
+
+Regenerated (the notices moved into the page): new-session, new-session-503
+(also at 844x390, `landscape`), new-session-seat-unavailable,
+new-session-offline. New: chat-earlier-saved, a Send edited while the first
+was unconfirmed. Hub, novad, fake Claude Code CLI and the stored message are
+real; a proxy in front of the hub reset the connection after the hub stored
+it.
+
 ## Activity (2026-12-06)
 
-`check-gates.js` gates 7, 8 and 9, headed Chromium, dev build, against a real
+`check-gates.js` gates 8, 9 and 10, headed Chromium, dev build, against a real
 hub and agent runtime with scripted workers. All passed:
-- 7 layout: 60 checks (six views at ten sizes, 1440x1200 to 568x320): at most
+- 8 layout: 60 checks (six views at ten sizes, 1440x1200 to 568x320): at most
   one scroll region, nothing past the edge, 44px targets on phones, the answer
   field whole.
-- 8 contrast, light and dark, phone and desktop: lowest 5.55:1 (the badge).
-- 9 CLS at most 0.0175 (a phone, 12 s of live updates), INP at most 32 ms.
+- 9 contrast, light and dark, phone and desktop: lowest 5.55:1 (the badge).
+- 10 CLS at most 0.0175 (a phone, 12 s of live updates), INP at most 32 ms.
   Run finishing and changing section is covered only if it happens in those 12 s.
 
 Screenshots (`shoot-activity.js`). Real hub and runtime, scripted workers (the

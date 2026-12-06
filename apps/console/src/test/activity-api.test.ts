@@ -1,12 +1,14 @@
 // The hub calls behind the Activity view, over a fake fetch.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHubClient, STREAM_IDLE_MS } from "../api.ts";
+import { createHubClient } from "../api.ts";
 import type { HubProblem } from "../api.ts";
 import { body, encoder, sse } from "./fixtures.ts";
 import { runView } from "./runs.ts";
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 const problem = async (p: Promise<unknown>): Promise<HubProblem> => p.then(() => expect.fail("resolved"), (e: { problem: HubProblem }) => e.problem);
+
+afterEach(() => void vi.useRealTimers());
 
 describe("runs", () => {
   it("lists them, and posts controls and answers where the hub takes them", async () => {
@@ -29,18 +31,15 @@ describe("runs", () => {
     }
   });
   it("gives up on a hub that hangs", async () => {
-    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new DOMException("t", "TimeoutError")));
-    const hung = createHubClient(async (_, i) => {
-      throw i!.signal!.reason;
-    });
-    expect(await problem(hung.agents())).toEqual({ kind: "offline" });
-    expect(spy).toHaveBeenCalledWith(10_000);
-    spy.mockRestore();
+    vi.useFakeTimers();
+    const c = createHubClient(() => new Promise(() => {}));
+    const gaveUp = Promise.all([c.agents(), c.controlAgent("run-1", "stop"), c.answerAgent("run-1", "yes")].map(problem));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await gaveUp).toEqual([{ kind: "offline" }, { kind: "offline" }, { kind: "offline" }]);
   });
 });
 
 describe("agent events", () => {
-  afterEach(() => void vi.useRealTimers());
   it("says open, then change per agent event, and ends with the stream", async () => {
     const c = createHubClient(async () => new Response(body([": subscribed\n\n", sse("agent.spawned", {}), sse("service.health", {}), sse("agent.finished", {})])));
     const got: string[] = [];
@@ -68,9 +67,9 @@ describe("agent events", () => {
       }
       ended = true;
     })();
-    await vi.advanceTimersByTimeAsync(STREAM_IDLE_MS - 1_000);
+    await vi.advanceTimersByTimeAsync(49_000);
     send(": keep-alive\n\n");
-    await vi.advanceTimersByTimeAsync(STREAM_IDLE_MS - 1_000);
+    await vi.advanceTimersByTimeAsync(49_000);
     expect(ended).toBe(false);
     await vi.advanceTimersByTimeAsync(2_000);
     await run;

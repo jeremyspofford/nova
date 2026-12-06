@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (console, review 3 fixed; main 25578e8 merged in)
+Updated: 2026-12-06 (console, review 4 fixed)
 
 ## Current milestone
 
@@ -35,6 +35,19 @@ named dell offers it") show on Start a session and the seat page.
 
 Main 25578e8 (#23 seat-driving hardening) merged in (8a5d30c; STATE.md conflict
 only, both sides kept).
+
+Review 4 (2026-12-06), all findings fixed (N6 left: flaky test outside the diff):
+- Hub (PR #8 now changes it): `POST /api/sessions/:id/messages` takes an
+  optional `sendId`; a repeat never stores or runs twice (core/chat/turn.ts,
+  service.ts "One Send, one message", store.ts `.sends/`), survives a restart
+  and a deleted message; replies record `inReplyTo`; reply streams carry
+  keep-alives. No contract module changed (chat shapes are not contracts yet).
+- Console: `src/chat-sessions.ts` keeps every session's state whatever is on
+  screen and settles an unsettled Send before another goes out (B1, B2, N4);
+  a Send is recognised by its id (B3, N2); requests and silent streams are
+  bounded (N3); Composer ignores its own edits (N1); Start a session's notices
+  are in its scroll region (N5, gate 7 in check-gates.js).
+- Tests: `tests/e2e/chat-send-id.test.ts`, `apps/console/src/test/review4.test.ts`.
 
 Review 3 (2026-12-06), all findings fixed (73868a3 onward):
 - B1: a send the hub may have stored stays unsettled per session (App.tsx
@@ -115,7 +128,7 @@ Review 1 (2026-12-06), all findings fixed:
 
 ### Next
 
-- Review 3 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
+- Review 4 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
 - Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
 - Streaming text measured live once a provider adapter exists (none yet).
 

@@ -84,9 +84,21 @@ console's dev origins are in the hub's `allowedOrigins`
   refresh it answers; the browser's online event starts one), the open
   session's messages are asked for: the send is shown as saved (with its
   reply, if one was stored) and leaves the field ("Saved — the hub had
-  stored it ..."), or "Not sent" with the text kept. Sending the same words
-  again first asks the hub; if it still can't be asked, the field warns
-  "this may already be saved — check first", and Send again sends anyway.
+  stored it ..."), or "Not sent" with the text kept. Any Send before that
+  settles the earlier one first: if it had been saved, it is shown and other
+  words stay in the field until Send is pressed again; if the hub still can't
+  be asked, nothing goes out. A reload of the tab keeps it unsettled.
+- **One Send, one message** (review 4): each Send carries an id (`sendId`,
+  `core/hub/README.md`). The hub stores and answers it once, also when the
+  browser silently repeats the POST, and gives the id back in the message
+  list, so whether a Send was stored is known by its id, never by its words.
+- **Sessions outlive the screen** (`src/chat-sessions.ts`): replies, failures
+  and unsettled sends are kept per session while the app runs, whatever is on
+  screen; the hub's list is merged in, never put in their place.
+- **A connection that hangs**: a request without an answer for 20 s (a send:
+  30 s), or a reply stream silent for 50 s, counts as the hub not answering.
+  The hub sends a keep-alive every 15 s, so a model that thinks for minutes is
+  not cut off.
 - **Replies after a cut**: the stored reply is shown when the hub's list has
   one after the owner's message (a proxy's 502 after the full stream, an
   empty 200, a stream cut after the message was stored). "No reply stored

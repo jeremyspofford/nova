@@ -45,7 +45,11 @@
 // 6. Single line breaks show (review 2, B3): a list message and a code-like
 //    message render one line per line of text, indentation kept, at
 //    1440x900 and 390x844. The run posts both and deletes them afterwards.
-// 7. Activity, layout (needs a hub with at least one running run, one that can
+// 7. Start a session keeps its room (review 4, N5): at the landscape phone
+//    sizes, with the hub's long 503 (simulated with page.route) showing, the
+//    page's scroll region is as tall as without it, and the notice is inside
+//    it and in view.
+// 8. Activity, layout (needs a hub with at least one running run, one that can
 //    be paused, and one that waits for an answer; no sessions needed): at every
 //    size, the list, the list asking before a stop, the list with the hub's
 //    routes aborted, a running run's page, and a waiting run's page (plain,
@@ -53,22 +57,22 @@
 //    region, nothing past the main area or the window's width; on phones every
 //    button and link in view is at least 44px tall and buttons 44px wide; the
 //    answer field is whole, inside the window and unobscured.
-// 8. Activity, contrast >= 4.5:1 for the same views, light and dark.
-// 9. Activity, CLS <= 0.1 and INP <= 200ms, desktop and phone: 12 s of live
+// 9. Activity, contrast >= 4.5:1 for the same views, light and dark.
+// 10. Activity, CLS <= 0.1 and INP <= 200ms, desktop and phone: 12 s of live
 //    updates (the hub's progress, ticking times); a run paused and resumed
 //    from elsewhere; pausing, resuming and asking to stop by hand; opening a
 //    run and typing an answer.
-// opts.only: the gate numbers to run (e.g. [4, 5]); 1-6 when left out.
-// opts.base: the console's address (http://127.0.0.1:5200/ when left out).
+// opts.only: the gate numbers to run (e.g. [4, 5]); 1-7 (the chat's) when left out.
+// opts.base: the console's address, when it is not the dev server's.
 async (page, opts = {}) => {
-  const only = opts.only ?? [1, 2, 3, 4, 5, 6];
+  const only = opts.only ?? [1, 2, 3, 4, 5, 6, 7];
   const run = (n) => only.includes(n);
   const base = opts.base ?? "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
   const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
   if (!token) throw new Error("sign in on the console in this tab first");
   const get = (u) => page.evaluate(async ([u, t]) => (await fetch(u, { headers: { authorization: `Bearer ${t}` } })).json(), [u, token]);
-  const chat = only.some((n) => n <= 6);
+  const chat = only.some((n) => n <= 7);
   const sessions = !chat ? [] : (await get(`${base}api/sessions`)).sessions;
   if (chat && sessions.length < 2) throw new Error("start at least two sessions first");
   const counts = [];
@@ -77,7 +81,7 @@ async (page, opts = {}) => {
   const other = sessions.find((s) => s.id !== withMessages.id);
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
   const initial = new Set(!chat ? [] : (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], activity: [], activityFailures: 0 };
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [], activity: [], activityFailures: 0 };
   const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375], [568, 320]];
 
   const views = !chat ? {} : { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
@@ -139,8 +143,8 @@ async (page, opts = {}) => {
       }
       return worst;
     });
-  // ---- 7, 8, 9. Activity.
-  if (run(7) || run(8) || run(9)) {
+  // ---- 8, 9, 10. Activity.
+  if (run(8) || run(9) || run(10)) {
     const agents = (await get(`${base}api/agents`)).agents;
     const pick = (what, f) => agents.find(f) ?? (() => { throw new Error(`the hub needs ${what}`); })();
     const running = pick("a running run that is not a coordinator", (v) => v.run.status === "running" && !agents.some((x) => x.run.parentRunId === v.run.id));
@@ -174,7 +178,7 @@ async (page, opts = {}) => {
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("nova-draft:")).forEach((k) => sessionStorage.removeItem(k)));
     };
-    for (const [w, h] of run(7) ? sizes : []) {
+    for (const [w, h] of run(8) ? sizes : []) {
       await page.setViewportSize({ width: w, height: h });
       for (const [name, make] of Object.entries(scenes)) {
         await make();
@@ -210,7 +214,7 @@ async (page, opts = {}) => {
         await done();
       }
     }
-    for (const theme of run(8) ? ["light", "dark"] : []) {
+    for (const theme of run(9) ? ["light", "dark"] : []) {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       for (const [w, h] of [[1440, 900], [390, 844]]) {
         await page.setViewportSize({ width: w, height: h });
@@ -225,7 +229,7 @@ async (page, opts = {}) => {
       }
     }
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
-    if (run(9)) {
+    if (run(10)) {
       await page.addInitScript(() => {
         window.__shifts = [];
         window.__events = [];
@@ -495,6 +499,29 @@ async (page, opts = {}) => {
     await page.keyboard.type(text, { delay: 15 });
     await page.click("button[aria-label=Send]");
   };
+
+  // ---- 7. Start a session keeps its room.
+  for (const [w, h] of run(7) ? [[844, 390], [667, 375], [568, 320]] : []) {
+    await page.setViewportSize({ width: w, height: h });
+    const room = () => page.evaluate(() => document.querySelector(".nova-page").clientHeight);
+    await page.goto(base + views.new);
+    await page.reload();
+    await page.waitForTimeout(900);
+    const before = await room();
+    const long = `No model seat is connected yet, so nothing can answer. ${["Claude (subscription)", "Codex (subscription)", "Qwen (local)"].map((s) => `${s}: it is not connected: no paired machine named beelink offers it.`).join(" ")}`;
+    await page.route(/api\/seats\?/, (r) => r.fulfill(hubErr(503, "unavailable", long)));
+    await page.fill("input[name=namespace]", "personal/gates");
+    await page.waitForTimeout(900);
+    const after = await room();
+    const n = await page.evaluate(() => {
+      const notice = document.querySelector('.nova-notice[data-tone="critical"]');
+      const p = document.querySelector(".nova-page").getBoundingClientRect();
+      const r = notice?.getBoundingClientRect();
+      return { inside: Boolean(notice?.closest(".nova-page")), inView: Boolean(r && r.bottom > p.top && r.top < p.bottom), height: r ? Math.round(r.height) : 0 };
+    });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    result.newSession.push(`${after === before && n.inside && n.inView ? "ok  " : "FAIL"} ${w}x${h}: the form has ${after}px (${before}px without the notice), notice ${n.height}px, ${n.inside ? "inside the scroll region" : "OUTSIDE the scroll region"}, ${n.inView ? "in view" : "NOT IN VIEW"}`);
+  }
 
   if (!run(2)) {
     for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!initial.has(m.id)) await del(m.id);

@@ -58,8 +58,8 @@ export function sessionSeatState(session: Session, seat: Seat | undefined, now: 
 export const anySeatConnected = (seats: readonly Seat[]): boolean => seats.some((s) => s.connected);
 
 export interface GroupOptions {
-  /** The session streaming a reply in this console right now. */
-  liveId?: string | undefined;
+  /** The sessions streaming a reply in this console right now. */
+  live?: ReadonlySet<string>;
   /** The hub is not answering: nothing is known to be running. */
   offline?: boolean;
   now?: Date;
@@ -82,7 +82,7 @@ export function sessionGroups(sessions: readonly Session[], seats: readonly Seat
     const ready = machineSeats.filter((s) => s.connected && s.availability.state === "available").length;
     const rows: SessionRowData[] = list.map((s) => {
       const seat = s.seatId !== undefined ? seatById.get(s.seatId) : undefined;
-      const st = o.offline ? { status: "off" as Status, words: "Unknown: the hub is not answering" } : s.id === o.liveId ? { status: "live" as Status, words: "Replying" } : sessionSeatState(s, seat, now);
+      const st = o.offline ? { status: "off" as Status, words: "Unknown: the hub is not answering" } : o.live?.has(s.id) ? { status: "live" as Status, words: "Replying" } : sessionSeatState(s, seat, now);
       return {
         id: s.id,
         agent: seatLabelOf(s, seat),

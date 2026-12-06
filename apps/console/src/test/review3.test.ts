@@ -30,6 +30,8 @@ interface Hub {
   down: boolean;
   messages: ChatMessage[];
   posts: number;
+  /** The id of the Send posted last: a stored owner message carries it, as the hub's do. */
+  sendId: string;
   gets: number;
   /** What a POST does: it may store, then answers (or the connection drops). */
   onPost: (text: string) => Response | Promise<Response>;
@@ -40,7 +42,7 @@ let seq = 0;
 const stamp = () => `2026-12-06T06:${String(10 + seq).padStart(2, "0")}:00.000Z`;
 function store(role: "owner" | "agent", text: string): ChatMessage {
   seq++;
-  const m: ChatMessage = { id: `m-${role}-${seq}`, sessionId: session.id, role, text, createdAt: stamp() };
+  const m: ChatMessage = { id: `m-${role}-${seq}`, sessionId: session.id, role, text, createdAt: stamp(), ...(role === "owner" ? { sendId: hub.sendId } : {}) };
   hub.messages.push(m);
   return m;
 }
@@ -59,7 +61,9 @@ async function fetchFake(url: string, init?: RequestInit): Promise<Response> {
   }
   if (url === `/api/sessions/${session.id}/messages` && method === "POST") {
     hub.posts++;
-    return hub.onPost((JSON.parse(String(init?.body)) as { text: string }).text);
+    const b = JSON.parse(String(init?.body)) as { text: string; sendId: string };
+    hub.sendId = b.sendId;
+    return hub.onPost(b.text);
   }
   if (method === "DELETE") return new Response(null, { status: 204 });
   return json(404, { error: { code: "not-found", message: `no route ${method} ${url}`, retryable: false } });
@@ -70,7 +74,7 @@ let root: Root;
 beforeEach(() => {
   sessionStorage.clear();
   location.hash = `#session/${session.id}`;
-  hub = { down: false, messages: [{ ...ownerMessage, sessionId: session.id }], posts: 0, gets: 0, onPost: () => json(500, {}) };
+  hub = { down: false, messages: [{ ...ownerMessage, sessionId: session.id }], posts: 0, sendId: "", gets: 0, onPost: () => json(500, {}) };
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -167,24 +171,20 @@ describe("B1: a stored send, the connection reset, the follow-up failed, then th
     expect(shownTexts()).toEqual([ownerMessage.text]);
   });
 
-  it("the same words sent again before it settles: warned first, then sent only when asked again", async () => {
+  it("the same words sent again before it settles: nothing goes out, and it says so (review 4, B2: never past an unsettled send)", async () => {
     hub.onPost = storeThenReset();
     await open();
     await type(TEXT);
     await pressSend();
-    // Still down: Send again warns, and sends nothing.
-    await pressSend();
-    expect(hub.posts).toBe(1);
-    expect(feedback()).toMatch(/this may already be saved — check first/i);
-    expect(field().value).toBe(TEXT);
-    // Asked again: it is the owner's call, so it goes.
-    hub.down = false;
-    hub.onPost = (text) => {
-      const m = store("owner", text);
-      return new Response(body([sse("owner-message", { message: m }), sse("error", { error: { code: "unavailable", message: "Nothing answered.", retryable: false } })]), { status: 200, headers: { "content-type": "text/event-stream" } });
-    };
-    await pressSend();
-    expect(hub.posts).toBe(2);
+    for (let i = 0; i < 2; i++) {
+      await pressSend();
+      expect(hub.posts).toBe(1);
+      expect(feedback()).toContain("Not confirmed");
+      expect(field().value).toBe(TEXT);
+    }
+    await backOnline("refresh");
+    expect(shownTexts().filter((t) => t === TEXT)).toHaveLength(1);
+    expect(field().value).toBe("");
   });
 
   it("the same words sent again once the hub answers: asked first, found saved, not sent twice", async () => {

@@ -58,12 +58,18 @@ export interface NoticeProps {
   icon?: LucideIcon;
   children: ReactNode;
   action?: ReactNode;
+  /** It answers something the owner just did: scrolled into view when it appears, if it isn't already. */
+  reveal?: boolean;
 }
 
 /** A one-line, in-flow notice above content that is still shown (hub offline, a service down). Never a popover. */
-export function Notice({ tone = "neutral", icon: Icon, children, action }: NoticeProps) {
+export function Notice({ tone = "neutral", icon: Icon, children, action, reveal = false }: NoticeProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (reveal) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [reveal]);
   return (
-    <div className="nova-notice" data-tone={tone} role="status">
+    <div ref={ref} className="nova-notice" data-tone={tone} role="status">
       {Icon ? <Icon size={16} strokeWidth={1.75} aria-hidden="true" className="nova-notice-icon" /> : null}
       <div className="nova-notice-text">{children}</div>
       {action ? <div className="nova-notice-action">{action}</div> : null}
