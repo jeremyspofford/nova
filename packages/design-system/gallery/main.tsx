@@ -10,7 +10,7 @@ import "../src/styles/index.css";
 import { AppShell, SessionList, StatusText } from "../src/index.ts";
 import type { Destination, SessionGroupData } from "../src/index.ts";
 import { ChatScreen, SessionsScreen } from "./Chat.tsx";
-import { conversationSessionId, hubFooter, lastSeen, sessionGroups } from "./data.ts";
+import { conversationSessionId, hubFooter, hubNotAnswering, lastSeen, sessionGroups } from "./data.ts";
 import { HomeScreen } from "./Home.tsx";
 
 export type GalleryState = "ready" | "loading" | "empty" | "error" | "hub-offline" | "service-down";
@@ -33,26 +33,40 @@ const state = (params.get("state") ?? "ready") as GalleryState;
 const theme = params.get("theme");
 if (theme === "light" || theme === "dark") document.documentElement.dataset.novaTheme = theme;
 
-/** What is known in each state: with the hub offline nothing is known to be running; with Claude down, its sessions say so. */
+/**
+ * What is known in each state. With the hub offline nothing is known about
+ * any session (running, idle or otherwise): every row says when it was last
+ * seen, its dot says "State unknown", and the Beelink says what the notice
+ * says. With Claude down, its running sessions say so.
+ */
 function groupsFor(s: GalleryState): SessionGroupData[] {
   if (s === "empty") return [];
-  return sessionGroups.map((g) => ({
-    ...g,
-    machineState: s === "hub-offline" ? ("off" as const) : g.machineState,
-    machineStatus: s === "hub-offline" ? "Unknown" : g.machineStatus,
-    sessions: g.sessions.map((x) => {
-      const unknown = s === "hub-offline" && x.status === "live";
-      const notResponding = s === "service-down" && x.agent === "Claude" && x.status === "live";
-      if (!unknown && !notResponding) return x;
-      // Not known to be running now: show when it was last seen, not "now".
-      return { ...x, status: unknown ? ("off" as const) : ("down" as const), meta: lastSeen(x.updated) };
-    }),
-  }));
+  return sessionGroups.map((g) => {
+    const isHub = g.machine === "Beelink";
+    return {
+      ...g,
+      machineState: s === "hub-offline" ? (isHub ? ("down" as const) : ("off" as const)) : g.machineState,
+      machineStatus: s === "hub-offline" ? (isHub ? hubNotAnswering : "Unknown") : g.machineStatus,
+      sessions: g.sessions.map((x) => {
+        if (s === "hub-offline") {
+          return { ...x, status: "off" as const, statusLabel: "State unknown", meta: lastSeen(x.updated) };
+        }
+        if (s === "service-down" && x.agent === "Claude" && x.status === "live") {
+          // Not known to be running now: show when it was last seen, not "now".
+          return { ...x, status: "down" as const, meta: lastSeen(x.updated) };
+        }
+        return x;
+      }),
+    };
+  });
 }
 
 function App() {
   const [screen, setScreen] = useState<Screen>(screenFromUrl);
   const [sessionId, setSessionId] = useState(conversationSessionId);
+  // One draft per session, kept here so it survives switching tabs, Back and
+  // opening another session (the Composer unmounts each time).
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   // Browser Back and Forward restore the screen the URL names.
   useEffect(() => {
     const onPop = () => setScreen(screenFromUrl());
@@ -83,9 +97,12 @@ function App() {
   ) : undefined;
   const hubDown = state === "hub-offline";
   const footer = (
-    <StatusText dot status={hubDown ? "down" : "live"}>
-      {hubDown ? hubFooter.offline : hubFooter.live}
-    </StatusText>
+    <>
+      <StatusText dot status={hubDown ? "down" : "live"}>
+        {hubDown ? hubFooter.offline : hubFooter.live}
+      </StatusText>
+      {hubDown ? null : <div className="gallery-note">{hubFooter.liveNote}</div>}
+    </>
   );
   return (
     <AppShell
@@ -102,7 +119,13 @@ function App() {
       ) : screen === "sessions" ? (
         <SessionsScreen state={state} groups={groups} onOpen={open} />
       ) : (
-        <ChatScreen state={state} sessionId={sessionId} onBack={() => go("sessions")} />
+        <ChatScreen
+          state={state}
+          sessionId={sessionId}
+          onBack={() => go("sessions")}
+          draft={drafts[sessionId] ?? ""}
+          onDraftChange={(d) => setDrafts((all) => ({ ...all, [sessionId]: d }))}
+        />
       )}
     </AppShell>
   );

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Drives the real Composer in a DOM: typing, Send, Enter, and the races
 // between a pending send and the owner still typing.
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -289,5 +289,229 @@ describe("Composer keyboard: Enter sends, Shift+Enter is a new line", () => {
     await key({ key: "Enter", isComposing: true });
     await key({ key: "Process", keyCode: 229 } as KeyboardEventInit);
     expect(h.calls).toEqual([]);
+  });
+});
+
+/** Starts an input method composition and shows its uncommitted text at the end of the field. */
+const composeStart = (text: string) =>
+  act(() => {
+    const f = field();
+    f.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    f.value += text;
+    f.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+/** The input method commits: the uncommitted `from` at the end of the field becomes `to`. */
+const composeEnd = (from: string, to: string) =>
+  act(async () => {
+    const f = field();
+    f.value = f.value.slice(0, f.value.length - from.length) + to;
+    f.dispatchEvent(new Event("input", { bubbles: true }));
+    f.dispatchEvent(new CompositionEvent("compositionend", { data: to, bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+describe("Composer: input methods and the caret", () => {
+  it("does not touch the field while an input method is composing; removes the sent text when it commits", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("hello ");
+    await clickSend();
+    await composeStart("にほ");
+    await h.resolve("sent");
+    // Mid-composition the field is left exactly as the input method has it.
+    expect(field().value).toBe("hello にほ");
+    await composeEnd("にほ", "日本");
+    expect(field().value).toBe("日本");
+  });
+
+  it("keeps a rewrite made during the composition: the field is left alone", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("Yes");
+    await clickSend();
+    await composeStart("は");
+    await h.resolve("sent");
+    await clearAll();
+    await type("Yes はい");
+    await composeEnd("", "");
+    expect(field().value).toBe("Yes はい");
+  });
+
+  it("keeps the caret where the owner left it, shifted by the removed text", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("first");
+    await clickSend();
+    await type(" and more");
+    // Caret between "and" and " more": index 9 of "first and more".
+    act(() => field().setSelectionRange(9, 9));
+    await h.resolve("sent");
+    expect(field().value).toBe(" and more");
+    expect(field().selectionStart).toBe(4);
+    expect(field().selectionEnd).toBe(4);
+  });
+});
+
+describe("Composer drafts outlive the Composer", () => {
+  let n = 0;
+  const key = () => `test-${++n}`;
+  const unmount = () => act(() => root.unmount());
+  const remount = (props: Partial<ComposerProps>) => {
+    root = createRoot(host);
+    return render(props);
+  };
+
+  it("draftKey: unmount and remount keeps the draft", async () => {
+    const k = key();
+    render({ draftKey: k });
+    await type("half a thought");
+    await unmount();
+    await remount({ draftKey: k });
+    expect(field().value).toBe("half a thought");
+  });
+
+  it("draftKey: drafts for different keys do not leak into each other", async () => {
+    const a = key();
+    const b = key();
+    render({ draftKey: a });
+    await type("for session A");
+    await render({ draftKey: b });
+    expect(field().value).toBe("");
+    await type("for session B");
+    await render({ draftKey: a });
+    expect(field().value).toBe("for session A");
+    await render({ draftKey: b });
+    expect(field().value).toBe("for session B");
+  });
+
+  it("draftKey: keeps the draft in sessionStorage", async () => {
+    const k = key();
+    render({ draftKey: k });
+    await type("survives a reload");
+    expect(sessionStorage.getItem(`nova-draft:${k}`)).toBe("survives a reload");
+  });
+
+  it("a send pending during unmount lands without destroying text typed after remount", async () => {
+    const k = key();
+    const h = pending();
+    render({ draftKey: k, onSend: h.onSend });
+    await type("first");
+    await clickSend();
+    await unmount();
+    await remount({ draftKey: k, onSend: h.onSend });
+    // Still pending: Send stays disabled, and the draft is as it was.
+    expect(sendButton().disabled).toBe(true);
+    expect(field().value).toBe("first");
+    await type(" then this");
+    await h.resolve({ queued: "Queued on this device until the hub is back" });
+    expect(field().value).toBe(" then this");
+    expect(feedback()).toBe("Queued on this device until the hub is back");
+    expect(sendButton().disabled).toBe(false);
+  });
+
+  it("a send that lands while nothing shows the draft removes only the sent text", async () => {
+    const k = key();
+    const h = pending();
+    render({ draftKey: k, onSend: h.onSend });
+    await type("first");
+    await clickSend();
+    await type(" and more");
+    await unmount();
+    await h.resolve("sent");
+    await remount({ draftKey: k, onSend: h.onSend });
+    expect(field().value).toBe(" and more");
+  });
+
+  it("a rewrite after remount is still seen: the field is left alone", async () => {
+    const k = key();
+    const h = pending();
+    render({ draftKey: k, onSend: h.onSend });
+    await type("Yes");
+    await clickSend();
+    await unmount();
+    await remount({ draftKey: k, onSend: h.onSend });
+    await clearAll();
+    await type("Yes, and also check the Beelink");
+    await h.resolve("sent");
+    expect(field().value).toBe("Yes, and also check the Beelink");
+  });
+});
+
+describe("Composer controlled draft: value + onDraftChange", () => {
+  /** An app that keeps one draft per session and can hide the Composer. */
+  function makeApp(onSend?: ComposerProps["onSend"]) {
+    const drafts: Record<string, string> = {};
+    let setShown: (s: string | null) => void = () => {};
+    function App() {
+      const [shown, set] = useState<string | null>("a");
+      const [, force] = useState(0);
+      setShown = set;
+      if (shown === null) return null;
+      return createElement(Composer, {
+        placeholder: "Message Claude on the Dell",
+        draftKey: shown,
+        value: drafts[shown] ?? "",
+        onDraftChange: (d: string) => {
+          drafts[shown] = d;
+          force((x) => x + 1);
+        },
+        ...(onSend ? { onSend } : {}),
+      });
+    }
+    return { App, drafts, show: (s: string | null) => act(() => setShown(s)) };
+  }
+
+  it("reports every edit and keeps a draft per session across switching", async () => {
+    const app = makeApp();
+    act(() => root.render(createElement(app.App)));
+    await type("draft for a");
+    expect(app.drafts.a).toBe("draft for a");
+    await app.show("b");
+    expect(field().value).toBe("");
+    await type("draft for b");
+    await app.show(null);
+    await app.show("a");
+    expect(field().value).toBe("draft for a");
+    await app.show("b");
+    expect(field().value).toBe("draft for b");
+  });
+
+  it("shows a value the app sets", async () => {
+    const app = makeApp();
+    act(() => root.render(createElement(app.App)));
+    app.drafts.a = "quoted from a message";
+    await app.show("b");
+    await app.show("a");
+    expect(field().value).toBe("quoted from a message");
+  });
+
+  it("a send pending while the session is switched away lands in the app's draft without destroying later text", async () => {
+    const h = pending();
+    const app = makeApp(h.onSend);
+    act(() => root.render(createElement(app.App)));
+    await type("first");
+    await clickSend();
+    await app.show("b");
+    await type("other session");
+    await app.show("a");
+    await type(" then this");
+    await app.show("b");
+    await h.resolve("sent");
+    expect(app.drafts.a).toBe(" then this");
+    expect(app.drafts.b).toBe("other session");
+    await app.show("a");
+    expect(field().value).toBe(" then this");
+  });
+
+  it("removes the sent text through onDraftChange while shown", async () => {
+    const h = pending();
+    const app = makeApp(h.onSend);
+    act(() => root.render(createElement(app.App)));
+    await type("hello");
+    await clickSend();
+    await type(" world");
+    await h.resolve("sent");
+    expect(field().value).toBe(" world");
+    expect(app.drafts.a).toBe(" world");
   });
 });

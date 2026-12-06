@@ -17,6 +17,15 @@
 //    shows too): the composer field stays within 40% of the main area, the
 //    conversation keeps at least a quarter of it, and nothing (the hint
 //    included) goes past the main area into the tab bar.
+// 1d. Short phone windows (a phone on its side: 667x375, 740x360, 568x320;
+//    and 390x500), in the phone layout with the tab bar: ready, hub offline
+//    and service down (a notice above the conversation), with a 12-line draft
+//    after a send, so the "Not sent" or "Queued" line shows. Nothing
+//    overflows the main area, the conversation keeps its minimum (25% of the
+//    main area), the field keeps at least one line, and the status lines
+//    (feedback and hint) are fully inside the main area, above the tab bar.
+// 1e. The desktop sidebar always shows the selected session (and "All
+//    sessions", checked in 1) on Chat, down to 1024x360.
 // 2. CLS (layout-shift entries without recent input) <= 0.1 and INP (the
 //    slowest interaction's event duration) <= 200ms, for Chat and Home on
 //    phone and desktop, while clicking tabs and session rows and typing.
@@ -49,14 +58,22 @@ async (page) => {
     }
     const main = document.querySelector(".nova-main");
     const mainOverflow = main ? Math.max(0, main.scrollHeight - main.clientHeight) : 0;
-    return { scrolling, sidebarRows, sidebarClipped, mainOverflow };
+    // The selected session row, when the sidebar shows a list: must be fully inside it.
+    let selectedShown = null;
+    if (extra && extra.querySelector(".nova-session-row, .nova-session-all") && window.innerWidth > 760) {
+      const sel = extra.querySelector(".nova-session-row[aria-current='page']");
+      const b = extra.getBoundingClientRect();
+      const r = sel?.getBoundingClientRect();
+      selectedShown = !!r && r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+    }
+    return { scrolling, sidebarRows, sidebarClipped, mainOverflow, selectedShown };
   };
   const verdict = (r) => r.scrolling.length <= 1 && !r.sidebarClipped && r.mainOverflow <= 1;
   const describe = (r) =>
     `${r.scrolling.length} scrolling [${r.scrolling.join(", ")}]` + (r.mainOverflow > 1 ? ` · MAIN OVERFLOWS by ${r.mainOverflow}px` : "");
 
   // ---------- 1. scroll containers ----------
-  const viewports = [[1440, 900], [1280, 720], [1100, 600], [1100, 480], [1024, 400], [1024, 360], [844, 390], [390, 844], [390, 500]];
+  const viewports = [[1440, 900], [1280, 720], [1100, 600], [1100, 480], [1024, 400], [1024, 360], [844, 390], [740, 360], [667, 375], [568, 320], [390, 844], [390, 500]];
   const screens = ["chat", "sessions", "home"];
   const states = ["ready", "loading", "empty", "error", "hub-offline", "service-down"];
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
@@ -67,11 +84,13 @@ async (page) => {
         await page.goto(`${base}?screen=${screen}&state=${state}`);
         await page.waitForLoadState("networkidle");
         const r = await page.evaluate(measure);
-        const ok = verdict(r);
+        // 1e: on Chat, the open session is always in the sidebar.
+        const selectedOk = !(screen === "chat" && state !== "empty" && r.selectedShown === false);
+        const ok = verdict(r) && selectedOk;
         if (!ok) result.overflowFailures++;
         result.overflow.push(
           `${ok ? "ok  " : "FAIL"} ${w}x${h} ${screen}/${state}: ${describe(r)}` +
-            (w > 760 ? ` · sidebar rows ${r.sidebarRows}${r.sidebarClipped ? " CLIPPED" : ""}` : ""),
+            (w > 760 ? ` · sidebar rows ${r.sidebarRows}${r.sidebarClipped ? " CLIPPED" : ""}${selectedOk ? "" : " SELECTED MISSING"}` : ""),
         );
       }
     }
@@ -122,6 +141,60 @@ async (page) => {
     result.draft.push(
       `${ok ? "ok  " : "FAIL"} ${w}x${h} 30-line draft + Not sent: main ${Math.round(d.main)}px, field ${Math.round(d.field)}px (${Math.round((100 * d.field) / d.main)}%), conversation ${Math.round(d.list)}px (${Math.round((100 * d.list) / d.main)}%), hint ${d.hintBottom <= d.mainBottom + 1 ? "inside" : "PAST"} the main area · ${describe(r)}`,
     );
+  }
+
+  // ---------- 1d. short phone windows: notice + long draft + status lines ----------
+  result.shortPhone = [];
+  result.shortPhoneFailures = 0;
+  for (const [w, h] of [[667, 375], [740, 360], [568, 320], [390, 500]]) {
+    for (const state of ["ready", "hub-offline", "service-down"]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.goto(`${base}?screen=chat&state=${state}`);
+      await page.waitForLoadState("networkidle");
+      await page.click(".nova-composer textarea");
+      const draft = async () => {
+        for (let i = 1; i <= 12; i++) {
+          await page.keyboard.type(`line ${i} of a long draft`);
+          if (i < 12) await page.keyboard.press("Shift+Enter");
+        }
+      };
+      // Send once (ready: refused, "Not sent"; offline/down: "Queued"), then a 12-line draft.
+      await draft();
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".nova-composer-feedback");
+      if (state === "ready") await page.keyboard.press("Control+A");
+      await draft();
+      // Typing clears a "Not sent" line: send once more so it shows with the draft.
+      if (state === "ready") {
+        await page.keyboard.press("Enter");
+        await page.waitForSelector(".nova-composer-feedback");
+      }
+      const d = await page.evaluate(() => {
+        const box = (s) => document.querySelector(s)?.getBoundingClientRect();
+        const main = box(".nova-main");
+        const list = box(".nova-message-list");
+        const field = box(".nova-composer textarea");
+        const fb = box(".nova-composer-feedback");
+        const hint = box(".nova-composer-hint");
+        const tab = box(".nova-tabbar");
+        const inside = (r) => !!r && r.height > 0 && r.top >= main.top - 1 && r.bottom <= main.bottom + 1 && r.bottom <= tab.top + 1;
+        return {
+          main: main.height,
+          list: list.height,
+          field: field.height,
+          lineHeight: parseFloat(getComputedStyle(document.querySelector(".nova-composer textarea")).lineHeight),
+          fbInside: inside(fb),
+          hintInside: inside(hint),
+          feedback: document.querySelector(".nova-composer-feedback")?.textContent ?? "",
+        };
+      });
+      const r = await page.evaluate(measure);
+      const ok = verdict(r) && d.list >= 0.25 * d.main - 1 && d.field >= d.lineHeight - 1 && d.fbInside && d.hintInside;
+      if (!ok) result.shortPhoneFailures++;
+      result.shortPhone.push(
+        `${ok ? "ok  " : "FAIL"} ${w}x${h} chat/${state}, 12-line draft + "${d.feedback}": main ${Math.round(d.main)}px, conversation ${Math.round(d.list)}px (${Math.round((100 * d.list) / d.main)}%), field ${Math.round(d.field)}px, status lines ${d.fbInside && d.hintInside ? "in view" : "OUT OF VIEW"} · ${describe(r)}`,
+      );
+    }
   }
 
   // ---------- 2. CLS and INP ----------

@@ -12,6 +12,11 @@ export interface SessionRowData {
   title: string;
   namespace: string;
   status: Status;
+  /**
+   * The dot's words when the status word would claim too much, e.g. "State
+   * unknown" while the hub is not answering (shown with status "off").
+   */
+  statusLabel?: string;
   /** Quiet right-hand metadata: "now", "22:47". */
   meta: string;
   /** When the session last changed (ISO 8601). Orders "recent" in the sidebar. */
@@ -54,7 +59,7 @@ export function SessionRow({ s, selected, href, onOpen }: SessionRowProps) {
         }
       }}
     >
-      <StatusDot status={s.status} label={STATUS_WORDS[s.status]} />
+      <StatusDot status={s.status} label={s.statusLabel ?? STATUS_WORDS[s.status]} />
       <span className="nova-session-main">
         <span className="nova-session-line">
           <span className="nova-session-agent">{s.agent}</span>
@@ -98,7 +103,9 @@ export interface SessionListProps {
   /**
    * Sidebar mode: the list never scrolls. It shows only as many recent
    * sessions as fit its container, then an "All sessions" row that opens the
-   * full list as a page in the main surface.
+   * full list as a page in the main surface. The selected session is always
+   * shown: on a very short window it is shown alone, without its machine
+   * heading.
    */
   fit?: { allHref: string; onAll?: () => void };
 }
@@ -108,11 +115,13 @@ function Groups({
   selectedId,
   onOpen,
   showEmptyGroups,
+  headings = true,
 }: {
   groups: readonly SessionGroupData[];
   selectedId: string | undefined;
   onOpen: ((id: string) => void) | undefined;
   showEmptyGroups: boolean;
+  headings?: boolean;
 }) {
   return (
     <>
@@ -120,12 +129,14 @@ function Groups({
         .filter((g) => showEmptyGroups || g.sessions.length > 0)
         .map((g) => (
           <section key={g.machine} className="nova-session-group" aria-label={g.machine}>
-            <h2 className="nova-session-machine">
-              <span>{g.machine}</span>
-              <span className="nova-session-machine-status" data-status={g.machineState}>
-                {g.machineStatus}
-              </span>
-            </h2>
+            {headings ? (
+              <h2 className="nova-session-machine">
+                <span>{g.machine}</span>
+                <span className="nova-session-machine-status" data-status={g.machineState}>
+                  {g.machineStatus}
+                </span>
+              </h2>
+            ) : null}
             {g.sessions.length === 0 ? <p className="nova-session-none">No sessions</p> : null}
             {g.sessions.map((s) =>
               onOpen ? (
@@ -147,20 +158,29 @@ export function SessionList({ groups, selectedId, empty, onOpen, fit }: SessionL
   // A different number of sessions: start again from the full list. (Done
   // during render, not in an effect, so it cannot undo the first shrink.)
   const [seenTotal, setSeenTotal] = useState(total);
+  // Last resort on a very short window: the selected row alone, without its
+  // machine heading, so the open session is never dropped from the sidebar.
+  const [bare, setBare] = useState(false);
   if (total !== seenTotal) {
     setSeenTotal(total);
     setCount(total);
+    setBare(false);
   }
+  const hasSelected = selectedId !== undefined && groups.some((g) => g.sessions.some((s) => s.id === selectedId));
+  const minCount = hasSelected ? 1 : 0;
   const ref = useRef<HTMLDivElement>(null);
   const measured = useRef<number>(-1);
 
-  // Sidebar mode: drop the least recent session until the list fits its box.
-  // Runs before paint, so no partial list is ever shown.
+  // Sidebar mode: drop the least recent session until the list fits its box,
+  // never the selected one (its heading goes instead). Runs before paint, so
+  // no partial list is ever shown.
   useLayoutEffect(() => {
     const box = ref.current?.parentElement;
     if (!fit || !box) return;
     measured.current = box.clientHeight;
-    if (box.scrollHeight > box.clientHeight + 0.5 && count > 0) setCount(count - 1);
+    if (box.scrollHeight <= box.clientHeight + 0.5) return;
+    if (count > minCount) setCount(count - 1);
+    else if (hasSelected && !bare) setBare(true);
   });
 
   // When the box changes size, start again from the full list. The pass
@@ -174,6 +194,7 @@ export function SessionList({ groups, selectedId, empty, onOpen, fit }: SessionL
     const ro = new ResizeObserver(() => {
       if (box.clientHeight === measured.current) return;
       setCount(total);
+      setBare(false);
       setPass((p) => p + 1);
     });
     ro.observe(box);
@@ -190,11 +211,11 @@ export function SessionList({ groups, selectedId, empty, onOpen, fit }: SessionL
       </div>
     );
   }
-  const shown = recentSessions(groups, count, selectedId);
+  const shown = recentSessions(groups, Math.max(count, minCount), selectedId);
   return (
     <div ref={ref} className="nova-session-list" data-fit="">
       {total === 0 ? <div className="nova-session-empty">{empty ?? "No sessions"}</div> : null}
-      <Groups groups={shown} selectedId={selectedId} onOpen={onOpen} showEmptyGroups={false} />
+      <Groups groups={shown} selectedId={selectedId} onOpen={onOpen} showEmptyGroups={false} headings={!bare} />
       <a
         className="nova-session-all"
         href={fit.allHref}

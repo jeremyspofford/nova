@@ -93,11 +93,38 @@ async (page) => {
     written.push(path);
   }
 
+  // Short phone windows (a phone on its side, and 390x500), phone layout:
+  // hub offline and service down, a send queued, then a 12-line draft. The
+  // conversation keeps its quarter, the field gives way, the status lines
+  // stay above the tab bar.
+  for (const theme of themes) {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    for (const [w, h] of [[667, 375], [740, 360], [568, 320], [390, 500]]) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const state of ["hub-offline", "service-down"]) {
+        await page.goto(`${base}?screen=chat&state=${state}`);
+        await page.waitForLoadState("networkidle");
+        await page.click(".nova-composer textarea");
+        await page.keyboard.type("Merge #3 once Codex approves.");
+        await page.keyboard.press("Enter");
+        await page.waitForSelector(".nova-composer-feedback");
+        for (let i = 1; i <= 12; i++) {
+          await page.keyboard.type(`line ${i} of a long draft`);
+          if (i < 12) await page.keyboard.press("Shift+Enter");
+        }
+        const path = `states/chat-${state}-${w}x${h}-long-draft-${theme}.png`;
+        await page.screenshot({ path: `${out}/${path}` });
+        written.push(path);
+      }
+      await shoot("screen=sessions&state=hub-offline", `states/sessions-hub-offline-${w}x${h}-${theme}.png`);
+    }
+  }
+
   // The desktop sidebar fitting: loaded fresh at a small size, and resized
   // live (no reload) from 1440x900 down and back up.
   for (const theme of themes) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    for (const [w, h] of [[1100, 600], [1100, 480], [1024, 400]]) {
+    for (const [w, h] of [[1100, 600], [1100, 480], [1024, 400], [1024, 360]]) {
       await page.setViewportSize({ width: w, height: h });
       await shoot("screen=chat", `graphite/chat-desktop-${w}x${h}-${theme}.png`);
     }

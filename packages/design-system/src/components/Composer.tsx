@@ -1,5 +1,5 @@
 import { ArrowUp, Mic } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useReducer, useRef } from "react";
 import type { KeyboardEvent } from "react";
 import { Button } from "./Button.tsx";
 import { StatusText } from "./StatusText.tsx";
@@ -75,80 +75,289 @@ export interface ComposerProps {
   placeholder: string;
   /** Quiet line under the field: the seat, or why sending is queued. */
   hint?: string;
+  /** The first text, when nothing is kept for `draftKey` (uncontrolled only). */
   defaultValue?: string;
   disabled?: boolean;
   /** Without a handler there is nowhere to send: Send is disabled and the draft stays. */
   onSend?: SendHandler;
+  /**
+   * Names the draft, e.g. the session id. The draft and any send still
+   * pending outlive the Composer: unmount and remount (switch tabs, go Back,
+   * open another session and come back) and the same draft is shown, Send
+   * stays disabled while that send is pending, and when it lands only the
+   * sent text is removed, with the same guarantees as while shown.
+   * Uncontrolled, the draft is also kept in sessionStorage
+   * (`nova-draft:<key>`), so it survives a reload of the tab. One Composer
+   * per key at a time. Changing the key shows that key's draft.
+   */
+  draftKey?: string;
+  /**
+   * Controlled draft: the app holds the text. Pass `onDraftChange` too; the
+   * Composer calls it on every edit and after removing sent text. Pass
+   * `draftKey` as well if the Composer can unmount while a send is pending:
+   * the send then lands in the app's draft through `onDraftChange` (and the
+   * app should not change that draft while no Composer shows it). Without a
+   * key, a send that lands after unmount leaves the app's draft unchanged.
+   */
+  value?: string;
+  onDraftChange?: (draft: string) => void;
 }
 
 type Feedback = { tone: "queued" | "not-sent"; text: string } | null;
+type Pending = { text: string; rewritten: boolean };
 
-export function Composer({ placeholder, hint, defaultValue, disabled = false, onSend }: ComposerProps) {
-  const [sending, setSending] = useState(false);
-  const [feedback, setFeedback] = useState<Feedback>(null);
-  // A ref as well as state: a second Enter can arrive before React re-renders.
-  const inFlight = useRef(false);
-  // While a send is pending: the text being sent, and whether the owner has
-  // touched it since (then the field is left alone when the send lands).
-  const pendingSend = useRef<{ text: string; rewritten: boolean } | null>(null);
+/** The mounted Composer showing a draft. */
+interface Owner {
+  field: HTMLTextAreaElement;
+  /** An input method is composing: the field must not be edited from outside. */
+  composing: boolean;
+  /** A send that landed mid-composition: its text is removed on compositionend. */
+  deferred: Pending | null;
+  rerender: () => void;
+}
+
+/**
+ * A draft and what is happening to it. Keyed slots live in `slots` and
+ * outlive the Composer; an unkeyed one belongs to one Composer instance.
+ */
+interface DraftSlot {
+  key: string | undefined;
+  text: string;
+  /** Uncontrolled with a key: kept in sessionStorage. */
+  persist: boolean;
+  /** A send in flight, and whether the owner has touched the sent text since. */
+  pending: Pending | null;
+  feedback: Feedback;
+  owner: Owner | null;
+  notify: ((draft: string) => void) | undefined;
+}
+
+const slots = new Map<string, DraftSlot>();
+const STORAGE_PREFIX = "nova-draft:";
+
+function stored(key: string): string | null {
+  try {
+    return sessionStorage.getItem(STORAGE_PREFIX + key);
+  } catch {
+    return null;
+  }
+}
+
+function commitText(slot: DraftSlot, text: string): void {
+  const changed = slot.text !== text;
+  slot.text = text;
+  if (slot.persist && slot.key !== undefined) {
+    try {
+      if (text === "") sessionStorage.removeItem(STORAGE_PREFIX + slot.key);
+      else sessionStorage.setItem(STORAGE_PREFIX + slot.key, text);
+    } catch {
+      // Storage blocked (private window, quota): the draft still lives in memory.
+    }
+  }
+  if (changed) slot.notify?.(text);
+}
+
+function openSlot(key: string | undefined, value: string | undefined, defaultValue: string | undefined): DraftSlot {
+  const existing = key !== undefined ? slots.get(key) : undefined;
+  if (existing) {
+    existing.persist = value === undefined;
+    if (value !== undefined) existing.text = value;
+    return existing;
+  }
+  const slot: DraftSlot = {
+    key,
+    text: value ?? (key !== undefined ? stored(key) : null) ?? defaultValue ?? "",
+    persist: key !== undefined && value === undefined,
+    pending: null,
+    feedback: null,
+    owner: null,
+    notify: undefined,
+  };
+  if (key !== undefined) slots.set(key, slot);
+  return slot;
+}
+
+/**
+ * Removes `start..end` from the field as an edit, not a value assignment:
+ * the browser's undo history and the caret survive. execCommand is the
+ * edit that keeps undo history (only when the field has focus, so focus is
+ * never stolen); setRangeText with "preserve" is the fallback, which keeps
+ * the caret and selection, shifted by the removed text.
+ */
+function removeRange(field: HTMLTextAreaElement, start: number, end: number): void {
+  const doc = field.ownerDocument;
+  if (doc.activeElement === field && typeof doc.execCommand === "function") {
+    const [s, e, dir] = [field.selectionStart, field.selectionEnd, field.selectionDirection];
+    const before = field.value;
+    field.setSelectionRange(start, end);
+    let ok = false;
+    try {
+      ok = doc.execCommand("delete");
+    } catch {
+      ok = false;
+    }
+    if (ok && field.value === before.slice(0, start) + before.slice(end)) {
+      const shift = (i: number) => (i <= start ? i : i >= end ? i - (end - start) : start);
+      field.setSelectionRange(shift(s), shift(e), dir ?? undefined);
+      return;
+    }
+    field.value = before;
+    field.setSelectionRange(s, e, dir ?? undefined);
+  }
+  field.setRangeText("", start, end, "preserve");
+}
+
+/** A send was accepted (sent or queued): remove only the sent text, if it is still there untouched. */
+function removeSent(slot: DraftSlot, p: Pending): void {
+  const o = slot.owner;
+  if (o?.composing) {
+    // Editing the field mid-composition garbles the input method's text.
+    o.deferred = p;
+    return;
+  }
+  // Cleared first: the edit below fires input events that must not count as a rewrite.
+  slot.pending = null;
+  if (o) {
+    if (!p.rewritten && o.field.value.startsWith(p.text)) removeRange(o.field, 0, p.text.length);
+    commitText(slot, o.field.value);
+    o.rerender();
+  } else if (slot.key !== undefined) {
+    commitText(slot, afterAccepted(slot.text, p.text, p.rewritten));
+  }
+}
+
+/** The message field. Keyed by `draftKey`, so changing the key shows that key's draft. */
+export function Composer(props: ComposerProps) {
+  return <ComposerField key={props.draftKey ?? ""} {...props} />;
+}
+
+function ComposerField({
+  placeholder,
+  hint,
+  defaultValue,
+  disabled = false,
+  onSend,
+  draftKey,
+  value,
+  onDraftChange,
+}: ComposerProps) {
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const slotRef = useRef<DraftSlot | null>(null);
+  if (slotRef.current === null) slotRef.current = openSlot(draftKey, value, defaultValue);
+  const slot = slotRef.current;
+  // The field is uncontrolled in React's terms (its text is edited in place
+  // to keep the caret, undo history and input methods intact): its first text only.
+  const initialText = useRef(slot.text).current;
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const ownerRef = useRef<Owner | null>(null);
+  const sending = slot.pending !== null;
   const canSend = !disabled && !sending && onSend !== undefined;
 
-  // beforeinput is native only (React does not expose inputType): it sees an
-  // edit that replaces the sent text in one go, e.g. select all + paste.
-  useEffect(() => {
+  // The latest handler, also for a send that lands after this Composer is gone.
+  useLayoutEffect(() => {
+    slot.notify = onDraftChange;
+  });
+
+  // Controlled: show the app's value (unless an input method is composing;
+  // the field reports its own text when it commits).
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (value === undefined || !field || ownerRef.current?.composing) return;
+    if (field.value !== value) field.value = value;
+    slot.text = value;
+  }, [value, slot]);
+
+  useLayoutEffect(() => {
     const field = fieldRef.current;
     if (!field) return;
+    const owner: Owner = { field, composing: false, deferred: null, rerender };
+    ownerRef.current = owner;
+    slot.owner = owner;
+    // beforeinput is native only (React does not expose inputType): it sees an
+    // edit that replaces the sent text in one go, e.g. select all + paste.
     const onBeforeInput = (e: Event) => {
-      const p = pendingSend.current;
+      const p = slot.pending;
       if (!p || p.rewritten) return;
       const inputType = (e as InputEvent).inputType ?? "";
       if (editTouchesSent(inputType, field.selectionStart, field.selectionEnd, p.text.length)) p.rewritten = true;
     };
+    const onCompositionStart = () => {
+      owner.composing = true;
+    };
+    const onCompositionEnd = () => {
+      owner.composing = false;
+      // After the input method's own last edit has landed.
+      setTimeout(() => {
+        const p = owner.deferred;
+        if (!p || owner.composing || slot.owner !== owner) return;
+        owner.deferred = null;
+        removeSent(slot, p);
+      }, 0);
+    };
     field.addEventListener("beforeinput", onBeforeInput);
-    return () => field.removeEventListener("beforeinput", onBeforeInput);
-  }, []);
+    field.addEventListener("compositionstart", onCompositionStart);
+    field.addEventListener("compositionend", onCompositionEnd);
+    return () => {
+      field.removeEventListener("beforeinput", onBeforeInput);
+      field.removeEventListener("compositionstart", onCompositionStart);
+      field.removeEventListener("compositionend", onCompositionEnd);
+      if (slot.owner !== owner) return;
+      slot.text = field.value;
+      slot.owner = null;
+      ownerRef.current = null;
+      // A send that landed mid-composition: the draft is final now.
+      const p = owner.deferred;
+      owner.deferred = null;
+      if (p) removeSent(slot, p);
+    };
+  }, [slot]);
 
   const onInput = () => {
-    const p = pendingSend.current;
+    const field = fieldRef.current;
+    if (!field) return;
+    const p = slot.pending;
     // Any moment the field stops starting with the sent text, it was rewritten,
     // even if it is later retyped to start with it again.
-    if (p && fieldRef.current && !fieldRef.current.value.startsWith(p.text)) p.rewritten = true;
+    if (p && !field.value.startsWith(p.text)) p.rewritten = true;
+    commitText(slot, field.value);
     // The owner is changing the draft: an old "Not sent" line no longer applies.
-    setFeedback((f) => (f?.tone === "not-sent" ? null : f));
+    if (slot.feedback?.tone === "not-sent") {
+      slot.feedback = null;
+      rerender();
+    }
   };
 
   const send = async () => {
     const field = fieldRef.current;
-    if (!field || disabled || inFlight.current || !onSend) return;
+    // slot.pending is set synchronously: a second Enter before React re-renders is ignored.
+    if (!field || disabled || slot.pending || !onSend) return;
     const text = field.value;
     if (text.trim() === "") return;
-    inFlight.current = true;
-    const p = { text, rewritten: false };
-    pendingSend.current = p;
-    setSending(true);
-    setFeedback(null);
+    const p: Pending = { text, rewritten: false };
+    slot.pending = p;
+    slot.feedback = null;
+    rerender();
     const outcome = await trySend(text, onSend);
-    inFlight.current = false;
-    pendingSend.current = null;
-    setSending(false);
-    if (!outcome) return;
-    if (outcome.status === "not-sent") {
-      setFeedback({ tone: "not-sent", text: `Not sent — ${outcome.reason}` });
+    if (!outcome || outcome.status === "not-sent") {
+      slot.pending = null;
+      slot.feedback = outcome ? { tone: "not-sent", text: `Not sent — ${outcome.reason}` } : null;
+      slot.owner?.rerender();
       return;
     }
-    field.value = afterAccepted(field.value, text, p.rewritten);
-    if (outcome.status === "queued") setFeedback({ tone: "queued", text: outcome.note });
+    slot.feedback = outcome.status === "queued" ? { tone: "queued", text: outcome.note } : null;
+    removeSent(slot, p);
+    slot.owner?.rerender();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || e.shiftKey) return;
     // An input method (Japanese, Chinese, ...) uses Enter to confirm a word.
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || ownerRef.current?.composing) return;
     e.preventDefault();
     void send();
   };
 
+  const feedback = slot.feedback;
   return (
     <form
       className="nova-composer"
@@ -164,7 +373,7 @@ export function Composer({ placeholder, hint, defaultValue, disabled = false, on
           rows={1}
           placeholder={placeholder}
           aria-label={placeholder}
-          defaultValue={defaultValue}
+          defaultValue={initialText}
           disabled={disabled}
           onKeyDown={onKeyDown}
           onInput={onInput}

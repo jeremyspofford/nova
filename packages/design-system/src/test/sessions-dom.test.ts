@@ -123,3 +123,41 @@ describe("SessionList fit: re-fits on every resize, both directions", () => {
     expect(box.querySelector('[aria-current="page"]')).not.toBeNull();
   });
 });
+
+describe("SessionList fit: the selected session is always shown", () => {
+  it("never drops the selected session, even when one row and its machine heading do not fit", async () => {
+    await render();
+    await resizeTo(ROW + ALL);
+    expect(rows()).toBe(1);
+    expect(box.querySelector('[aria-current="page"]')).not.toBeNull();
+    // The heading gives way first: the selected row and "All sessions" fit.
+    expect(box.querySelectorAll(".nova-session-machine").length).toBe(0);
+    expect(contentHeight()).toBeLessThanOrEqual(boxHeight);
+    expect(allRowShown()).toBe(true);
+  });
+
+  it("brings the heading back when the box grows again", async () => {
+    await render();
+    await resizeTo(ROW + ALL);
+    await resizeTo(MACHINE + 2 * ROW + ALL);
+    expect(rows()).toBe(2);
+    expect(box.querySelectorAll(".nova-session-machine").length).toBe(1);
+  });
+
+  it("with nothing selected, may show no rows: only All sessions", async () => {
+    await act(() => root.render(createElement(SessionList, { groups, fit: { allHref: "?screen=sessions" } })));
+    await resizeTo(ALL);
+    expect(rows()).toBe(0);
+    expect(allRowShown()).toBe(true);
+  });
+});
+
+describe("SessionRow status words", () => {
+  it("says the status in words, or the row's own statusLabel when the state is not known", async () => {
+    const unknown = { ...row("u", "2026-12-05T22:51"), status: "off" as const, statusLabel: "State unknown", meta: "last seen 22:51" };
+    const g: SessionGroupData[] = [{ machine: "Dell XPS 8960", machineStatus: "Unknown", machineState: "off", sessions: [row("i", "2026-12-05T22:47"), unknown] }];
+    await act(() => root.render(createElement(SessionList, { groups: g })));
+    const labels = [...box.querySelectorAll(".nova-dot")].map((d) => d.getAttribute("aria-label"));
+    expect(labels).toEqual(["Idle", "State unknown"]);
+  });
+});

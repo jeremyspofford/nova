@@ -88,14 +88,26 @@ export function ChatScreen({
   state,
   sessionId,
   onBack,
+  draft,
+  onDraftChange,
 }: {
   state: GalleryState;
   sessionId: string;
   onBack: () => void;
+  /** This session's draft, kept by the gallery so it survives navigation. */
+  draft: string;
+  onDraftChange: (draft: string) => void;
 }) {
   const header = (orb: OrbState) => <ChatHeader orb={orb} sessionId={sessionId} onBack={onBack} />;
   const composer = (hint: string, onSend: SendHandler = nowhere) => (
-    <Composer placeholder="Message Claude on the Dell" hint={hint} onSend={onSend} />
+    <Composer
+      placeholder="Message Claude on the Dell"
+      hint={hint}
+      onSend={onSend}
+      draftKey={sessionId}
+      value={draft}
+      onDraftChange={onDraftChange}
+    />
   );
   switch (state) {
     case "loading":
@@ -161,6 +173,7 @@ export function ChatScreen({
               title="No messages in the gallery for this session"
               body="The gallery carries only the design system conversation."
             />
+            {composer("Claude on the Dell · personal")}
           </>
         );
       }

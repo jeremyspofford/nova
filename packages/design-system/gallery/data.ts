@@ -8,6 +8,9 @@
 // Session events are real work from this build (Phase 0, 2026-12-05, times in
 // ET), taken from git and GitHub: PR numbers, CI and review times. Nothing here
 // is an invented duration, latency or result.
+// The hub (Beelink) is not built yet, so nothing here is its live state:
+// "online" in the ready and service-down states is the designed copy, and
+// the gallery labels it "(designed)" wherever it appears.
 import type { SessionGroupData } from "../src/index.ts";
 
 export const sessionGroups: SessionGroupData[] = [
@@ -22,12 +25,19 @@ export const sessionGroups: SessionGroupData[] = [
       { id: "dell-claude-contracts", agent: "Claude", project: "nova", title: "Contracts scaffolding (PR #2)", namespace: "personal", status: "idle", meta: "22:22", updated: "2026-12-05T22:22" },
     ],
   },
-  { machine: "Beelink", machineStatus: "Hub · online", machineState: "live", sessions: [] },
+  { machine: "Beelink", machineStatus: "Hub · online (designed)", machineState: "live", sessions: [] },
 ];
 
 export const conversationSessionId = "dell-claude-design";
 
-export const hubFooter = { live: "Hub: Beelink · online", offline: "Hub: Beelink · not answering" };
+/** The designed hub lines. The hub is not built yet: the gallery never states its live status as fact. */
+export const hubFooter = {
+  live: "Hub: Beelink · online",
+  liveNote: "Designed state: the hub is not built yet",
+  offline: "Hub: Beelink · not answering",
+};
+/** Matches the hub-offline notice: "The hub (Beelink) is not answering." */
+export const hubNotAnswering = "Not answering";
 
 /**
  * Quiet metadata for a session whose state is unknown or not responding: the
