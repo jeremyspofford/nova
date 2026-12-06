@@ -209,7 +209,7 @@ export function semverProblems(base: Side, head: Side, adrAdded: boolean): strin
 }
 
 function git(args: string[]): string {
-  return execFileSync("git", args, { encoding: "utf8" });
+  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
 function readBase(ref: string): Side {
