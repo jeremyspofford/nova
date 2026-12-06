@@ -16,6 +16,7 @@
   "exclude": [
     "infra/ci/test/fixtures/**",
     "contracts/api/**",
+    "packages/design-system/**",
     "**/node_modules/**"
   ]
 }

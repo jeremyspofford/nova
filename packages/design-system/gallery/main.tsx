@@ -1,0 +1,108 @@
+// Gallery: renders the reference screens for design review.
+//   ?screen=chat|sessions|home
+//   ?state=ready|loading|empty|error|hub-offline|service-down
+//   ?theme=light|dark (omit to follow the system setting)
+// Chat, Home, a session row and "All sessions" navigate in place.
+import { BookOpen, House, MessageSquare, Server, Settings } from "lucide-react";
+import { StrictMode, useState } from "react";
+import { createRoot } from "react-dom/client";
+import "../src/styles/index.css";
+import { AppShell, SessionList, StatusText } from "../src/index.ts";
+import type { Destination, SessionGroupData } from "../src/index.ts";
+import { ChatScreen, SessionsScreen } from "./Chat.tsx";
+import { conversationSessionId, hubFooter, sessionGroups } from "./data.ts";
+import { HomeScreen } from "./Home.tsx";
+
+export type GalleryState = "ready" | "loading" | "empty" | "error" | "hub-offline" | "service-down";
+type Screen = "chat" | "sessions" | "home";
+
+const destinations: Destination[] = [
+  { id: "chat", label: "Chat", icon: MessageSquare },
+  { id: "home", label: "Home", icon: House },
+  { id: "machines", label: "Machines", icon: Server },
+  { id: "memory", label: "Memory", icon: BookOpen },
+  { id: "settings", label: "Settings", icon: Settings },
+];
+
+const params = new URLSearchParams(location.search);
+const initialScreen = (params.get("screen") ?? "chat") as Screen;
+const state = (params.get("state") ?? "ready") as GalleryState;
+const theme = params.get("theme");
+if (theme === "light" || theme === "dark") document.documentElement.dataset.novaTheme = theme;
+
+/** What is known in each state: with the hub offline nothing is known to be running; with Claude down, its sessions say so. */
+function groupsFor(s: GalleryState): SessionGroupData[] {
+  if (s === "empty") return [];
+  return sessionGroups.map((g) => ({
+    ...g,
+    machineState: s === "hub-offline" ? ("off" as const) : g.machineState,
+    machineStatus: s === "hub-offline" ? "Unknown" : g.machineStatus,
+    sessions: g.sessions.map((x) => ({
+      ...x,
+      status:
+        s === "hub-offline" && x.status === "live"
+          ? ("off" as const)
+          : s === "service-down" && x.agent === "Claude" && x.status === "live"
+            ? ("down" as const)
+            : x.status,
+    })),
+  }));
+}
+
+function App() {
+  const [screen, setScreen] = useState<Screen>(initialScreen);
+  const [sessionId, setSessionId] = useState(conversationSessionId);
+  const go = (next: Screen) => {
+    setScreen(next);
+    const url = new URL(location.href);
+    url.searchParams.set("screen", next);
+    history.pushState(null, "", url);
+  };
+  const open = (id: string) => {
+    setSessionId(id);
+    go("chat");
+  };
+  const groups = groupsFor(state);
+  const isChat = screen === "chat" || screen === "sessions";
+  const listUnavailable = screen === "sessions" && (state === "loading" || state === "error");
+  const sidebar = isChat ? (
+    <SessionList
+      groups={listUnavailable ? [] : groups}
+      selectedId={screen === "chat" ? sessionId : undefined}
+      empty={state === "loading" ? "Loading sessions" : state === "error" ? "Couldn't load sessions" : "No sessions yet"}
+      onOpen={open}
+      fit={{ allHref: "?screen=sessions", onAll: () => go("sessions") }}
+    />
+  ) : undefined;
+  const hubDown = state === "hub-offline";
+  const footer = (
+    <StatusText dot status={hubDown ? "down" : "live"}>
+      {hubDown ? hubFooter.offline : hubFooter.live}
+    </StatusText>
+  );
+  return (
+    <AppShell
+      destinations={destinations}
+      active={isChat ? "chat" : "home"}
+      onNavigate={(id) => {
+        if (id === "chat" || id === "home") go(id);
+      }}
+      sidebar={sidebar}
+      footer={footer}
+    >
+      {screen === "home" ? (
+        <HomeScreen state={state} />
+      ) : screen === "sessions" ? (
+        <SessionsScreen state={state} groups={groups} onOpen={open} />
+      ) : (
+        <ChatScreen state={state} sessionId={sessionId} onBack={() => go("sessions")} />
+      )}
+    </AppShell>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

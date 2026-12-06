@@ -1,0 +1,244 @@
+import { ChevronLeft, CircleAlert, CloudOff, Plus, RefreshCw, SquarePen } from "lucide-react";
+import {
+  Button,
+  Composer,
+  Header,
+  Message,
+  MessageList,
+  Notice,
+  Orb,
+  Page,
+  SessionList,
+  StatePanel,
+} from "../src/index.ts";
+import type { OrbState, SessionGroupData } from "../src/index.ts";
+import { conversationSessionId, sessionGroups } from "./data.ts";
+import type { GalleryState } from "./main.tsx";
+
+/** The gallery has nowhere to send to: Send is enabled, but the draft is kept. */
+const nowhere = () => false;
+
+function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: string; onBack: () => void }) {
+  const s = sessionGroups.flatMap((g) => g.sessions.map((x) => ({ ...x, machine: g.machine }))).find((x) => x.id === sessionId);
+  return (
+    <Header
+      back={
+        <a
+          href="?screen=sessions"
+          onClick={(e) => {
+            e.preventDefault();
+            onBack();
+          }}
+        >
+          <ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
+          Sessions
+        </a>
+      }
+      mark={<Orb state={orb} />}
+      title={s?.title ?? "Session"}
+      meta={s ? `${s.machine} → ${s.agent} → ${s.project} · ${s.namespace}` : undefined}
+      actions={<Button variant="quiet" icon={SquarePen} label="New session" />}
+    />
+  );
+}
+
+/** Real events from this build (git, GitHub), times in ET on 2026-12-05. */
+function Conversation() {
+  return (
+    <MessageList>
+      <Message from="nova" time="22:22" dateTime="2026-12-05T22:22">
+        <p>Committed the design system to phase0/design-system: tokens, components and a gallery, with screenshots of three variants — Graphite, Linen and Deep Field.</p>
+      </Message>
+      <Message from="owner" time="22:27" dateTime="2026-12-05T22:27">
+        <p>Graphite.</p>
+      </Message>
+      <Message from="nova" time="22:27" dateTime="2026-12-05T22:27">
+        <p>Graphite is now Nova's one theme, in light and dark. Linen and Deep Field are deleted.</p>
+      </Message>
+      <Message from="nova" time="22:28" dateTime="2026-12-05T22:28">
+        <p>CI passed on PR #3. The checks job ran in 18 seconds.</p>
+      </Message>
+      <Message
+        from="nova"
+        time="22:44"
+        dateTime="2026-12-05T22:44"
+        panel={{
+          label: "Reviews from Codex",
+          body: "#1 Workspace skeleton and CI · 22:42\n#2 Contracts scaffolding · 22:44\n#3 Design system · 22:44",
+        }}
+      >
+        <p>Codex reviewed PRs #1, #2 and #3 and asked for changes on all three.</p>
+      </Message>
+      <Message from="nova" time="22:56" dateTime="2026-12-05T22:56">
+        <p>Working through the review findings on #3. The design system now has 92 passing tests.</p>
+      </Message>
+    </MessageList>
+  );
+}
+
+export function ChatScreen({
+  state,
+  sessionId,
+  onBack,
+}: {
+  state: GalleryState;
+  sessionId: string;
+  onBack: () => void;
+}) {
+  const header = (orb: OrbState) => <ChatHeader orb={orb} sessionId={sessionId} onBack={onBack} />;
+  const composer = (hint: string) => <Composer placeholder="Message Claude on the Dell" hint={hint} onSend={nowhere} />;
+  switch (state) {
+    case "loading":
+      return (
+        <>
+          {header("idle")}
+          <StatePanel kind="loading" title="Opening this session" body="Fetching messages from the hub." />
+        </>
+      );
+    case "empty":
+      return (
+        <>
+          <Header mark={<Orb />} title="Chat" meta="No sessions yet" />
+          <StatePanel
+            kind="empty"
+            icon={SquarePen}
+            title="No sessions yet"
+            body="Start one on any machine. Nova picks the seat and tells you why; you can change it."
+            action={<Button variant="primary" icon={Plus}>Start a session</Button>}
+          />
+        </>
+      );
+    case "error":
+      return (
+        <>
+          {header("idle")}
+          <StatePanel
+            kind="error"
+            icon={CircleAlert}
+            title="Couldn't open this session"
+            body="The hub returned an error: this session's journal file is missing on the Dell."
+            action={<Button icon={RefreshCw}>Try again</Button>}
+          />
+        </>
+      );
+    case "hub-offline":
+      return (
+        <>
+          {header("offline")}
+          <Notice icon={CloudOff}>The hub (Beelink) is not answering. Showing saved messages; anything you send is queued on this device until it is back.</Notice>
+          <Conversation />
+          {composer("Hub offline — messages are queued on this device")}
+        </>
+      );
+    case "service-down":
+      return (
+        <>
+          {header("idle")}
+          <Notice tone="critical" icon={CircleAlert} action={<Button>Continue with Codex</Button>}>
+            Claude is not responding on the Dell.
+          </Notice>
+          <Conversation />
+          {composer("Claude is not responding — messages wait until it is back")}
+        </>
+      );
+    default:
+      if (sessionId !== conversationSessionId) {
+        return (
+          <>
+            {header("idle")}
+            <StatePanel
+              kind="empty"
+              title="No messages in the gallery for this session"
+              body="The gallery carries only the design system conversation."
+            />
+          </>
+        );
+      }
+      return (
+        <>
+          {header("working")}
+          <Conversation />
+          {composer("Claude on the Dell · personal")}
+        </>
+      );
+  }
+}
+
+/** The full session list: the Chat tab's first page on mobile, "All sessions" on desktop. */
+export function SessionsScreen({
+  state,
+  groups,
+  onOpen,
+}: {
+  state: GalleryState;
+  groups: SessionGroupData[];
+  onOpen: (id: string) => void;
+}) {
+  const count = groups.reduce((n, g) => n + g.sessions.length, 0);
+  const header = (meta: string) => (
+    <Header mark={<Orb state={state === "hub-offline" ? "offline" : "idle"} />} title="Sessions" meta={meta} actions={<Button variant="quiet" icon={SquarePen} label="New session" />} />
+  );
+  const list = (
+    <Page>
+      <SessionList groups={groups} onOpen={onOpen} />
+    </Page>
+  );
+  switch (state) {
+    case "loading":
+      return (
+        <>
+          {header("Checking every machine")}
+          <StatePanel kind="loading" title="Loading sessions" body="Asking the hub for the sessions on each machine." />
+        </>
+      );
+    case "empty":
+      return (
+        <>
+          {header("No sessions yet")}
+          <StatePanel
+            kind="empty"
+            icon={SquarePen}
+            title="No sessions yet"
+            body="Start one on any machine. Nova picks the seat and tells you why; you can change it."
+            action={<Button variant="primary" icon={Plus}>Start a session</Button>}
+          />
+        </>
+      );
+    case "error":
+      return (
+        <>
+          {header("Couldn't load")}
+          <StatePanel
+            kind="error"
+            icon={CircleAlert}
+            title="Couldn't load sessions"
+            body="The hub returned an error while listing sessions."
+            action={<Button icon={RefreshCw}>Try again</Button>}
+          />
+        </>
+      );
+    case "hub-offline":
+      return (
+        <>
+          {header("Last known list")}
+          <Notice icon={CloudOff}>The hub (Beelink) is not answering. This is the last list this device saw; what is running now is unknown.</Notice>
+          {list}
+        </>
+      );
+    case "service-down":
+      return (
+        <>
+          {header(`${count} sessions on ${groups.length} machines`)}
+          <Notice tone="critical" icon={CircleAlert}>Claude is not responding on the Dell.</Notice>
+          {list}
+        </>
+      );
+    default:
+      return (
+        <>
+          {header(`${count} sessions on ${groups.length} machines`)}
+          {list}
+        </>
+      );
+  }
+}
