@@ -1,4 +1,4 @@
-import type { CapabilityId, Identifier, NamespaceAccess, Permissions, Semver } from "./common.ts";
+import type { CapabilityId, EventDeclaration, Identifier, NamespaceAccess, Permissions, Semver } from "./common.ts";
 /** The external service an adapter wraps. */
 export interface UpstreamService {
     name: string;
@@ -54,6 +54,8 @@ export interface AdapterManifest {
     permissions: Permissions;
     /** Namespaces this service may reach. Empty means none. */
     namespaces: NamespaceAccess[];
+    /** Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
+    events?: EventDeclaration[];
     health: HealthCheck;
 }
 /** One of Nova's own deployables. */
@@ -78,6 +80,8 @@ export interface NovaServiceManifest {
     permissions: Permissions;
     /** Namespaces this service may reach. Empty means none. */
     namespaces: NamespaceAccess[];
+    /** Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
+    events?: EventDeclaration[];
     health: HealthCheck;
 }
 /** The manifest every adapter and Nova service ships (rule 3, docs/architecture/14-repo-structure-and-contracts.md). No manifest, no install. The Service Manager and MCP gateway read only manifests and ports. */
@@ -167,6 +171,15 @@ export declare const serviceManifestSchema: {
             readonly items: {
                 readonly $ref: "common.schema.json#/$defs/NamespaceAccess";
             };
+        };
+        readonly events: {
+            readonly description: "Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus.";
+            readonly type: "array";
+            readonly items: {
+                readonly $ref: "common.schema.json#/$defs/EventDeclaration";
+            };
+            readonly maxItems: 64;
+            readonly uniqueItems: true;
         };
         readonly health: {
             readonly title: "HealthCheck";

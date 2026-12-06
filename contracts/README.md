@@ -8,7 +8,7 @@ Background: `docs/architecture/14-repo-structure-and-contracts.md`.
 | Folder | What lives there |
 |---|---|
 | `schemas/` | JSON Schemas (draft 2020-12), the cross-language truth: service manifest, package manifest, skill manifest, memory record, journal entry, run, error wire form, and `common` (namespace, approval tier, provenance, permissions, service health, budget envelope). |
-| `events/` | Event-bus envelope and the first event types (`service.health-changed`, `agent.spawned`, `agent.finished`, `memory.written`, `memory.deleted`), also as schemas. |
+| `events/` | Event-bus envelope (the base, never publishable on its own), the first event types (`service.health-changed`, `agent.spawned`, `agent.finished`, `memory.written`, `memory.deleted`) as the `BaseEvent` union, and `known.ts`: the known types and the fail-closed lookup every event validator uses. |
 | `errors/` | The error taxonomy every port returns instead of vendor errors (`NovaTimeoutError`, `NovaUpstreamError`, ...) and `Result<T>`. |
 | `ports/` | One file per capability interface. `primitives.ts` re-exports what every port uses. Ports are added one at a time, right before their first adapter. |
 | `api/` | Committed API snapshots (generated, do not edit). |
@@ -53,7 +53,12 @@ The generator throws if a member leaves a property out.
 An object that composes a base with `allOf: [{ "$ref": base }]` and
 redeclares some of its properties replaces them (`Omit<Base, "type" |
 "payload"> & { ... }`), so the envelope's open `payload` cannot widen an
-event's closed one. A redeclared property must narrow the base one.
+event's closed one. A redeclared property must narrow the base one: the
+same JSON type, values inside the base's enum and passing its pattern,
+length and range, and not an object or array whose shape (properties,
+closedness, items, length) the base constrains. It keeps the base's
+required-ness. A `required` key next to `allOf` must be declared on the
+object itself or already required by a member.
 
 `if` / `then` / `else` are not supported: a TS type cannot follow a
 conditional, so the schema would reject values its type accepts. Write the
@@ -64,6 +69,9 @@ else than the schema, on:
 
 - an `allOf` member with no `type` or `$ref` (a member that only adds
   `required` or a `const` would be missing from the type);
+- `minItems` / `maxItems` in a union branch over a `$ref` base property
+  (the referenced type is used as it is; an array with `minItems` and no
+  `items` generates a non-empty tuple of `unknown`);
 - `properties` / `required` / `additionalProperties` without `"type":
   "object"`, or `items` without `"type": "array"` (the schema would accept any
   other type, the type would be `unknown`);
@@ -79,6 +87,19 @@ any non-nullish value).
 
 Manifests are validated at runtime by `packages/shared/src/manifest-validator.ts`
 (it needs Ajv, so it cannot live here).
+
+## Events fail closed
+
+An event bus validates every event against its **type's own schema** and
+refuses an event whose type has none; it never checks an event against the
+envelope alone (the envelope's payload is open). `eventSchemaRef(type,
+registered)` in `events/known.ts` is that lookup: a core type resolves to its
+`BaseEvent` member schema, an extension type to the schema registered for it,
+anything else to `undefined` (refuse). Publishers take `BaseEvent`, not
+`EventEnvelope`. An adapter, service or package that emits its own event type
+declares it in its manifest's `events` (`{ type, schema }`) and ships the
+schema; the installer registers it, and it can never replace a core type.
+ADR 0001 has the reasoning.
 
 ## Package trust and signatures
 
@@ -114,7 +135,8 @@ details clean. It is still applied on top: allowed strings go through
 `issues[].path`, `upstream.service`, `capability`) are read back from the
 cleaned details. Messages are free text and only pattern-redacted
 (`redactSecrets`: PEM/PGP keys, auth headers, `name=value` secrets including
-JSON-escaped ones, PINs, multi-word passwords after `:` or `=`, a secret word
+JSON-escaped ones, credential query parameters (`key=`, OAuth `code=`, Firebase
+`auth=`) and an opaque `code=` after a space, PINs, multi-word passwords after `:` or `=`, a secret word
 followed by an opaque-looking value (`the token is 9f8e7d6c`), well-known token
 prefixes, Telegram bot tokens, webhook URLs, URL passwords including ones with
 `/` or `@`); every pattern is linear-time. `fromWire()` never throws on malformed input and maps an

@@ -45,6 +45,13 @@
       "type": "array",
       "items": { "$ref": "common.schema.json#/$defs/NamespaceAccess" }
     },
+    "events": {
+      "description": "Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/EventDeclaration" },
+      "maxItems": 64,
+      "uniqueItems": true
+    },
     "health": {
       "title": "HealthCheck",
       "type": "object",

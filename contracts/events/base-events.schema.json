@@ -43,7 +43,11 @@
         "approvalTier": { "$ref": "../schemas/common.schema.json#/$defs/ApprovalTier" },
         "budget": { "$ref": "../schemas/common.schema.json#/$defs/BudgetEnvelope" },
         "machine": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]+$" }
-      }
+      },
+      "oneOf": [
+        { "description": "A subagent names the coordinator run it reports to (as in the run record).", "required": ["parentRunId"], "properties": { "kind": { "const": "subagent" } } },
+        { "properties": { "kind": { "enum": ["worker", "scheduled", "idle"] } } }
+      ]
     },
     "AgentFinishedPayload": {
       "title": "AgentFinishedPayload",

@@ -35,18 +35,18 @@
     "checkpointRef": { "description": "Opaque reference to the latest checkpoint; absent until the first checkpoint.", "type": "string", "minLength": 1, "maxLength": 1024 },
     "summary": { "description": "Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001).", "type": "string", "maxLength": 4096 },
     "error": { "description": "Why the run failed. The full error lives here; agent.finished carries only its code and retryability.", "$ref": "nova-error.schema.json" },
-    "parkedQuestion": { "description": "The question for the owner while status is 'parked'.", "type": "string", "minLength": 1, "maxLength": 4096 },
+    "parkedQuestion": { "description": "The question for the owner; present only while status is 'parked'.", "type": "string", "minLength": 1, "maxLength": 4096 },
     "createdAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
     "updatedAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
     "finishedAt": { "$ref": "common.schema.json#/$defs/Timestamp" }
   },
   "allOf": [
     {
-      "description": "By status: only a finished run has a finish time, and a parked run carries its question.",
+      "description": "By status: only a finished run has a finish time, and only a parked run carries a question (it needs one).",
       "oneOf": [
-        { "properties": { "status": { "enum": ["queued", "running", "paused"] }, "finishedAt": false } },
+        { "properties": { "status": { "enum": ["queued", "running", "paused"] }, "finishedAt": false, "parkedQuestion": false } },
         { "required": ["parkedQuestion"], "properties": { "status": { "const": "parked" }, "finishedAt": false } },
-        { "required": ["finishedAt"], "properties": { "status": { "enum": ["succeeded", "failed", "cancelled"] } } }
+        { "required": ["finishedAt"], "properties": { "status": { "enum": ["succeeded", "failed", "cancelled"] }, "parkedQuestion": false } }
       ]
     },
     {

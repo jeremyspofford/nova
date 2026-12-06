@@ -326,6 +326,8 @@ describe("error taxonomy", () => {
     "the secretary was not found",
     "upstream returned 502 Bad Gateway",
     "authentication failed for the service",
+    "upstream returned code=502",
+    "spawn failed with code=ENOENT",
   ])("redactSecrets leaves plain words alone: %j", (input) => {
     expect(redactSecrets(input)).toBe(input);
   });
@@ -388,6 +390,12 @@ describe("redaction, review 2 of PR #2", () => {
     ["password: correct horse battery staple", "battery staple"],
     ["login failed, Password: my dog's name 1987\nretrying", "1987"],
     ["passphrase: correct horse battery staple", "staple"],
+    // Review 4 of PR #2: Firebase database auth and OAuth codes.
+    ["GET https://nova-x.firebaseio.com/users.json?auth=AbCdEf123456xyz failed", "AbCdEf123456xyz"],
+    ["GET https://nova-x.firebaseio.com/users.json?print=pretty&auth=AbCdEf123456xyz", "AbCdEf123456xyz"],
+    ["token exchange failed for code=4/0AX4XfWhAbCdEf123", "4/0AX4XfWhAbCdEf123"],
+    ["callback ?code=4/0AX4XfWhAbCdEf123&state=xyz", "4/0AX4XfWhAbCdEf123"],
+    ["callback /cb?state=xyz&code=4/0AX4XfWhAbCdEf123", "4/0AX4XfWhAbCdEf123"],
   ])("redactSecrets removes the credential in %j", (input, secret) => {
     const out = redactSecrets(input);
     expect(out).not.toContain(secret);

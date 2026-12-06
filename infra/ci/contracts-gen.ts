@@ -43,7 +43,10 @@
 // properties REPLACES them (`Omit<Base, "a" | "b"> & { a: ...; b: ... }`)
 // rather than intersecting with them, so an open base property (e.g. an
 // envelope's `payload: object`) cannot widen the narrowed one. A redeclared
-// property must narrow the base one (same JSON type, a subset of its values).
+// property must narrow the base one (same JSON type, a subset of its values,
+// values that pass its pattern/length/range; an object or array the base
+// gives a shape cannot be redeclared) and keeps the base's required-ness.
+// A required key next to allOf must be declared here or required by a member.
 //
 // Also rejected, because they would silently mean something else: structural
 // keywords next to "$ref", a "type" its "enum"/"const" values do not match,
@@ -265,6 +268,7 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
       })
       // `true` adds nothing.
       .filter(({ t }) => t !== "unknown");
+    checkAllOfRequired(ctx, s, path);
     const all = [...composed, ...parts.map((t) => ({ t, atom: false }))];
     if (all.length === 0) return "unknown";
     if (all.length === 1) return all[0]!.t;
@@ -289,8 +293,8 @@ function typeKeyword(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: s
     case "array": {
       const items = s["items"];
       if (s["maxItems"] === 0) return "[]";
-      if (items === undefined) return "unknown[]";
-      const item = paren(typeOf(ctx, items as Schema, `${path}/items`, false, indent));
+      // No "items": any item, but minItems still applies to the tuple below.
+      const item = items === undefined ? "unknown" : paren(typeOf(ctx, items as Schema, `${path}/items`, false, indent));
       if (typeof s["minItems"] === "number" && s["minItems"] >= 1) return `[${item}, ...${item}[]]`;
       return `${item}[]`;
     }
@@ -304,8 +308,13 @@ function typeKeyword(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: s
 function objectType(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: string): string {
   const props = isObj(s["properties"]) ? s["properties"] : {};
   const required = new Set(Array.isArray(s["required"]) ? s["required"].map(String) : []);
-  // Next to allOf, a required key may be declared by a composed schema.
-  if (!Array.isArray(s["allOf"])) {
+  // Next to allOf, a required key may be declared by a composed schema
+  // (checked by checkAllOfRequired). A property redeclared over an allOf base
+  // replaces the base's (Omit<Base, ...>), so it keeps the base's required-ness:
+  // the base still requires it in the schema.
+  if (Array.isArray(s["allOf"])) {
+    for (const r of composedShape(ctx, s, ctx.file, path).required) required.add(r);
+  } else {
     for (const r of required) if (!(r in props)) fail(ctx, `at ${path}: required "${r}" is not a declared property`);
   }
   const inner = `${indent}  `;
@@ -390,9 +399,68 @@ function singleType(ctx: Ctx, s: Json, file: string, where: string): string | un
 }
 
 /**
+ * What the allOf members of `s` declare and require, followed through $refs
+ * and nested allOf: the keys a composing object may require.
+ */
+function composedShape(ctx: Ctx, s: { [k: string]: Json }, file: string, where: string): { declared: Set<string>; required: Set<string> } {
+  const declared = new Set<string>();
+  const required = new Set<string>();
+  for (const [i, m] of (Array.isArray(s["allOf"]) ? s["allOf"] : []).entries()) {
+    const at = `${where}/allOf/${i}`;
+    const { file: mf, schema } = deref(ctx, m, file, at);
+    if (!isObj(schema)) continue;
+    for (const k of Object.keys(isObj(schema["properties"]) ? schema["properties"] : {})) declared.add(k);
+    for (const k of Array.isArray(schema["required"]) ? schema["required"].map(String) : []) required.add(k);
+    const inner = composedShape(ctx, schema, mf, at);
+    for (const k of inner.declared) declared.add(k);
+    for (const k of inner.required) required.add(k);
+  }
+  return { declared, required };
+}
+
+/**
+ * Next to allOf, each required key must be declared by this object or be
+ * required by a member already. A key no one declares has no place in the
+ * type; a key a member declares optional would stay optional in the type
+ * (Base & {...}) while the schema requires it.
+ */
+function checkAllOfRequired(ctx: Ctx, s: { [k: string]: Json }, path: string): void {
+  const own = isObj(s["properties"]) ? s["properties"] : {};
+  const { declared, required } = composedShape(ctx, s, ctx.file, path);
+  for (const r of Array.isArray(s["required"]) ? s["required"].map(String) : []) {
+    if (r in own || required.has(r)) continue;
+    if (declared.has(r)) fail(ctx, `at ${path}: required "${r}" is optional in the allOf base; redeclare it here (narrowing it) so the type requires it too`);
+    fail(ctx, `at ${path}: required "${r}" is not a property of this object or of its allOf members`);
+  }
+}
+
+/** Why a value breaks a scalar base property's validation keywords, if it does. */
+function breaksBase(base: { [k: string]: Json }, v: Json): string | undefined {
+  if (typeof v === "string") {
+    const len = [...v].length;
+    if (typeof base["pattern"] === "string" && !new RegExp(base["pattern"], "u").test(v)) return `does not match the base's "pattern"`;
+    if (typeof base["minLength"] === "number" && len < base["minLength"]) return `is shorter than the base's "minLength"`;
+    if (typeof base["maxLength"] === "number" && len > base["maxLength"]) return `is longer than the base's "maxLength"`;
+    if ("format" in base) return `cannot be checked against the base's "format" (narrow it in the base)`;
+  }
+  if (typeof v === "number") {
+    if (typeof base["minimum"] === "number" && v < base["minimum"]) return `is below the base's "minimum"`;
+    if (typeof base["maximum"] === "number" && v > base["maximum"]) return `is above the base's "maximum"`;
+    if (typeof base["exclusiveMinimum"] === "number" && v <= base["exclusiveMinimum"]) return `is not above the base's "exclusiveMinimum"`;
+    if (typeof base["exclusiveMaximum"] === "number" && v >= base["exclusiveMaximum"]) return `is not below the base's "exclusiveMaximum"`;
+  }
+  return undefined;
+}
+
+/**
  * The properties of an allOf $ref target that `own` redeclares; each must
- * narrow the base property (same JSON type, and a subset of its values when
- * the base is a closed set). These are replaced, not intersected.
+ * narrow the base property. These are replaced, not intersected, so the
+ * base's rules must hold for every value the redeclared type accepts: the
+ * same single JSON type; a subset of the base's values when it is a closed
+ * set; values that pass its pattern / length / range; and no redeclaring an
+ * object or array whose shape the base constrains (the replacement would drop
+ * the base's closedness, properties or items from the type, so it throws).
+ * Required-ness is kept by objectType.
  */
 function replacedKeys(ctx: Ctx, ref: string, own: { [k: string]: Json }, where: string): string[] {
   const { file, schema: base } = deref(ctx, { $ref: ref }, ctx.file, where);
@@ -404,16 +472,32 @@ function replacedKeys(ctx: Ctx, ref: string, own: { [k: string]: Json }, where: 
     const at = `${where}/properties/${key}`;
     const bt = singleType(ctx, baseProps[key]!, file, at);
     const st = singleType(ctx, sub, ctx.file, at);
-    const loose = (t: string | undefined): string | undefined => (t === "integer" ? "number" : t);
-    if (bt !== undefined && st !== undefined && loose(bt) !== loose(st)) {
+    if (bt === undefined || st === undefined) {
+      fail(ctx, `at ${at}: "${key}" cannot be redeclared over its allOf base unless both name a single JSON type (base ${bt ?? "has none"}, this ${st ?? "has none"})`);
+    }
+    const loose = (t: string): string => (t === "integer" ? "number" : t);
+    if (loose(bt) !== loose(st)) {
       fail(ctx, `at ${at}: "${key}" redeclares a property of its allOf base and must narrow it (base is ${bt}, this is ${st})`);
     }
     const { schema: b } = deref(ctx, baseProps[key]!, file, at);
     const { schema: o } = deref(ctx, sub, ctx.file, at);
-    const allowed = isObj(b) ? ("const" in b ? [b["const"]!] : Array.isArray(b["enum"]) ? b["enum"] : undefined) : undefined;
-    const given = isObj(o) ? ("const" in o ? [o["const"]!] : Array.isArray(o["enum"]) ? o["enum"] : undefined) : undefined;
+    if (!isObj(b) || !isObj(o)) fail(ctx, `at ${at}: "${key}" cannot be redeclared over its allOf base (boolean schema)`);
+    const allowed = "const" in b ? [b["const"]!] : Array.isArray(b["enum"]) ? b["enum"] : undefined;
+    const given = "const" in o ? [o["const"]!] : Array.isArray(o["enum"]) ? o["enum"] : undefined;
     if (allowed !== undefined && (given === undefined || given.some((v) => !allowed.some((a) => sameJson(a, v))))) {
       fail(ctx, `at ${at}: "${key}" redeclares a property of its allOf base and must narrow it to a subset of its values`);
+    }
+    for (const v of given ?? []) {
+      if (bt === "integer" && !Number.isInteger(v)) fail(ctx, `at ${at}: "${key}" value ${JSON.stringify(v)} is not an integer, as the allOf base requires`);
+      const why = breaksBase(b, v);
+      if (why !== undefined) fail(ctx, `at ${at}: "${key}" value ${JSON.stringify(v)} ${why}`);
+    }
+    const shaped = (k: string): boolean => k in b && b[k] !== true;
+    if (bt === "object" && ["properties", "required", "additionalProperties", "oneOf", "anyOf", "allOf"].some(shaped)) {
+      fail(ctx, `at ${at}: "${key}" cannot be redeclared over its allOf base, which constrains the object's shape (the replacement would drop that from the type; narrow it in the base or in a union)`);
+    }
+    if (bt === "array" && ["items", "minItems", "maxItems"].some(shaped)) {
+      fail(ctx, `at ${at}: "${key}" cannot be redeclared over its allOf base, which constrains the array's items or length (the replacement would drop that from the type)`);
     }
     out.push(key);
   }
@@ -594,7 +678,20 @@ function narrowProperty(ctx: Ctx, base: Json, sub: Json, where: string): Json {
     if (typeof base["description"] === "string") out["description"] = base["description"];
     return out;
   }
-  return withoutTitle({ ...base, ...sub });
+  // minItems/maxItems change the TS type (tuple shapes), but next to a $ref
+  // the type is the referenced one as it is, so they would be dropped.
+  if (("minItems" in sub || "maxItems" in sub) && "$ref" in base) {
+    fail(ctx, `at ${where}: "minItems"/"maxItems" in a branch cannot narrow a $ref base property (its type is used as it is); declare the array inline in the base`);
+  }
+  const merged = withoutTitle({ ...base, ...sub });
+  // Both the base and the branch apply, so the tighter bound wins: a branch
+  // cannot loosen the base's length in the type while the schema keeps it.
+  for (const [k, pick] of [["minItems", Math.max], ["maxItems", Math.min]] as const) {
+    const a = base[k];
+    const b = sub[k];
+    if (typeof a === "number" && typeof b === "number") merged[k] = pick(a, b);
+  }
+  return merged;
 }
 
 interface Branch {

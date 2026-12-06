@@ -133,7 +133,8 @@ export declare const REDACTED = "[redacted]";
 /**
  * Backstop redaction of obvious credentials in text: PEM/PGP private key
  * blocks, Authorization/Cookie headers, name=value secrets (also URL-encoded,
- * JSON-escaped and in query strings, including a bare `key=`), PINs,
+ * JSON-escaped and in query strings, including a bare `key=`, `auth=` or
+ * `code=`, and an opaque `code=` after a space), PINs,
  * multi-word passwords (to the end of the line), bearer/basic credentials,
  * well-known token prefixes (AWS, Google, GitHub, GitLab, Slack, sk-/pk-,
  * Hugging Face, npm, SendGrid, Vault), JWTs, Telegram bot tokens, Slack and

@@ -40,8 +40,7 @@ export type Run = {
   summary?: string;
   /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
   error?: NovaErrorWire;
-  /** The question for the owner while status is 'parked'. */
-  parkedQuestion?: string;
+  parkedQuestion?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
@@ -71,8 +70,7 @@ export type Run = {
   summary?: string;
   /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
   error?: NovaErrorWire;
-  /** The question for the owner while status is 'parked'. */
-  parkedQuestion?: string;
+  parkedQuestion?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
@@ -102,7 +100,7 @@ export type Run = {
   summary?: string;
   /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
   error?: NovaErrorWire;
-  /** The question for the owner while status is 'parked'. */
+  /** The question for the owner; present only while status is 'parked'. */
   parkedQuestion: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -133,7 +131,7 @@ export type Run = {
   summary?: string;
   /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
   error?: NovaErrorWire;
-  /** The question for the owner while status is 'parked'. */
+  /** The question for the owner; present only while status is 'parked'. */
   parkedQuestion: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -164,8 +162,7 @@ export type Run = {
   summary?: string;
   /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
   error?: NovaErrorWire;
-  /** The question for the owner while status is 'parked'. */
-  parkedQuestion?: string;
+  parkedQuestion?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt: Timestamp;
@@ -195,8 +192,7 @@ export type Run = {
   summary?: string;
   /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
   error?: NovaErrorWire;
-  /** The question for the owner while status is 'parked'. */
-  parkedQuestion?: string;
+  parkedQuestion?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt: Timestamp;
@@ -317,7 +313,7 @@ export const runSchema = {
       "$ref": "nova-error.schema.json"
     },
     "parkedQuestion": {
-      "description": "The question for the owner while status is 'parked'.",
+      "description": "The question for the owner; present only while status is 'parked'.",
       "type": "string",
       "minLength": 1,
       "maxLength": 4096
@@ -334,7 +330,7 @@ export const runSchema = {
   },
   "allOf": [
     {
-      "description": "By status: only a finished run has a finish time, and a parked run carries its question.",
+      "description": "By status: only a finished run has a finish time, and only a parked run carries a question (it needs one).",
       "oneOf": [
         {
           "properties": {
@@ -345,7 +341,8 @@ export const runSchema = {
                 "paused"
               ]
             },
-            "finishedAt": false
+            "finishedAt": false,
+            "parkedQuestion": false
           }
         },
         {
@@ -370,7 +367,8 @@ export const runSchema = {
                 "failed",
                 "cancelled"
               ]
-            }
+            },
+            "parkedQuestion": false
           }
         }
       ]

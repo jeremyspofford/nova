@@ -401,5 +401,76 @@ describe("contracts-gen", () => {
     expect(out.map((v) => v.ajv)).toEqual([true, true, false, false, false]);
     expect(out.map((v) => v.tsc)).toEqual(out.map((v) => v.ajv));
   });
-});
 
+  // Review 4 of PR #2: an allOf override keeps the base's rules or throws.
+  const openBase = {
+    $schema: DRAFT, $id: "https://nova.invalid/base.schema.json", title: "Base", type: "object", additionalProperties: false,
+    required: ["type", "payload"],
+    properties: {
+      type: { type: "string", minLength: 4, maxLength: 16, pattern: "^[a-z]+\\.[a-z]+$" },
+      payload: { type: "object" },
+      id: { type: "string" },
+      tags: { type: "array", items: { type: "string" } },
+      body: { type: "object", additionalProperties: false, properties: { n: { type: "integer" } } },
+    },
+  };
+  const ev = (extra: object): object => ({ $schema: DRAFT, $id: "https://nova.invalid/ev.schema.json", title: "Ev", allOf: [{ $ref: "base.schema.json" }], type: "object", ...extra });
+  const evFiles = (extra: object): Record<string, object> => ({ "contracts/events/base.schema.json": openBase, "contracts/events/ev.schema.json": ev(extra) });
+
+  it("a property redeclared over an allOf base keeps the base's required-ness (tsc and Ajv agree)", () => {
+    const files = evFiles({ properties: { type: { const: "ab.c" }, payload: { $ref: "#/$defs/P" } }, $defs: { P: { title: "P", type: "object", additionalProperties: false, properties: { n: { type: "integer" } } } } });
+    const out = verdicts(files, "contracts/events/ev.schema.json", "Ev", [{ type: "ab.c", payload: {} }, { type: "ab.c" }, { payload: {} }]);
+    expect(out.map((v) => v.ajv)).toEqual([true, false, false]);
+    expect(out.map((v) => v.tsc)).toEqual(out.map((v) => v.ajv));
+  });
+
+  it.each<[string, object, RegExp]>([
+    ["a closed object base property redeclared open", { properties: { body: { type: "object" } } }, /"body" .*cannot be redeclared/],
+    ["an array base property with items redeclared", { properties: { tags: { type: "array" } } }, /"tags" .*cannot be redeclared/],
+    ["a const that does not match the base's pattern", { properties: { type: { const: "Agent.Spawned" } } }, /"type" .*does not match the base's "pattern"/],
+    ["a const longer than the base's maxLength", { properties: { type: { const: "abcdefghij.abcdefghij" } } }, /"type" .*"maxLength"/],
+    ["an enum value shorter than the base's minLength", { properties: { type: { enum: ["a.bc", "a.b"] } } }, /"type" .*"minLength"/],
+    ["a required key no one declares", { required: ["extra"] }, /required "extra" is not a property/],
+    ["a required key the base declares optional, not redeclared", { required: ["id"] }, /required "id" is optional in the allOf base/],
+  ])("throws on %s (the type would accept what the schema rejects)", (_n, extra, message) => {
+    const root = repo(evFiles(extra));
+    expect(() => generate(root)).toThrow(message);
+  });
+
+  it("throws on a required key over an open base that neither declares", () => {
+    const root = repo({
+      "contracts/events/base.schema.json": { $schema: DRAFT, title: "Base", type: "object", properties: { a: { type: "string" } } },
+      "contracts/events/ev.schema.json": { $schema: DRAFT, title: "Ev", allOf: [{ $ref: "base.schema.json" }], type: "object", required: ["extra"] },
+    });
+    expect(() => generate(root)).toThrow(/required "extra" is not a property/);
+  });
+
+  it("accepts a const that matches the base's pattern and length", () => {
+    const root = repo(evFiles({ required: ["type"], properties: { type: { const: "agent.spawned" } } }));
+    expect(generate(root).get(join(root, "contracts/events/ev.ts"))).toContain('type: "agent.spawned";');
+  });
+
+  it("an array with minItems and no items is a non-empty tuple of unknown (tsc and Ajv agree)", () => {
+    const files = { "contracts/schemas/x.schema.json": { $schema: DRAFT, title: "X", type: "object", additionalProperties: false, required: ["a"], properties: { a: { type: "array", minItems: 1 } } } };
+    const out = verdicts(files, "contracts/schemas/x.schema.json", "X", [{ a: [] }, { a: [1] }]);
+    expect(out).toEqual([{ ajv: false, tsc: false }, { ajv: true, tsc: true }]);
+  });
+
+  it("throws on minItems/maxItems in a branch over a $ref base property", () => {
+    const schema = job([running, done]) as { properties: Record<string, unknown>; $defs?: object };
+    schema.properties["items"] = { $ref: "#/$defs/Items" };
+    schema.$defs = { Items: { title: "Items", type: "array", items: { type: "string" } } };
+    expect(() => gen(schema)).toThrow(/"minItems"\/"maxItems" .*\$ref/);
+  });
+
+  it("a branch cannot loosen the base's minItems (tsc and Ajv agree)", () => {
+    const schema = job([
+      { properties: { state: { const: "running" }, finishedAt: false, items: { minItems: 0 } } },
+      { properties: { state: { const: "done" } }, required: ["finishedAt"] },
+    ]) as { properties: Record<string, unknown> };
+    schema.properties["items"] = { type: "array", items: { type: "string" }, minItems: 1 };
+    const files = { "contracts/schemas/job.schema.json": schema };
+    const out = verdicts(files, "contracts/schemas/job.schema.json", "Job", [{ state: "running", items: [] }, { state: "running", items: ["a"] }]);
+    expect(out).toEqual([{ ajv: false, tsc: false }, { ajv: true, tsc: true }]);
+  });
+});

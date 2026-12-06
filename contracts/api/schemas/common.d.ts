@@ -8,6 +8,14 @@ export type Semver = string;
 export type Identifier = string;
 /** An optional port capability, '<port>.<capability>', e.g. 'search.extract'. */
 export type CapabilityId = string;
+/** An event-bus event type, '<family>.<event>', lower-case, hyphens inside words, e.g. 'agent.spawned'. */
+export type EventType = string;
+/** An event type an adapter, service or package emits, and the JSON Schema of the whole event that ships with it. The installer registers the schema with the bus's event validator; the bus refuses any event whose type has no registered schema (ADR 0001). The schema must compose the envelope and close its payload: identifiers, never the owner's text. */
+export interface EventDeclaration {
+    type: EventType;
+    /** Path of the event's schema file inside the package, e.g. 'events/sync-done.schema.json'. Relative, no '.' or '..' segments. */
+    schema: string;
+}
 /** An RFC 3339 date-time with an explicit offset, e.g. '2026-12-05T14:03:00Z'. */
 export type Timestamp = string;
 /** Who did something: the owner, an agent, a device, or a service. */
@@ -125,6 +133,33 @@ export declare const commonSchema: {
             readonly minLength: 3;
             readonly maxLength: 128;
             readonly pattern: "^[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*$";
+        };
+        readonly EventType: {
+            readonly title: "EventType";
+            readonly description: "An event-bus event type, '<family>.<event>', lower-case, hyphens inside words, e.g. 'agent.spawned'.";
+            readonly type: "string";
+            readonly minLength: 3;
+            readonly maxLength: 64;
+            readonly pattern: "^[a-z]+(-[a-z]+)*(\\.[a-z]+(-[a-z]+)*)+$";
+        };
+        readonly EventDeclaration: {
+            readonly title: "EventDeclaration";
+            readonly description: "An event type an adapter, service or package emits, and the JSON Schema of the whole event that ships with it. The installer registers the schema with the bus's event validator; the bus refuses any event whose type has no registered schema (ADR 0001). The schema must compose the envelope and close its payload: identifiers, never the owner's text.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["type", "schema"];
+            readonly properties: {
+                readonly type: {
+                    readonly $ref: "#/$defs/EventType";
+                };
+                readonly schema: {
+                    readonly description: "Path of the event's schema file inside the package, e.g. 'events/sync-done.schema.json'. Relative, no '.' or '..' segments.";
+                    readonly type: "string";
+                    readonly minLength: 13;
+                    readonly maxLength: 256;
+                    readonly pattern: "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*\\.schema\\.json$";
+                };
+            };
         };
         readonly Timestamp: {
             readonly title: "Timestamp";

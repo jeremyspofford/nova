@@ -347,8 +347,17 @@ const KEY_VALUE = new RegExp(
   `(?<![A-Za-z0-9])(${SECRET_NAME})(?![A-Za-z0-9])(\\\\?["']?\\s*(?:[:=]|%3[dDaA])\\s*)(?!\\[redacted\\])(\\\\?"[^"]*"|'[^']*'|[^\\s&,;"'\\\\]+)`,
   "gi",
 );
-/** A bare "key=" query parameter (`?key=...`, `&key=...`), as Google and others use. */
-const QUERY_KEY = /([?&;](?:key|code|access_code)=)(?!\[redacted\])[^&#\s"'<>]+/gi;
+/**
+ * A bare credential query parameter (`?key=...`, `&key=...`): Google's `key`,
+ * OAuth's `code`, Firebase's `auth`.
+ */
+const QUERY_KEY = /([?&;](?:key|code|access_code|auth)=)(?!\[redacted\])[^&#\s"'<>]+/gi;
+/**
+ * "code=" after a space or at the start (`exchange failed for code=4/0AX...`):
+ * an OAuth code quoted outside its URL. Only an opaque-looking value goes, so
+ * "code=502" and "code=ENOENT" survive.
+ */
+const BARE_CODE = /(?<!\S)(code=)(?!\[redacted\])([^&#\s"'<>]+)/gi;
 /** Webhook URLs whose path is the credential (Slack, Discord). */
 const WEBHOOK = /((?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:discord|discordapp)\.com\/api\/webhooks)\/)(?!\[redacted\])[^\s"'<>]+/gi;
 /** A Telegram bot token, bare or in a bot API path (`/bot123456:AA.../sendMessage`). */
@@ -398,7 +407,8 @@ const PORT_THEN_PATH = /^[0-9]{1,5}\//;
 /**
  * Backstop redaction of obvious credentials in text: PEM/PGP private key
  * blocks, Authorization/Cookie headers, name=value secrets (also URL-encoded,
- * JSON-escaped and in query strings, including a bare `key=`), PINs,
+ * JSON-escaped and in query strings, including a bare `key=`, `auth=` or
+ * `code=`, and an opaque `code=` after a space), PINs,
  * multi-word passwords (to the end of the line), bearer/basic credentials,
  * well-known token prefixes (AWS, Google, GitHub, GitLab, Slack, sk-/pk-,
  * Hugging Face, npm, SendGrid, Vault), JWTs, Telegram bot tokens, Slack and
@@ -417,6 +427,7 @@ export function redactSecrets(text: string): string {
     .replace(PASSWORD_LINE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
     .replace(KEY_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
     .replace(QUERY_KEY, `$1${REDACTED}`)
+    .replace(BARE_CODE, (m, name: string, value: string) => (opaque(value) ? `${name}${REDACTED}` : m))
     .replace(KEY_SPACE_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
     .replace(WORD_VALUE, (m, name: string, sep: string, value: string) => (opaque(value) ? `${name}${sep}${REDACTED}` : m))
     .replace(SCHEME, (_m, scheme: string, sep: string) => `${scheme}${sep}${REDACTED}`);

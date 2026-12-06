@@ -15,14 +15,21 @@ export type ServiceHealthChangedEvent = Omit<EventEnvelope, "type" | "payload"> 
     payload: ServiceHealthChangedPayload;
 };
 /** A background run started. No goal: the goal is the owner's words and lives in the run record (read it through runId), which is deleted with the run. */
-export interface AgentSpawnedPayload {
+export type AgentSpawnedPayload = {
     runId: RunId;
-    kind: "subagent" | "worker" | "scheduled" | "idle";
+    kind: "subagent";
+    parentRunId: RunId;
+    approvalTier: ApprovalTier;
+    budget: BudgetEnvelope;
+    machine?: string;
+} | {
+    runId: RunId;
+    kind: "worker" | "scheduled" | "idle";
     parentRunId?: RunId;
     approvalTier: ApprovalTier;
     budget: BudgetEnvelope;
     machine?: string;
-}
+};
 export type AgentSpawnedEvent = Omit<EventEnvelope, "type" | "payload"> & {
     type: "agent.spawned";
     payload: AgentSpawnedPayload;
@@ -143,6 +150,21 @@ export declare const baseEventsSchema: {
                     readonly pattern: "^[A-Za-z0-9_.-]+$";
                 };
             };
+            readonly oneOf: readonly [{
+                readonly description: "A subagent names the coordinator run it reports to (as in the run record).";
+                readonly required: readonly ["parentRunId"];
+                readonly properties: {
+                    readonly kind: {
+                        readonly const: "subagent";
+                    };
+                };
+            }, {
+                readonly properties: {
+                    readonly kind: {
+                        readonly enum: readonly ["worker", "scheduled", "idle"];
+                    };
+                };
+            }];
         };
         readonly AgentFinishedPayload: {
             readonly title: "AgentFinishedPayload";

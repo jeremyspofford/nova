@@ -3,6 +3,7 @@
   "errors/result": "1.0.0",
   "events/base-events": "1.0.0",
   "events/envelope": "1.0.0",
+  "events/known": "1.0.0",
   "ports/primitives": "1.0.0",
   "schemas/common": "1.0.0",
   "schemas/journal-entry": "1.0.0",

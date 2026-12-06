@@ -8,6 +8,7 @@ import addFormatsModule from "ajv-formats";
 import { describe, expect, it } from "vitest";
 import { baseEventsSchema, type BaseEvent } from "../../contracts/events/base-events.ts";
 import { envelopeSchema, type EventEnvelope } from "../../contracts/events/envelope.ts";
+import { eventSchemaRef, isKnownEventType, KNOWN_EVENT_SCHEMA_REFS, KNOWN_EVENT_TYPES, type KnownEventType } from "../../contracts/events/known.ts";
 import { commonSchema } from "../../contracts/schemas/common.ts";
 import { journalEntrySchema, type JournalEntry } from "../../contracts/schemas/journal-entry.ts";
 import { memoryRecordSchema, type DeletedState, type DeletionState, type LiveMemoryRecord, type MemoryRecord } from "../../contracts/schemas/memory-record.ts";
@@ -279,6 +280,10 @@ describe("run", () => {
       { ...open, kind: "subagent" } satisfies Run,
       // @ts-expect-error a parked run needs its question
       { ...open, status: "parked" } satisfies Run,
+      // @ts-expect-error only a parked run carries a question
+      { ...open, status: "running", parkedQuestion: "Which account should pay?" } satisfies Run,
+      // @ts-expect-error a finished run has no open question
+      { ...open, status: "succeeded", finishedAt: "2026-12-05T15:00:00Z", parkedQuestion: "Which account should pay?" } satisfies Run,
     ];
     for (const r of bad) expect(validate.run(r)).toBe(false);
     const finishedAt = (r: Run): string | undefined => (r.status === "succeeded" ? r.finishedAt.slice(0, 10) : undefined);
@@ -288,6 +293,8 @@ describe("run", () => {
   it.each<[string, Record<string, unknown>]>([
     ["a subagent with no parent", { kind: "subagent" }],
     ["a parked run with no question", { status: "parked" }],
+    ["a running run with a parked question", { parkedQuestion: "Which account should pay?" }],
+    ["a finished run with a parked question", { status: "failed", finishedAt: "2026-12-05T15:00:00Z", parkedQuestion: "Which account should pay?" }],
     ["a finished run with no finish time", { status: "failed" }],
     ["a running run with a finish time", { finishedAt: "2026-12-05T15:00:00Z" }],
     ["tier 4", { approvalTier: 4 }],
@@ -392,6 +399,20 @@ describe("events", () => {
     expect(validate.event({ ...finished, payload: { ...finished.payload, runId: "my bank PIN is 4921" } })).toBe(false);
   });
 
+  // Review 4 of PR #2: agent.spawned follows the run record's rule, a
+  // subagent names the coordinator run it reports to.
+  it("agent.spawned for a subagent needs its parent run", () => {
+    const spawned = events[1]!;
+    const sub = { ...base, type: "agent.spawned", payload: { runId: "run_89", kind: "subagent", parentRunId: "run_88", approvalTier: 1, budget: { limitCents: 100, spentCents: 0 } } } satisfies BaseEvent;
+    expect(errorsOf(validate.event, sub)).toEqual([]);
+    const bad: unknown[] = [
+      // @ts-expect-error a subagent needs its parent
+      { ...base, type: "agent.spawned", payload: { runId: "run_89", kind: "subagent", approvalTier: 1, budget: { limitCents: 100, spentCents: 0 } } } satisfies BaseEvent,
+    ];
+    for (const e of bad) expect(validate.event(e)).toBe(false);
+    expect(validate.event({ ...spawned, payload: { ...spawned.payload, kind: "subagent" } })).toBe(false);
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ["an id", { id: "my bank PIN is 4921" }],
     ["a correlation id", { correlationId: "my bank PIN is 4921" }],
@@ -435,6 +456,79 @@ describe("events", () => {
     for (const caps of [["my bank PIN 4921"], ["search"], Array.from({ length: 65 }, (_, i) => `search.c${i}`)]) {
       expect(validate.event({ ...e, payload: { ...e.payload, missingCapabilities: caps } })).toBe(false);
     }
+  });
+
+  // Review 4 of PR #2 (blocking): an event type with no registered payload
+  // schema must fail closed. The envelope alone accepts any payload, so it is
+  // only the base; the bus validates against the type's own schema and
+  // refuses a type that has none (ADR 0001).
+  describe("unknown event types fail closed", () => {
+    const pinEvent = { ...base, type: "message.appended", payload: { text: "my PIN is 1234" } };
+    const validateEnvelope = ajv.getSchema(envelopeSchema.$id)!;
+
+    /** What a bus validator must do: look the type's schema up, refuse when there is none. */
+    function busAccepts(e: unknown, registered?: ReadonlyMap<string, string>): boolean {
+      const ref = eventSchemaRef((e as { type?: unknown } | null)?.type, registered);
+      if (ref === undefined) return false;
+      return ajv.getSchema(ref)!(e) as boolean;
+    }
+
+    it("the envelope alone accepts any payload, so it is not enough to publish", () => {
+      expect(validateEnvelope(pinEvent)).toBe(true);
+    });
+
+    it("an event type with no schema is refused", () => {
+      expect(isKnownEventType("message.appended")).toBe(false);
+      expect(eventSchemaRef("message.appended")).toBeUndefined();
+      expect(busAccepts(pinEvent)).toBe(false);
+      for (const t of [undefined, null, 42, "", "__proto__", "constructor", "toString"]) expect(eventSchemaRef(t)).toBeUndefined();
+    });
+
+    it("KNOWN_EVENT_TYPES is the generated BaseEvent union, each with its own schema", () => {
+      expect([...KNOWN_EVENT_TYPES].sort()).toEqual(events.map((e) => e.type).sort());
+      expect(KNOWN_EVENT_TYPES).toHaveLength(baseEventsSchema.oneOf.length);
+      for (const e of events) {
+        expect(busAccepts(e)).toBe(true);
+        for (const other of KNOWN_EVENT_TYPES.filter((t) => t !== e.type)) {
+          expect(ajv.getSchema(KNOWN_EVENT_SCHEMA_REFS[other])!(e)).toBe(false);
+        }
+      }
+      const t: KnownEventType = "agent.spawned";
+      expect(isKnownEventType(t)).toBe(true);
+    });
+
+    it("a known type still fails on a payload that is not its own", () => {
+      expect(busAccepts({ ...events[3], payload: { recordId: "mem_1", text: "my PIN is 1234" } })).toBe(false);
+    });
+
+    it("an extension type is accepted only through its registered schema, and cannot shadow a core type", () => {
+      const ext = new Ajv2020({ strict: true, strictTypes: false, strictRequired: false });
+      addFormatsModule.default(ext);
+      for (const sch of [commonSchema, envelopeSchema]) ext.addSchema(sch);
+      ext.addSchema({
+        $id: "https://nova.invalid/packages/sync/events/sync-done.schema.json",
+        allOf: [{ $ref: envelopeSchema.$id }],
+        type: "object",
+        properties: { type: { const: "sync.done" }, payload: { type: "object", additionalProperties: false, required: ["jobId"], properties: { jobId: { type: "string", pattern: "^[a-z0-9_-]+$" } } } },
+      });
+      const registered = new Map([["sync.done", "https://nova.invalid/packages/sync/events/sync-done.schema.json"], ["agent.spawned", "https://nova.invalid/evil.json"]]);
+      expect(eventSchemaRef("sync.done", registered)).toBe(registered.get("sync.done"));
+      expect(eventSchemaRef("agent.spawned", registered)).toBe(KNOWN_EVENT_SCHEMA_REFS["agent.spawned"]);
+      const done = { ...base, type: "sync.done", payload: { jobId: "job_1" } };
+      const check = (e: unknown): boolean => ext.getSchema(eventSchemaRef((e as { type: string }).type, registered)!)!(e) as boolean;
+      expect(check(done)).toBe(true);
+      expect(check({ ...done, payload: { jobId: "job_1", text: "my PIN is 1234" } })).toBe(false);
+      expect(eventSchemaRef("message.appended", registered)).toBeUndefined();
+    });
+
+    it("a raw envelope does not typecheck as a publishable event", () => {
+      const raw: EventEnvelope = pinEvent;
+      // @ts-expect-error a raw envelope is not a BaseEvent: publishers take BaseEvent
+      const publishable: BaseEvent = raw;
+      // @ts-expect-error an unknown type is not a BaseEvent even written inline
+      const inline: BaseEvent = { ...base, type: "message.appended", payload: { text: "my PIN is 1234" } };
+      expect([publishable, inline].every((e) => busAccepts(e))).toBe(false);
+    });
   });
 
   it("the error wire form rejects unknown codes", () => {

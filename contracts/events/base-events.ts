@@ -21,14 +21,21 @@ export type ServiceHealthChangedEvent = Omit<EventEnvelope, "type" | "payload"> 
 };
 
 /** A background run started. No goal: the goal is the owner's words and lives in the run record (read it through runId), which is deleted with the run. */
-export interface AgentSpawnedPayload {
+export type AgentSpawnedPayload = {
   runId: RunId;
-  kind: "subagent" | "worker" | "scheduled" | "idle";
+  kind: "subagent";
+  parentRunId: RunId;
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  machine?: string;
+} | {
+  runId: RunId;
+  kind: "worker" | "scheduled" | "idle";
   parentRunId?: RunId;
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
   machine?: string;
-}
+};
 
 export type AgentSpawnedEvent = Omit<EventEnvelope, "type" | "payload"> & {
   type: "agent.spawned";
@@ -178,7 +185,31 @@ export const baseEventsSchema = {
           "maxLength": 128,
           "pattern": "^[A-Za-z0-9_.-]+$"
         }
-      }
+      },
+      "oneOf": [
+        {
+          "description": "A subagent names the coordinator run it reports to (as in the run record).",
+          "required": [
+            "parentRunId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "subagent"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "worker",
+                "scheduled",
+                "idle"
+              ]
+            }
+          }
+        }
+      ]
     },
     "AgentFinishedPayload": {
       "title": "AgentFinishedPayload",

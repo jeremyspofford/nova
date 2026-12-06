@@ -43,6 +43,31 @@
       "maxLength": 128,
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*$"
     },
+    "EventType": {
+      "title": "EventType",
+      "description": "An event-bus event type, '<family>.<event>', lower-case, hyphens inside words, e.g. 'agent.spawned'.",
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z]+(-[a-z]+)*(\\.[a-z]+(-[a-z]+)*)+$"
+    },
+    "EventDeclaration": {
+      "title": "EventDeclaration",
+      "description": "An event type an adapter, service or package emits, and the JSON Schema of the whole event that ships with it. The installer registers the schema with the bus's event validator; the bus refuses any event whose type has no registered schema (ADR 0001). The schema must compose the envelope and close its payload: identifiers, never the owner's text.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "schema"],
+      "properties": {
+        "type": { "$ref": "#/$defs/EventType" },
+        "schema": {
+          "description": "Path of the event's schema file inside the package, e.g. 'events/sync-done.schema.json'. Relative, no '.' or '..' segments.",
+          "type": "string",
+          "minLength": 13,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*\\.schema\\.json$"
+        }
+      }
+    },
     "Timestamp": {
       "title": "Timestamp",
       "description": "An RFC 3339 date-time with an explicit offset, e.g. '2026-12-05T14:03:00Z'.",
