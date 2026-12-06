@@ -15,7 +15,7 @@ worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
     `ports/request-auth.port` 1.0.0, `ports/service-manager.port` 1.0.0
   - `schemas/service-record` 1.0.0 (new); `schemas/service-manifest` 1.0.0 -> 1.1.0
     (optional `run.process`: command, args, cwd, env)
-- Contract suites: `tests/contract/service-runtime/`, `tests/contract/event-bus/`.
+- Contract suites: `tests/contract/service-runtime/`, `tests/contract/event-bus/`, `tests/contract/request-auth/` (vendor-neutral, harness `requestAuthContract`; proven on a reference fake; issue #9 for Track B).
 - `adapters/runtime-process/`: child-process runtime, manifest.yaml, README; passes its suite.
 - `core/hub/event-bus.ts`: in-process bus; passes its suite.
 - `services/service-manager/`: registry on plain JSON files, install / update
@@ -48,7 +48,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 ## Next
 
 1. Merge #1 -> #2 -> #3 under the new gate, then #4-#8 in stack order: after each merge, merge main into the next branch and retarget its PR to main.
-2. PR #4: shared RequestAuthPort contract suite for Track B's Authentik adapter (issue #9).
+2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik.
 3. Remaining Phase 1: novad + agent-seat seam (subscription seats are CLI agents driven on their machine, #10/#13b; needs Go); restore-proof flow + recovery page (restic adapter is Track B).
 
 ## Blockers / owner items
