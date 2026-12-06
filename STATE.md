@@ -4,46 +4,49 @@ Updated: 2026-12-06
 
 ## Current milestone
 
-Phase 1 item 3, part B — the console (chat UI). Branch `phase1/console`
-(PR #8, stacked on `phase1/chat-core` #7; `origin/main` with the merged design
-system #3 merged in), worktree `.worktrees/p1-3-console`.
+Phase 1 item 3, part B — the console (chat UI). Branch `phase1/console`, PR #8,
+base `main` (since #7 merged), worktree `.worktrees/p1-3-console`.
 
-### Done in this milestone
+Status (2026-12-06): origin/main at 672094a (#5, #6, #7) merged in (a4d09bc, no
+conflicts). Console adapted to the chat API as merged:
+- `GET /api/sessions` is `{ sessions, unreadable, unreadableIds? }`: an
+  "N sessions couldn't be read" notice (ids for the owner), never a silent gap.
+- No seat connected (today's normal state: no LLM adapter, subscription seats
+  never connected): said on Sessions (empty), Start a session (before and on
+  the 503, fields kept) and in an open chat before sending.
+- Seat moves (`seat-changed`): the hub's reason as a notice; a hidden move names
+  no seat. Seat page: a session moves on its own at a usage limit.
+- Hidden seats (`seatHidden`, absent seat fields, `hidden-seat` author): "A seat
+  you can't see", grouped under "Machines you can't see", nothing named.
+- Seat location changed (conflict) and local-only refusals: the hub's words,
+  with "Start a new session". Unreadable message file (503): a designed error.
+- The send path is `src/send.ts`: sent only once the hub stored the message;
+  every refusal before that (401/403/409/429/503, offline, stream cut) is
+  "Not sent" with the text kept in the field; after storing, the text is the
+  saved message, marked "Saved · nothing answered". `src/test/draft-dom.test.ts`
+  drives the real Composer through each case.
+- Screenshots regenerated (new scenes included) and gates re-run: `apps/console/screenshots/`, `perf.md`.
 
-- 2026-12-06, adapted to the hub review fixes (#4) and the merged design system:
-  sign-in screen (the owner pastes the dev token the hub printed; checked with
-  the hub, kept in sessionStorage for this tab; a 401 later returns to it with
-  why); every request sends `Authorization: Bearer` and JSON content type;
-  Composer's `SendResult` (the console never queues: `{ notSent }` with the
-  reason, text kept) and per-session `draftKey`; vite proxy rewrites Host and
-  `hub.dev.json` allows the console's dev origins; `Field type="password"` added
-  to the design system. Screenshots and gates re-taken on a real dev hub.
+### Done earlier in this milestone
 
-- Merge of `phase0/design-system`: lockfile regenerated; the root `tsconfig.json`
-  excludes `packages/design-system/**` (it typechecks itself with jsx + DOM via
-  its own `typecheck` script, which the root script runs with `--workspaces`).
-- `apps/console/` (`@nova/console`): Vite + React, Graphite following the system
-  setting. Sessions grouped machine → agent → project with live seat status
-  (10 s refresh), chat with SSE reply stream, seat page ("why this seat", one
-  tap, a page), start a session (picker's seat + reason shown first), delete a
-  message (asks in place). Designed states: loading, empty, hub offline (cold
-  and with a last known list), signed out (401), no seat connected (the hub's
-  error as a notice; the owner's message stays, marked "Saved · nothing answered").
-  Dev proxy to the local hub; run with `npm run hub -- --dev-auth` +
-  `npm run dev -w @nova/console`.
-- Design system additions (with tests in `src/test/additions.test.ts`): `Field`,
-  `Form`, `Facts`; `Message.onDelete` (in-place confirmation); `MessageList` stays
-  at the bottom while the reader is there; `SessionRowData.statusLabel`.
-- Screenshots of the real app on a real dev hub: `apps/console/screenshots/`
-  (phone 390x844 + desktop 1440x900, light + dark). Gates: `screenshots/perf.md`
-  (all pass; caveats there).
+- Sign-in screen for the hub's dev token (sessionStorage, this tab; a later 401
+  returns to it with why); Bearer + JSON content type on every request; vite
+  proxy rewrites Host; `hub.dev.json` allows the console's dev origins.
+- `apps/console/` (`@nova/console`): Vite + React, only design-system
+  components. Sessions grouped machine → agent → project (10 s refresh), chat
+  with the SSE reply stream, seat page, start a session (picker's seat + reason
+  first), delete in place. Designed states: loading, empty, hub offline (cold
+  and last known list), signed out, no seat.
+- Design system additions: `Field` (incl. password), `Form`, `Facts`,
+  `Message.onDelete`, `MessageList` follow-bottom, `SessionRowData.statusLabel`.
 
 ### Next
 
-- Owner review of the console screenshots; independent UX review (fresh context).
+- Fresh-context review (spec-19 gate), then merge #8.
+- Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
 - Streaming text measured live once a provider adapter exists (none yet).
 
-### Owner questions from this milestone (conservative reading in code)
+### Owner questions from this milestone (#8) (conservative reading in code)
 
 1. No API lists the namespaces the caller may use, so "Start a session" takes a
    typed namespace (pre-filled from the newest session) and the hub refuses ones
@@ -64,90 +67,25 @@ system #3 merged in), worktree `.worktrees/p1-3-console`.
    schemas (part A, owner question 7 below). They should become schemas.
 8. Sending while the hub is offline does not queue on the device (the gallery's
    copy suggested queueing); the console says "Not sent" and keeps the draft.
+9. Draft after a stored-but-unanswered send (no seat, usage limit with nowhere
+   to move, location conflict, stream cut after storing): the field is
+   emptied, because the text is the saved message shown above ("Saved ·
+   nothing answered"); keeping it in the field too would invite a duplicate.
+   Every refusal before storing keeps the text in the field.
 
-## Previous milestone (part A)
+## Previous milestone (part A): chat core, MERGED
 
-Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
-step). Branch `phase1/chat-core` (PR #7, base `main`: #5 and #6 merged), worktree
-`.worktrees/p1-3-chat`.
+Phase 1 item 3, part A — chat core + seat picker. PR #7 (`phase1/chat-core`)
+MERGED to main as 672094a (2026-12-06) after review rounds 1-4. The full record
+(each review's fixes and test counts) is in STATE.md at 672094a. In short: LLM
+provider port with required `placement` (local-only rules incl. LiteLLM
+no-fallback), seat picker (connectivity, visibility per caller), chat sessions
+and messages as files with a content-free journal, sticky `localOnly` +
+recorded `seatLocation`, usage-limit moves (`seat-changed`), seat fields
+redacted for readers who cannot see the seat, `unreadable` session count.
+Track B: the LiteLLM adapter must implement `placement` (port "Placement").
 
-Status (2026-12-06): origin/main at 0af57ac (#6 background agent runtime) merged
-in: agents and chat sit side by side in the hub (routes: `/api/agents` and
-`/api/seats` + `/api/sessions`, helpers in `core/hub/http.ts`; config: `agents`
-and `chat`/`seats`/`namespaces`; components and /health list agents, chat,
-seats, memory, devices). `agents.seats` (runtime scheduling slots) and top-level
-`seats` (the chat seat registry) are separate settings for now.
-
-Status (2026-12-06): main (487ebce: #5, #16, #18) merged in; chat adapted to the
-merged memory API (YAML frontmatter ExtraKeys for message files; namespace refusal
-403); chat store temp files fixed (named by ids, removed on failure, `.tmp/` emptied
-at open, a deleted message's temp copies swept, fsync file + rename + fsync folder,
-codes-only errors/logs). Review 1 fixed (local-only children withheld from cloud
-seats incl. SOUL; picker knows connectivity, subscription seats not connected yet,
-no pretend seat; deletion journals its actor, journal-entry 1.1.0 adds optional
-`actor`; user principal 403 on DELETE; SOUL log codes-only; /api/seats scoped for
-non-owners; listMessages fails on non-ENOENT read errors). Tests in
-`tests/e2e/chat-review1.test.ts`. Review 2 fixed (2026-12-06): picker given only
-the seats the caller can see (no reason/list/saved seatReason names a hidden
-seat; neutral reason for readers who can't see them); sticky session `localOnly`
-+ recorded `seatLocation` (location change refused, local turns withheld from
-cloud seats); LLMProviderPort `placement: "local-only" | "any"` (required; core
-checks models() before and usage.model after; suite case + broken variants);
-usage-limit migration per spec 13 #10 (`seat-changed` event, session records
-new seat and why, local-only sessions move only to local seats); store:
-session.json validated at open, journal-first create/append, file-first
-delete with retried line, list fails on readdir/parse errors; clamped
-retry-after, stream always ends with one final event; query values validated
-and not echoed; SOUL id "soul" + realpath; CRLF round-trips; ADR 0001 dated
-note. Tests in `tests/e2e/chat-review2.test.ts` (25) and
-`tests/contract/llm-provider/broken-variants.test.ts` (4). `npm run ci` twice
-(1221 passed, 10 skipped) and `check:contracts-semver origin/main` green.
-Review 3 fixed (2026-12-06): BLOCKING local-only fallback: the port now requires
-every local-only request to carry the gateway's per-request no-fallback /
-no-retry instruction (LiteLLM `disable_fallbacks: true` + `num_retries: 0`) and
-the model name's deployments to be all local (read from `/v1/model/info` before
-each local-only request, else install-time check); ScriptedUpstream routes like
-LiteLLM (deployments, load balancing, retries, fallbacks, `calls` record) and the
-suite fails on any recorded call to a non-local deployment; new suite case for a
-cloud deployment load-balanced under the local name; 3 new broken variants.
-Seat fields redacted for readers who cannot see the seat (session, messages,
-stream; `seatHidden`, `hidden-seat` author); `unreadable` count (+ ids for the
-owner) on GET /api/sessions; journal role/actor from the principal; SOUL opened
-once, namespace from /proc/self/fd (O_NOFOLLOW+inode fallback), hard links
-withheld from cloud seats (`soul-hardlinked`); seat labels <= 64 plain chars,
-reasons list <= 8 seats and stored seatReason clipped to 2000; sessions keep
-`task` + `pinnedMachine` and moves use them; unknown session ids echoed only when
-valid. Tests in `tests/e2e/chat-review3.test.ts` (10) + suite/broken variants.
-`npm run ci` twice (1235 passed, 10 skipped), semver green. Ready for review 4.
-Track B: LiteLLM adapter must implement `placement` incl. the review 3 rules
-(port "Placement" section). #7 adds no event types: `events/base-events` stays at main's 2.0.0;
-the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
-
-### Done in this milestone
-
-- Contract: `ports/llm-provider.port` 1.0.0 (models, complete, stream as an async
-  iterable of text deltas ending in exactly one done|error event, usage per call
-  with cost in cents when the gateway reports it; taxonomy errors only:
-  rate-limited with retryAfterMs, budget-exceeded from the gateway).
-- Suite: `tests/contract/llm-provider/` (scripted OpenAI/LiteLLM-shaped upstream
-  inside the test; a test-only reference client proves it passable). First real
-  adapter `adapters/llm-litellm/` is Track B's.
-- `core/seats/`: seat model, registry (availability, usage limits that lift by
-  themselves, local-only namespaces inherited downward), picker with plain-words
-  reasons, override refusal, budget/pacing rules, config parser.
-- `core/chat/`: sessions fixed to machine/seat/project/namespace, one Markdown file
-  per message, content-free journal lines (`message.appended` with ref,
-  `message.deleted` by id, `message.reply-failed`), real deletion; ChatService
-  (honest "no model seat is connected yet", local-only re-checked at post time,
-  rate limit marks the seat usage-limited and the session migrates to another
-  allowed seat, per spec 13 #10 since review 2).
-- `core/context/assemble.ts`: SOUL + recent window + memory slices in a token
-  budget, with a report of what was included/left out and why.
-- Hub: `/api/seats`, `/api/sessions...` (SSE replies), config `chat`, `seats`,
-  `namespaces`; composition root wires NO provider (none exists yet).
-- Live demo done (session, honest no-seat error, seat reasons, delete + grep).
-
-### Owner questions from this milestone (conservative reading in code)
+### Owner questions from part A (#7) (conservative reading in code)
 
 1. Session fixed to its seat vs "on a usage-limit hit, work migrates": chat does
    NOT auto-move a session; it reports the limit and names the seat that could take
@@ -230,6 +168,8 @@ review fixes) follows "Merged to main".
   per-namespace ids, YAML frontmatter, `.links`/`.deleting`/`.tombstones/<key>`).
 - #6 phase1/agent-runtime — 0af57ac (background agent runtime, base-events
   3.0.0, schemas/run 2.0.0, ADRs 0002/0003, `/api/agents`).
+- #7 phase1/chat-core — 672094a (LLM provider port, seat picker, chat
+  sessions; `/api/seats`, `/api/sessions`).
 
 ### #5 memory files: done
 
@@ -411,14 +351,13 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Open PRs (stack)
 
-- #3, #4, #5 (487ebce) and #6 (0af57ac): MERGED.
-- #7 phase1/chat-core -> main (main 0af57ac merged in). LLM provider port, seat picker, chat sessions. Review 2 fixed; ready for review 3.
-- #8 phase1/console (on #7, merges #3). Console chat UI.
+- #3, #4, #5 (487ebce), #6 (0af57ac) and #7 (672094a): MERGED.
+- #8 phase1/console -> main (main 672094a merged in). Console chat UI; adapted to the merged chat API.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next
 
-1. Merge #3 and #4 under the spec-19 gate (CI green + clean fresh-context reviewer), then #5-#8 in stack order: after each merge, merge main into the next branch and retarget its PR to main.
+1. Merge #8 under the spec-19 gate (CI green + clean fresh-context reviewer + screenshots).
 2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik
    (declare `idpUnreachable` in the harness). PR #4 review fixes (2026-12-06): dev token sign-in,
    browser guards, process-group reaping, Service Manager contract suite, `exited` state.

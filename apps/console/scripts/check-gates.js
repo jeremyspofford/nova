@@ -12,6 +12,10 @@
 //    interaction's event duration) <= 200ms, for opening a session and
 //    sending a message, on desktop and phone. Sending creates a real message
 //    (the hub answers that no seat is connected).
+// 3. Text contrast >= 4.5:1 (WCAG AA, normal text): every visible text
+//    element's colour against its nearest opaque background, for every view
+//    above plus the chat after a send (its notices), light and dark, 1440x900
+//    and 390x844. Disabled controls are left out (WCAG exempts them).
 async (page) => {
   const base = "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
@@ -24,7 +28,7 @@ async (page) => {
   for (const s of sessions) counts.push((await get(`${base}api/sessions/${s.id}/messages`)).messages.length);
   const withMessages = sessions[counts.findIndex((n) => n > 0)] ?? sessions[0];
   const other = sessions.find((s) => s.id !== withMessages.id);
-  const result = { overflow: [], overflowFailures: 0, perf: [] };
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [] };
 
   const views = { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
@@ -51,6 +55,53 @@ async (page) => {
       result.overflow.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: ${r.scrolling.length} scrolling [${r.scrolling.join(", ")}]${r.sidebarClipped ? " sidebar CLIPPED" : ""}`);
     }
   }
+
+  const lowestContrast = () =>
+    page.evaluate(() => {
+      const rgb = (c) => (c.match(/[\d.]+/g) || []).map(Number);
+      const lum = ([r, g, b]) => {
+        const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const bgOf = (el) => {
+        for (let e = el; e; e = e.parentElement) {
+          const c = rgb(getComputedStyle(e).backgroundColor);
+          if (c.length >= 3 && (c[3] === undefined || c[3] === 1)) return c;
+        }
+        return [255, 255, 255];
+      };
+      let worst = { ratio: 99, text: "" };
+      for (const el of document.querySelectorAll("body *")) {
+        const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() !== "");
+        if (!own || el.closest("[disabled], [aria-disabled=true]") || el.matches("textarea, input")) continue;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        if (r.width === 0 || r.height === 0 || cs.visibility === "hidden" || Number(cs.opacity) === 0) continue;
+        const a = lum(rgb(cs.color)), b = lum(bgOf(el));
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        if (ratio < worst.ratio) worst = { ratio, text: el.textContent.trim().slice(0, 40) };
+      }
+      return worst;
+    });
+  for (const theme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    for (const [w, h] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const [name, hash] of [...Object.entries(views), ["chat after send", views.chat]]) {
+        await page.goto(base + hash);
+        await page.reload();
+        await page.waitForTimeout(900);
+        if (name === "chat after send") {
+          await page.fill("textarea[name=message]", "Contrast check: the notices after a send.");
+          await page.click("button[aria-label=Send]");
+          await page.waitForTimeout(900);
+        }
+        const c = await lowestContrast();
+        result.contrast.push(`${c.ratio >= 4.5 ? "ok  " : "FAIL"} ${theme} ${w}x${h} ${name}: lowest ${c.ratio.toFixed(2)}:1 ("${c.text}")`);
+      }
+    }
+  }
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
 
   await page.addInitScript(() => {
     window.__cls = 0;

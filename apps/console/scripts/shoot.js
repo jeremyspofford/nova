@@ -1,18 +1,25 @@
 // Screenshots of the real console against a real dev hub, through the
-// Playwright MCP (browser_run_code_unsafe). Call
-// shoot(page, scene, hash, { token, prepare }) from a code body.
+// Playwright MCP (browser_run_code_unsafe). Paste this function into a code
+// body and call shoot(page, scene, hash, { token, prepare, routes, after }).
 // Saves apps/console/screenshots/<scene>-<phone|desktop>-<light|dark>.png.
 //
 // token: the dev sign-in token the hub printed (in <dataDir>/dev-auth-token);
 // it is put in the tab's sessionStorage the way the sign-in screen keeps it.
 // null shows the sign-in screen. prepare(page, device) runs after loading.
-async function shoot(page, scene, hash, { token = null, prepare } = {}) {
+// routes: [[urlPattern, handler]] installed with page.route before loading and
+// removed after the shot. Used only for states today's hub cannot produce for
+// the owner (a seat hidden from a non-owner principal, a seat move, which needs
+// a connected seat); each such scene says so in perf.md / the PR.
+// after(page, device): runs after each shot (e.g. delete the message a scene
+// sent, so the next shot starts from the same conversation).
+async function shoot(page, scene, hash, { token = null, prepare, routes = [], after, devices = ["phone", "desktop"], themes = ["light", "dark"] } = {}) {
   const out = "/home/jeremy/workspace/nova/.worktrees/p1-3-console/apps/console/screenshots";
   const base = "http://127.0.0.1:5200/";
   const sizes = { phone: [390, 844], desktop: [1440, 900] };
   const done = [];
-  for (const [device, [w, h]] of Object.entries(sizes)) {
-    for (const theme of ["light", "dark"]) {
+  for (const device of devices) {
+    const [w, h] = sizes[device];
+    for (const theme of themes) {
       await page.setViewportSize({ width: w, height: h });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await page.goto(base + "#sessions");
@@ -20,6 +27,7 @@ async function shoot(page, scene, hash, { token = null, prepare } = {}) {
         sessionStorage.clear();
         if (t) sessionStorage.setItem("nova-hub-token", t);
       }, token);
+      for (const [pattern, handler] of routes) await page.route(pattern, handler);
       await page.goto(base + hash);
       await page.reload();
       await page.waitForTimeout(800);
@@ -27,6 +35,8 @@ async function shoot(page, scene, hash, { token = null, prepare } = {}) {
       const file = `${out}/${scene}-${device}-${theme}.png`;
       await page.screenshot({ path: file });
       done.push(file);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      if (after) await after(page, device);
     }
   }
   return done;
