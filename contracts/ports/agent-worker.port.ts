@@ -100,14 +100,19 @@ export interface WorkContext {
    * Coordinator pattern: spawn a subagent of this run. The child inherits
    * this run's namespace and approval tier (or a narrower one) and its budget
    * comes out of what this run has left. A subagent calling this gets
-   * NovaPermissionDeniedError: nesting is capped at one level.
+   * NovaPermissionDeniedError: nesting is capped at one level. Give every
+   * spawn a key (request.key) unique within this run: resumed from an older
+   * checkpoint (after a crash, between spawning and checkpointing), the same
+   * key returns the subagent already spawned instead of a second one.
    */
   spawnSubagent(request: SubagentRequest): Promise<Result<Run>>;
   /**
    * Waits for a subagent of this run to finish and returns its outcome. While
    * waiting, this run holds no machine or seat slot; an outcome is delivered
-   * only once the run has its slot back, so a run racing several waits (e.g.
-   * Promise.race) never works without one. Waiting again for a subagent
+   * only once the run has its slot back (also the outcome of a subagent that
+   * had already finished, when this run is waiting on another and so holds
+   * no slot), so a run racing several waits (e.g. Promise.race) never works
+   * without one. Waiting again for a subagent
    * already being waited for returns the same outcome and gives up the slot
    * again while it waits. NovaNotFoundError for a run that is not this run's
    * subagent.

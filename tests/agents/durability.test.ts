@@ -151,7 +151,7 @@ describe("spend is written once, in the run record", () => {
     const pacer = new Pacer();
     let childId = "";
     const coord = worker("coord", async function* (ctx) {
-      const child = must(await ctx.spawnSubagent({ worker: "count", goal: "child", input: { total: 2 }, budget: { limitCents: 10 } }));
+      const child = must(await ctx.spawnSubagent({ key: "child", worker: "count", goal: "child", input: { total: 2 }, budget: { limitCents: 10 } }));
       childId = child.id;
       must(await ctx.awaitSubagent(child.id));
       await pacer.next(ctx.signal);

@@ -420,6 +420,15 @@ describe("hub API: background agents", () => {
     expect((await api("/api/agents?status=cancelled").then((r) => r.json()) as { agents: unknown[] }).agents).toHaveLength(1);
   });
 
+  it("says with a code why a queued run waits", async () => {
+    await startWithAgents();
+    for (let i = 0; i < 3; i++) if (!(await spawn()).ok) throw new Error("spawn failed");
+    const list = (await (await api("/api/agents?status=queued")).json()) as { agents: Array<{ waiting?: { code: string; machine?: string }; doing: string }> };
+    expect(list.agents).toHaveLength(1);
+    expect(list.agents[0]!.waiting).toEqual({ code: "machine-full", machine: "hub" });
+    expect(list.agents[0]!.doing).toMatch(/free slot on hub/);
+  });
+
   it("refuses an unknown status filter with invalid-input", async () => {
     await startWithAgents();
     const bad = await api("/api/agents?status=running,bogus");

@@ -132,7 +132,7 @@ describe("spend from a superseded worker call is always charged", () => {
     const p = paidCalls("llm");
     let childId = "";
     const coord = worker("coord", async function* (ctx) {
-      const child = must(await ctx.spawnSubagent({ worker: "llm", goal: "child", budget: { limitCents: 50 } }));
+      const child = must(await ctx.spawnSubagent({ key: "child", worker: "llm", goal: "child", budget: { limitCents: 50 } }));
       childId = child.id;
       const out = must(await ctx.awaitSubagent(child.id));
       yield { type: "result", summary: out.status };
@@ -227,7 +227,7 @@ describe("the step that crosses a limit is kept; the limit applies to the next s
     const v = await view(rt, run.id);
     expect(v.run.status).toBe("paused");
     expect(v.run.pauseReason).toBe("paced");
-    expect(v.run.checkpointRef).toBe(`checkpoints/${run.id}.json#2`);
+    expect(v.run.checkpointRef).toBe(`checkpoints/${run.id}.2.json`);
     h.clock.advance(24 * 3600_000);
     pacer.release(1);
     await settle();
@@ -246,7 +246,7 @@ describe("the step that crosses a limit is kept; the limit applies to the next s
     const v = await view(rt, run.id);
     expect(v.run.status).toBe("failed");
     expect(v.error?.code).toBe("budget-exceeded");
-    expect(v.run.checkpointRef).toBe(`checkpoints/${run.id}.json#2`);
+    expect(v.run.checkpointRef).toBe(`checkpoints/${run.id}.2.json`);
     expect(v.spentCents).toBe(12);
   });
 });
@@ -256,8 +256,8 @@ describe("a coordinator never works without its slot", () => {
     h = harness();
     const pacer = new Pacer();
     const coord = worker("coord", async function* (ctx) {
-      const a = must(await ctx.spawnSubagent({ worker: "count", goal: "a", input: { total: 1 }, budget: { limitCents: 10 } }));
-      const b = must(await ctx.spawnSubagent({ worker: "count", goal: "b", input: { total: 3 }, budget: { limitCents: 10 } }));
+      const a = must(await ctx.spawnSubagent({ key: "a", worker: "count", goal: "a", input: { total: 1 }, budget: { limitCents: 10 } }));
+      const b = must(await ctx.spawnSubagent({ key: "b", worker: "count", goal: "b", input: { total: 3 }, budget: { limitCents: 10 } }));
       const first = await Promise.race([ctx.awaitSubagent(a.id), ctx.awaitSubagent(b.id)]);
       yield { type: "progress", note: `first back: ${must(first).runId === a.id ? "a" : "b"}` };
       await pacer.next(ctx.signal);

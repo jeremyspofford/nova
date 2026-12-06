@@ -68,7 +68,7 @@ describe("four kinds, one machinery", () => {
     const pacer = new Pacer();
     const c = counter("count", pacer);
     const coordinator = worker("coord", async function* (ctx) {
-      const child = await ctx.spawnSubagent({ worker: "count", goal: "child count", input: { total: 1 }, budget: { limitCents: 10 } });
+      const child = await ctx.spawnSubagent({ key: "child", worker: "count", goal: "child count", input: { total: 1 }, budget: { limitCents: 10 } });
       if (!child.ok) throw child.error;
       const out = await ctx.awaitSubagent(child.value.id);
       if (!out.ok) throw out.error;
@@ -450,7 +450,7 @@ describe("survives interruption", () => {
     must(await rt1.pause(owner.id));
     pacer1.release(3);
     await settle();
-    expect(must(await rt1.get(run.id)).run.checkpointRef).toBe(`checkpoints/${run.id}.json#3`);
+    expect(must(await rt1.get(run.id)).run.checkpointRef).toBe(`checkpoints/${run.id}.3.json`);
     await rt1.close(); // the hub stops; the run is mid-way
 
     const pacer2 = new Pacer();
@@ -578,7 +578,7 @@ describe("visible and killable", () => {
     const pacer = new Pacer();
     let childId = "";
     const coordinator = worker("coord", async function* (ctx) {
-      const child = must(await ctx.spawnSubagent({ worker: "count", goal: "child", input: { total: 5 }, budget: { limitCents: 10 } }));
+      const child = must(await ctx.spawnSubagent({ key: "child", worker: "count", goal: "child", input: { total: 5 }, budget: { limitCents: 10 } }));
       childId = child.id;
       yield { type: "progress", note: "fanned out" };
       const out: RunOutcome = must(await ctx.awaitSubagent(child.id));

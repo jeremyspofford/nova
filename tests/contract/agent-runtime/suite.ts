@@ -1,0 +1,486 @@
+// Contract suite for contracts/ports/agent-runtime.port.ts. Every background
+// agent runtime (today core/agents AgentRuntime) runs these identical cases
+// through a harness factory:
+//
+//   agentRuntimeContract("core/agents", async (config) => {
+//     const rt = await AgentRuntime.open({ ...config mapped to its options });
+//     return { runtime: rt, tick: () => rt.tick(), close: () => rt.close() };
+//   });
+//
+// The factory is called again over the same dataDir to model a hub restart.
+// Time is the config's fake clock; the suite moves it and calls tick().
+//
+// The guarantees checked, from the port:
+// - limits: never more working runs than a machine's slots, also when
+//   coordinators race awaitSubagent over finished and pending subagents;
+// - budget: the step that crosses a run's envelope is kept, then the run
+//   fails with budget-exceeded; a subagent gets no more than its coordinator
+//   has left;
+// - the daily cap: spend an abandoned worker call reports after its run was
+//   paused is charged, and a day it uses up holds new runs back;
+// - park / answer; stop (with subagents); pause / resume conflicts;
+// - nesting is capped and authority is inherited, never widened;
+// - handoffs at least once: to a later subscriber, again after a handler
+//   threw (on the live subscription), and after a restart;
+// - checkpoint / resume over the same files, spend neither lost nor doubled;
+// - interactive work preempts and refuses unknown machines;
+// - retention deletes finished runs past the window.
+//
+// Each guarantee is also exported as a check returning its violations, so
+// tests/contract/agent-runtime/broken.test.ts can prove a broken runtime fails.
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { AgentHandoffPayload } from "@nova/contracts/events/base-events";
+import type { AgentRuntimePort, RunView } from "@nova/contracts/ports/agent-runtime.port";
+import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
+import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import { validateEvent } from "@nova/shared/event-validator";
+import { CheckedBus, counter, FakeClock, Pacer, paidCalls, SESSION, settle, spawnReq, worker } from "../../agents/support.ts";
+
+export interface RuntimeConfig {
+  dataDir: string;
+  bus: EventBusPort;
+  clock: FakeClock;
+  workers: AgentWorker[];
+  machines: Array<{ id: string; maxConcurrent: number }>;
+  /** The day's background budget in cents. */
+  dailyBackgroundCents: number;
+  /** How long finished runs are kept. */
+  retainFinishedMs: number;
+}
+
+export interface RuntimeSubject {
+  runtime: AgentRuntimePort;
+  /** Runs the implementation's scheduling and housekeeping now. */
+  tick(): void;
+  /** Stops it the way a hub shutdown does; its files stay. */
+  close(): Promise<void>;
+}
+
+export type MakeRuntime = (config: RuntimeConfig) => Promise<RuntimeSubject>;
+
+const DAY = 24 * 3600_000;
+const TERMINAL = ["succeeded", "failed", "cancelled"];
+
+/** One scenario's files, clock and bus; every runtime it opened is closed by dispose(). */
+class Env {
+  readonly dir = mkdtempSync(join(tmpdir(), "nova-runtime-contract-"));
+  readonly clock = new FakeClock();
+  readonly bus = new CheckedBus({ validate: validateEvent, onHandlerError: () => {} });
+  readonly #open: RuntimeSubject[] = [];
+  readonly make: MakeRuntime;
+  constructor(make: MakeRuntime) {
+    this.make = make;
+  }
+  async open(workers: AgentWorker[], extra: Partial<RuntimeConfig> = {}): Promise<RuntimeSubject> {
+    const s = await this.make({
+      dataDir: this.dir, bus: this.bus, clock: this.clock, workers,
+      machines: [{ id: "hub", maxConcurrent: 4 }], dailyBackgroundCents: 100_000, retainFinishedMs: 30 * DAY, ...extra,
+    });
+    this.#open.push(s);
+    return s;
+  }
+  async close(s: RuntimeSubject): Promise<void> {
+    await s.close();
+    this.#open.splice(this.#open.indexOf(s), 1);
+  }
+  /** Moves the fake clock in steps, letting promise chains settle in between. */
+  async pass(ms: number, step = 1000): Promise<void> {
+    for (let t = 0; t < ms; t += step) {
+      this.clock.advance(Math.min(step, ms - t));
+      for (const s of this.#open) s.tick();
+      await settle(5);
+    }
+  }
+  async dispose(violations: string[]): Promise<string[]> {
+    for (const s of this.#open.splice(0)) await s.close();
+    rmSync(this.dir, { recursive: true, force: true });
+    if (this.bus.rejected.length > 0) violations.push(`the bus refused ${this.bus.rejected.length} event(s): ${this.bus.rejected.map((r) => r.type).join(", ")}`);
+    return violations;
+  }
+}
+
+async function view(rt: AgentRuntimePort, id: string): Promise<RunView | undefined> {
+  const r = await rt.get(id);
+  return r.ok ? r.value : undefined;
+}
+
+async function untilDone(rt: AgentRuntimePort, ids: string[], release?: () => void): Promise<boolean> {
+  for (let i = 0; i < 200; i++) {
+    release?.();
+    await settle(5);
+    const views = await Promise.all(ids.map((id) => view(rt, id)));
+    if (views.every((v) => v && TERMINAL.includes(v.run.status))) return true;
+  }
+  return false;
+}
+
+/** A deterministic PRNG (mulberry32). */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ------------------------------------------------------------------ checks
+
+/** Never more working runs than slots, while coordinators race waits over finished and pending subagents. */
+export async function checkSlots(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  for (const seed of [11, 12, 13, 14]) {
+    const env = new Env(make);
+    const rand = rng(seed);
+    const slots = 2;
+    const working = new Set<string>();
+    let max = 0;
+    const enter = (id: string) => {
+      working.add(id);
+      max = Math.max(max, working.size);
+    };
+    const pacer = new Pacer();
+    const kid = worker("kid", async function* (ctx) {
+      const steps = (ctx.input as { steps: number }).steps;
+      enter(ctx.run.id);
+      try {
+        for (let i = 0; i < steps; i++) await pacer.next(ctx.signal);
+      } finally {
+        working.delete(ctx.run.id);
+      }
+      yield { type: "result", summary: "kid" };
+    });
+    const coord = worker("coord", async function* (ctx) {
+      enter(ctx.run.id);
+      const kids: string[] = [];
+      try {
+        for (let i = 0; i < 3; i++) {
+          const r = await ctx.spawnSubagent({ key: `kid-${i}`, worker: "kid", goal: "k", input: { steps: Math.floor(rand() * 3) }, budget: { limitCents: 1 } });
+          if (!r.ok) throw r.error;
+          kids.push(r.value.id);
+        }
+        for (let round = 0; round < 4; round++) {
+          const pick = kids.filter(() => rand() < 0.7);
+          if (pick.length === 0) pick.push(kids[0]!);
+          // A finished subagent first, then a pending one: the order that let a coordinator work slotless.
+          pick.sort(() => rand() - 0.5);
+          working.delete(ctx.run.id);
+          await Promise.race(pick.map((k) => ctx.awaitSubagent(k)));
+          enter(ctx.run.id);
+          await pacer.next(ctx.signal);
+        }
+        working.delete(ctx.run.id);
+        for (const k of kids) await ctx.awaitSubagent(k);
+        enter(ctx.run.id);
+      } finally {
+        working.delete(ctx.run.id);
+      }
+      yield { type: "result", summary: "coord" };
+    });
+    const s = await env.open([kid, coord], { machines: [{ id: "hub", maxConcurrent: slots }] });
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await s.runtime.spawn(spawnReq("coord", { budget: { limitCents: 100 } }));
+      if (r.ok) ids.push(r.value.id);
+    }
+    for (let i = 0; i < 200 && max <= slots; i++) {
+      pacer.release(1);
+      await settle(5);
+    }
+    if (max > slots) violations.push(`seed ${seed}: ${max} runs worked at once on a machine with ${slots} slots`);
+    else if (!(await untilDone(s.runtime, ids, () => pacer.release(5)))) violations.push(`seed ${seed}: the coordinators did not finish`);
+    await env.dispose(violations);
+  }
+  return violations;
+}
+
+/** The step that crosses the envelope is kept, then budget-exceeded; a subagent gets no more than what is left. */
+export async function checkBudget(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const pacer = new Pacer();
+  let tooMuch: string | undefined;
+  const coord = worker("coord", async function* (ctx) {
+    const r = await ctx.spawnSubagent({ key: "big", worker: "count", goal: "too big", budget: { limitCents: 51 } });
+    tooMuch = r.ok ? "ok" : r.error.code;
+    yield { type: "result", summary: "tried" };
+  });
+  const s = await env.open([counter("count", pacer).worker, coord]);
+  const run = await s.runtime.spawn(spawnReq("count", { input: { total: 5, centsPerStep: 6 }, budget: { limitCents: 10 } }));
+  if (!run.ok) return env.dispose([`spawn failed: ${run.error.code}`]);
+  pacer.release(5);
+  await settle(30);
+  const v = await view(s.runtime, run.value.id);
+  if (v?.run.status !== "failed" || v.error?.code !== "budget-exceeded") violations.push(`a run past its envelope ended ${v?.run.status} (${v?.error?.code ?? "no error"}), not failed with budget-exceeded`);
+  if (v?.spentCents !== 12) violations.push(`the run that crossed its 10-cent envelope on its second 6-cent step shows ${v?.spentCents} spent, not 12`);
+  const c = await s.runtime.spawn(spawnReq("coord", { budget: { limitCents: 50 } }));
+  if (c.ok) await untilDone(s.runtime, [c.value.id]);
+  if (tooMuch !== "budget-exceeded") violations.push(`a subagent asking for more than its coordinator has got ${tooMuch ?? "nothing"}, not budget-exceeded`);
+  return env.dispose(violations);
+}
+
+/** Late spend from an abandoned call is charged; the day it uses up holds new runs back. */
+export async function checkDailyCapLateSpend(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const paid = paidCalls("llm");
+  const s = await env.open([paid.worker, counter("count", new Pacer()).worker], { dailyBackgroundCents: 50 });
+  const a = await s.runtime.spawn(spawnReq("llm", { input: { centsPerCall: 30 }, budget: { limitCents: 1000 } }));
+  if (!a.ok) return env.dispose([`spawn failed: ${a.error.code}`]);
+  await settle();
+  paid.finishCall(); // first call: 30 cents, reported on time
+  await settle();
+  if (paid.inFlight !== 1) violations.push("the paid worker did not start its second call");
+  await s.runtime.pause(a.value.id); // abandoned with the second call in flight
+  paid.finishCall(); // ...which still cost 30 cents
+  await settle(30);
+  const va = await view(s.runtime, a.value.id);
+  if (va?.spentCents !== 60) violations.push(`a run whose abandoned call cost 30 cents after its pause shows ${va?.spentCents} spent, not 60`);
+  const b = await s.runtime.spawn(spawnReq("count"));
+  await settle();
+  if (b.ok) {
+    const vb = await view(s.runtime, b.value.id);
+    if (vb?.run.status !== "queued") violations.push(`with the day's 50 cents used up (60 spent), a new run is ${vb?.run.status}, not queued`);
+  } else if (b.error.code !== "budget-exceeded") {
+    violations.push(`with the day's budget used up, spawn failed with ${b.error.code}`);
+  }
+  return env.dispose(violations);
+}
+
+/** A parked run waits for the owner; the answer resumes it; answering a run that is not parked conflicts. */
+export async function checkParkAnswer(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  let answers = -1;
+  const asker = worker("asker", async function* (ctx) {
+    if (ctx.answers.length === 0) {
+      yield { type: "checkpoint", state: { asked: true } };
+      yield { type: "park", question: "Which folder?" };
+      return;
+    }
+    answers = ctx.answers.length;
+    yield { type: "result", summary: `using ${ctx.answers[0]!.answer}` };
+  });
+  const s = await env.open([asker]);
+  const got: AgentHandoffPayload[] = [];
+  s.runtime.onHandoff(SESSION, ["personal"], (p) => {
+    got.push(p);
+  });
+  const run = await s.runtime.spawn(spawnReq("asker"));
+  if (!run.ok) return env.dispose([`spawn failed: ${run.error.code}`]);
+  await settle(20);
+  const v = await view(s.runtime, run.value.id);
+  if (v?.run.status !== "parked") violations.push(`a worker that parked left its run ${v?.run.status}`);
+  if (!got.some((g) => g.runId === run.value.id && g.kind === "parked")) violations.push("the spawner got no parked handoff");
+  const ans = await s.runtime.answer(run.value.id, "photos");
+  if (!ans.ok) violations.push(`answering a parked run failed (${ans.error.code})`);
+  await untilDone(s.runtime, [run.value.id]);
+  const done = await view(s.runtime, run.value.id);
+  if (done?.run.status !== "succeeded" || answers !== 1) violations.push(`after the answer the run ended ${done?.run.status} having seen ${answers} answer(s)`);
+  const again = await s.runtime.answer(run.value.id, "again");
+  if (again.ok || again.error.code !== "conflict") violations.push("answering a run that is not parked did not conflict");
+  return env.dispose(violations);
+}
+
+/** stop cancels a run and its live subagents, and is fine on a finished run; pause and resume conflict where they must. */
+export async function checkStop(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const pacer = new Pacer();
+  let childId: string | undefined;
+  const coord = worker("coord", async function* (ctx) {
+    const c = await ctx.spawnSubagent({ key: "c", worker: "count", goal: "child", input: { total: 100 }, budget: { limitCents: 200 } });
+    if (!c.ok) throw c.error;
+    childId = c.value.id;
+    await ctx.awaitSubagent(c.value.id);
+    yield { type: "result", summary: "done" };
+  });
+  const s = await env.open([counter("count", pacer).worker, coord]);
+  const run = await s.runtime.spawn(spawnReq("coord", { budget: { limitCents: 500 } }));
+  if (!run.ok) return env.dispose([`spawn failed: ${run.error.code}`]);
+  pacer.release(1);
+  await settle(20);
+  if (!childId) return env.dispose(["the coordinator did not spawn its subagent"]);
+  const stopped = await s.runtime.stop(run.value.id);
+  if (!stopped.ok || stopped.value.status !== "cancelled") violations.push("stop did not cancel the run");
+  await settle();
+  const child = await view(s.runtime, childId);
+  if (child?.run.status !== "cancelled") violations.push(`stopping a coordinator left its subagent ${child?.run.status}`);
+  const twice = await s.runtime.stop(run.value.id);
+  if (!twice.ok || twice.value.status !== "cancelled") violations.push("stop on a finished run was not ok and unchanged");
+  const p = await s.runtime.pause(run.value.id);
+  if (p.ok || p.error.code !== "conflict") violations.push("pausing a finished run did not conflict");
+  const r = await s.runtime.resume(run.value.id);
+  if (r.ok || r.error.code !== "conflict") violations.push("resuming a run not paused by the owner did not conflict");
+  const missing = await s.runtime.stop("run-does-not-exist");
+  if (missing.ok || missing.error.code !== "not-found") violations.push("stop on an unknown run was not not-found");
+  return env.dispose(violations);
+}
+
+/** Only a non-subagent spawns, only subagents; a child never gets a wider tier or namespace than its spawner. */
+export async function checkAuthority(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const seen: Record<string, string> = {};
+  let childRun: { approvalTier: number; namespace: string } | undefined;
+  const grandchild = worker("nester", async function* (ctx) {
+    const r = await ctx.spawnSubagent({ worker: "count", goal: "grandchild", budget: { limitCents: 1 } });
+    seen["nested"] = r.ok ? "ok" : r.error.code;
+    yield { type: "result", summary: "done" };
+  });
+  const coord = worker("coord", async function* (ctx) {
+    const wide = await ctx.spawnSubagent({ worker: "count", goal: "wide", approvalTier: 3, budget: { limitCents: 1 } });
+    seen["tier"] = wide.ok ? "ok" : wide.error.code;
+    const outside = await ctx.spawnSubagent({ worker: "count", goal: "outside", namespace: "client", budget: { limitCents: 1 } });
+    seen["namespace"] = outside.ok ? "ok" : outside.error.code;
+    const child = await ctx.spawnSubagent({ key: "n", worker: "nester", goal: "child", budget: { limitCents: 10 } });
+    if (!child.ok) throw child.error;
+    childRun = { approvalTier: child.value.approvalTier, namespace: child.value.namespace };
+    await ctx.awaitSubagent(child.value.id);
+    yield { type: "result", summary: "done" };
+  });
+  const s = await env.open([counter("count", new Pacer()).worker, grandchild, coord]);
+  const run = await s.runtime.spawn(spawnReq("coord", { authority: { approvalTier: 2, namespaces: ["personal"] }, budget: { limitCents: 100 } }));
+  if (!run.ok) return env.dispose([`spawn failed: ${run.error.code}`]);
+  await untilDone(s.runtime, [run.value.id]);
+  if (seen["tier"] !== "permission-denied") violations.push(`a subagent at a wider tier got ${seen["tier"]}, not permission-denied`);
+  if (seen["namespace"] !== "permission-denied") violations.push(`a subagent outside its coordinator's namespace got ${seen["namespace"]}, not permission-denied`);
+  if (seen["nested"] !== "permission-denied") violations.push(`a subagent spawning got ${seen["nested"]}, not permission-denied`);
+  if (childRun?.approvalTier !== 2 || childRun.namespace !== "personal") violations.push(`a subagent did not inherit its coordinator's tier and namespace (${JSON.stringify(childRun)})`);
+  const fromRun = await s.runtime.spawn({ ...spawnReq("count"), spawnedBy: { kind: "run", ref: run.value.id } });
+  if (fromRun.ok || fromRun.error.code !== "permission-denied") violations.push("a run spawning a non-subagent was not permission-denied");
+  const wider = await s.runtime.spawn(spawnReq("count", { approvalTier: 3 }));
+  if (wider.ok || wider.error.code !== "permission-denied") violations.push("a spawn at a tier above the spawner's was not permission-denied");
+  return env.dispose(violations);
+}
+
+/** At least once: to a later subscriber, again on the live subscription after its handler threw, and after a restart. */
+export async function checkHandoffs(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const workers = () => [counter("count", new Pacer()).worker];
+  const s1 = await env.open(workers());
+  const a = await s1.runtime.spawn(spawnReq("count"));
+  if (!a.ok) return env.dispose([`spawn failed: ${a.error.code}`]);
+  await s1.runtime.stop(a.value.id); // finished with nobody subscribed
+  await settle();
+  const late: AgentHandoffPayload[] = [];
+  const sub = s1.runtime.onHandoff(SESSION, ["personal"], (p) => {
+    late.push(p);
+  });
+  await settle();
+  if (!late.some((p) => p.runId === a.value.id && p.kind === "finished")) violations.push("a handoff issued before anyone subscribed never reached the later subscriber");
+  if (sub.ok) sub.value.unsubscribe();
+
+  // A handler that throws once gets the handoff again on the same subscription.
+  let calls = 0;
+  const flaky = s1.runtime.onHandoff(SESSION, ["personal"], () => {
+    calls++;
+    if (calls === 1) throw new Error("not now");
+  });
+  const b = await s1.runtime.spawn(spawnReq("count"));
+  if (!b.ok) return env.dispose([`spawn failed: ${b.error.code}`]);
+  await s1.runtime.stop(b.value.id);
+  await settle();
+  await env.pass(10 * 60_000, 15_000);
+  if (calls < 2) violations.push("a handoff whose handler threw was not delivered again on the live subscription (within 10 minutes)");
+  if (flaky.ok) flaky.value.unsubscribe();
+
+  // Not taken before a restart: handed over after it.
+  const c = await s1.runtime.spawn(spawnReq("count"));
+  if (!c.ok) return env.dispose([`spawn failed: ${c.error.code}`]);
+  await s1.runtime.stop(c.value.id);
+  await settle();
+  await env.close(s1);
+  const s2 = await env.open(workers());
+  const after: AgentHandoffPayload[] = [];
+  s2.runtime.onHandoff(SESSION, ["personal"], (p) => {
+    after.push(p);
+  });
+  await settle();
+  if (!after.some((p) => p.runId === c.value.id)) violations.push("a handoff not taken before a restart was not handed over after it");
+  if (after.some((p) => p.runId === a.value.id)) violations.push("a handoff already taken was handed over again after a restart");
+  return env.dispose(violations);
+}
+
+/** A runtime opened over the same files resumes from the last checkpoint; spend is neither lost nor doubled. */
+export async function checkResume(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const pacer = new Pacer();
+  const c1 = counter("count", pacer);
+  const s1 = await env.open([c1.worker]);
+  const run = await s1.runtime.spawn(spawnReq("count", { input: { total: 5, centsPerStep: 2 } }));
+  if (!run.ok) return env.dispose([`spawn failed: ${run.error.code}`]);
+  pacer.release(2);
+  await settle(20);
+  await env.close(s1);
+  const pacer2 = new Pacer();
+  const c2 = counter("count", pacer2);
+  const s2 = await env.open([c2.worker]);
+  await untilDone(s2.runtime, [run.value.id], () => pacer2.release(1));
+  const v = await view(s2.runtime, run.value.id);
+  if (c2.starts[0]?.from !== 2) violations.push(`after a restart the worker started from ${c2.starts[0]?.from ?? "nowhere"}, not its checkpoint 2`);
+  if (v?.run.status !== "succeeded" || v.spentCents !== 10) violations.push(`the resumed run ended ${v?.run.status} with ${v?.spentCents} spent, not succeeded with 10`);
+  return env.dispose(violations);
+}
+
+/** Live work preempts background runs on its machine and gives them back; unknown machines are refused. */
+export async function checkInteractive(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const pacer = new Pacer();
+  const s = await env.open([counter("count", pacer).worker]);
+  const run = await s.runtime.spawn(spawnReq("count", { input: { total: 3 } }));
+  if (!run.ok) return env.dispose([`spawn failed: ${run.error.code}`]);
+  await settle();
+  const lease = s.runtime.beginInteractive({ machine: "hub" });
+  if (!lease.ok) return env.dispose([`beginInteractive failed (${lease.error.code})`]);
+  const v = await view(s.runtime, run.value.id);
+  if (v?.run.status !== "paused" || v.run.pauseReason !== "preempted") violations.push(`live work left a background run on its machine ${v?.run.status}`);
+  lease.value.end();
+  await untilDone(s.runtime, [run.value.id], () => pacer.release(1));
+  if ((await view(s.runtime, run.value.id))?.run.status !== "succeeded") violations.push("a preempted run did not finish after the live work ended");
+  const bad = s.runtime.beginInteractive({ machine: "nowhere" });
+  if (bad.ok || bad.error.code !== "invalid-input") violations.push("live work on an unknown machine was not refused with invalid-input");
+  return env.dispose(violations);
+}
+
+/** Finished runs older than the retention window are deleted. */
+export async function checkRetention(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const s = await env.open([counter("count", new Pacer()).worker], { retainFinishedMs: 2 * DAY });
+  const run = await s.runtime.spawn(spawnReq("count"));
+  if (!run.ok) return env.dispose([`spawn failed: ${run.error.code}`]);
+  await s.runtime.stop(run.value.id);
+  await env.pass(DAY, 3600_000);
+  if (!(await view(s.runtime, run.value.id))) violations.push("a finished run was deleted inside its retention window");
+  await env.pass(2 * DAY, 3600_000);
+  const gone = await s.runtime.get(run.value.id);
+  if (gone.ok || gone.error.code !== "not-found") violations.push("a finished run past its retention window is still there");
+  const listed = await s.runtime.list();
+  if (listed.ok && listed.value.some((x) => x.run.id === run.value.id)) violations.push("list() still shows a run past its retention window");
+  return env.dispose(violations);
+}
+
+export function agentRuntimeContract(name: string, make: MakeRuntime): void {
+  describe(`agent runtime contract: ${name}`, () => {
+    it("never more working runs than slots, also when coordinators race their waits", async () => expect(await checkSlots(make)).toEqual([]));
+    it("budget envelopes: the crossing step is kept, then budget-exceeded; subagents get what is left", async () => expect(await checkBudget(make)).toEqual([]));
+    it("the daily cap counts spend reported after a pause", async () => expect(await checkDailyCapLateSpend(make)).toEqual([]));
+    it("park and answer", async () => expect(await checkParkAnswer(make)).toEqual([]));
+    it("stop, with subagents; pause and resume conflicts", async () => expect(await checkStop(make)).toEqual([]));
+    it("nesting is capped and authority is inherited", async () => expect(await checkAuthority(make)).toEqual([]));
+    it("handoffs at least once", async () => expect(await checkHandoffs(make)).toEqual([]));
+    it("checkpoint and resume over the same files", async () => expect(await checkResume(make)).toEqual([]));
+    it("interactive work preempts", async () => expect(await checkInteractive(make)).toEqual([]));
+    it("retention", async () => expect(await checkRetention(make)).toEqual([]));
+  });
+}

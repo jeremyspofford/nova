@@ -38,10 +38,25 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   record (pacing rebuilt from records, `pacing.json` gone; subagent share
   replayed at open); retention (`retainFinishedMs`, default 30 days);
   children indexed; no owner text in logs; `?status=` validated.
+- PR #6 second review fixes (2026-12-06): every awaitSubagent outcome is
+  resolved by the pump with a slot held (also a finished subagent's, in a
+  race); config drift (removed machine/seat) never stops open(), the run
+  waits with `RunView.waiting.code`; a checkpoint commits with the run record
+  write (`checkpoints/<id>.<seq>.json`, uncommitted ones dropped at open);
+  `SubagentRequest.key` makes spawns idempotent per coordinator; handoff
+  retries on the live subscription (`handoffRetry`); interactive leases expire
+  (`interactiveLeaseMs`, `renew()`) and refuse unknown ids; runtime failures
+  (workspace acquire throwing, a write failing) go to health, never unhandled;
+  an unreadable checkpoint parks the run; pruned coordinators leave the child
+  index; the demo logs no run text.
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
-  `durability.test.ts` (9), API e2e, `tests/contract/agent-worker/` (worker
-  port suite on count-files, counter, paidCalls, fakeSeatWorker + broken
-  workers), workspace-provider contract suite. Live demo done (list, pause, stop, restart resumes from
+  `durability.test.ts` (9), `recovery.test.ts` (16), `crash.test.ts` (2:
+  a crash after every write, spend exact, no duplicate subagent), API e2e,
+  `tests/contract/agent-runtime/` (runtime port suite, 10, + 3 broken
+  runtimes), `tests/contract/agent-worker/` (worker port suite on
+  count-files, counter, paidCalls, fakeSeatWorker + broken workers),
+  workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
+  (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from
   checkpoint 3 of 6 and finishes; owner pause survives restart).
 
 ### Phase 1 item 4: next

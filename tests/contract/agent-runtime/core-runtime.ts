@@ -1,0 +1,12 @@
+// Opens core/agents AgentRuntime from a contract-suite config (shared by the real and the broken-runtime tests).
+import { AgentRuntime } from "@nova/core/agents/runtime";
+import { validateRun } from "@nova/shared/run-validator";
+import type { RuntimeConfig } from "./suite.ts";
+
+export function openCoreRuntime(c: RuntimeConfig, workers = c.workers): Promise<AgentRuntime> {
+  return AgentRuntime.open({
+    dataDir: c.dataDir, bus: c.bus, clock: c.clock, workers, machines: c.machines, validateRun,
+    pacing: { dailyBackgroundCents: c.dailyBackgroundCents }, retainFinishedMs: c.retainFinishedMs,
+    handoffRetry: { attempts: 5, baseMs: 1000 },
+  });
+}

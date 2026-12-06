@@ -1,13 +1,22 @@
 // Background-agent state as plain JSON files (files are truth):
 //
-//   <dir>/runs/<runId>.json         the run record: the Run contract object plus
-//                                   what the runtime needs to resume it
-//   <dir>/checkpoints/<runId>.json  the worker's last checkpoint
+//   <dir>/runs/<runId>.json                the run record: the Run contract
+//                                          object plus what the runtime needs
+//                                          to resume it
+//   <dir>/checkpoints/<runId>.<seq>.json   the worker's checkpoint number seq
 //
 // A run's spend lives only in its run record (with what it spent today, for
 // the daily pacing count, and what each finished subagent added to a
 // coordinator), so one atomic write records it; everything else about spend
 // is rebuilt from the records.
+//
+// The run record is the commit point for a checkpoint too. A checkpoint step
+// writes checkpoints/<id>.<seq>.json first (a new file, nothing refers to it
+// yet), then the run record naming seq with the step's spend, then deletes
+// the older checkpoint file. A crash before the record write leaves the
+// record on the previous checkpoint with the previous spend (the step is
+// redone and charged once); a crash after it leaves both moved together.
+// Checkpoint files the records do not name are deleted at open.
 //
 // Every write is atomic (temp file + rename), so a crash mid-write leaves the
 // previous version intact. A runtime opened over the same directory rebuilds
@@ -29,8 +38,15 @@ export interface RunRecordFile {
   worker: string;
   input?: JsonValue;
   answers: OwnerAnswer[];
-  /** Why the run is parked: the worker asked, or every eligible seat is at its usage limit. */
-  parkKind?: "worker" | "seat-limit";
+  /**
+   * Why the run is parked: the worker asked, every eligible seat is at its
+   * usage limit, or its checkpoint could not be read.
+   */
+  parkKind?: "worker" | "seat-limit" | "checkpoint-unreadable";
+  /** The committed checkpoint (checkpoints/<id>.<seq>.json); absent or 0: none. */
+  checkpointSeq?: number;
+  /** A subagent's idempotency key (SubagentRequest.key), unique per coordinator. */
+  spawnKey?: string;
   workspace?: WorkspaceLease;
   /** The worker's structured output, for a run that succeeded with one. Its summary and any error live on the run itself. */
   output?: JsonValue;
@@ -56,6 +72,10 @@ export interface CheckpointFile {
 }
 
 const ID = /^[A-Za-z0-9_-]+$/;
+const CHECKPOINT_NAME = /^([A-Za-z0-9_-]+)\.(\d+)\.json$/;
+
+/** What reading a checkpoint found. */
+export type CheckpointRead = { ok: true; checkpoint: CheckpointFile } | { ok: false; why: "missing" | "not valid JSON" | "not a checkpoint" };
 
 export function writeJsonAtomic(path: string, value: unknown): void {
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
@@ -124,23 +144,69 @@ export class RunFiles {
     writeJsonAtomic(join(this.#runs, `${this.#check(record.run.id)}.json`), record);
   }
 
-  /** Writes the checkpoint and returns its ref (relative to the data dir). */
-  saveCheckpoint(runId: string, checkpoint: CheckpointFile): string {
-    writeJsonAtomic(join(this.#checkpoints, `${this.#check(runId)}.json`), checkpoint);
-    return `checkpoints/${runId}.json#${checkpoint.seq}`;
+  #checkpointPath(runId: string, seq: number): string {
+    if (!Number.isInteger(seq) || seq < 1) throw new Error(`not a checkpoint number: ${seq}`);
+    return join(this.#checkpoints, `${this.#check(runId)}.${seq}.json`);
   }
 
-  /** Deletes a run's record and checkpoint (retention). Missing files are fine. */
+  /**
+   * Writes checkpoint number checkpoint.seq as a new file and returns its ref
+   * (relative to the data dir). It counts only once a run record names it.
+   */
+  saveCheckpoint(runId: string, checkpoint: CheckpointFile): string {
+    writeJsonAtomic(this.#checkpointPath(runId, checkpoint.seq), checkpoint);
+    return `checkpoints/${runId}.${checkpoint.seq}.json`;
+  }
+
+  /** Deletes one checkpoint file (the one a newer commit replaced). Missing is fine. */
+  removeCheckpoint(runId: string, seq: number): void {
+    rmSync(this.#checkpointPath(runId, seq), { force: true });
+  }
+
+  /** Deletes a run's checkpoint files other than number keep (0: all of them). */
+  pruneCheckpoints(runId: string, keep: number): void {
+    this.#check(runId);
+    for (const name of readdirSync(this.#checkpoints)) {
+      const m = CHECKPOINT_NAME.exec(name);
+      if (m && m[1] === runId && Number(m[2]) !== keep) rmSync(join(this.#checkpoints, name), { force: true });
+    }
+  }
+
+  /**
+   * Deletes checkpoint files no record names: written but never committed
+   * (a crash before the record write), or left behind by a crash mid-delete.
+   * Runs in `keepAll` (unreadable records) keep every file.
+   */
+  pruneUncommitted(committed: ReadonlyMap<string, number>, keepAll: ReadonlySet<string>): void {
+    for (const name of readdirSync(this.#checkpoints)) {
+      const m = CHECKPOINT_NAME.exec(name);
+      if (!m) {
+        // A temp file from a write a crash cut short.
+        if (name.includes(".json.tmp-")) rmSync(join(this.#checkpoints, name), { force: true });
+        continue;
+      }
+      const [, id, seq] = m;
+      if (keepAll.has(id!)) continue;
+      if (committed.get(id!) !== Number(seq)) rmSync(join(this.#checkpoints, name), { force: true });
+    }
+  }
+
+  /** Deletes a run's record and checkpoints (retention). Missing files are fine. */
   remove(runId: string): void {
-    rmSync(join(this.#checkpoints, `${this.#check(runId)}.json`), { force: true });
+    this.pruneCheckpoints(runId, 0);
     rmSync(join(this.#runs, `${this.#check(runId)}.json`), { force: true });
   }
 
-  loadCheckpoint(runId: string): CheckpointFile | undefined {
+  loadCheckpoint(runId: string, seq: number): CheckpointRead {
+    let parsed: unknown;
     try {
-      return readJson(join(this.#checkpoints, `${this.#check(runId)}.json`)) as CheckpointFile;
-    } catch {
-      return undefined;
+      parsed = readJson(this.#checkpointPath(runId, seq));
+    } catch (e) {
+      // Never the parser's message: it quotes the file, which holds the worker's state.
+      return { ok: false, why: (e as { code?: string }).code === "ENOENT" ? "missing" : "not valid JSON" };
     }
+    const cp = parsed as Partial<CheckpointFile> | null;
+    if (cp === null || typeof cp !== "object" || cp.seq !== seq || !("state" in cp)) return { ok: false, why: "not a checkpoint" };
+    return { ok: true, checkpoint: cp as CheckpointFile };
   }
 }

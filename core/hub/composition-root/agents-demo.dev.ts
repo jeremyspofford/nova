@@ -33,11 +33,10 @@ const hub = await buildHub(config, { devAuth: true, version: "dev-agents-demo", 
 await hub.listen();
 log(`agents demo: hub listening on ${hub.url()} (DEV sign-in; data: ${config.dataDir})`);
 
-// The handoff carries ids and the outcome only; the words (summary, question) are read from the run.
-hub.agents.onHandoff({ kind: "session", ref: "dev-demo" }, ["personal"], async (h) => {
-  const v = await hub.agents.get(h.runId);
-  const said = v.ok ? v.value.doing : "(run not found)";
-  log(`agents demo: handoff to session dev-demo: ${h.runId} ${h.kind}${h.kind === "finished" ? ` ${h.status}` : ""}: ${said}`);
+// Ids, status and spend only: the run's words (summary, question) are the
+// owner's and stay in the run record; read them with GET /api/agents/:id.
+hub.agents.onHandoff({ kind: "session", ref: "dev-demo" }, ["personal"], (h) => {
+  log(`agents demo: handoff to session dev-demo: ${h.runId} ${h.kind}${h.kind === "finished" ? ` ${h.status}` : ""} (spent ${h.spentCents} cents)`);
 });
 
 const n = Number(values.spawn);
@@ -51,7 +50,7 @@ for (let i = 1; i <= n; i++) {
     authority: { approvalTier: 1, namespaces: ["personal"] },
     budget: { limitCents: 50 },
   });
-  log(r.ok ? `agents demo: spawned ${r.value.id} (${r.value.status})` : `agents demo: spawn failed: ${r.error.message}`);
+  log(r.ok ? `agents demo: spawned ${r.value.id} (${r.value.status})` : `agents demo: spawn failed (${r.error.code})`);
 }
 
 let stopping = false;

@@ -9,8 +9,10 @@
 //   onHandoff handler has taken yet (none subscribed, the handler threw, or
 //   the hub stopped before delivery) is handed to the next handler that
 //   subscribes for that spawner, also after a restart and for runs that
-//   finished while the runtime was opening. A handler may see a handoff
-//   twice and dedupes by runId and kind.
+//   finished while the runtime was opening. A handler that throws gets the
+//   handoff again on the same subscription, with backoff, a bounded number
+//   of times; after that it stays owed for the next subscriber. A handler
+//   may see a handoff twice and dedupes by runId and kind.
 // - Four kinds, one machinery: subagent, worker, scheduled, idle.
 // - Nesting is capped. Only a run that is not itself a subagent may spawn,
 //   and what it spawns is a subagent. A subagent spawning anything, or a run
@@ -23,8 +25,11 @@
 //   left (NovaBudgetExceededError otherwise); its spend is charged to the
 //   parent when it finishes.
 // - Hard limits. At most N runs at once per machine, per seat and per
-//   provider (configured); more wait, queued. A coordinator waiting on its
-//   subagents holds no slot and takes one back before it continues. A run's
+//   provider (configured); more wait, queued, and say why (RunView.waiting).
+//   A coordinator waiting on its subagents holds no slot and takes one back
+//   before it continues: every awaitSubagent outcome, also for a subagent
+//   that had already finished, is delivered only once the coordinator holds
+//   a slot, so it never works without one. A run's
 //   spend past its budget envelope stops it with NovaBudgetExceededError.
 //   Background work is paced: once the day's background spend reaches the
 //   daily cap, new runs wait (or are refused, by configuration) and running
@@ -33,12 +38,22 @@
 //   cent a worker reports is charged, also spend it reports after its run was
 //   paused, preempted, paced, moved or stopped.
 // - Interactive work always wins and is never paced: beginInteractive() never
-//   fails for budget or limits, and background runs on that machine or seat
-//   pause (preempted) until the lease ends, then resume from their checkpoint.
+//   fails for budget or limits (only for a machine or seat that is not
+//   configured), and background runs on that machine or seat pause
+//   (preempted) until the lease ends or expires (a configured time unless
+//   renewed), then resume from their checkpoint.
 // - Survives interruption. Run state and checkpoints are plain files; a
 //   runtime opened over the same data directory resumes runnable runs from
-//   their last checkpoint. A seat usage limit moves the run to another eligible
-//   seat, or parks it with a question when there is none.
+//   their last checkpoint. A step's spend and its checkpoint are committed
+//   together, so a crash at any point neither loses nor doubles spend. A
+//   subagent spawned with a key is spawned once per coordinator: a coordinator
+//   that re-runs after a crash and spawns the same key gets the same
+//   subagent. A seat usage limit moves the run to another eligible seat, or
+//   parks it with a question when there is none. A checkpoint that cannot be
+//   read parks the run (the owner answers to restart it from scratch or stops
+//   it); it never silently starts over. Configuration drift (a run's machine
+//   or seat no longer configured, its worker no longer registered) never
+//   stops the runtime from opening: the run waits, with a code saying why.
 // - Visible and killable. list() returns every run with what it is doing, how
 //   long it has existed and what it has spent; pause/resume/stop act on any run.
 //   A finished run is kept for a configured retention window, then deleted
@@ -84,6 +99,14 @@ export interface SpawnRequest {
 
 /** A subagent spawned from inside a coordinator's work (WorkContext.spawnSubagent). */
 export interface SubagentRequest {
+  /**
+   * Idempotency key, unique per coordinator ([A-Za-z0-9_.:-], at most 128).
+   * Spawning again with a key this coordinator already used returns the
+   * subagent spawned the first time (whatever its state) instead of a new
+   * one, so a coordinator that re-runs from an older checkpoint after a crash
+   * does not spawn (or pay for) the same subagent twice.
+   */
+  key?: string;
   worker: string;
   goal: string;
   input?: JsonValue;
@@ -108,6 +131,28 @@ export interface RunOutcome {
   error?: NovaErrorWire;
 }
 
+/** Why a queued run is not running yet. Identifiers only; `doing` has the words. */
+export type RunWaitCode =
+  | "worker-unregistered"
+  | "machine-unknown"
+  | "seat-unknown"
+  | "daily-budget"
+  | "owner-live-work"
+  | "machine-full"
+  | "seat-full"
+  | "provider-full"
+  | "seat-resting";
+
+export interface RunWaiting {
+  code: RunWaitCode;
+  machine?: string;
+  seat?: string;
+  provider?: string;
+  worker?: string;
+  /** For "seat-resting": when the seat may be used again (ISO 8601). */
+  until?: string;
+}
+
 /** A run as the Activity view shows it. */
 export interface RunView {
   run: Run;
@@ -119,6 +164,8 @@ export interface RunView {
   spentCents: number;
   result?: RunResult;
   error?: NovaErrorWire;
+  /** Set while the run is queued and cannot start yet. */
+  waiting?: RunWaiting;
 }
 
 export interface RunListFilter {
@@ -136,6 +183,10 @@ export interface InteractiveScope {
 
 export interface InteractiveLease {
   readonly id: string;
+  /** When the lease ends unless renewed (ISO 8601). */
+  readonly expiresAt: string;
+  /** Pushes expiresAt a full lease length from now. False when the lease has already ended or expired. */
+  renew(): boolean;
   /** Ends the live work; preempted background runs resume. Idempotent. */
   end(): void;
 }
@@ -162,7 +213,10 @@ export interface AgentRuntimePort {
   stop(runId: string): Promise<Result<Run>>;
   /** Answers the question a parked run is waiting on; the run resumes. NovaConflictError when it is not parked. */
   answer(runId: string, answer: string): Promise<Result<Run>>;
-  /** Owner live work starts on a machine or seat. Never refused for budget or limits. */
+  /**
+   * Owner live work starts on a machine or seat. Never refused for budget or
+   * limits; NovaInvalidInputError for a machine or seat that is not configured.
+   */
   beginInteractive(scope: InteractiveScope): Result<InteractiveLease>;
   /**
    * Delivers agent.handoff events addressed to `to` (a session, a schedule,

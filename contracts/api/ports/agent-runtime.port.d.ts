@@ -37,6 +37,14 @@ export interface SpawnRequest {
 }
 /** A subagent spawned from inside a coordinator's work (WorkContext.spawnSubagent). */
 export interface SubagentRequest {
+    /**
+     * Idempotency key, unique per coordinator ([A-Za-z0-9_.:-], at most 128).
+     * Spawning again with a key this coordinator already used returns the
+     * subagent spawned the first time (whatever its state) instead of a new
+     * one, so a coordinator that re-runs from an older checkpoint after a crash
+     * does not spawn (or pay for) the same subagent twice.
+     */
+    key?: string;
     worker: string;
     goal: string;
     input?: JsonValue;
@@ -61,6 +69,17 @@ export interface RunOutcome {
     result?: RunResult;
     error?: NovaErrorWire;
 }
+/** Why a queued run is not running yet. Identifiers only; `doing` has the words. */
+export type RunWaitCode = "worker-unregistered" | "machine-unknown" | "seat-unknown" | "daily-budget" | "owner-live-work" | "machine-full" | "seat-full" | "provider-full" | "seat-resting";
+export interface RunWaiting {
+    code: RunWaitCode;
+    machine?: string;
+    seat?: string;
+    provider?: string;
+    worker?: string;
+    /** For "seat-resting": when the seat may be used again (ISO 8601). */
+    until?: string;
+}
 /** A run as the Activity view shows it. */
 export interface RunView {
     run: Run;
@@ -72,6 +91,8 @@ export interface RunView {
     spentCents: number;
     result?: RunResult;
     error?: NovaErrorWire;
+    /** Set while the run is queued and cannot start yet. */
+    waiting?: RunWaiting;
 }
 export interface RunListFilter {
     /** Only runs in these namespaces (or below them). Absent: every run. */
@@ -86,6 +107,10 @@ export interface InteractiveScope {
 }
 export interface InteractiveLease {
     readonly id: string;
+    /** When the lease ends unless renewed (ISO 8601). */
+    readonly expiresAt: string;
+    /** Pushes expiresAt a full lease length from now. False when the lease has already ended or expired. */
+    renew(): boolean;
     /** Ends the live work; preempted background runs resume. Idempotent. */
     end(): void;
 }
@@ -109,7 +134,10 @@ export interface AgentRuntimePort {
     stop(runId: string): Promise<Result<Run>>;
     /** Answers the question a parked run is waiting on; the run resumes. NovaConflictError when it is not parked. */
     answer(runId: string, answer: string): Promise<Result<Run>>;
-    /** Owner live work starts on a machine or seat. Never refused for budget or limits. */
+    /**
+     * Owner live work starts on a machine or seat. Never refused for budget or
+     * limits; NovaInvalidInputError for a machine or seat that is not configured.
+     */
     beginInteractive(scope: InteractiveScope): Result<InteractiveLease>;
     /**
      * Delivers agent.handoff events addressed to `to` (a session, a schedule,

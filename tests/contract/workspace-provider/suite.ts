@@ -3,44 +3,62 @@
 // identical cases:
 //
 //   workspaceProviderContract("git-worktree", () => new GitWorktreeProvider({ ... }));
+//
+// Each obligation is also exported as a check returning its violations, so
+// tests/contract/workspace-provider/broken.test.ts can prove a bad provider fails.
 
 import { describe, expect, it } from "vitest";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 
-export function workspaceProviderContract(name: string, make: () => WorkspaceProviderPort | Promise<WorkspaceProviderPort>): void {
+export type MakeProvider = () => WorkspaceProviderPort | Promise<WorkspaceProviderPort>;
+
+const req = (runId: string) => ({ runId, namespace: "personal", purpose: `test ${runId}` });
+
+/** acquire is idempotent per run: a resumed run keeps its workspace. */
+export async function checkIdempotentAcquire(make: MakeProvider): Promise<string[]> {
+  const p = await make();
+  const a = await p.acquire(req("run-a"));
+  const again = await p.acquire(req("run-a"));
+  if (!a.ok || !again.ok) return ["acquire failed"];
+  return JSON.stringify(again.value) === JSON.stringify(a.value) ? [] : ["acquiring again for the same run gave a different workspace"];
+}
+
+/** Two runs never share a path or a ref. */
+export async function checkSeparateRuns(make: MakeProvider): Promise<string[]> {
+  const p = await make();
+  const a = await p.acquire(req("run-a"));
+  const b = await p.acquire(req("run-b"));
+  if (!a.ok || !b.ok) return ["acquire failed"];
+  const v: string[] = [];
+  if (a.value.path === b.value.path) v.push("two runs got the same path");
+  if (a.value.ref === b.value.ref) v.push("two runs got the same ref");
+  return v;
+}
+
+/** release is idempotent and accepts an unknown ref. */
+export async function checkRelease(make: MakeProvider): Promise<string[]> {
+  const p = await make();
+  const a = await p.acquire(req("run-a"));
+  if (!a.ok) return ["acquire failed"];
+  const v: string[] = [];
+  if (!(await p.release(a.value.ref)).ok) v.push("release failed");
+  if (!(await p.release(a.value.ref)).ok) v.push("releasing twice failed");
+  if (!(await p.release("never-issued")).ok) v.push("releasing an unknown ref failed");
+  return v;
+}
+
+/** Reports a known health status. */
+export async function checkHealth(make: MakeProvider): Promise<string[]> {
+  const p = await make();
+  const h = await p.health();
+  return ["healthy", "degraded", "unhealthy", "unknown"].includes(h.status) ? [] : [`health status ${String(h.status)} is not one the port knows`];
+}
+
+export function workspaceProviderContract(name: string, make: MakeProvider): void {
   describe(`workspace provider contract: ${name}`, () => {
-    const req = (runId: string) => ({ runId, namespace: "personal", purpose: `test ${runId}` });
-
-    it("acquire is idempotent per run: a resumed run keeps its workspace", async () => {
-      const p = await make();
-      const a = await p.acquire(req("run-a"));
-      const again = await p.acquire(req("run-a"));
-      expect(a.ok && again.ok).toBe(true);
-      if (a.ok && again.ok) expect(again.value).toEqual(a.value);
-    });
-
-    it("two runs never share a path", async () => {
-      const p = await make();
-      const a = await p.acquire(req("run-a"));
-      const b = await p.acquire(req("run-b"));
-      if (!a.ok || !b.ok) throw new Error("acquire failed");
-      expect(a.value.path).not.toBe(b.value.path);
-      expect(a.value.ref).not.toBe(b.value.ref);
-    });
-
-    it("release is idempotent and accepts an unknown ref", async () => {
-      const p = await make();
-      const a = await p.acquire(req("run-a"));
-      if (!a.ok) throw new Error("acquire failed");
-      expect((await p.release(a.value.ref)).ok).toBe(true);
-      expect((await p.release(a.value.ref)).ok).toBe(true);
-      expect((await p.release("never-issued")).ok).toBe(true);
-    });
-
-    it("reports health", async () => {
-      const p = await make();
-      const h = await p.health();
-      expect(["healthy", "degraded", "unhealthy", "unknown"]).toContain(h.status);
-    });
+    it("acquire is idempotent per run: a resumed run keeps its workspace", async () => expect(await checkIdempotentAcquire(make)).toEqual([]));
+    it("two runs never share a path", async () => expect(await checkSeparateRuns(make)).toEqual([]));
+    it("release is idempotent and accepts an unknown ref", async () => expect(await checkRelease(make)).toEqual([]));
+    it("reports health", async () => expect(await checkHealth(make)).toEqual([]));
   });
 }
