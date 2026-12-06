@@ -5,17 +5,21 @@ Run all of them locally with `npm run ci`.
 | Check | Command | Enforces (docs/architecture/14-repo-structure-and-contracts.md) |
 |---|---|---|
 | Import boundaries | `npm run check:boundaries` | Rule 1 (inward dependencies; core imports contracts only; only `core/hub/composition-root/` imports adapters or `packages/shared`) and rule 5 (no adapter→adapter, no service→service) |
-| Contract drift | `npm run check:contracts` | Rule 4: every contract's API is snapshotted in `contracts/api/`; a change without an updated snapshot and a version in `contracts/versions.json` fails |
-| Contract semver | `npm run check:contracts-semver -- origin/main` | Rule 4: additive change → version up; removed/changed line, or a new required member in an interface or object type → major bump + new ADR in `docs/adr/`; a module is removed only after it was deprecated on the base branch (see below) |
+| Contract drift | `npm run check:contracts` | Rule 4: every contract's API is snapshotted in `contracts/api/`; a change without an updated snapshot and a version in `contracts/versions.json` fails. Barrel `index` modules carry no version, so they may hold re-exports only (`export * from`, `export { } from`, `export {}`); anything else in one fails |
+| Contract semver | `npm run check:contracts-semver -- origin/main` | Rule 4: additive change → version up; removed/changed declaration line, a new required member in an interface or object type, or a new `abstract` member in a class → major bump + new ADR in `docs/adr/`; a module is removed only after it was deprecated on the base branch (see below) |
 
 Changing a contract: edit it, run `npm run contracts:api`, bump its entry in
 `contracts/versions.json`, commit the snapshot with the change.
 
-What counts as breaking: any removed or changed line in the snapshot, and any
-new **required** member (no `?`) inside an `interface` or a `type X = {` object
-type, at any depth, since every adapter implementing it stops compiling.
-Additive (minor bump): new exports, optional members (`name?:`, `name?(`),
-JSDoc and comments, members added to a `class`.
+What counts as breaking: any removed or changed declaration line in the
+snapshot, compared per block (moving a member from one interface or class to
+another is a removal; reordering inside one block is not), any new
+**required** member (no `?`) inside an `interface` or a `type X = {` object
+type, at any depth, since every adapter implementing it stops compiling, and
+any new non-optional `abstract` member in an existing class, since every
+subclass must then implement it. Additive (minor bump): new exports, optional
+members (`name?:`, `name?(`), JSDoc and comments (added, edited or removed),
+concrete members added to a `class`.
 
 Removing a contract module takes two PRs (the deprecation window of rule 4):
 
@@ -45,3 +49,12 @@ Import zones (from file path): `contracts/` imports nothing internal;
 `packages/shared` and adapters (it is the one wiring place); `adapters/<x>/`, `services/<x>/`, `packages/<x>/` → contracts,
 `packages/shared`, themselves; `apps/<x>/` → also `packages/*`; `tests/`,
 `tools/`, `infra/` are unrestricted (contract suites import adapters).
+
+Every source file is scanned, `.d.ts` included; only `contracts/api/`
+(generated snapshots) and `infra/ci/test/fixtures/` (this checker's planted
+violations) are skipped, plus `node_modules`, `dist` and dot-directories.
+`/// <reference path="..." />` and `/// <reference types="..." />` count as
+imports. A dynamic `import()` or `require()` whose argument is not one plain
+string literal (a template with `${}`, a concatenation, a variable) fails in
+every restricted zone, since its target cannot be checked; a template literal
+without substitutions counts as a plain string.
