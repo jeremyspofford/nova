@@ -1,0 +1,76 @@
+# ADR 0001: The journal holds no content
+
+- Status: accepted
+- Date: 2026-12-06
+- Decided by: Jeremy (owner), in his words: "Journal holds no text"
+- Contract: `contracts/schemas/journal-entry.schema.json` (`schemas/journal-entry` 1.0.0)
+
+## Context
+
+The spec asks for two things that pull against each other:
+
+- The journal (#18 in `docs/spec/13-build-vs-integrate-map-v3.md`) is
+  append-only: a line is never edited or removed in place.
+- Deletion is real: when the owner deletes something it is gone, from the
+  files, the indexes and the backups, not just hidden.
+
+The first draft of the journal entry carried the message text in a `content`
+field. With that shape, anything the owner ever typed would live forever in an
+append-only file, and in every backup of it, whatever he later deleted.
+
+The example that settled it: the owner types a bank PIN into a message by
+mistake and deletes the message. The PIN must not survive in the journal or in
+any backup of the journal.
+
+## Decision
+
+The journal stays strictly append-only, and it never holds content.
+
+- A journal line records *that* something happened: an event `kind` (a
+  dotted identifier such as `message.appended` or `memory.written`), the time,
+  session, namespace, shard and seq, and optionally the run and the entry it
+  corrects.
+- A line points to where the content lives through an optional `ref`:
+  `{ kind: "message" | "memory" | "run", id, path? }`.
+- The content (message text, memory body) lives in its own file. Real deletion
+  removes that file.
+- The schema makes this mechanical, not a convention: `content` is gone, every
+  object is `additionalProperties: false`, and every string is a bounded
+  identifier (`kind` is a dotted lower-case pattern of at most 64 characters;
+  ids and session ids are `[A-Za-z0-9_-]`; `ref.path` is a strict relative path
+  of at most 256 characters with no spaces). A writer cannot put free text in a
+  line, and a validator that runs before every append refuses a line that
+  tries.
+
+## Consequences
+
+- Every message gets its own content file; the journal line for it carries a
+  `ref` to that file.
+- Deleting a message or a memory deletes its file. The journal keeps a
+  content-free trace: what happened, when, in which session and namespace, and
+  the id of the thing (a later line records the deletion itself).
+- Hub ingest reads content through `ref`, not from the journal. A `ref` whose
+  file is gone means the content was deleted; ingest skips it.
+- Backups of the journal can be kept indefinitely without holding anything the
+  owner deleted.
+- What stays behind after deletion is identifiers: ids, the event kinds and,
+  when a writer includes it, the content file's relative path. A path is a name
+  the owner or agent chose, so a writer that names files after their content
+  would leak through it; writers name content files by id or by a slug the
+  owner chose for the memory, and `ref.path` is optional.
+- Breaking for any writer of the draft shape: `content` is removed and `kind`
+  is required. The module was new and unreleased (not on `main`), so it stays
+  at 1.0.0. Writers move by replacing `content: "<event> <details>"` with
+  `kind: "<event>"` plus a `ref` to the content's own file.
+
+## Alternatives rejected
+
+- **Rewrite journal lines in place on delete** (redact the text, or drop the
+  line). This breaks append-only, breaks seq/gap checks and any hash chain or
+  replication built on them, and does nothing for backups already taken.
+- **Keep text in the journal and accept it.** Deletion would then be a lie:
+  the PIN would remain in the journal and in every backup of it.
+- **Encrypt journal text with a per-message key and destroy the key on
+  delete** (crypto-shredding). Workable, but it adds key management to every
+  journal reader and writer for no benefit over keeping content in its own
+  deletable file.

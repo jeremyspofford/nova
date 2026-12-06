@@ -12,7 +12,16 @@ export interface JournalShard {
   date: string;
 }
 
-/** One line of the journal (#18). Every message is appended to a journal file sharded by device/agent/project/date. Append-only: an entry is never edited or removed in place; a correction is a new entry that names the one it corrects. Hub ingest consolidates journals into central memory. */
+/** Where the content of the event lives. The content is in its own file, which real deletion removes; the journal line only points at it. */
+export interface JournalRef {
+  /** What the ref points at. */
+  kind: "message" | "memory" | "run";
+  id: string;
+  /** The content file, relative to the store root: '/'-separated segments of letters, digits, '.', '_' and '-', no segment starting with '.', no leading '/', no spaces. Optional; a writer whose path does not fit omits it and the id alone locates the content. */
+  path?: string;
+}
+
+/** One line of the journal (#18). Append-only: an entry is never edited or removed in place; a correction is a new entry that names the one it corrects. The journal holds no content, ever (docs/adr/0001-journal-holds-no-content.md): a line records that something happened (event kind, time, session, namespace, shard, seq) and points through `ref` to the file where the content lives. Real deletion removes that file, so the content is gone and the journal keeps only a content-free trace. Every object here is closed (no additional properties) and every string is a bounded identifier, so no free text fits in a line. One journal file per device/agent/project/date. Hub ingest consolidates journals into central memory, reading content through `ref`. */
 export interface JournalEntry {
   id: string;
   shard: JournalShard;
@@ -22,7 +31,9 @@ export interface JournalEntry {
   namespace: Namespace;
   sessionId: string;
   role: "owner" | "agent" | "system" | "tool";
-  content: string;
+  /** What happened: a dotted lower-case event kind, e.g. 'message.appended', 'memory.written', 'memory.deleted'. An identifier, never free text. */
+  kind: string;
+  ref?: JournalRef;
   /** The run this entry belongs to, if any. */
   runId?: string;
   /** Id of an earlier entry this one corrects. */
@@ -34,7 +45,7 @@ export const journalEntrySchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nova.invalid/contracts/schemas/journal-entry.schema.json",
   "title": "JournalEntry",
-  "description": "One line of the journal (#18). Every message is appended to a journal file sharded by device/agent/project/date. Append-only: an entry is never edited or removed in place; a correction is a new entry that names the one it corrects. Hub ingest consolidates journals into central memory.",
+  "description": "One line of the journal (#18). Append-only: an entry is never edited or removed in place; a correction is a new entry that names the one it corrects. The journal holds no content, ever (docs/adr/0001-journal-holds-no-content.md): a line records that something happened (event kind, time, session, namespace, shard, seq) and points through `ref` to the file where the content lives. Real deletion removes that file, so the content is gone and the journal keeps only a content-free trace. Every object here is closed (no additional properties) and every string is a bounded identifier, so no free text fits in a line. One journal file per device/agent/project/date. Hub ingest consolidates journals into central memory, reading content through `ref`.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -45,7 +56,7 @@ export const journalEntrySchema = {
     "namespace",
     "sessionId",
     "role",
-    "content"
+    "kind"
   ],
   "properties": {
     "id": {
@@ -71,7 +82,8 @@ export const journalEntrySchema = {
     "sessionId": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
     },
     "role": {
       "type": "string",
@@ -82,20 +94,29 @@ export const journalEntrySchema = {
         "tool"
       ]
     },
-    "content": {
-      "type": "string"
+    "kind": {
+      "description": "What happened: a dotted lower-case event kind, e.g. 'message.appended', 'memory.written', 'memory.deleted'. An identifier, never free text.",
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+    },
+    "ref": {
+      "$ref": "#/$defs/JournalRef"
     },
     "runId": {
       "description": "The run this entry belongs to, if any.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
     },
     "corrects": {
       "description": "Id of an earlier entry this one corrects.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
     }
   },
   "$defs": {
@@ -124,6 +145,40 @@ export const journalEntrySchema = {
           "description": "UTC calendar date, YYYY-MM-DD.",
           "type": "string",
           "format": "date"
+        }
+      }
+    },
+    "JournalRef": {
+      "title": "JournalRef",
+      "description": "Where the content of the event lives. The content is in its own file, which real deletion removes; the journal line only points at it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "description": "What the ref points at.",
+          "type": "string",
+          "enum": [
+            "message",
+            "memory",
+            "run"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "path": {
+          "description": "The content file, relative to the store root: '/'-separated segments of letters, digits, '.', '_' and '-', no segment starting with '.', no leading '/', no spaces. Optional; a writer whose path does not fit omits it and the id alone locates the content.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$"
         }
       }
     }
