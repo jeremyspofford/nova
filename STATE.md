@@ -27,6 +27,31 @@ conflicts). Console adapted to the chat API as merged:
   drives the real Composer through each case.
 - Screenshots regenerated (new scenes included) and gates re-run: `apps/console/screenshots/`, `perf.md`.
 
+Main 4c9f393 (#22 seat driving) merged in (8f03ac6; STATE.md conflict only, both
+sides kept). Checked live: a seat a paired novad drives (fake Claude Code CLI)
+shows "Ready", its reply streams in and is stored; the picker's new
+not-connected reasons ("its machine beelink is offline", "no paired machine
+named dell offers it") show on Start a session and the seat page.
+
+Review 2 (2026-12-06), all findings fixed (62475f5..c6c4f5d):
+- B1: "Not sent" only when proven (a 4xx the hub answers before storing:
+  400/401/403/404/409/413/415/429, or a connection refused before sending).
+  Anything else (reset, 5xx, proxy 502/504, a 200 that never confirmed, a cut
+  stream) asks the hub for the messages; can't ask: "Not confirmed — it may
+  have been saved" (new Composer result `{ unconfirmed }`), text kept.
+- B2: chat notices live in the conversation's scroll region (`notices` on
+  MessageList/StatePanel); the composer is `flex: none`. Gate 5 in
+  check-gates.js (composer whole, every notice combination, 9 sizes): 63/63
+  (5/63 fail on the old code).
+- B3: `.nova-message-body > p` is pre-wrap; gate 6. B4: Delete focus
+  (confirm, back after Keep, next message or the list after a delete).
+- N1: desktop-send INP 16 ms headed (Xvfb), 1128 ms headless = presentation
+  delay only (headless frame scheduling), in perf.md. N2/N3: Choices
+  aria-labelledby/-describedby, unavailable muted and still selectable.
+  N5: CSP meta (csp.ts). N6/N8: 136 screenshots, new real scenes, simulated
+  ones `*-simulated-*` with a caption. N7: gallery Parts screen; before-after
+  removed. N9 deferred: SessionList has no keyboard switching yet (doc 18).
+
 Review 1 (2026-12-06), all findings fixed:
 - B1: MessageList stops following the bottom only when the reader scrolls up
   (scrollTop went down), never because a scroll event was read after the next
@@ -433,7 +458,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 ## Open PRs (stack)
 
 - #1-#7, #13, #16, #18, #22 (4c9f393): MERGED.
-- #8 phase1/console -> main (main 4c9f393 merged in). Console chat UI; adapted to the merged chat API and seat driving.
+- #8 phase1/console -> main (main 4c9f393 merged in). Console chat UI; review 2 fixed, ready for review 3.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next
