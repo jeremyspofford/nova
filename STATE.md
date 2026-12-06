@@ -93,6 +93,19 @@ Journal seq recounted whenever the file ends mid-line (a whole line without newl
 counted), cache dropped on failed append. Journal `ref.path` only for `<id>.md` names.
 Item 6 left as asked.
 
+### PR #5 review 5 fixes (2026-12-06)
+
+Delete removes every path the store knew for the id (a hand-renamed file whose
+frontmatter then broke, is over 1 MiB, or lost a valid id), kept in
+`.deleting/<id>.json` (paths only) across interrupted deletes and restarts; `store`
+confirms only when all are gone. A known file whose frontmatter id is removed or made
+invalid stays that memory's file (problem, not served) instead of a removed-on-disk
+deletion. `delete()` on a removed-on-disk tombstone starts a real deletion (copies
+removed, requester recorded). Journal `ref.path` only for the exact
+`<ns>/<yyyy>/<mm>/<id>.md` layout (parseLayout); no schema change. Tests:
+`tests/e2e/memory-store-review5.test.ts` (marker absent from every file, log, event,
+index after each delete).
+
 ## Done (Phase 0)
 
 - Contracts (versions in `contracts/versions.json`):
@@ -131,7 +144,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #5 phase1/memory-files (on #4). Memory as files, journal, grep retrieval.
+- #5 phase1/memory-files (on #4). Memory as files, journal, grep retrieval. Review 5 (3 blockers) fixed and pushed; awaiting re-review.
 - #6 phase1/agent-runtime (on #4). Background agent runtime.
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
 - #8 phase1/console (on #7, merges #3). Console chat UI.

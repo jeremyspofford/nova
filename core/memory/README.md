@@ -53,7 +53,13 @@ The Beelink mini PC is the always-on hub.
   that deletion, it is not final: when a file holding the id appears again (renamed
   back, an editor that removes and rewrites a file, a sync tool that deletes before
   it creates), the memory comes back (journal `memory.restored-on-disk`, event
-  `memory.written`). A delete you or an agent ask for is final (see below).
+  `memory.written`). A delete you or an agent ask for is final (see below), and
+  asking to delete a memory whose file you removed by hand is such a delete: it
+  removes the copies the hand removal left you.
+- A memory's file whose frontmatter you break by hand (it no longer parses, it is
+  over the size limit, or its `id` is removed or not a valid id) is still that
+  memory's file while Nova runs: reported by `scan`, not served, and removed by a
+  delete of that memory.
 - `.md` files that hold no memory id (notes) are reported and not served (by
   count in the logs; only `scan` names them). Symbolic links are never followed at any depth: a linked
   namespace, year or month folder, or a linked file, is reported by `scan` and
@@ -124,8 +130,9 @@ In-process writers (chat, agents) set their own provenance through the port.
 
 | Path | What |
 |---|---|
-| `.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl` | Append-only journal, one `JournalEntry` per line. No content, ever (see below). |
+| `.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl` | Append-only journal, one `JournalEntry` per line. No content, ever (see below), and no name you typed: a line's `ref.path` is written only when the file sits exactly where Nova writes (`<namespace>/<yyyy>/<mm>/<id>.md`); a file you moved or renamed by hand is journaled by id alone. |
 | `.tombstones/<id>.json` | Deletion tombstones: id, namespace and deletion state only. A file for an id whose deletion was asked for that comes back (an old backup) stays hidden and is reported; one whose file was only removed by hand comes back with its file. |
+| `.deleting/<id>.json` | While a delete you or an agent asked for is unfinished: the paths Nova knew for the memory when it was asked (paths only, no content). Removed when the deletion's `store` target confirms. One that cannot be read stops `open()`. |
 | `.tmp/` | Temp files for atomic writes (write, fsync, rename). A failed write removes its temp file; `open()` empties the folder; a deletion removes any temp file for its id. |
 
 ## Deletion is checked, not assumed
@@ -139,7 +146,10 @@ that moment the record is not served. The `store` target confirms only after eve
 file for the id in its namespace folder is removed, wherever it sits, `<id>.md` and
 every copy named `<id>.<anything>.md` (a Syncthing conflict copy
 `<id>.sync-conflict-<date>-<time>-<device>.md`, a `<id>.orig.md`), no folder in the
-namespace was unreadable, and no temp file for it is left, checked by looking again. If that fails (a read-only folder, a
+namespace was unreadable, every path Nova knew for the memory when the delete was
+asked for is gone (a file you renamed by hand and then broke its frontmatter, so
+nothing in it says its id any more; kept in `.deleting/` so a restart still knows
+it), and no temp file for it is left, checked by looking again. If that fails (a read-only folder, a
 crash between the tombstone and the removal), the deletion stays `deleting`, the
 hub's health says so, and the next `delete()` of that id or the next start carries
 it on. `memory.deleted` is published once, when the state is `deleted`. A file that
