@@ -23,17 +23,69 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `POST /api/services/:id/update` | stage, health-check, promote or roll back; body: the new manifest |
 | `POST /api/services/:id/rollback` | one-click rollback to the previous version |
 | `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
-| `GET /api/seats[?namespace=&task=&machine=&seat=]` | every seat with availability, whether a model provider is connected, and the Default Seat; with `namespace`, the seat Nova would pick, the plain-words reason, every seat considered, and whether an override (`seat=`) was honoured |
-| `GET /api/sessions` | chat sessions in the caller's namespaces, newest first |
-| `POST /api/sessions` | body `{ namespace, project, machine?, seat?, task? }`; the picker chooses the seat (owner override wins unless it breaks a hard rule) and the session is fixed to that machine/seat/project/namespace; 201 `{ session, pick }` |
-| `GET /api/sessions/:id/messages` | the session's messages, oldest first |
-| `POST /api/sessions/:id/messages` | body `{ text }`; stores the owner's message, then streams server-sent events: `owner-message`, `seat`, `context` (what went into the model's context and why), `text`..., then `reply` (stored) or `error`. With no model provider connected (none exists in this build yet) the stream ends with the error "No model seat is connected yet ...", never a made-up reply. |
-| `DELETE /api/sessions/:id/messages/:mid` | real deletion: the message's file is removed; the journal keeps only its id |
+| `GET /api/agents?status=running,queued` | background agent runs in the caller's namespaces: `RunView[]` (run, worker, what it is doing, elapsed ms, spend) |
+| `GET /api/agents/:id` | one run (404 when outside the caller's namespaces) |
+| `POST /api/agents/:id/pause` / `resume` / `stop` | owner pause (subagents too) / undo it / cancel (subagents too); the owner only (403 for any other principal) |
+| `POST /api/agents/:id/answer` | answer a parked run; body `{ "answer": "..." }`; the owner only (403 for any other principal) |
+| `GET /api/seats[?namespace=&task=&machine=&seat=]` | the seats with availability, whether something serves them (`connected`), and the Default Seat. The owner sees every seat; any other principal only the seats usable in its namespaces (a cloud seat is not usable in a local-only namespace). With `namespace`, the seat Nova would pick, the plain-words reason, every seat considered, and whether an override (`seat=`) was honoured. The picker is given only the seats the caller can see, so no reason or list names another; `task`, `machine` and `seat` must be identifiers (400 otherwise, value not echoed), and a value that matches no visible seat is never named back. A seat that is not connected is never picked ("it is not connected yet"); a subscription seat is not connected until seat driving lands (it is not served through the LLM provider port) |
+| `GET /api/sessions` | `{ sessions, unreadable, unreadableIds? }`: chat sessions in the caller's namespaces, newest first. A session's `seatReason` that names a seat the caller cannot see is replaced by a neutral one; a caller who cannot see the session's own seat gets no `seatId`, `agent`, `account`, `machine` or `pinnedMachine` and `seatHidden: true`. A `session.json` that does not fit the session shape is logged (by code) and skipped, never a failed list, and counted in `unreadable` (the caller's namespaces only; a file whose namespace is unknown counts for the owner only); the owner also gets the skipped ids in `unreadableIds`. An unknown session id answers 404 "no session with that id (unknown-session)", naming the id only when it is a valid id |
+| `POST /api/sessions` | body `{ namespace, project, machine?, seat?, task? }`; the session keeps its `task` (default `chat`) and the machine it was limited to (`pinnedMachine`), and a move to another seat picks under both; the picker chooses the seat (owner override wins unless it breaks a hard rule) and the session is on that machine/seat/project/namespace (it moves only when its seat hits its usage limit, see below). The session records where its seat runs (`seatLocation`) and whether it has used a local-only scope (`localOnly`, sticky); 201 `{ session, pick }`. With no seat connected (none is in this build yet) 503 "No model seat is connected yet, so nothing can answer. ..." and no session |
+| `GET /api/sessions/:id/messages` | the session's messages, oldest first. A caller who cannot see the seat that wrote a message (or the session's seat) gets no `seatId`, `provenance.agentId`, `provenance.deviceId` or `usage.model`, and a seat author reads as `hidden-seat`; the stream's events follow the same rule. A message file that cannot be read (other than one deleted meanwhile) or parsed, or a session folder that cannot be listed, fails the list with 503 and a code, never a list with a silent gap |
+| `POST /api/sessions/:id/messages` | body `{ text }`; stores the owner's message, then streams server-sent events: `owner-message`, `seat-changed`? (the seat hit its usage limit and the session moved: from, to, reason), `seat`, `context` (what went into the model's context and why), `text`..., then exactly one `reply` (stored) or `error`, even on an unexpected failure. A usage-limited seat hands the session to another seat the poster can see (spec 13 #10) and the same message is answered; a local-only session moves only to a local seat; if none qualifies the error says so. A session that has used a local-only scope never goes to a cloud seat, and a seat whose location changed since the session recorded it is refused (409). A local seat or local-only session sends placement `local-only` to the provider; a reply from a model that is not local is discarded and the seat marked offline. If the session's seat is no longer connected the stream ends with an honest error ("No model seat is connected yet ..." or one naming a connected seat that could take over), never a made-up reply. For a cloud seat nothing from a local-only namespace goes into the request: not memory from a local-only namespace below the session's, not a SOUL file kept in one (the file is opened once and its namespace taken from the open file, so a link repointed meanwhile cannot mislead it; a SOUL file with more than one hard link is withheld from cloud seats and logged as `soul-hardlinked`), not a reply a local seat wrote. The journal records who acted: `session.created` and `message.appended` carry the actor's role (owner, agent, or system for a device or service) and the actor. |
+| `DELETE /api/sessions/:id/messages/:mid` | real deletion: the message's file is removed first; the journal then keeps its id and who deleted it (actor kind and id), retried, and a line that still fails is logged (the delete took effect and answers 200). The same principals as posting: a `user` principal is 403, like memory DELETE |
+| `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
+| `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
+| `GET /api/pairings/:id` | owner: one pairing, with the claimed key's fingerprint to compare |
+| `POST /api/pairings/:id/confirm` | owner: body `{ "fingerprint": "..." }`, the one novad printed; a different one cancels the pairing |
+| `POST /api/pairings/:id/cancel` | owner |
+| `GET /api/devices` | owner: every paired device (`DeviceRecord`): presence computed when read, health computed by the hub from the report's checks, and the last report (marked `stale` while offline) |
+| `GET /api/devices/:id` | owner |
+| `POST /api/devices/:id/unpair` | owner: the device's key is refused from now on |
 
 Chat data lives under `<dataDir>/chat/` (`sessions/<id>/session.json`, one
-`<message id>.md` per message, `.journal/` with content-free lines; see
-`core/chat/store.ts`). Seats and local-only namespaces are configured under
-`seats` and `namespaces` in the hub config (`core/seats/config.ts`).
+`<message id>.md` per message, `.journal/` with content-free lines, `.tmp/`
+for atomic writes, named by ids and emptied at start; see `core/chat/store.ts`). Seats and local-only namespaces are configured under
+`seats` and `namespaces` in the hub config (`core/seats/config.ts`); a seat label is plain text on one line, at most 64 characters. A reason that lists skipped seats names at most 8 and counts the rest, and a session's stored `seatReason` is cut at 2000 characters, so making or moving a session never fails on length.
+
+Spawning is not an API route yet: sessions, the scheduler and the proactive
+loop spawn in code through `AgentRuntimePort`. See `core/agents/README.md`.
+
+```sh
+npm run hub:agents-demo -- --spawn 3   # DEV ONLY: hub + a demo "count-files" worker, 3 runs
+```
+
+### Device routes (novad)
+
+These do not use the owner's sign-in (the browser guards still apply). The
+claim carries the one-time pairing code; every other request is signed with
+the device's Ed25519 key (`contracts/ports/device-registry.port.ts`). See
+`apps/novad/README.md`.
+
+| Route | |
+|---|---|
+| `POST /api/device/claim` | body `PairingClaimRequest`; 403 for a wrong, spent or expired code |
+| `GET /api/device/pairing` | signed with the claimed key: how the pairing stands |
+| `POST /api/device/heartbeat` | signed: body `DeviceReport`; answers `HeartbeatResponse` (next interval, peers) |
+| `POST /api/device/unpair` | signed: the device leaves |
+
+Every answer to a request whose signature header parses carries
+`Nova-Hub-Signature`: the hub key's signature over the request's key id and
+nonce, the status and the body. novad checks it against the key it pinned.
+A refused signed request is a 401 with a machine-readable reason next to the
+error: `{ "error": {...}, "refusal": { "reason", "hubTime" } }`, reason one of
+`unknown-device`, `clock-skew`, `predates-restart`, `replay`, `bad-signature`,
+`malformed`, `unsigned`. novad forgets its key only on a signed
+`unknown-device`. Refusals are logged once per reason per minute, with a
+count of the ones in between.
+
+The device registry keeps paired devices in `<dataDir>/devices/devices.json`
+and the hub's own key in `<dataDir>/devices/hub-identity.json` (both 0600).
+Pairings in progress live in memory only: a hub restart ends them. After a
+restart every device reads offline until its next heartbeat, and a request
+stamped before the restart (or not after the last request accepted from that
+key before it, kept in `devices.json` as `lastAccepted`) is refused as
+`predates-restart`. Config:
+`"devices": { "heartbeatMs", "offlineAfterMs", "pairingTtlMs" }`.
 
 Errors: `{ "error": { code, message, retryable, details? } }` (the shared taxonomy, `contracts/errors/`).
 

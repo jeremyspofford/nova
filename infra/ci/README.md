@@ -23,6 +23,12 @@ subclass must then implement it. Additive (minor bump): new exports, optional
 members (`name?:`, `name?(`), JSDoc and comments (added, edited or removed),
 concrete members added to a `class`.
 
+Imports are compared as bindings, not lines: each top-level import is read as
+(module, imported name, local name). A binding that is gone, points at another
+module, or has another alias (`import { Actor as Source }`) is a breaking change,
+since a declaration that reads the same can now mean another type. New bindings,
+and the same bindings reordered, regrouped or reformatted, are not.
+
 Removing a contract module takes two PRs (the deprecation window of rule 4):
 
 1. **Deprecate.** Put this block at the very top of the module, directly above

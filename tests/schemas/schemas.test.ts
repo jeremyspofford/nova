@@ -280,6 +280,20 @@ describe("run", () => {
       { ...open, kind: "subagent" } satisfies Run,
       // @ts-expect-error a parked run needs its question
       { ...open, status: "parked" } satisfies Run,
+      // @ts-expect-error only a parked run has a question
+      { ...open, status: "queued", parkedQuestion: "Which account should pay?" } satisfies Run,
+      // @ts-expect-error a paused run says why
+      { ...open, status: "paused" } satisfies Run,
+      // @ts-expect-error only a paused run has a pause reason
+      { ...open, status: "running", pauseReason: "owner" } satisfies Run,
+      // @ts-expect-error a failed run carries its error
+      { ...open, status: "failed", finishedAt: "2026-12-05T15:00:00Z" } satisfies Run,
+      // @ts-expect-error only a failed run has an error
+      { ...open, status: "succeeded", finishedAt: "2026-12-05T15:00:00Z", error: { code: "timeout", message: "slow", retryable: true } } satisfies Run,
+      // @ts-expect-error only a finished run has a summary
+      { ...open, status: "running", summary: "half done" } satisfies Run,
+      // @ts-expect-error only a subagent has a parent
+      { ...open, kind: "worker", parentRunId: "run_80" } satisfies Run,
       // @ts-expect-error only a parked run carries a question
       { ...open, status: "running", parkedQuestion: "Which account should pay?" } satisfies Run,
       // @ts-expect-error a finished run has no open question
@@ -297,6 +311,8 @@ describe("run", () => {
     ["a finished run with a parked question", { status: "failed", finishedAt: "2026-12-05T15:00:00Z", parkedQuestion: "Which account should pay?" }],
     ["a finished run with no finish time", { status: "failed" }],
     ["a running run with a finish time", { finishedAt: "2026-12-05T15:00:00Z" }],
+    ["a spawner ref that is text, not an id", { spawnedBy: { kind: "session", ref: "my secret chat" } }],
+    ["a machine id that is text", { machine: "the box under my desk" }],
     ["tier 4", { approvalTier: 4 }],
     ["an unknown kind", { kind: "daemon" }],
     ["fractional cents", { budget: { limitCents: 1.5, spentCents: 0 } }],
@@ -332,7 +348,24 @@ describe("events", () => {
     },
     { ...base, type: "memory.written", payload: { recordId: "mem_1" } },
     { ...base, type: "memory.deleted", payload: { recordId: "mem_1", state: "deleted" } },
+    { ...base, type: "agent.status-changed", payload: { runId: "run_88", previous: "running", current: "paused", pauseReason: "owner" } },
+    { ...base, type: "agent.parked", payload: { runId: "run_88", spawnedBy: { kind: "session", ref: "chat-42" } } },
+    { ...base, type: "agent.handoff", payload: { runId: "run_88", to: { kind: "session", ref: "chat-42" }, kind: "finished", status: "succeeded", spentCents: 12 } },
+    { ...base, type: "device.pairing-claimed", payload: { pairingId: "pair-k7qm3xwd2a" } },
+    { ...base, type: "device.paired", payload: { deviceId: "dev-0123456789", pairingId: "pair-k7qm3xwd2a" } },
+    { ...base, type: "device.unpaired", payload: { deviceId: "dev-0123456789", by: "owner" } },
+    { ...base, type: "device.presence-changed", payload: { deviceId: "dev-0123456789", previous: "offline", current: "online" } },
+    { ...base, type: "device.health-changed", payload: { deviceId: "dev-0123456789", previous: "unknown", current: "healthy" } },
   ];
+
+  // Device events carry ids and statuses only: no machine name, mesh address or pairing code.
+  it.each<[string, Record<string, unknown>]>([
+    ["device.paired", { deviceId: "dev-0123456789", pairingId: "pair-k7qm3xwd2a", name: "Katie's iPad" }],
+    ["device.pairing-claimed", { pairingId: "pair-k7qm3xwd2a", code: "K7QM-3XWD" }],
+    ["device.presence-changed", { deviceId: "dev-0123456789", previous: "offline", current: "online", address: "100.64.0.7" }],
+  ])("a %s event refuses extra fields", (type, payload) => {
+    expect(validate.event({ ...base, type, payload })).toBe(false);
+  });
 
   it.each(events.map((e) => [e.type, e] as const))("accepts %s", (_t, e) => {
     expect(errorsOf(validate.event, e)).toEqual([]);
@@ -371,6 +404,22 @@ describe("events", () => {
       { ...base, type: "memory.written", payload: { recordId: "mem_1", body: pin, title: "PIN" } } satisfies BaseEvent,
       // @ts-expect-error memory.deleted payload is closed
       { ...base, type: "memory.deleted", payload: { recordId: "mem_1", state: "deleted", body: pin } } satisfies BaseEvent,
+      // @ts-expect-error agent.status-changed payload is closed
+      { ...base, type: "agent.status-changed", payload: { runId: "run_88", previous: "running", current: "paused", reason: pin } } satisfies BaseEvent,
+      // @ts-expect-error agent.parked payload is closed
+      { ...base, type: "agent.parked", payload: { runId: "run_88", spawnedBy: { kind: "session", ref: "chat-42" }, question: pin } } satisfies BaseEvent,
+      // @ts-expect-error agent.handoff payload is closed
+      { ...base, type: "agent.handoff", payload: { runId: "run_88", to: { kind: "session", ref: "chat-42" }, kind: "finished", status: "succeeded", spentCents: 1, summary: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.pairing-claimed payload is closed
+      { ...base, type: "device.pairing-claimed", payload: { pairingId: "pair-1", code: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.paired payload is closed
+      { ...base, type: "device.paired", payload: { deviceId: "dev-1", pairingId: "pair-1", name: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.unpaired payload is closed
+      { ...base, type: "device.unpaired", payload: { deviceId: "dev-1", by: "owner", note: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.presence-changed payload is closed
+      { ...base, type: "device.presence-changed", payload: { deviceId: "dev-1", previous: "offline", current: "online", note: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.health-changed payload is closed
+      { ...base, type: "device.health-changed", payload: { deviceId: "dev-1", previous: "unknown", current: "healthy", note: pin } } satisfies BaseEvent,
     ];
     expect(bad).toHaveLength(events.length);
     for (const e of bad) expect(validate.event(e)).toBe(false);

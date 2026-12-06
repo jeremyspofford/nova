@@ -11,6 +11,7 @@
     "@nova/adapter-runtime-process": "*",
     "@nova/contracts": "*",
     "@nova/service-manager": "*",
-    "@nova/shared": "*"
+    "@nova/shared": "*",
+    "yaml": "2.9.1"
   }
 }

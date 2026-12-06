@@ -1,7 +1,7 @@
 // The hub as wired by its composition root: HTTP API, default-deny auth,
 // dev sign-in, Service Manager with the process runtime, events over SSE.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,9 @@ import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { processFixtures as fx } from "../contract/service-runtime/process-fixtures.ts";
 import { waitFor } from "../contract/wait.ts";
+import { counter, harness, Pacer, settle, spawnReq, worker } from "../agents/support.ts";
+import { ok } from "@nova/contracts/errors/result";
+import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 
 let dataDir: string;
 let hub: Hub | undefined;
@@ -237,7 +240,7 @@ describe("hub API", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, any>;
     expect(body).toMatchObject({ status: "healthy", version: "0.1.0-test", services: [] });
-    expect(Object.keys(body["components"]).sort()).toEqual(["auth", "event-bus", "memory", "runtime", "service-manager"]);
+    expect(Object.keys(body["components"]).sort()).toEqual(["agents", "auth", "devices", "event-bus", "memory", "runtime", "service-manager"]);
   });
 
   it("installs a service, lists it, shows it healthy, and streams its health events", async () => {
@@ -366,6 +369,217 @@ describe("hub API", () => {
     expect(unknown.status).toBe(404);
     const wrongType = await api("/api/services", { method: "POST", headers: { "content-type": "text/plain" }, body: "hi" });
     expect(wrongType.status).toBe(415);
+  });
+});
+
+describe("hub API: background agents", () => {
+  async function startWithAgents(devNamespaces: string[] = ["system", "personal"]) {
+    const pacer = new Pacer();
+    const c = counter("count", pacer);
+    hub = await buildHub(config({ devAuthNamespaces: devNamespaces, agents: { machines: [{ id: "hub", maxConcurrent: 2 }] } }), {
+      devAuth: true, version: "0.1.0-test", log: () => {}, workers: [c.worker],
+    });
+    await hub.listen();
+    return { pacer, starts: c.starts };
+  }
+  const spawn = (namespace = "personal", total = 3) =>
+    hub!.agents.spawn({
+      kind: "worker", worker: "count", goal: `count to ${total}`, input: { total },
+      spawnedBy: { kind: "session", ref: "chat-1" }, authority: { approvalTier: 1, namespaces: [namespace] }, budget: { limitCents: 50 },
+    });
+
+  it("is behind sign-in like every other route", async () => {
+    hub = await buildHub(config(), { devAuth: false, version: "0.1.0-test", log: () => {} });
+    await hub.listen();
+    expect((await api("/api/agents")).status).toBe(401);
+    expect((await postJson("/api/agents/x/stop", {})).status).toBe(401);
+  });
+
+  it("lists runs with what they do, elapsed and spend; pause, resume and stop them", async () => {
+    const { pacer } = await startWithAgents();
+    const a = await spawn();
+    const b = await spawn();
+    if (!a.ok || !b.ok) throw new Error("spawn failed");
+    pacer.release(2);
+    await waitFor("one step each", async () => {
+      const body = (await (await api("/api/agents")).json()) as { agents: Array<{ spentCents: number }> };
+      return body.agents.every((v) => v.spentCents === 1);
+    });
+    const list = (await (await api("/api/agents")).json()) as { agents: Array<{ run: { id: string; status: string }; doing: string; elapsedMs: number; spentCents: number }> };
+    expect(list.agents.map((v) => v.run.id)).toEqual([a.value.id, b.value.id]);
+    expect(list.agents[0]).toMatchObject({ doing: "counted 1 of 3", spentCents: 1 });
+    expect(typeof list.agents[0]!.elapsedMs).toBe("number");
+
+    const paused = await postJson(`/api/agents/${a.value.id}/pause`, {});
+    expect(paused.status).toBe(200);
+    expect(((await paused.json()) as { status: string; pauseReason: string })).toMatchObject({ status: "paused", pauseReason: "owner" });
+    const stopped = (await (await postJson(`/api/agents/${b.value.id}/stop`, {})).json()) as { status: string };
+    expect(stopped.status).toBe("cancelled");
+    expect((await postJson(`/api/agents/${b.value.id}/resume`, {})).status).toBe(409);
+    expect((await postJson(`/api/agents/${a.value.id}/resume`, {})).status).toBe(200);
+    pacer.release(10);
+    await waitFor("a finished", async () => ((await (await api(`/api/agents/${a.value.id}`)).json()) as { run: { status: string } }).run.status === "succeeded");
+    expect((await api("/api/agents?status=cancelled").then((r) => r.json()) as { agents: unknown[] }).agents).toHaveLength(1);
+  });
+
+  it("says with a code why a queued run waits", async () => {
+    await startWithAgents();
+    for (let i = 0; i < 3; i++) if (!(await spawn()).ok) throw new Error("spawn failed");
+    const list = (await (await api("/api/agents?status=queued")).json()) as { agents: Array<{ waiting?: { code: string; machine?: string }; doing: string }> };
+    expect(list.agents).toHaveLength(1);
+    expect(list.agents[0]!.waiting).toEqual({ code: "machine-full", machine: "hub" });
+    expect(list.agents[0]!.doing).toMatch(/free slot on hub/);
+  });
+
+  it("refuses an unknown status filter with invalid-input", async () => {
+    await startWithAgents();
+    const bad = await api("/api/agents?status=running,bogus");
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: { code: string } }).error.code).toBe("invalid-input");
+    expect((await api("/api/agents?status=running,queued")).status).toBe(200);
+  });
+
+  it("shows only runs in the caller's namespaces", async () => {
+    await startWithAgents(["system"]);
+    const r = await spawn("personal");
+    if (!r.ok) throw r.error;
+    const list = (await (await api("/api/agents")).json()) as { agents: unknown[] };
+    expect(list.agents).toHaveLength(0);
+    expect((await api(`/api/agents/${r.value.id}`)).status).toBe(404);
+    expect((await postJson(`/api/agents/${r.value.id}/stop`, {})).status).toBe(404);
+  });
+
+  // Root ignores directory permissions: the write cannot be made to fail this way.
+  it.skipIf(process.getuid?.() === 0)("answers 503 unavailable when the run files cannot be written, and nothing changes", async () => {
+    await startWithAgents();
+    const r = await spawn();
+    if (!r.ok) throw r.error;
+    const runs = join(dataDir, "agents", "runs");
+    chmodSync(runs, 0o500);
+    try {
+      const stop = await postJson(`/api/agents/${r.value.id}/stop`, {});
+      expect(stop.status).toBe(503);
+      const body = (await stop.json()) as { error: { code: string; message: string } };
+      expect(body.error.code).toBe("unavailable");
+      expect(body.error.message).not.toContain(dataDir);
+      expect(((await (await api(`/api/agents/${r.value.id}`)).json()) as { run: { status: string } }).run.status).toBe("running");
+    } finally {
+      chmodSync(runs, 0o700);
+    }
+    expect((await postJson(`/api/agents/${r.value.id}/stop`, {})).status).toBe(200);
+  });
+
+  it("reports the agent runtime in /health", async () => {
+    await startWithAgents();
+    const body = (await (await api("/health")).json()) as { components: Record<string, { status: string }> };
+    expect(body.components["agents"]?.status).toBe("healthy");
+  });
+});
+
+describe("hub API: only the owner controls and answers background runs (fourth review)", () => {
+  /** A hub server whose every caller is the given principal kind, over a real agent runtime. */
+  async function serve(kind: Principal["kind"]) {
+    const h = harness();
+    const pacer = new Pacer();
+    const asker = worker("asker", async function* (ctx) {
+      if (ctx.answers.length === 0) {
+        yield { type: "park", question: "Which folder?" };
+        return;
+      }
+      yield { type: "result", summary: "ok" };
+    });
+    const rt = await h.open({ workers: [counter("count", pacer).worker, asker] });
+    const auth: RequestAuthPort = {
+      authenticate: async () => ok({ id: `${kind}-1`, kind, via: "test", namespaces: ["personal"] }),
+      health: async () => ({ status: "healthy", checkedAt: new Date().toISOString() }),
+    };
+    const services = { list: async () => ({ ok: true, value: [] }) } as unknown as ServiceManagerPort;
+    const server = createHubServer({ services, auth, bus: h.bus, agents: rt, components: {}, version: "test", log: () => {} });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const call = (path: string, method = "GET", body?: unknown) =>
+      fetch(base + path, { method, ...(body !== undefined ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) });
+    const close = async () => {
+      await new Promise<void>((r) => server.close(() => r()));
+      await rt.close();
+      rmSync(h.dir, { recursive: true, force: true });
+    };
+    return { rt, call, close };
+  }
+
+  for (const kind of ["user", "service", "device"] as const) {
+    it(`a ${kind} principal may read runs in its namespaces but not pause, resume, stop or answer them (403)`, async () => {
+      const { rt, call, close } = await serve(kind);
+      try {
+        const counting = await rt.spawn(spawnReq("count", { input: { total: 3 } }));
+        const parked = await rt.spawn(spawnReq("asker"));
+        if (!counting.ok || !parked.ok) throw new Error("spawn failed");
+        await settle();
+        expect((await call("/api/agents")).status).toBe(200);
+        expect((await call(`/api/agents/${counting.value.id}`)).status).toBe(200);
+        for (const action of ["pause", "resume", "stop"]) {
+          const r = await call(`/api/agents/${counting.value.id}/${action}`, "POST", {});
+          expect(r.status).toBe(403);
+          expect(((await r.json()) as { error: { code: string } }).error.code).toBe("permission-denied");
+        }
+        const a = await call(`/api/agents/${parked.value.id}/answer`, "POST", { answer: "docs" });
+        expect(a.status).toBe(403);
+        expect((await rt.get(counting.value.id)).ok && ((await rt.get(counting.value.id)) as { value: { run: { status: string } } }).value.run.status).toBe("running");
+        expect(((await rt.get(parked.value.id)) as { value: { run: { status: string } } }).value.run.status).toBe("parked");
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  it("the owner may pause, resume, stop and answer", async () => {
+    const { rt, call, close } = await serve("owner");
+    try {
+      const counting = await rt.spawn(spawnReq("count", { input: { total: 3 } }));
+      const parked = await rt.spawn(spawnReq("asker"));
+      if (!counting.ok || !parked.ok) throw new Error("spawn failed");
+      await settle();
+      expect((await call(`/api/agents/${counting.value.id}/pause`, "POST", {})).status).toBe(200);
+      expect((await call(`/api/agents/${counting.value.id}/resume`, "POST", {})).status).toBe(200);
+      expect((await call(`/api/agents/${counting.value.id}/stop`, "POST", {})).status).toBe(200);
+      expect((await call(`/api/agents/${parked.value.id}/answer`, "POST", { answer: "docs" })).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("hub API: a worker's exception text never reaches GET /api/agents/:id (fourth review)", () => {
+  it("a worker that throws an error quoting a path: the run's error carries the class only", async () => {
+    const thrower = worker("thrower", async function* () {
+      yield { type: "progress", note: "reading" };
+      throw new Error(`EACCES: permission denied, open '${dataDir}/secret/plan.md'`);
+    });
+    hub = await buildHub(config({ devAuthNamespaces: ["personal"] }), { devAuth: true, version: "0.1.0-test", log: () => {}, workers: [thrower] });
+    await hub.listen();
+    const r = await hub.agents.spawn({
+      kind: "worker", worker: "thrower", goal: "read the plan", spawnedBy: { kind: "session", ref: "chat-1" },
+      authority: { approvalTier: 1, namespaces: ["personal"] }, budget: { limitCents: 10 },
+    });
+    if (!r.ok) throw r.error;
+    await waitFor("failed", async () => ((await (await api(`/api/agents/${r.value.id}`)).json()) as { run: { status: string } }).run.status === "failed");
+    const text = await (await api(`/api/agents/${r.value.id}`)).text();
+    expect(text).not.toContain(dataDir);
+    expect(text).not.toMatch(/secret|EACCES/);
+    const list = await (await api("/api/agents")).text();
+    expect(list).not.toContain(dataDir);
+  });
+});
+
+describe("hub config: agents", () => {
+  it("defaults to one hub machine and $10/day background pacing", () => {
+    const c = parseHubConfig({ dataDir: "/tmp/x" }, "/");
+    expect(c.agents).toEqual({ machines: [{ id: "hub", maxConcurrent: 4 }], seats: [], providerLimits: {}, dailyBackgroundBudgetCents: 1000, overCap: "defer" });
+  });
+
+  it("rejects bad agents settings", () => {
+    expect(() => parseHubConfig({ dataDir: "/tmp/x", agents: { overCap: "maybe", seats: [{ id: "s", provider: "p", machine: "nowhere" }], timeZone: "Mars/Olympus" } }, "/"))
+      .toThrow(/machine must be one of[\s\S]*overCap[\s\S]*timeZone/);
   });
 });
 

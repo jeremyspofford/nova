@@ -15,9 +15,19 @@ export interface ChatMessage {
     role: ChatRole;
     content: string;
 }
+/**
+ * Where a request may be served. "local-only": only by a model models()
+ * reports as local; the request tells the gateway, per request, to use no
+ * fallback, retry or load-balanced deployment that is not local (see
+ * "Placement" above). "any": any
+ * model the gateway routes to.
+ */
+export type LlmPlacement = "local-only" | "any";
 export interface ChatRequest {
     /** A model id from models(). */
     model: string;
+    /** Where the request may be served. Required: there is no default. */
+    placement: LlmPlacement;
     /** In order, oldest first. At least one message. */
     messages: ChatMessage[];
     /** Cap on reply tokens. */
@@ -41,7 +51,7 @@ export interface LlmAttribution {
 }
 /** What one call used. */
 export interface LlmUsage {
-    /** The model that actually answered (a gateway may route to a fallback). */
+    /** The model that actually answered (under placement "any" a gateway may route to a fallback; under "local-only" it is always a local model). */
     model: string;
     inputTokens: number;
     outputTokens: number;

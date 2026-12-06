@@ -88,7 +88,15 @@ export function memoryContract(name: string, makeMemory: (bus: EventBusPort) => 
       expect(upd.ok && upd.value.id).toBe(rec.id);
       const back = await memory.read(PERSONAL, rec.id);
       expect(back.ok && back.value.body).toContain("RTX card");
-      expect(back.ok && back.value.provenance.source.ref).toBe("chat-2026-12-06");
+      // Provenance says where the memory came from: an update keeps it and records the edit separately.
+      expect(back.ok && back.value.provenance).toEqual(rec.provenance);
+      expect(back.ok && back.value.lastEdit).toMatchObject({ author: provenance("personal").author, source: { kind: "conversation", ref: "chat-2026-12-06" } });
+      const merged = await memory.write(PERSONAL, { id: rec.id, namespace: "personal", body: "body only", provenance: provenance("personal") });
+      expect(merged.ok && merged.value.title).toBe("The Dell");
+      const cleared = await memory.write(PERSONAL, { id: rec.id, namespace: "personal", body: "body only", provenance: provenance("personal"), clear: ["title"] });
+      expect(cleared.ok && cleared.value.title).toBeUndefined();
+      const stale = await memory.write(PERSONAL, { id: rec.id, namespace: "personal", body: "y", provenance: provenance("personal"), expectedContentSha256: "0".repeat(64) });
+      expect(!stale.ok && stale.error.code).toBe("conflict");
       const missing = await memory.write(PERSONAL, { id: "m-nope", namespace: "personal", body: "x", provenance: provenance("personal") });
       expect(!missing.ok && missing.error.code).toBe("not-found");
       const move = await memory.write(EVERYTHING, { id: rec.id, namespace: "vividcloud", body: "x", provenance: provenance("vividcloud") });
@@ -184,8 +192,8 @@ export function memoryContract(name: string, makeMemory: (bus: EventBusPort) => 
 
     it("every event it publishes passes the real event validator and carries ids only", async () => {
       const { memory, write, bus } = await setup();
-      const rec = await write("personal", "Bank PIN", "My bank PIN is 4921.");
-      const changed = await memory.write(PERSONAL, { id: rec.id, namespace: "personal", body: "My bank PIN is 4922.", provenance: provenance("personal") });
+      const rec = await write("personal", "Bank PIN", "My bank PIN is quokka-4921.");
+      const changed = await memory.write(PERSONAL, { id: rec.id, namespace: "personal", body: "My bank PIN is wombat-4922.", provenance: provenance("personal") });
       expect(changed.ok).toBe(true);
       const del = await memory.delete(PERSONAL, rec.id, OWNER);
       expect(del.ok).toBe(true);
@@ -194,7 +202,8 @@ export function memoryContract(name: string, makeMemory: (bus: EventBusPort) => 
       for (const e of bus.events) {
         expect(Object.keys(e.payload).sort()).toEqual(e.type === "memory.deleted" ? ["recordId", "state"] : ["recordId"]);
       }
-      expect(JSON.stringify(bus.events)).not.toMatch(/PIN|4921|4922|Bank/);
+      // Markers are non-hex words: a random event id can contain any digits.
+      expect(JSON.stringify(bus.events)).not.toMatch(/PIN|quokka|wombat|Bank/);
     });
 
     it("scan reports on the scope and health answers", async () => {

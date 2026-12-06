@@ -15,6 +15,11 @@ export interface JournalRef {
     /** The content file, relative to the store root: '/'-separated segments of letters, digits, '.', '_' and '-', no segment starting with '.', no leading '/', no spaces. Optional; a writer whose path does not fit omits it and the id alone locates the content. */
     path?: string;
 }
+/** Who caused the event, when that is not plain from `role` (e.g. who deleted a message): a kind and an id, never a name or other free text. Optional. */
+export interface JournalActor {
+    kind: "owner" | "agent" | "device" | "service";
+    id: string;
+}
 /** One line of the journal (#18). Append-only: an entry is never edited or removed in place; a correction is a new entry that names the one it corrects. The journal holds no content, ever (docs/adr/0001-journal-holds-no-content.md): a line records that something happened (event kind, time, session, namespace, shard, seq) and points through `ref` to the file where the content lives. Real deletion removes that file, so the content is gone and the journal keeps only a content-free trace. Every object here is closed (no additional properties) and every string is a bounded identifier, so no free text fits in a line. One journal file per device/agent/project/date. Hub ingest consolidates journals into central memory, reading content through `ref`. */
 export interface JournalEntry {
     id: string;
@@ -28,6 +33,7 @@ export interface JournalEntry {
     /** What happened: a dotted lower-case event kind, e.g. 'message.appended', 'memory.written', 'memory.deleted'. An identifier, never free text. */
     kind: string;
     ref?: JournalRef;
+    actor?: JournalActor;
     /** The run this entry belongs to, if any. */
     runId?: string;
     /** Id of an earlier entry this one corrects. */
@@ -83,6 +89,9 @@ export declare const journalEntrySchema: {
         readonly ref: {
             readonly $ref: "#/$defs/JournalRef";
         };
+        readonly actor: {
+            readonly $ref: "#/$defs/JournalActor";
+        };
         readonly runId: {
             readonly description: "The run this entry belongs to, if any.";
             readonly type: "string";
@@ -119,6 +128,25 @@ export declare const journalEntrySchema: {
                     readonly description: "UTC calendar date, YYYY-MM-DD.";
                     readonly type: "string";
                     readonly format: "date";
+                };
+            };
+        };
+        readonly JournalActor: {
+            readonly title: "JournalActor";
+            readonly description: "Who caused the event, when that is not plain from `role` (e.g. who deleted a message): a kind and an id, never a name or other free text. Optional.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["kind", "id"];
+            readonly properties: {
+                readonly kind: {
+                    readonly type: "string";
+                    readonly enum: readonly ["owner", "agent", "device", "service"];
+                };
+                readonly id: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                    readonly maxLength: 128;
+                    readonly pattern: "^[A-Za-z0-9_.:-]+$";
                 };
             };
         };

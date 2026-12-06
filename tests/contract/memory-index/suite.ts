@@ -76,12 +76,12 @@ export function memoryIndexContract(name: string, makeIndex: () => MemoryIndexPo
 
     it("delete propagation: a removed record is gone from every search, and remove is idempotent", async () => {
       const index = await filled();
-      expect((await index.remove("m-beelink-hub")).ok).toBe(true);
+      expect((await index.remove("m-beelink-hub", "personal")).ok).toBe(true);
       for (const q of [...QUERIES, { text: "Beelink", namespaces: ALL }, { text: "Wake-on-LAN", namespaces: ALL }]) {
         expect(await hits(index, q)).not.toContain("m-beelink-hub");
       }
-      expect((await index.remove("m-beelink-hub")).ok).toBe(true);
-      expect((await index.remove("m-never-existed")).ok).toBe(true);
+      expect((await index.remove("m-beelink-hub", "personal")).ok).toBe(true);
+      expect((await index.remove("m-never-existed", "personal")).ok).toBe(true);
     });
 
     it("rebuilt from the files, it answers every query exactly as before", async () => {
@@ -106,6 +106,19 @@ export function memoryIndexContract(name: string, makeIndex: () => MemoryIndexPo
       expect(report.ok && report.value.indexed).toBe(remaining.length);
       expect(await hits(index, { text: "Beelink", namespaces: ALL })).toEqual([]);
       expect(await hits(index, { text: "Dell", namespaces: ALL })).toContain("m-dell-tailnet");
+    });
+
+    it("a record is (namespace, id): the same id in two namespaces is two entries, removed one at a time", async () => {
+      const index = await makeIndex();
+      const base = fixtureRecords[0]!;
+      await index.upsert(liveRecord({ ...base, id: "pin", namespace: "personal", body: "personal zebra" }));
+      await index.upsert(liveRecord({ ...base, id: "pin", namespace: "vividcloud", body: "work zebra" }));
+      const r = await index.search({ text: "zebra", namespaces: ALL });
+      expect(r.ok && r.value.map((h) => `${h.namespace}:${h.id}`)).toEqual(["personal:pin", "vividcloud:pin"]);
+      expect((await index.remove("pin", "personal")).ok).toBe(true);
+      const after = await index.search({ text: "zebra", namespaces: ALL });
+      expect(after.ok && after.value.map((h) => `${h.namespace}:${h.id}`)).toEqual(["vividcloud:pin"]);
+      expect(await hits(index, { text: "personal zebra", namespaces: ["personal"] })).toEqual([]);
     });
 
     it("reports its health", async () => {

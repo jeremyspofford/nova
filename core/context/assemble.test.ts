@@ -30,12 +30,12 @@ describe("context assembly", () => {
   });
 
   it("puts SOUL first, and leaves it out with a note when it does not fit", async () => {
-    const ok1 = await assembleContext({ soul: { path: "SOUL.md", text: "You are Nova." }, history: [], message: { id: "n", text: "hi" }, scope: { namespaces: [] } });
+    const ok1 = await assembleContext({ soul: { text: "You are Nova." }, history: [], message: { id: "n", text: "hi" }, scope: { namespaces: [] } });
     if (!ok1.ok) throw ok1.error;
     expect(ok1.value.messages[0]).toEqual({ role: "system", content: "You are Nova." });
-    const big = await assembleContext({ soul: { path: "SOUL.md", text: "x".repeat(1000) }, history: [], message: { id: "n", text: "hi" }, scope: { namespaces: [] }, budgetTokens: 50 });
+    const big = await assembleContext({ soul: { text: "x".repeat(1000) }, history: [], message: { id: "n", text: "hi" }, scope: { namespaces: [] }, budgetTokens: 50 });
     if (!big.ok) throw big.error;
     expect(big.value.messages).toEqual([{ role: "user", content: "hi" }]);
-    expect(big.value.report.left[0]).toMatchObject({ kind: "soul", id: "SOUL.md" });
+    expect(big.value.report.left[0]).toMatchObject({ kind: "soul", id: "soul" });
   });
 });

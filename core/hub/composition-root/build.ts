@@ -7,36 +7,53 @@
 //   service runtime  -> adapters/runtime-process (ProcessRuntime)
 //   event bus        -> core/hub/event-bus (InProcessEventBus)
 //   service manager  -> services/service-manager (ServiceManager, in-process)
+//   device registry  -> core/devices (FileDeviceRegistry), schema validators from
+//                       packages/shared/src/device-validator.ts
 //   request auth     -> DenyAllRequestAuth, or DevTokenRequestAuth with --dev-auth
 //                       (a random token per start, in <dataDir>/dev-auth-token, 0600)
 //                       (Authentik, #27, will be wired here behind the same port)
+//   agent runtime    -> core/agents (AgentRuntime), data in <dataDir>/agents, with the
+//                       workers and workspace provider given to buildHub (none yet in
+//                       production: LLM seat workers and a worktree provider arrive as
+//                       adapters; agents-demo.dev.ts registers the demo count-files-worker.dev.ts)
 //   memory           -> core/memory FileMemoryStore on config.memory.root, with the
 //                       grep index (vector and Graphiti indexes join the indexes map)
 //   seats            -> core/seats SeatRegistry from config.seats / config.namespaces
 //   chat             -> core/chat ChatStore on config.chat.root + ChatService
 //   LLM providers    -> NONE yet. No LLMProviderPort adapter exists in this build
 //                       (adapters/llm-litellm/ is Track B's); every seat resolves to
-//                       "not connected" and chat answers with an honest error, never
-//                       a made-up reply. The adapter is wired here, from config.
+//                       "not connected", the picker picks none, and chat says so
+//                       honestly, never with a made-up reply. The adapter is wired
+//                       here, from config (BuildOptions.providers hands one in until then).
+//   seat connectivity-> a seat is connected when a provider serves it. A subscription
+//                       seat never is yet: it is driven as an agent (Claude Code, Codex),
+//                       not served through LLMProviderPort, and seat driving has not landed.
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
+import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
+import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
 import { DenyAllRequestAuth, DevTokenRequestAuth, isLoopback } from "../auth.ts";
 import { InProcessEventBus } from "../event-bus.ts";
+import { FileDeviceRegistry } from "../../devices/registry.ts";
+import { deviceValidators } from "@nova/shared/device-validator";
 import { validateEvent } from "@nova/shared/event-validator";
+import { validateRun } from "@nova/shared/run-validator";
+import { AgentRuntime } from "../../agents/runtime.ts";
 import { createHubServer } from "../server.ts";
 import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
 import { memoryValidators } from "@nova/shared/memory-validator";
 import type { HubConfig } from "./config.ts";
-import { readFile } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
+import { readSoulFile } from "./soul.ts";
 import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import { validateJournalEntry } from "@nova/shared/memory-validator";
-import { ChatService } from "../../chat/service.ts";
+import { ChatService, type ProviderResolver } from "../../chat/service.ts";
 import { ChatStore } from "../../chat/store.ts";
 import { SeatRegistry } from "../../seats/registry.ts";
 import type { Seat } from "../../seats/seat.ts";
@@ -46,12 +63,21 @@ export interface BuildOptions {
   devAuth?: boolean;
   version?: string;
   log?: (line: string) => void;
+  /** Background-agent workers to register. */
+  workers?: AgentWorker[];
+  /** Isolation for workers that require a workspace; without one they are refused. */
+  workspaces?: WorkspaceProviderPort;
   /**
    * Called once with the dev sign-in token and the file it was written to,
    * so the caller can show it to the person who started the hub. The token
    * never goes through `log`.
    */
   onDevToken?: (token: string, file: string) => void;
+  /**
+   * The LLM provider for a seat, until an adapter is wired here from config.
+   * Absent: no seat is connected. Tests hand in the reference client.
+   */
+  providers?: ProviderResolver;
 }
 
 /** Name of the dev sign-in token file inside the data directory. */
@@ -66,9 +92,11 @@ export interface Hub {
   readonly bus: InProcessEventBus;
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
+  readonly agents: AgentRuntime;
   readonly memory: FileMemoryStore;
   readonly seats: SeatRegistry;
   readonly chat: ChatService;
+  readonly devices: FileDeviceRegistry;
   /** The dev sign-in token, when --dev-auth is on. */
   readonly devToken?: string;
 }
@@ -112,8 +140,34 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log: (l) => log(`service-manager: ${l}`),
   });
 
-  // Every health change goes to the hub log as well.
-  bus.subscribe({ namespaces: [config.eventNamespace], types: ["service.*"] }, (e) => {
+  const agents = await AgentRuntime.open({
+    dataDir: join(config.dataDir, "agents"),
+    bus,
+    workers: options.workers ?? [],
+    machines: config.agents.machines,
+    seats: config.agents.seats,
+    providerLimits: config.agents.providerLimits,
+    pacing: {
+      dailyBackgroundCents: config.agents.dailyBackgroundBudgetCents,
+      overCap: config.agents.overCap,
+      ...(config.agents.timeZone ? { timeZone: config.agents.timeZone } : {}),
+    },
+    ...(options.workspaces ? { workspaces: options.workspaces } : {}),
+    validateRun,
+    log: (l) => log(`agents: ${l}`),
+  });
+
+  const devices = await FileDeviceRegistry.open({
+    dataDir: config.dataDir,
+    bus,
+    eventNamespace: config.eventNamespace,
+    validate: deviceValidators,
+    ...config.devices,
+    log: (l) => log(`devices: ${l}`),
+  });
+
+  // Every health change goes to the hub log as well (ids and statuses only).
+  bus.subscribe({ namespaces: [config.eventNamespace], types: ["service.*", "device.*"] }, (e) => {
     log(`event: ${e.type} ${JSON.stringify(e.payload)}`);
   });
 
@@ -127,37 +181,39 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
   });
   log(`hub: memory at ${config.memory.root} (${(await memory.health()).message})`);
 
-  const seats = new SeatRegistry(config.seats);
-  const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry });
   // No provider adapter exists yet; this is where adapters/llm-litellm/ is wired from config.
-  const providers = (_seat: Seat): LlmProviderPort | undefined => undefined;
+  const provided = options.providers ?? ((_seat: Seat): LlmProviderPort | undefined => undefined);
+  // A subscription seat is not served through the provider port (it is driven as an agent), so it is not connected until seat driving lands.
+  const providers = (seat: Seat): LlmProviderPort | undefined => (seat.kind === "subscription" ? undefined : provided(seat));
+  const seats = new SeatRegistry({ ...config.seats, connected: (s) => providers(s) !== undefined });
+  const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry, log: (l) => log(l) });
   const soulFile = config.chat.soulFile;
+  // Both sides through realpath: a SOUL file reached by a symlink, or a memory root that is one, is still found in its namespace.
+  const memoryRootReal = await realpath(config.memory.root);
   const chat = new ChatService({
     store: chatStore,
     seats,
     providers,
     memory,
-    ...(soulFile ? { soul: async () => {
-      // Read fresh for each reply, so a hand edit applies at once. A missing or unreadable file is left out (the context report says so), never fatal.
-      const text = await readFile(soulFile, "utf8").catch((e: unknown) => {
-        log(`hub: SOUL file ${soulFile} could not be read: ${e instanceof Error ? e.message : String(e)}`);
-        return undefined;
-      });
-      return text === undefined ? undefined : { path: soulFile, text };
-    } } : {}),
+    // Read fresh for each reply, so a hand edit applies at once. The file is opened once and its namespace taken from the open
+    // file itself (soul.ts): a link repointed meanwhile cannot pair one file's text with another's namespace. A hard-linked
+    // file is withheld from cloud seats. A missing or unreadable file is left out (logged by code), never fatal.
+    ...(soulFile ? { soul: () => readSoulFile(soulFile, memoryRootReal, log) } : {}),
     ...(config.chat.contextBudgetTokens !== undefined ? { contextBudgetTokens: config.chat.contextBudgetTokens } : {}),
     ...(config.chat.recentMessages !== undefined ? { recentMessages: config.chat.recentMessages } : {}),
   });
-  const connected = seats.list().filter((s) => providers(s) !== undefined).length;
+  const connected = seats.list().filter((s) => seats.isConnected(s.id)).length;
   log(`hub: chat at ${config.chat.root}; ${seats.list().length} seat(s), default ${seats.defaultSeatId ?? "none"}, ${connected} connected to a model provider`);
 
   const server = createHubServer({
     services: manager,
     auth,
     bus,
+    agents,
     memory,
-    chat: { chat, store: chatStore, seats, connected: (s) => providers(s) !== undefined },
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory },
+    chat: { chat, store: chatStore, seats },
+    devices,
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, agents, devices },
     version: options.version ?? "0.0.0",
     publicHosts: config.listen.publicHosts,
     allowedOrigins: config.allowedOrigins,
@@ -169,9 +225,11 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     bus,
     manager,
     runtime,
+    agents,
     memory,
     seats,
     chat,
+    devices,
     ...(devToken !== undefined ? { devToken } : {}),
     listen: () =>
       new Promise((resolve, reject) => {
@@ -189,8 +247,10 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
+      await agents.close();
       // Changes in progress finish (an update's health gate is cut short) before
       // the runtime stops everything, so no process starts after close().
+      devices.close();
       await manager.close();
       await runtime.close();
       if (devToken !== undefined) rmSync(tokenFile, { force: true });

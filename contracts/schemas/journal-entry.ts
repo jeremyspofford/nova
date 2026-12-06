@@ -21,6 +21,12 @@ export interface JournalRef {
   path?: string;
 }
 
+/** Who caused the event, when that is not plain from `role` (e.g. who deleted a message): a kind and an id, never a name or other free text. Optional. */
+export interface JournalActor {
+  kind: "owner" | "agent" | "device" | "service";
+  id: string;
+}
+
 /** One line of the journal (#18). Append-only: an entry is never edited or removed in place; a correction is a new entry that names the one it corrects. The journal holds no content, ever (docs/adr/0001-journal-holds-no-content.md): a line records that something happened (event kind, time, session, namespace, shard, seq) and points through `ref` to the file where the content lives. Real deletion removes that file, so the content is gone and the journal keeps only a content-free trace. Every object here is closed (no additional properties) and every string is a bounded identifier, so no free text fits in a line. One journal file per device/agent/project/date. Hub ingest consolidates journals into central memory, reading content through `ref`. */
 export interface JournalEntry {
   id: string;
@@ -34,6 +40,7 @@ export interface JournalEntry {
   /** What happened: a dotted lower-case event kind, e.g. 'message.appended', 'memory.written', 'memory.deleted'. An identifier, never free text. */
   kind: string;
   ref?: JournalRef;
+  actor?: JournalActor;
   /** The run this entry belongs to, if any. */
   runId?: string;
   /** Id of an earlier entry this one corrects. */
@@ -104,6 +111,9 @@ export const journalEntrySchema = {
     "ref": {
       "$ref": "#/$defs/JournalRef"
     },
+    "actor": {
+      "$ref": "#/$defs/JournalActor"
+    },
     "runId": {
       "description": "The run this entry belongs to, if any.",
       "type": "string",
@@ -145,6 +155,33 @@ export const journalEntrySchema = {
           "description": "UTC calendar date, YYYY-MM-DD.",
           "type": "string",
           "format": "date"
+        }
+      }
+    },
+    "JournalActor": {
+      "title": "JournalActor",
+      "description": "Who caused the event, when that is not plain from `role` (e.g. who deleted a message): a kind and an id, never a name or other free text. Optional.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "agent",
+            "device",
+            "service"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.:-]+$"
         }
       }
     },

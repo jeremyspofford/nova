@@ -51,8 +51,9 @@ afterEach(async () => {
 async function setup(options: { providers?: (s: Seat) => LlmProviderPort | undefined; memory?: boolean; soul?: string } = {}) {
   const chatRoot = join(root, "chat");
   const store = await ChatStore.open({ root: chatRoot, validateJournal: validateJournalEntry });
-  const seats = new SeatRegistry({ seats: [API_SEAT, LOCAL_SEAT], defaultSeatId: "claude-api", namespaces: { "personal/health": { localOnly: true } } });
   const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] });
+  const providers = options.providers ?? (() => client);
+  const seats = new SeatRegistry({ seats: [API_SEAT, LOCAL_SEAT], defaultSeatId: "claude-api", namespaces: { "personal/health": { localOnly: true } }, connected: (s) => providers(s) !== undefined });
   // The real validating bus (via the memory suite's recorder): memory events are checked against their schemas.
   const bus = new RecordingBus();
   const memory = options.memory
@@ -63,7 +64,7 @@ async function setup(options: { providers?: (s: Seat) => LlmProviderPort | undef
   const chat = new ChatService({
     store,
     seats,
-    providers: options.providers ?? (() => client),
+    providers,
     ...(memory ? { memory } : {}),
     ...(options.soul !== undefined ? { soul: async () => ({ path: soulPath, text: readFileSync(soulPath, "utf8") }) } : {}),
   });
@@ -178,7 +179,8 @@ describe("chat core", () => {
     // Events carry ids only: no memory body or title, no chat message, and none was refused.
     expect(bus.rejected).toEqual([]);
     expect(bus.events.map((e) => e.type)).toEqual(["memory.written", "memory.written"]);
-    expect(JSON.stringify(bus.events)).not.toMatch(/Dell|tailnet|8950|Acme|1234/);
+    // (Matched on the bodies' phrases: a random event id can contain "1234" or "8950" by chance.)
+    expect(JSON.stringify(bus.events)).not.toMatch(/Dell|tailnet|node 8950|Acme|node 1234/);
   });
 
   it("deleting a message removes its text from the whole data root, journal included", async () => {
@@ -192,24 +194,28 @@ describe("chat core", () => {
     if (owner?.type !== "owner-message") throw new Error("no owner message");
     expect(grep(root, "4417-unique-text")).toEqual([join(chatRoot, owner.message.path)]);
 
-    const del = await store.deleteMessage(c.value.session, owner.message.id);
+    const del = await store.deleteMessage(c.value.session, owner.message.id, OWNER);
     expect(del).toEqual(ok({ id: owner.message.id, deleted: true }));
     expect(grep(root, "4417-unique-text")).toEqual([]);
     expect(grep(root, "bank PIN")).toEqual([]);
     const lines = journalLines(chatRoot);
-    expect(lines.at(-1)).toMatchObject({ kind: "message.deleted", ref: { kind: "message", id: owner.message.id } });
+    expect(lines.at(-1)).toMatchObject({ kind: "message.deleted", role: "owner", ref: { kind: "message", id: owner.message.id }, actor: OWNER });
     const after = await store.listMessages(c.value.session);
     expect(after.ok && after.value.map((m) => m.text)).toEqual(["Noted."]);
-    expect((await store.deleteMessage(c.value.session, owner.message.id)).ok).toBe(false);
+    expect((await store.deleteMessage(c.value.session, owner.message.id, OWNER)).ok).toBe(false);
     // Nothing the turn published (through the real validating bus) held the text.
     expect(bus.rejected).toEqual([]);
     expect(JSON.stringify(bus.events)).not.toMatch(/4417|bank PIN|Noted/);
   });
 
   it("with no provider connected, stores the owner's message and answers with an honest error, never a reply", async () => {
-    const { chat, store } = await setup({ providers: () => undefined });
+    // Connected when the session is made; every connection gone by the time the message is posted.
+    let up = true;
+    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] });
+    const { chat, store } = await setup({ providers: () => (up ? client : undefined) });
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;
+    up = false;
     const events = await post(chat, c.value.session.id, "Hello?");
     expect(events.map((e) => e.type)).toEqual(["owner-message", "error"]);
     const e = events[1];
@@ -235,7 +241,7 @@ describe("chat core", () => {
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal/health", project: "general" });
     if (!c.ok) throw c.error;
     // Forge a session made before the policy: same store, cloud seat.
-    const old = await store.createSession({ ...c.value.session, seatId: "claude-api", agent: "litellm", machine: "beelink" });
+    const old = await store.createSession({ ...c.value.session, seatId: "claude-api", agent: "litellm", machine: "beelink", seatLocation: "cloud", localOnly: false });
     if (!old.ok) throw old.error;
     const events = await post(chat, old.value.id, "My blood test results are in.");
     const e = events.at(-1);
@@ -244,23 +250,20 @@ describe("chat core", () => {
     expect(upstream.requests).toEqual([]);
   });
 
-  it("a rate limit marks the seat usage-limited, says when it frees up and which seat could take over, and the picker skips it", async () => {
+  it("a rate limit marks the seat usage-limited, moves the session to a seat that can take it (spec 13 #10), and the reply continues", async () => {
     const { chat, seats } = await setup();
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;
-    upstream.script({ kind: "rate-limited", retryAfterSeconds: 600 });
+    upstream.script({ kind: "rate-limited", retryAfterSeconds: 600 }, { kind: "reply", chunks: ["Here."], inputTokens: 1, outputTokens: 1 });
     const events = await post(chat, c.value.session.id, "Hello?");
+    const moved = events.find((e) => e.type === "seat-changed");
+    if (moved?.type !== "seat-changed") throw new Error("expected a seat-changed event");
+    expect([moved.from, moved.to]).toEqual(["claude-api", "local-qwen"]);
+    expect(moved.reason).toMatch(/^Moved from Claude API to Qwen \(local\): Claude API hit its usage limit and is free again at .* UTC\. /);
     const e = events.at(-1);
-    if (e?.type !== "error") throw new Error("expected an error");
-    expect(e.error.code).toBe("rate-limited");
-    expect(e.error.message).toMatch(/^Claude API hit its usage limit and is free again at .* UTC\. Your message is saved\. This session stays on Claude API \(sessions are fixed to their seat\)\. Qwen \(local\) could take it: start a new session to use it\.$/);
+    expect(e?.type === "reply" && [e.message.text, e.message.seatId]).toEqual(["Here.", "local-qwen"]);
     expect(seats.availability("claude-api").state).toBe("usage-limited");
     expect(seats.pick({ task: { kind: "chat" }, namespace: "personal" }).chosen?.id).toBe("local-qwen");
-    // The next message in the session does not call the provider while the seat is limited.
-    const before = upstream.requests.length;
-    const again = await post(chat, c.value.session.id, "Still there?");
-    expect(again.at(-1)?.type === "error" && again.at(-1)).toBeTruthy();
-    expect(upstream.requests.length).toBe(before);
   });
 
   it("a reply that breaks part-way is not stored, and the journal notes the failure without text", async () => {
@@ -289,9 +292,12 @@ describe("chat core", () => {
   });
 
   it("sessions survive a restart", async () => {
-    const { chat } = await setup({ providers: () => undefined });
+    let up = true;
+    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] });
+    const { chat } = await setup({ providers: () => (up ? client : undefined) });
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;
+    up = false;
     await post(chat, c.value.session.id, "Remember me.");
     const reopened = await ChatStore.open({ root: join(root, "chat"), validateJournal: validateJournalEntry });
     const s = reopened.getSession(SCOPE, c.value.session.id);

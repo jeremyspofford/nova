@@ -39,13 +39,36 @@ export function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-export function sendError(res: ServerResponse, error: NovaError, status = STATUS_BY_CODE[error.code] ?? 500): void {
+/** HTTP status for an error: a refusal by namespace or by principal kind is 403 (signed in, not allowed); other permission-denied is 401. */
+export function statusOf(error: NovaError): number {
+  if (error.code === "permission-denied" && (error.details?.["reason"] === "namespace" || error.details?.["reason"] === "approval-tier")) return 403;
+  return STATUS_BY_CODE[error.code] ?? 500;
+}
+
+export function sendError(res: ServerResponse, error: NovaError, status = statusOf(error)): void {
   send(res, status, { error: error.toWire() });
 }
 
 export async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
+  return parseJson(await readBody(req, limit, true));
+}
+
+export function parseJson(body: Buffer): unknown {
+  if (body.length === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    // Never the parser's message: it quotes the body, and a body can hold a pairing code.
+    throw new HttpError(400, new NovaInvalidInputError("request body is not valid JSON"));
+  }
+}
+
+/** The raw body. A non-empty body (or any body when `required`) must be JSON. */
+export async function readBody(req: IncomingMessage, limit: number, required: boolean): Promise<Buffer> {
   const type = req.headers["content-type"];
-  if (type === undefined || !/^application\/json\s*(;|$)/i.test(type)) {
+  const announced = req.headers["content-length"] !== undefined && req.headers["content-length"] !== "0";
+  const chunked = req.headers["transfer-encoding"] !== undefined;
+  if ((required || announced || chunked) && (type === undefined || !/^application\/json\s*(;|$)/i.test(type))) {
     throw new HttpError(415, new NovaInvalidInputError("request body must be sent with Content-Type: application/json"));
   }
   const chunks: Buffer[] = [];
@@ -55,19 +78,14 @@ export async function readJson(req: IncomingMessage, limit: number): Promise<unk
     if (size > limit) throw new HttpError(413, new NovaInvalidInputError(`request body is larger than ${limit} bytes`));
     chunks.push(chunk as Buffer);
   }
-  if (size === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw new HttpError(400, new NovaInvalidInputError("request body is not valid JSON"));
-  }
+  return Buffer.concat(chunks);
 }
 
 /** Who a principal is, as the author or requester of a memory change. */
 export function actorOf(p: Principal): Actor {
   if (p.kind === "user") {
     // Actor has no "user" kind; attributing a user's change to the owner would be a false provenance.
-    throw new HttpError(401, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
+    throw new HttpError(403, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
   }
   return { kind: p.kind, id: p.id };
 }

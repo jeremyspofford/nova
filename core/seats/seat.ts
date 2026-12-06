@@ -43,7 +43,8 @@ export type SeatAvailability =
   | { state: "available" }
   /** Hit its usage limit (a subscription window, a provider rate limit); free again at `until`. */
   | { state: "usage-limited"; until: string }
-  | { state: "offline"; reason: string };
+  /** Not usable; `until` when the mark lifts by itself (absent: until marked online or the hub restarts). */
+  | { state: "offline"; reason: string; until?: string };
 
 export interface BudgetLine {
   spentCents: number;
@@ -72,9 +73,24 @@ export interface TaskSpec {
   pace?: "interactive" | "background";
 }
 
+/**
+ * Who is asking. The picker is given only the seats this viewer may see, so
+ * no reason or list it writes can name another (the owner sees every seat;
+ * any other principal only the seats usable in at least one of its
+ * namespaces: a cloud seat is not usable in a local-only namespace).
+ */
+export interface SeatViewer {
+  owner: boolean;
+  namespaces: readonly Namespace[];
+}
+
 export interface PickRequest {
   task: TaskSpec;
   namespace: Namespace;
+  /** Whose view the pick is made in. Absent: the owner's (every seat). Every route and chat call passes it. */
+  viewer?: SeatViewer;
+  /** The work has used a local-only scope (a local-only session, #12): no cloud seat may take it. */
+  localOnly?: boolean;
   /** Limit to seats on this machine (sessions per machine, #8). */
   machine?: string;
   /** The seat the owner asked for. */
@@ -93,7 +109,8 @@ export interface ConsideredSeat {
 }
 
 export interface OverrideOutcome {
-  seatId: string;
+  /** The seat asked for; absent when no seat the caller can see has that id (the asked value is never echoed). */
+  seatId?: string;
   honoured: boolean;
   reason: string;
 }
@@ -103,7 +120,7 @@ export interface PickResult {
   chosen: Seat | null;
   /** One or two plain sentences the owner can read: which seat and why. */
   reason: string;
-  /** Every registered seat, in the owner's order, with its verdict. */
+  /** Every seat the viewer can see, in the owner's order, with its verdict. */
   considered: ConsideredSeat[];
   /** Present when the owner asked for a seat. */
   override?: OverrideOutcome;
