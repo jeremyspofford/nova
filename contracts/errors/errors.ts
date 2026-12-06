@@ -7,9 +7,18 @@
 // the same errors. These classes add nothing a wire error cannot carry.
 //
 // No error here ever holds a raw vendor error, response body, header or
-// secret. Adapters translate; they do not wrap. As a backstop, details are
-// sanitised (see sanitizeDetails) when an error is built, when it is
-// serialised, and when one is received off the wire.
+// secret. Adapters translate; they do not wrap.
+//
+// Details FAIL CLOSED. Each code names the detail keys it may carry and the
+// type of each (ERROR_DETAIL_RULES); every other key is dropped when an error
+// is built, when it is serialised (toWire()) and when one is received
+// (fromWire()), whatever it holds. Pattern redaction (redactSecrets) can never
+// recognise every credential or every piece of the owner's text, so it is not
+// what keeps details clean: the allow-list is. Strings that are allowed still
+// go through redactSecrets and a length cap, and the typed fields (namespace,
+// issue paths, upstream service, capability) are read back from the cleaned
+// details, so they are exactly as clean. Messages are free text and only
+// pattern-redacted: adapters must never put credentials or content in them.
 
 import type { ApprovalTier, Namespace } from "../schemas/common.ts";
 import type { NovaErrorCode, NovaErrorWire } from "../schemas/nova-error.ts";
@@ -23,10 +32,77 @@ export type ErrorDetails = { [key: string]: JsonValue };
 export interface NovaErrorOptions {
   /** Override the code's default retryability. */
   retryable?: boolean;
-  details?: ErrorDetails;
 }
 
 const MAX_MESSAGE = 2048;
+
+const n = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
+const s = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+/** One allowed detail value: returns the cleaned value, or undefined to drop it. */
+export type DetailRule = (v: JsonValue) => JsonValue | undefined;
+
+const cleanText = (v: string, max: number): string => redactSecrets(v.slice(0, max * 2)).slice(0, max);
+const text = (max: number): DetailRule => (v) => (typeof v === "string" ? cleanText(v, max) : undefined);
+/** A finite number >= 0 (milliseconds). */
+const nonNegative: DetailRule = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+/** A whole number >= 0 (cents, status codes). */
+const count: DetailRule = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined);
+const tier: DetailRule = (v) => (v === 0 || v === 1 || v === 2 || v === 3 ? v : undefined);
+const oneOf = (...allowed: string[]): DetailRule => (v) => (typeof v === "string" && allowed.includes(v) ? v : undefined);
+const record = (rules: Readonly<Record<string, DetailRule>>): DetailRule => (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v) ? pick(v, rules) : undefined;
+const list = (rule: DetailRule, max: number): DetailRule => (v) =>
+  Array.isArray(v) ? v.slice(0, max).flatMap((item) => { const c = rule(item); return c === undefined ? [] : [c]; }) : undefined;
+
+function pick(o: { [key: string]: JsonValue }, rules: Readonly<Record<string, DetailRule>>): ErrorDetails {
+  const out: ErrorDetails = {};
+  for (const [key, rule] of Object.entries(rules)) {
+    if (!Object.hasOwn(o, key)) continue;
+    const v = rule(o[key]!);
+    if (v !== undefined) out[key] = v;
+  }
+  return out;
+}
+
+/**
+ * The detail keys each code may carry, and what each may hold. Built from
+ * what the error classes need; nothing else survives. Adding a key is a
+ * contract change (minor bump of errors/errors).
+ */
+export const ERROR_DETAIL_RULES: { readonly [C in NovaErrorCode]: Readonly<Record<string, DetailRule>> } = {
+  timeout: { timeoutMs: nonNegative },
+  unavailable: {},
+  "not-found": {},
+  "permission-denied": {
+    reason: oneOf("namespace", "approval-tier", "permission"),
+    namespace: text(128),
+    requiredTier: tier,
+    heldTier: tier,
+  },
+  "budget-exceeded": { limitCents: count, spentCents: count },
+  "invalid-input": { issues: list(record({ path: text(256), message: text(512) }), 50) },
+  conflict: {},
+  "rate-limited": { retryAfterMs: nonNegative },
+  "upstream-error": { cause: record({ service: text(64), status: count, summary: text(512) }) },
+  "not-supported": { capability: text(128) },
+};
+
+/** The allowed detail keys of every code (ERROR_DETAIL_RULES without the rules). */
+export const ERROR_DETAIL_KEYS: { readonly [C in NovaErrorCode]: readonly string[] } = Object.fromEntries(
+  Object.entries(ERROR_DETAIL_RULES).map(([code, rules]) => [code, Object.keys(rules)]),
+) as { [C in NovaErrorCode]: string[] };
+
+/**
+ * The details a `code` may carry, from untrusted input: generic sanitising
+ * first (plain JSON, redaction, size caps, no prototype keys), then only the
+ * code's allowed keys, each of its allowed type. An unknown code keeps nothing.
+ */
+export function allowedDetails(code: NovaErrorCode, details: unknown): ErrorDetails {
+  const rules = Object.hasOwn(ERROR_DETAIL_RULES, code) ? ERROR_DETAIL_RULES[code] : undefined;
+  if (rules === undefined) return {};
+  return pick(sanitizeDetails(details), rules);
+}
 
 /** Base of the taxonomy. Construct a subclass, not this. */
 export abstract class NovaError extends Error {
@@ -34,10 +110,11 @@ export abstract class NovaError extends Error {
   readonly retryable: boolean;
   readonly details: ErrorDetails;
 
-  constructor(message: string, retryable: boolean, options: NovaErrorOptions = {}) {
-    super(redactSecrets(message).slice(0, MAX_MESSAGE));
-    this.retryable = options.retryable ?? retryable;
-    this.details = sanitizeDetails(options.details ?? {});
+  /** `details` are the code's typed fields; anything the code does not allow is dropped. */
+  protected constructor(code: NovaErrorCode, message: string, retryable: boolean, details: ErrorDetails, options: NovaErrorOptions = {}) {
+    super(cleanText(typeof message === "string" ? message : "", MAX_MESSAGE));
+    this.retryable = typeof options.retryable === "boolean" ? options.retryable : retryable;
+    this.details = allowedDetails(code, details);
   }
 
   override get name(): string {
@@ -46,11 +123,11 @@ export abstract class NovaError extends Error {
 
   /** The wire form, safe to log, store, or send to another service. */
   toWire(): NovaErrorWire {
-    // Sanitised again: `message` and `details` are writable and could have
-    // been changed after construction.
-    const message = typeof this.message === "string" ? redactSecrets(this.message).slice(0, MAX_MESSAGE) : "";
+    // Cleaned again: `message` and `details` are writable and could have been
+    // changed after construction.
+    const message = typeof this.message === "string" ? cleanText(this.message, MAX_MESSAGE) : "";
     const wire: NovaErrorWire = { code: this.code, message, retryable: this.retryable };
-    const details = sanitizeDetails(this.details);
+    const details = allowedDetails(this.code, this.details);
     if (Object.keys(details).length > 0) wire.details = details;
     return wire;
   }
@@ -65,8 +142,8 @@ export class NovaTimeoutError extends NovaError {
   readonly code = "timeout";
   readonly timeoutMs: number;
   constructor(message: string, timeoutMs: number, options?: NovaErrorOptions) {
-    super(message, true, { ...options, details: { ...options?.details, timeoutMs } });
-    this.timeoutMs = timeoutMs;
+    super("timeout", message, true, { timeoutMs }, options);
+    this.timeoutMs = n(this.details["timeoutMs"]) ?? 0;
   }
 }
 
@@ -74,7 +151,7 @@ export class NovaTimeoutError extends NovaError {
 export class NovaUnavailableError extends NovaError {
   readonly code = "unavailable";
   constructor(message: string, options?: NovaErrorOptions) {
-    super(message, true, options);
+    super("unavailable", message, true, {}, options);
   }
 }
 
@@ -82,7 +159,7 @@ export class NovaUnavailableError extends NovaError {
 export class NovaNotFoundError extends NovaError {
   readonly code = "not-found";
   constructor(message: string, options?: NovaErrorOptions) {
-    super(message, false, options);
+    super("not-found", message, false, {}, options);
   }
 }
 
@@ -104,12 +181,22 @@ export class NovaPermissionDeniedError extends NovaError {
   readonly code = "permission-denied";
   readonly info: PermissionDeniedInfo;
   constructor(message: string, info: PermissionDeniedInfo, options?: NovaErrorOptions) {
-    const details: ErrorDetails = { ...options?.details, reason: info.reason };
+    const details: ErrorDetails = { reason: info.reason };
     if (info.namespace !== undefined) details["namespace"] = info.namespace;
     if (info.requiredTier !== undefined) details["requiredTier"] = info.requiredTier;
     if (info.heldTier !== undefined) details["heldTier"] = info.heldTier;
-    super(message, false, { ...options, details });
-    this.info = info;
+    super("permission-denied", message, false, details, options);
+    // Read back from the cleaned details, so the typed field is as clean.
+    const d = this.details;
+    const reason = s(d["reason"]);
+    const safe: PermissionDeniedInfo = { reason: reason === "namespace" || reason === "approval-tier" ? reason : "permission" };
+    const ns = s(d["namespace"]);
+    const req = d["requiredTier"];
+    const held = d["heldTier"];
+    if (ns !== undefined) safe.namespace = ns;
+    if (req === 0 || req === 1 || req === 2 || req === 3) safe.requiredTier = req;
+    if (held === 0 || held === 1 || held === 2 || held === 3) safe.heldTier = held;
+    this.info = safe;
   }
 }
 
@@ -119,9 +206,9 @@ export class NovaBudgetExceededError extends NovaError {
   readonly limitCents: number;
   readonly spentCents: number;
   constructor(message: string, limitCents: number, spentCents: number, options?: NovaErrorOptions) {
-    super(message, false, { ...options, details: { ...options?.details, limitCents, spentCents } });
-    this.limitCents = limitCents;
-    this.spentCents = spentCents;
+    super("budget-exceeded", message, false, { limitCents, spentCents }, options);
+    this.limitCents = n(this.details["limitCents"]) ?? 0;
+    this.spentCents = n(this.details["spentCents"]) ?? 0;
   }
 }
 
@@ -132,14 +219,18 @@ export interface InputIssue {
   message: string;
 }
 
-/** The input is malformed or fails its schema. */
+/** The input is malformed or fails its schema. At most 50 issues are kept. */
 export class NovaInvalidInputError extends NovaError {
   readonly code = "invalid-input";
   readonly issues: InputIssue[];
   constructor(message: string, issues: InputIssue[] = [], options?: NovaErrorOptions) {
-    const safe = issues.map((i) => ({ path: i.path, message: redactSecrets(i.message) }));
-    super(message, false, { ...options, details: { ...options?.details, issues: safe } });
-    this.issues = safe;
+    const raw = Array.isArray(issues) ? issues.map((i) => ({ path: i?.path, message: i?.message }) as { [key: string]: JsonValue }) : [];
+    super("invalid-input", message, false, { issues: raw }, options);
+    const kept = this.details["issues"];
+    this.issues = (Array.isArray(kept) ? kept : []).map((i) => {
+      const o = i !== null && typeof i === "object" && !Array.isArray(i) ? i : {};
+      return { path: s(o["path"]) ?? "", message: s(o["message"]) ?? "" };
+    });
   }
 }
 
@@ -147,7 +238,7 @@ export class NovaInvalidInputError extends NovaError {
 export class NovaConflictError extends NovaError {
   readonly code = "conflict";
   constructor(message: string, options?: NovaErrorOptions) {
-    super(message, false, options);
+    super("conflict", message, false, {}, options);
   }
 }
 
@@ -156,11 +247,8 @@ export class NovaRateLimitedError extends NovaError {
   readonly code = "rate-limited";
   readonly retryAfterMs: number | undefined;
   constructor(message: string, retryAfterMs?: number, options?: NovaErrorOptions) {
-    super(message, true, {
-      ...options,
-      details: retryAfterMs === undefined ? { ...options?.details } : { ...options?.details, retryAfterMs },
-    });
-    this.retryAfterMs = retryAfterMs;
+    super("rate-limited", message, true, retryAfterMs === undefined ? {} : { retryAfterMs }, options);
+    this.retryAfterMs = n(this.details["retryAfterMs"]);
   }
 }
 
@@ -180,10 +268,19 @@ export class NovaUpstreamError extends NovaError {
   /** Named `upstream`, not `cause`: Error.cause conventionally holds a raw error, which this never does. */
   readonly upstream: UpstreamCause;
   constructor(message: string, cause: UpstreamCause, options?: NovaErrorOptions) {
-    const safe: UpstreamCause = { service: cause.service };
-    if (cause.status !== undefined) safe.status = cause.status;
-    if (cause.summary !== undefined) safe.summary = redactSecrets(cause.summary).slice(0, 512);
-    super(message, false, { ...options, details: { ...options?.details, cause: { ...safe } } });
+    const raw: ErrorDetails = { service: cause?.service ?? "unknown" };
+    if (cause?.status !== undefined) raw["status"] = cause.status;
+    if (cause?.summary !== undefined) raw["summary"] = cause.summary;
+    super("upstream-error", message, false, { cause: raw }, options);
+    const c = this.details["cause"];
+    const o = c !== null && typeof c === "object" && !Array.isArray(c) ? c : {};
+    const safe: UpstreamCause = { service: s(o["service"]) ?? "unknown" };
+    const st = n(o["status"]);
+    const sum = s(o["summary"]);
+    if (st !== undefined) safe.status = st;
+    if (sum !== undefined) safe.summary = sum;
+    // Keep the details in step with the typed field (service always present).
+    this.details["cause"] = { ...safe };
     this.upstream = safe;
   }
 }
@@ -193,8 +290,9 @@ export class NovaNotSupportedError extends NovaError {
   readonly code = "not-supported";
   readonly capability: string;
   constructor(message: string, capability: string, options?: NovaErrorOptions) {
-    super(message, false, { ...options, details: { ...options?.details, capability } });
-    this.capability = capability;
+    super("not-supported", message, false, { capability }, options);
+    this.capability = s(this.details["capability"]) ?? "unknown";
+    this.details["capability"] = this.capability;
   }
 }
 
@@ -203,8 +301,8 @@ export const REDACTED = "[redacted]";
 // Text patterns, applied in this order. Each keeps the label and replaces only
 // the credential, so a message stays readable.
 
-/** A PEM private key block, or its start if the end was cut off. */
-const PEM_PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+/** A PEM or PGP private key block, or its start if the end was cut off. */
+const PEM_PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
 
 /**
  * An Authorization or Cookie header: the whole value goes, whatever the
@@ -223,12 +321,28 @@ const SECRET_NAME = [
   "client[ _.-]?secret",
   "token", "secret", "password", "passwd", "pwd", "passphrase", "passcode", "pass",
   "credentials?", "creds", "jwt", "sig", "shared[ _.-]?access[ _.-]?signature",
+  "pin", "pin[ _.-]?code", "subscription[ _.-]?key",
 ].join("|");
-/** name, separator (":", "=", or URL-encoded "=" / ":"), value. */
+/**
+ * A password-like label followed by ":" and an unquoted value: the value can
+ * be several words ("password: correct horse battery staple"), so it goes to
+ * the end of the line. Quoted values are left to KEY_VALUE.
+ */
+const PASSWORD_LINE = /(?<![A-Za-z0-9])(password|passwd|passphrase|passcode|pwd)(\s*:[ \t]*)(?![ \t"'\\]|\[redacted\])[^\r\n]+/gi;
+/**
+ * name, separator (":", "=", or URL-encoded "=" / ":"), value. A quote
+ * around the name or value may be JSON-escaped (`{\\"password\\":\\"x\\"}`).
+ */
 const KEY_VALUE = new RegExp(
-  `(?<![A-Za-z0-9])(${SECRET_NAME})(?![A-Za-z0-9])(["']?\\s*(?:[:=]|%3[dDaA])\\s*)(?!\\[redacted\\])("[^"]*"|'[^']*'|[^\\s&,;"']+)`,
+  `(?<![A-Za-z0-9])(${SECRET_NAME})(?![A-Za-z0-9])(\\\\?["']?\\s*(?:[:=]|%3[dDaA])\\s*)(?!\\[redacted\\])(\\\\?"[^"]*"|'[^']*'|[^\\s&,;"'\\\\]+)`,
   "gi",
 );
+/** A bare "key=" query parameter (`?key=...`, `&key=...`), as Google and others use. */
+const QUERY_KEY = /([?&;](?:key|code|access_code)=)(?!\[redacted\])[^&#\s"'<>]+/gi;
+/** Webhook URLs whose path is the credential (Slack, Discord). */
+const WEBHOOK = /((?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:discord|discordapp)\.com\/api\/webhooks)\/)(?!\[redacted\])[^\s"'<>]+/gi;
+/** A Telegram bot token, bare or in a bot API path (`/bot123456:AA.../sendMessage`). */
+const TELEGRAM = /(?<![A-Za-z0-9])(bot)?[0-9]{5,}:[A-Za-z0-9_-]{30,}/g;
 /** "apikey X" / "api key X": names unambiguous enough to need no separator. */
 const KEY_SPACE_VALUE = /(?<![A-Za-z0-9])(api[ _.-]?key)(\s+)(?!\[redacted\])([A-Za-z0-9._~+/=-]{4,})/gi;
 
@@ -245,24 +359,36 @@ const PREFIXED = [
   /(?<![A-Za-z0-9])(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}(?![A-Za-z0-9])/g, // AWS access key id
   /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{30,}/g, // Google API key
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
+  /(?<![A-Za-z0-9])(?:hf|npm)_[A-Za-z0-9]{30,}/g, // Hugging Face, npm
+  /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, // SendGrid
+  /(?<![A-Za-z0-9])hv[sbr]\.[A-Za-z0-9_-]{20,}/g, // HashiCorp Vault
 ];
 
-/** user:password@ in a URL. */
-const URL_PASSWORD = /(\/\/[^/\s:@]+):[^@\s/]+@/g;
+/** user:password@ in a URL; the user may be empty (`redis://:pass@host`). */
+const URL_PASSWORD = /(\/\/[^/\s:@]*):(?!\[redacted\]@)[^@\s/]+@/g;
 
 /**
- * Backstop redaction of obvious credentials in text: private key blocks,
- * Authorization/Cookie headers, name=value secrets (also URL-encoded and in
- * query strings), bearer/basic credentials, well-known token prefixes (AWS,
- * Google, GitHub, GitLab, Slack, sk-/pk-), JWTs, Azure AccountKey / SAS
- * values, and URL passwords. It is a second line of defence: adapters must
- * not put secrets in messages at all. Idempotent.
+ * Backstop redaction of obvious credentials in text: PEM/PGP private key
+ * blocks, Authorization/Cookie headers, name=value secrets (also URL-encoded,
+ * JSON-escaped and in query strings, including a bare `key=`), PINs,
+ * multi-word passwords (to the end of the line), bearer/basic credentials,
+ * well-known token prefixes (AWS, Google, GitHub, GitLab, Slack, sk-/pk-,
+ * Hugging Face, npm, SendGrid, Vault), JWTs, Telegram bot tokens, Slack and
+ * Discord webhook URLs, Azure AccountKey / SAS values, and URL passwords
+ * (also with an empty user). It is a pattern backstop and will never be
+ * complete: adapters must not put secrets in messages at all, and error
+ * details do not rely on it (they are an allow-list). Idempotent; every
+ * pattern runs in linear time.
  */
 export function redactSecrets(text: string): string {
   let out = text
     .replace(PEM_PRIVATE_KEY, REDACTED)
     .replace(HEADER, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
+    .replace(WEBHOOK, `$1${REDACTED}`)
+    .replace(TELEGRAM, (_m, bot: string | undefined) => `${bot ?? ""}${REDACTED}`)
+    .replace(PASSWORD_LINE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
     .replace(KEY_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
+    .replace(QUERY_KEY, `$1${REDACTED}`)
     .replace(KEY_SPACE_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
     .replace(SCHEME, (_m, scheme: string, sep: string) => `${scheme}${sep}${REDACTED}`);
   for (const p of PREFIXED) out = out.replace(p, REDACTED);
@@ -286,14 +412,35 @@ const SECRET_WORD = new Set([
   // Written as one word.
   "apikey", "apikeys", "privatekey", "privkey", "accesskey", "secretkey", "accesstoken", "refreshtoken",
   "idtoken", "authtoken", "sessiontoken", "clientsecret",
+  "seedphrase", "recoverycode", "recoverycodes", "pincode", "mfacode", "connectionstring", "webhookurl", "passphrases",
 ]);
 /** A word that marks a secret as the key's last word only: "sessionToken" yes, "tokenCount" no. */
-const SECRET_LAST_WORD = new Set(["token", "auth", "session", "pass", "pin", "otp", "jwt"]);
+const SECRET_LAST_WORD = new Set(["token", "auth", "session", "pass", "pin", "otp", "totp", "jwt", "dsn", "mnemonic", "mnemonics", "webhook"]);
 /** "key" as the last word marks a secret after one of these: "api key", "ssh_key", "privKey". */
 const KEY_QUALIFIER = new Set([
   "api", "access", "secret", "private", "priv", "client", "ssh", "signing", "encryption", "master", "account", "shared",
   "session", "auth", "subscription", "license", "licence",
 ]);
+const CODE_QUALIFIER: ReadonlySet<string> = new Set(["pin", "mfa", "otp", "totp", "recovery", "backup", "verification", "auth", "security", "sms", "access"]);
+/**
+ * Two-word secrets: the last word (singular or plural) after one of its
+ * qualifiers. "apiKeys", "pinCode", "recoveryCodes", "seedPhrase",
+ * "webhookUrl", "connectionString", "accessTokens"; but not "keys",
+ * "statusCode", "maxTokens".
+ */
+const QUALIFIED_LAST_WORD = new Map<string, ReadonlySet<string>>([
+  ["key", KEY_QUALIFIER],
+  ["keys", KEY_QUALIFIER],
+  ["code", CODE_QUALIFIER],
+  ["codes", CODE_QUALIFIER],
+  ["phrase", new Set(["seed", "recovery", "secret", "pass", "mnemonic"])],
+  ["url", new Set(["webhook", "hook", "callback"])],
+  ["uri", new Set(["webhook", "hook"])],
+  ["string", new Set(["connection", "conn"])],
+  ["tokens", new Set(["access", "refresh", "id", "auth", "session", "bearer", "api"])],
+]);
+/** Trailing words that do not change what a key holds: "tokenValue" is a token. */
+const VALUE_WORDS = new Set(["value", "values", "val"]);
 
 /**
  * Keys whose values are never kept, whatever they hold. The key is split into
@@ -303,11 +450,13 @@ const KEY_QUALIFIER = new Set([
  */
 export function isSecretKey(key: string): boolean {
   const words = keyWords(key);
+  while (words.length > 1 && VALUE_WORDS.has(words.at(-1)!)) words.pop();
   const last = words.at(-1);
   if (last === undefined) return false;
   if (words.some((w) => SECRET_WORD.has(w))) return true;
   if (SECRET_LAST_WORD.has(last)) return true;
-  return last === "key" && words.length > 1 && KEY_QUALIFIER.has(words.at(-2)!);
+  const qualifiers = QUALIFIED_LAST_WORD.get(last);
+  return qualifiers !== undefined && words.length > 1 && qualifiers.has(words.at(-2)!);
 }
 export const TRUNCATED = "[truncated]";
 
@@ -346,6 +495,9 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
 // every value costs one node, except a truncation marker (and a container cut
 // for depth, which becomes one), which costs nothing.
 
+/** Keys that could reach a prototype if copied onto an object; never copied. */
+const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function sanitizeObject(o: Record<string, unknown>, depth: number, budget: { nodes: number }): ErrorDetails {
   const out: ErrorDetails = {};
   const keys = Object.keys(o);
@@ -360,9 +512,11 @@ function sanitizeObject(o: Record<string, unknown>, depth: number, budget: { nod
       out[TRUNCATED] = true;
       break;
     }
+    if (PROTO_KEYS.has(rawKey)) continue;
     const raw = o[rawKey];
     if (raw === undefined || typeof raw === "function" || typeof raw === "symbol") continue;
     const key = redactSecrets(rawKey).slice(0, DETAILS_LIMITS.maxKey);
+    if (PROTO_KEYS.has(key)) continue;
     out[key] = isSecretKey(rawKey) || isSecretKey(key) ? spend(budget, REDACTED) : sanitizeValue(raw, depth + 1, budget);
     kept++;
   }
@@ -399,27 +553,24 @@ function sanitizeValue(v: unknown, depth: number, budget: { nodes: number }): Js
   return sanitizeObject(v as Record<string, unknown>, depth, budget);
 }
 
-const n = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
-const s = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-
 /**
  * Rebuilds a typed error from its wire form (e.g. received from a Python
- * sidecar). The input is untrusted and may not match the schema: a
- * non-string message becomes "", a non-boolean retryable falls back to the
- * code's default, and an unknown code becomes a NovaUpstreamError (the
- * other side failed in a way this side has no code for), so the result is
- * always a NovaError.
+ * sidecar). The input is untrusted and may not match the schema: details are
+ * cut to the code's allow-list before any field is read, a non-string message
+ * becomes "", a non-boolean retryable falls back to the code's default, and
+ * an unknown code becomes a NovaUpstreamError with no details (the other side
+ * failed in a way this side has no code for), so the result is always a
+ * NovaError.
  */
 export function fromWire(wire: NovaErrorWire): NovaError {
   const w: Record<string, unknown> = isPlainRecord(wire) ? wire : {};
-  // Sanitise before any field is read, so the typed fields (capability,
-  // namespace, upstream summary...) are as clean as the details.
-  const d = sanitizeDetails(w["details"]);
   const message = s(w["message"]) ?? "";
-  const opts: NovaErrorOptions = { details: d };
+  const opts: NovaErrorOptions = {};
   if (typeof w["retryable"] === "boolean") opts.retryable = w["retryable"];
-  const code = w["code"] as NovaErrorCode;
-  switch (code) {
+  const code = w["code"];
+  const known = typeof code === "string" && Object.hasOwn(ERROR_DETAIL_RULES, code);
+  const d = known ? allowedDetails(code as NovaErrorCode, w["details"]) : {};
+  switch (known ? (code as NovaErrorCode) : undefined) {
     case "timeout":
       return new NovaTimeoutError(message, n(d["timeoutMs"]) ?? 0, opts);
     case "unavailable":
@@ -432,8 +583,8 @@ export function fromWire(wire: NovaErrorWire): NovaError {
         reason: reason === "namespace" || reason === "approval-tier" ? reason : "permission",
       };
       const ns = s(d["namespace"]);
-      const req = n(d["requiredTier"]);
-      const held = n(d["heldTier"]);
+      const req = d["requiredTier"];
+      const held = d["heldTier"];
       if (ns !== undefined) info.namespace = ns;
       if (req === 0 || req === 1 || req === 2 || req === 3) info.requiredTier = req;
       if (held === 0 || held === 1 || held === 2 || held === 3) info.heldTier = held;

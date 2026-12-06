@@ -74,3 +74,24 @@ The journal stays strictly append-only, and it never holds content.
   delete** (crypto-shredding). Workable, but it adds key management to every
   journal reader and writer for no benefit over keeping content in its own
   deletable file.
+
+## Applies to events too
+
+Added 2026-12-06 (PR #2 review). The event log is append-only like the
+journal and is kept and backed up the same way, so the same rule holds for
+every event payload in `contracts/events/`: identifiers, never the owner's
+text.
+
+- `memory.written` / `memory.deleted` carry the record id only (no body,
+  title, path or provenance).
+- `agent.spawned` carries the run id, not the goal; `agent.finished` carries
+  the run id, status and spend, not the summary, and for a failed run only the
+  error `code` and `retryable` flag, not its message or details. The goal,
+  summary and full error live in the run record (`schemas/run`), which is
+  deleted with the run.
+- The envelope's `id`, `correlationId`, `causationId` and `source.id` are
+  identifier-patterned, so no free text rides in the envelope either.
+- Every payload is closed (`additionalProperties: false`), and the generated
+  TS type of each event replaces the envelope's open `payload` with the
+  event's own, so an extra field fails both the schema and the type check.
+

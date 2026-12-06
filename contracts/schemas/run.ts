@@ -2,6 +2,10 @@
 // change the schema, then run `npm run contracts:gen` and `npm run contracts:api`.
 
 import type { ApprovalTier, BudgetEnvelope, Namespace, Timestamp } from "./common.ts";
+import type { NovaErrorWire } from "./nova-error.ts";
+
+/** A run's id. An identifier, never text: events carry it in place of the run's goal, summary or error. */
+export type RunId = string;
 
 /** What started the run; results hand off back here. */
 export interface RunOrigin {
@@ -11,14 +15,14 @@ export interface RunOrigin {
 
 /** One background agent's unit of work (#19, #48). Four kinds, one machinery. A run carries the approval tier and namespace of whatever spawned it and can never exceed them (enforced by core/agents against the parent, not expressible in this schema). Every run checkpoints so it can resume or migrate. */
 export type Run = {
-  id: string;
+  id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "subagent";
   status: "queued" | "running" | "paused";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
-  parentRunId: string;
+  parentRunId: RunId;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -32,20 +36,24 @@ export type Run = {
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
+  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
+  error?: NovaErrorWire;
   /** The question for the owner while status is 'parked'. */
   parkedQuestion?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
 } | {
-  id: string;
+  id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "worker" | "scheduled" | "idle";
   status: "queued" | "running" | "paused";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
-  parentRunId?: string;
+  parentRunId?: RunId;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -59,20 +67,24 @@ export type Run = {
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
+  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
+  error?: NovaErrorWire;
   /** The question for the owner while status is 'parked'. */
   parkedQuestion?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
 } | {
-  id: string;
+  id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "subagent";
   status: "parked";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
-  parentRunId: string;
+  parentRunId: RunId;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -86,20 +98,24 @@ export type Run = {
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
+  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
+  error?: NovaErrorWire;
   /** The question for the owner while status is 'parked'. */
   parkedQuestion: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
 } | {
-  id: string;
+  id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "worker" | "scheduled" | "idle";
   status: "parked";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
-  parentRunId?: string;
+  parentRunId?: RunId;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -113,20 +129,24 @@ export type Run = {
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
+  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
+  error?: NovaErrorWire;
   /** The question for the owner while status is 'parked'. */
   parkedQuestion: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
 } | {
-  id: string;
+  id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "subagent";
   status: "succeeded" | "failed" | "cancelled";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
-  parentRunId: string;
+  parentRunId: RunId;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -140,20 +160,24 @@ export type Run = {
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
+  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
+  error?: NovaErrorWire;
   /** The question for the owner while status is 'parked'. */
   parkedQuestion?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt: Timestamp;
 } | {
-  id: string;
+  id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "worker" | "scheduled" | "idle";
   status: "succeeded" | "failed" | "cancelled";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
-  parentRunId?: string;
+  parentRunId?: RunId;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -167,6 +191,10 @@ export type Run = {
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
+  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
+  error?: NovaErrorWire;
   /** The question for the owner while status is 'parked'. */
   parkedQuestion?: string;
   createdAt: Timestamp;
@@ -199,10 +227,7 @@ export const runSchema = {
   ],
   "properties": {
     "id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128,
-      "pattern": "^[A-Za-z0-9_-]+$"
+      "$ref": "#/$defs/RunId"
     },
     "kind": {
       "description": "subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop.",
@@ -225,9 +250,7 @@ export const runSchema = {
     },
     "parentRunId": {
       "description": "The coordinator run, for a subagent.",
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
+      "$ref": "#/$defs/RunId"
     },
     "spawnedBy": {
       "title": "RunOrigin",
@@ -283,6 +306,15 @@ export const runSchema = {
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "summary": {
+      "description": "Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001).",
+      "type": "string",
+      "maxLength": 4096
+    },
+    "error": {
+      "description": "Why the run failed. The full error lives here; agent.finished carries only its code and retryability.",
+      "$ref": "nova-error.schema.json"
     },
     "parkedQuestion": {
       "description": "The question for the owner while status is 'parked'.",
@@ -371,6 +403,14 @@ export const runSchema = {
     }
   ],
   "$defs": {
+    "RunId": {
+      "title": "RunId",
+      "description": "A run's id. An identifier, never text: events carry it in place of the run's goal, summary or error.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
     "RunStatus": {
       "title": "RunStatus",
       "description": "queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished.",

@@ -43,6 +43,18 @@ per branch, so the TS type rejects the same states the schema does
 rules go in `allOf` as several `oneOf` groups, and the TS type is their
 product (`Run` in `run.schema.json`: one group by status, one by kind).
 
+A union of closed objects (a `oneOf` of `$ref`s to objects with
+`additionalProperties: false`, like `MemoryRecord`) must name every property
+of every member in every member, `false` where a member forbids it; `false`
+generates `?: never`. TS checks excess properties loosely across a union, so
+without it `{ ...live, deletion: deleted }` would typecheck as a tombstone.
+The generator throws if a member leaves a property out.
+
+An object that composes a base with `allOf: [{ "$ref": base }]` and
+redeclares some of its properties replaces them (`Omit<Base, "type" |
+"payload"> & { ... }`), so the envelope's open `payload` cannot widen an
+event's closed one. A redeclared property must narrow the base one.
+
 `if` / `then` / `else` are not supported: a TS type cannot follow a
 conditional, so the schema would reject values its type accepts. Write the
 rule as a union instead.
@@ -64,15 +76,31 @@ unsigned at all is a pending owner decision.
 
 ## Error details
 
-`NovaError` messages and details are sanitised when an error is built, when
-it is serialised (`toWire()`), and when one is received (`fromWire()`): every
-string goes through `redactSecrets`, values under secret-looking keys become
-`"[redacted]"`, and depth, size and string length are capped. Keys are split
-into words (camelCase, `_`, `-`, `.`, spaces) and matched by word: `Api Key`,
-`x.api.key`, `X-Auth`, `sessionToken`, `ssh_key` are secret; `sessionId`,
-`maxTokens`, `tokenCount`, `secretary` are not. `fromWire()` never throws on
-malformed input and maps an unknown code to `NovaUpstreamError`. This is a
-backstop; adapters must still never put credentials in an error.
+Details **fail closed**. Each error code names the detail keys it may carry
+and the type of each (`ERROR_DETAIL_RULES` / `ERROR_DETAIL_KEYS` in
+`errors/errors.ts`, e.g. `timeout` -> `timeoutMs`, `upstream-error` -> `cause:
+{ service, status, summary }`, `unavailable` -> nothing). Every other key is
+dropped, whatever it holds, when an error is built, when it is serialised
+(`toWire()`) and when one is received (`fromWire()`); the constructors take
+no free-form details at all. Adding a key is a contract change.
+
+Why an allow-list: pattern redaction can never recognise every credential,
+and it cannot recognise the owner's text at all, so it is not what keeps
+details clean. It is still applied on top: allowed strings go through
+`redactSecrets` and a length cap, and the typed fields (`info.namespace`,
+`issues[].path`, `upstream.service`, `capability`) are read back from the
+cleaned details. Messages are free text and only pattern-redacted
+(`redactSecrets`: PEM/PGP keys, auth headers, `name=value` secrets including
+JSON-escaped ones, PINs, multi-word passwords, well-known token prefixes,
+Telegram bot tokens, webhook URLs, URL passwords); every pattern is
+linear-time. `fromWire()` never throws on malformed input and maps an
+unknown code to `NovaUpstreamError` with no details. Adapters must never put
+credentials or content in an error message.
+
+`sanitizeDetails` (generic: plain JSON, size caps, secret-looking keys such as
+`apiKeys`, `pinCode`, `seedPhrase`, `webhookUrl`, `dsn` redacted, `__proto__`
+/ `constructor` / `prototype` keys skipped) runs before the allow-list and is
+exported for other structured logs.
 
 ## Adding a port
 

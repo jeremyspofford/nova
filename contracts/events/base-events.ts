@@ -2,7 +2,8 @@
 // change the schema, then run `npm run contracts:gen` and `npm run contracts:api`.
 
 import type { ApprovalTier, BudgetEnvelope, HealthStatus, Identifier, ServiceHealth } from "../schemas/common.ts";
-import type { NovaErrorWire } from "../schemas/nova-error.ts";
+import type { NovaErrorCode } from "../schemas/nova-error.ts";
+import type { RunId } from "../schemas/run.ts";
 import type { EventEnvelope } from "./envelope.ts";
 
 export interface ServiceHealthChangedPayload {
@@ -11,36 +12,47 @@ export interface ServiceHealthChangedPayload {
   current: ServiceHealth;
 }
 
-export type ServiceHealthChangedEvent = EventEnvelope & {
+export type ServiceHealthChangedEvent = Omit<EventEnvelope, "type" | "payload"> & {
   type: "service.health-changed";
   payload: ServiceHealthChangedPayload;
 };
 
+/** A background run started. No goal: the goal is the owner's words and lives in the run record (read it through runId), which is deleted with the run. */
 export interface AgentSpawnedPayload {
-  runId: string;
+  runId: RunId;
   kind: "subagent" | "worker" | "scheduled" | "idle";
-  goal: string;
-  parentRunId?: string;
+  parentRunId?: RunId;
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
   machine?: string;
 }
 
-export type AgentSpawnedEvent = EventEnvelope & {
+export type AgentSpawnedEvent = Omit<EventEnvelope, "type" | "payload"> & {
   type: "agent.spawned";
   payload: AgentSpawnedPayload;
 };
 
-export interface AgentFinishedPayload {
-  runId: string;
-  status: "succeeded" | "failed" | "cancelled";
-  spentCents: number;
-  /** Plain-words result, handed off to the session that asked. */
-  summary?: string;
-  error?: NovaErrorWire;
+/** Why the run failed: the error code and whether a retry may help. The message and details stay in the run record. */
+export interface RunFailure {
+  code: NovaErrorCode;
+  retryable: boolean;
 }
 
-export type AgentFinishedEvent = EventEnvelope & {
+/** A background run finished. No summary and no error text: both live in the run record (read it through runId), which is deleted with the run. A failed run says why by error code only. */
+export type AgentFinishedPayload = {
+  runId: RunId;
+  status: "failed";
+  spentCents: number;
+  /** Why the run failed: the error code and whether a retry may help. The message and details stay in the run record. */
+  error: RunFailure;
+} | {
+  runId: RunId;
+  status: "succeeded" | "cancelled";
+  spentCents: number;
+  error?: never;
+};
+
+export type AgentFinishedEvent = Omit<EventEnvelope, "type" | "payload"> & {
   type: "agent.finished";
   payload: AgentFinishedPayload;
 };
@@ -50,7 +62,7 @@ export interface MemoryWrittenPayload {
   recordId: string;
 }
 
-export type MemoryWrittenEvent = EventEnvelope & {
+export type MemoryWrittenEvent = Omit<EventEnvelope, "type" | "payload"> & {
   type: "memory.written";
   payload: MemoryWrittenPayload;
 };
@@ -61,12 +73,12 @@ export interface MemoryDeletedPayload {
   state: "deleting" | "deleted";
 }
 
-export type MemoryDeletedEvent = EventEnvelope & {
+export type MemoryDeletedEvent = Omit<EventEnvelope, "type" | "payload"> & {
   type: "memory.deleted";
   payload: MemoryDeletedPayload;
 };
 
-/** The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and payload. */
+/** The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text. */
 export type BaseEvent = ServiceHealthChangedEvent | AgentSpawnedEvent | AgentFinishedEvent | MemoryWrittenEvent | MemoryDeletedEvent;
 
 /** The JSON Schema (draft 2020-12) these types are generated from. */
@@ -74,7 +86,7 @@ export const baseEventsSchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nova.invalid/contracts/events/base-events.schema.json",
   "title": "BaseEvent",
-  "description": "The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and payload.",
+  "description": "The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
   "oneOf": [
     {
       "$ref": "#/$defs/ServiceHealthChangedEvent"
@@ -118,18 +130,16 @@ export const baseEventsSchema = {
       "title": "AgentSpawnedPayload",
       "type": "object",
       "additionalProperties": false,
+      "description": "A background run started. No goal: the goal is the owner's words and lives in the run record (read it through runId), which is deleted with the run.",
       "required": [
         "runId",
         "kind",
-        "goal",
         "approvalTier",
         "budget"
       ],
       "properties": {
         "runId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
         },
         "kind": {
           "type": "string",
@@ -140,15 +150,8 @@ export const baseEventsSchema = {
             "idle"
           ]
         },
-        "goal": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2048
-        },
         "parentRunId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
         },
         "approvalTier": {
           "$ref": "../schemas/common.schema.json#/$defs/ApprovalTier"
@@ -159,7 +162,8 @@ export const baseEventsSchema = {
         "machine": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$"
         }
       }
     },
@@ -167,6 +171,7 @@ export const baseEventsSchema = {
       "title": "AgentFinishedPayload",
       "type": "object",
       "additionalProperties": false,
+      "description": "A background run finished. No summary and no error text: both live in the run record (read it through runId), which is deleted with the run. A failed run says why by error code only.",
       "required": [
         "runId",
         "status",
@@ -174,9 +179,7 @@ export const baseEventsSchema = {
       ],
       "properties": {
         "runId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
         },
         "status": {
           "type": "string",
@@ -190,15 +193,50 @@ export const baseEventsSchema = {
           "type": "integer",
           "minimum": 0
         },
-        "summary": {
-          "description": "Plain-words result, handed off to the session that asked.",
-          "type": "string",
-          "maxLength": 4096
-        },
         "error": {
-          "$ref": "../schemas/nova-error.schema.json"
+          "title": "RunFailure",
+          "description": "Why the run failed: the error code and whether a retry may help. The message and details stay in the run record.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "$ref": "../schemas/nova-error.schema.json#/$defs/NovaErrorCode"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          }
         }
-      }
+      },
+      "oneOf": [
+        {
+          "description": "A failed run carries its error code.",
+          "required": [
+            "error"
+          ],
+          "properties": {
+            "status": {
+              "const": "failed"
+            }
+          }
+        },
+        {
+          "description": "A run that did not fail has no error.",
+          "properties": {
+            "status": {
+              "enum": [
+                "succeeded",
+                "cancelled"
+              ]
+            },
+            "error": false
+          }
+        }
+      ]
     },
     "MemoryWrittenPayload": {
       "title": "MemoryWrittenPayload",
