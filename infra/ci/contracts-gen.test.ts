@@ -193,6 +193,85 @@ describe("contracts-gen", () => {
     expect(() => gen({ ...(job([running, done]) as Record<string, unknown>), oneOf: undefined, allOf })).toThrow(message);
   });
 
+  // Review 2 of PR #2 (N1): keywords that would silently change meaning.
+  const x = (props: object, extra: object = {}): object => ({ $schema: DRAFT, title: "X", type: "object", additionalProperties: false, properties: props, ...extra });
+  it.each<[string, object, RegExp]>([
+    ["enum next to $ref", x({ a: { $ref: "#/$defs/A", enum: ["b"] } }, { $defs: { A: { title: "A", type: "string" } } }), /next to "\$ref"/],
+    ["properties next to $ref", x({ a: { $ref: "#/$defs/A", properties: { b: { type: "string" } } } }, { $defs: { A: { title: "A", type: "object" } } }), /next to "\$ref"/],
+    ["required next to $ref", x({ a: { $ref: "#/$defs/A", required: ["b"] } }, { $defs: { A: { title: "A", type: "object" } } }), /next to "\$ref"/],
+    ["type next to $ref", x({ a: { $ref: "#/$defs/A", type: "string" } }, { $defs: { A: { title: "A", type: "string" } } }), /next to "\$ref"/],
+    ["a string type with a numeric enum", x({ a: { type: "string", enum: ["a", 1] } }), /does not match "type"/],
+    ["an integer type with a fractional enum", x({ a: { type: "integer", enum: [1, 1.5] } }), /does not match "type"/],
+    ["a boolean type with a string const", x({ a: { type: "boolean", const: "true" } }), /does not match "type"/],
+    ["a required key with no property", x({ a: { type: "string" } }, { required: ["a", "b"] }), /required "b" is not a declared property/],
+  ])("throws on %s", (_n, schema, message) => {
+    const root = repo({ "contracts/schemas/x.schema.json": schema });
+    expect(() => generate(root)).toThrow(message);
+  });
+
+  it("accepts description and validation keywords next to $ref", () => {
+    const root = repo({
+      "contracts/schemas/x.schema.json": x({ a: { $ref: "#/$defs/A", description: "An a.", maxLength: 4 } }, { $defs: { A: { title: "A", type: "string" } } }),
+    });
+    expect(generate(root).get(join(root, "contracts/schemas/x.ts"))).toContain("/** An a. */\n  a?: A;");
+  });
+
+  // Review 2 of PR #2 (B1): TS only checks excess properties loosely across a
+  // union, so a union of closed objects must name every property in every
+  // member (`false` where forbidden), or TS accepts what the schema rejects.
+  it("throws on a oneOf of closed objects where a member leaves out another member's property", () => {
+    const root = repo({
+      "contracts/schemas/x.schema.json": {
+        $schema: DRAFT, title: "X", oneOf: [{ $ref: "#/$defs/A" }, { $ref: "#/$defs/B" }],
+        $defs: {
+          A: { title: "A", type: "object", additionalProperties: false, required: ["k"], properties: { k: { const: "a" }, body: { type: "string" } } },
+          B: { title: "B", type: "object", additionalProperties: false, required: ["k"], properties: { k: { const: "b" } } },
+        },
+      },
+    });
+    expect(() => generate(root)).toThrow(/"B" does not declare "body"/);
+  });
+
+  it("emits `?: never` for a property a union member forbids", () => {
+    const root = repo({
+      "contracts/schemas/x.schema.json": {
+        $schema: DRAFT, title: "X", oneOf: [{ $ref: "#/$defs/A" }, { $ref: "#/$defs/B" }],
+        $defs: {
+          A: { title: "A", type: "object", additionalProperties: false, required: ["k", "body"], properties: { k: { const: "a" }, body: { type: "string" } } },
+          B: { title: "B", type: "object", additionalProperties: false, required: ["k"], properties: { k: { const: "b" }, body: false } },
+        },
+      },
+    });
+    expect(generate(root).get(join(root, "contracts/schemas/x.ts"))).toContain('export interface B {\n  k: "b";\n  body?: never;\n}');
+  });
+
+  // Review 2 of PR #2 (B2): a property an allOf member declares and the
+  // schema redeclares is replaced (Omit<Base, ...> & { ... }), not
+  // intersected, so an open base property cannot widen the narrowed one.
+  it("replaces, not intersects, a property narrowed next to an allOf $ref", () => {
+    const root = repo({
+      "contracts/events/base.schema.json": {
+        $schema: DRAFT, title: "Base", type: "object", additionalProperties: false, required: ["type", "payload"],
+        properties: { type: { type: "string" }, payload: { type: "object" }, id: { type: "string" } },
+      },
+      "contracts/events/ev.schema.json": {
+        $schema: DRAFT, title: "Ev", allOf: [{ $ref: "base.schema.json" }], type: "object", required: ["type", "payload"],
+        properties: { type: { const: "a.b" }, payload: { $ref: "#/$defs/P" } },
+        $defs: { P: { title: "P", type: "object", additionalProperties: false, properties: { n: { type: "integer" } } } },
+      },
+    });
+    const out = generate(root).get(join(root, "contracts/events/ev.ts"))!;
+    expect(out).toContain('export type Ev = Omit<Base, "type" | "payload"> & {\n  type: "a.b";\n  payload: P;\n};');
+  });
+
+  it("throws when a property next to an allOf $ref changes the base property's type", () => {
+    const root = repo({
+      "contracts/events/base.schema.json": { $schema: DRAFT, title: "Base", type: "object", additionalProperties: false, properties: { n: { type: "string" } } },
+      "contracts/events/ev.schema.json": { $schema: DRAFT, title: "Ev", allOf: [{ $ref: "base.schema.json" }], type: "object", properties: { n: { const: 1 } } },
+    });
+    expect(() => generate(root)).toThrow(/"n" .*must narrow/);
+  });
+
   it("throws on a $ref to a schema with no title", () => {
     const root = repo({
       "contracts/schemas/x.schema.json": {

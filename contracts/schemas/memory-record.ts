@@ -50,10 +50,17 @@ export interface DeletedState {
 /** Where a deletion is. One of two states, told apart by 'state'. */
 export type DeletionState = DeletingState | DeletedState;
 
-/** Tombstone. No content survives deletion. */
+/** Tombstone. No content survives deletion. Every live-only field is named here as forbidden (false), so the generated TS type forbids it too: a deleted record that keeps a body, title, path, tags, hash, provenance or update time does not typecheck. */
 export interface DeletedMemoryRecord {
   id: MemoryRecordId;
   namespace: Namespace;
+  path?: never;
+  title?: never;
+  body?: never;
+  tags?: never;
+  contentSha256?: never;
+  provenance?: never;
+  updatedAt?: never;
   deletion: DeletionState;
 }
 
@@ -153,7 +160,7 @@ export const memoryRecordSchema = {
     },
     "DeletedMemoryRecord": {
       "title": "DeletedMemoryRecord",
-      "description": "Tombstone. No content survives deletion.",
+      "description": "Tombstone. No content survives deletion. Every live-only field is named here as forbidden (false), so the generated TS type forbids it too: a deleted record that keeps a body, title, path, tags, hash, provenance or update time does not typecheck.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -168,6 +175,13 @@ export const memoryRecordSchema = {
         "namespace": {
           "$ref": "common.schema.json#/$defs/Namespace"
         },
+        "path": false,
+        "title": false,
+        "body": false,
+        "tags": false,
+        "contentSha256": false,
+        "provenance": false,
+        "updatedAt": false,
         "deletion": {
           "$ref": "#/$defs/DeletionState"
         }

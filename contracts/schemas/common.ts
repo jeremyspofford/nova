@@ -59,7 +59,7 @@ export interface NetworkPermissions {
 }
 
 export interface SecretPermissions {
-  /** Secret references it may ask the secrets broker for. References only; values never appear in a manifest. */
+  /** Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest, and the pattern makes a pasted credential (no '/', upper case, '_' or spaces) fail. */
   scope: string[];
 }
 
@@ -318,12 +318,13 @@ export const commonSchema = {
           ],
           "properties": {
             "scope": {
-              "description": "Secret references it may ask the secrets broker for. References only; values never appear in a manifest.",
+              "description": "Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest, and the pattern makes a pasted credential (no '/', upper case, '_' or spaces) fail.",
               "type": "array",
               "items": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 256
+                "minLength": 3,
+                "maxLength": 128,
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)+$"
               },
               "uniqueItems": true
             }

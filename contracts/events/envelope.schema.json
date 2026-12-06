@@ -8,7 +8,7 @@
   "required": ["specVersion", "id", "type", "time", "namespace", "source", "payload"],
   "properties": {
     "specVersion": { "description": "Envelope format version.", "const": 1 },
-    "id": { "description": "Unique per event; consumers de-duplicate on it.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "id": { "description": "Unique per event; consumers de-duplicate on it. An identifier, never text.", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
     "type": {
       "description": "'<family>.<event>', lower-case, hyphens inside words.",
       "type": "string",
@@ -27,11 +27,11 @@
       "required": ["kind", "id"],
       "properties": {
         "kind": { "type": "string", "enum": ["core", "service", "adapter", "agent", "device"] },
-        "id": { "type": "string", "minLength": 1, "maxLength": 256 }
+        "id": { "description": "An identifier such as 'agents', 'search-searxng' or 'claude@dell', never text.", "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:-]*$" }
       }
     },
-    "correlationId": { "description": "Groups events of one flow (e.g. one run).", "type": "string", "minLength": 1, "maxLength": 128 },
-    "causationId": { "description": "Id of the event that caused this one.", "type": "string", "minLength": 1, "maxLength": 128 },
-    "payload": { "description": "Event-specific body; its shape is fixed by the event type.", "type": "object" }
+    "correlationId": { "description": "Groups events of one flow (e.g. one run id).", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "causationId": { "description": "Id of the event that caused this one.", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "payload": { "description": "Event-specific body; its shape is fixed by the event type, which replaces this open object with its own closed payload (ADR 0001: identifiers, never content).", "type": "object" }
   }
 }

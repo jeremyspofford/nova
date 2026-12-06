@@ -10,7 +10,7 @@ import { baseEventsSchema, type BaseEvent } from "../../contracts/events/base-ev
 import { envelopeSchema, type EventEnvelope } from "../../contracts/events/envelope.ts";
 import { commonSchema } from "../../contracts/schemas/common.ts";
 import { journalEntrySchema, type JournalEntry } from "../../contracts/schemas/journal-entry.ts";
-import { memoryRecordSchema, type DeletionState, type LiveMemoryRecord, type MemoryRecord } from "../../contracts/schemas/memory-record.ts";
+import { memoryRecordSchema, type DeletedState, type DeletionState, type LiveMemoryRecord, type MemoryRecord } from "../../contracts/schemas/memory-record.ts";
 import { novaErrorSchema } from "../../contracts/schemas/nova-error.ts";
 import { runSchema, type Run } from "../../contracts/schemas/run.ts";
 import { NovaBudgetExceededError } from "../../contracts/errors/errors.ts";
@@ -115,6 +115,43 @@ describe("memory record", () => {
     for (const r of bad) expect(validate.memory(r)).toBe(false);
     const narrow = (s: DeletionState): string => (s.state === "deleted" ? s.completedAt : s.pending.join(","));
     expect(narrow((deleted as { deletion: DeletionState }).deletion)).toBe("2026-12-06T08:00:09Z");
+  });
+
+  // Review 2 of PR #2 (B1): the tombstone's discriminant is nested
+  // (deletion.state), so TS cannot narrow on it. The tombstone declares every
+  // live-only field as `never`, so a deleted record that keeps content does
+  // not typecheck, including the `{ ...live, deletion }` spread.
+  it("the generated type rejects a deleted record that keeps live content", () => {
+    const gone: DeletedState = {
+      state: "deleted",
+      requestedAt: "2026-12-06T08:00:00Z",
+      requestedBy: { kind: "owner", id: "jeremy" },
+      completedAt: "2026-12-06T08:00:09Z",
+      pending: [],
+    };
+    const bad: unknown[] = [
+      // @ts-expect-error a tombstone keeps no body
+      { id: "m", namespace: "personal", body: "PIN 1234", deletion: gone } satisfies MemoryRecord,
+      // @ts-expect-error a tombstone keeps no title
+      { id: "m", namespace: "personal", title: "PIN 1234", deletion: gone } satisfies MemoryRecord,
+      // @ts-expect-error a tombstone keeps no path
+      { id: "m", namespace: "personal", path: "notes/pin.md", deletion: gone } satisfies MemoryRecord,
+      // @ts-expect-error a tombstone keeps no provenance
+      { id: "m", namespace: "personal", provenance: live.provenance, deletion: gone } satisfies MemoryRecord,
+      // @ts-expect-error a tombstone keeps no tags
+      { id: "m", namespace: "personal", tags: ["pin"], deletion: gone } satisfies MemoryRecord,
+      // @ts-expect-error marking a live record deleted does not drop its content
+      { ...live, deletion: gone } satisfies MemoryRecord,
+    ];
+    for (const r of bad) expect(validate.memory(r)).toBe(false);
+    const ok: MemoryRecord = { id: "m", namespace: "personal", deletion: gone };
+    expect(errorsOf(validate.memory, ok)).toEqual([]);
+  });
+
+  it("the tombstone names every live-only field, so a new live field cannot slip through it", () => {
+    const defs = memoryRecordSchema.$defs;
+    const liveKeys = Object.keys(defs.LiveMemoryRecord.properties).sort();
+    expect(Object.keys(defs.DeletedMemoryRecord.properties).sort()).toEqual(liveKeys);
   });
 
   it.each(["/etc/passwd", "../other-namespace/x.md", "a/../../x.md", "notes/.."])("rejects the path %j", (path) => {
@@ -266,12 +303,12 @@ describe("events", () => {
     {
       ...base,
       type: "agent.spawned",
-      payload: { runId: "run_88", kind: "worker", goal: "Research", approvalTier: 1, budget: { limitCents: 500, spentCents: 0 } },
+      payload: { runId: "run_88", kind: "worker", approvalTier: 1, budget: { limitCents: 500, spentCents: 0 } },
     },
     {
       ...base,
       type: "agent.finished",
-      payload: { runId: "run_88", status: "failed", spentCents: 480, error: new NovaBudgetExceededError("cap", 500, 480).toWire() },
+      payload: { runId: "run_88", status: "failed", spentCents: 480, error: { code: new NovaBudgetExceededError("cap", 500, 480).code, retryable: false } },
     },
     { ...base, type: "memory.written", payload: { recordId: "mem_1" } },
     { ...base, type: "memory.deleted", payload: { recordId: "mem_1", state: "deleted" } },
@@ -298,6 +335,64 @@ describe("events", () => {
     expect(validate.event({ ...e, payload: { ...e.payload, recordId: "my bank PIN is 4921" } })).toBe(false);
   });
 
+  // Review 2 of PR #2 (B2): the event type REPLACES the envelope's open
+  // `payload` rather than intersecting with it, so an extra payload field
+  // does not typecheck for any event type, and the schema rejects it too.
+  it("the generated type rejects an extra payload field on every event type", () => {
+    const pin = "my bank PIN is 4921";
+    const bad: unknown[] = [
+      // @ts-expect-error service.health-changed payload is closed
+      { ...base, type: "service.health-changed", payload: { serviceId: "search-searxng", previous: "healthy", current: { status: "healthy", checkedAt: "2026-12-05T14:10:00Z" }, note: pin } } satisfies BaseEvent,
+      // @ts-expect-error agent.spawned payload is closed
+      { ...base, type: "agent.spawned", payload: { runId: "run_88", kind: "worker", approvalTier: 1, budget: { limitCents: 500, spentCents: 0 }, note: pin } } satisfies BaseEvent,
+      // @ts-expect-error agent.finished payload is closed
+      { ...base, type: "agent.finished", payload: { runId: "run_88", status: "succeeded", spentCents: 1, note: pin } } satisfies BaseEvent,
+      // @ts-expect-error memory.written payload is closed
+      { ...base, type: "memory.written", payload: { recordId: "mem_1", body: pin, title: "PIN" } } satisfies BaseEvent,
+      // @ts-expect-error memory.deleted payload is closed
+      { ...base, type: "memory.deleted", payload: { recordId: "mem_1", state: "deleted", body: pin } } satisfies BaseEvent,
+    ];
+    expect(bad).toHaveLength(events.length);
+    for (const e of bad) expect(validate.event(e)).toBe(false);
+  });
+
+  // Review 2 of PR #2 (B3): the run record holds the goal, summary and error
+  // text and is deleted with the run; events carry the run id only (ADR 0001).
+  it("agent events carry no free text: goal, summary and error text stay in the run record", () => {
+    const spawned = events[1]!;
+    const finished = events[2]!;
+    const bad: unknown[] = [
+      // @ts-expect-error agent.spawned carries no goal
+      { ...base, type: "agent.spawned", payload: { runId: "run_88", kind: "worker", goal: "Research", approvalTier: 1, budget: { limitCents: 500, spentCents: 0 } } } satisfies BaseEvent,
+      // @ts-expect-error agent.finished carries no summary
+      { ...base, type: "agent.finished", payload: { runId: "run_88", status: "succeeded", spentCents: 1, summary: "Found it" } } satisfies BaseEvent,
+      // @ts-expect-error agent.finished's error carries no message
+      { ...base, type: "agent.finished", payload: { runId: "run_88", status: "failed", spentCents: 1, error: { code: "timeout", retryable: true, message: "PIN 4921" } } } satisfies BaseEvent,
+      // @ts-expect-error a failed run says why, by code
+      { ...base, type: "agent.finished", payload: { runId: "run_88", status: "failed", spentCents: 1 } } satisfies BaseEvent,
+      // @ts-expect-error a run that did not fail has no error
+      { ...base, type: "agent.finished", payload: { runId: "run_88", status: "succeeded", spentCents: 1, error: { code: "timeout", retryable: true } } } satisfies BaseEvent,
+    ];
+    for (const e of bad) expect(validate.event(e)).toBe(false);
+    expect(validate.event({ ...finished, payload: { ...finished.payload, error: { code: "timeout", retryable: true, details: { timeoutMs: 1 } } } })).toBe(false);
+    expect(validate.event({ ...spawned, payload: { ...spawned.payload, runId: "my bank PIN is 4921" } })).toBe(false);
+    expect(validate.event({ ...finished, payload: { ...finished.payload, runId: "my bank PIN is 4921" } })).toBe(false);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["an id", { id: "my bank PIN is 4921" }],
+    ["a correlation id", { correlationId: "my bank PIN is 4921" }],
+    ["a causation id", { causationId: "my bank PIN is 4921" }],
+    ["a source id", { source: { kind: "core", id: "my bank PIN is 4921" } }],
+  ])("the envelope's identifiers cannot carry text: %s", (_n, patch) => {
+    expect(validate.event({ ...events[3], ...patch })).toBe(false);
+  });
+
+  it("accepts identifier-shaped envelope ids", () => {
+    const e = { ...events[3], id: "01JF3K2ZQ8", correlationId: "run_88", causationId: "evt-0", source: { kind: "agent", id: "claude@dell" } };
+    expect(errorsOf(validate.event, e)).toEqual([]);
+  });
+
   it("a memory.deleted event cannot carry what was deleted", () => {
     expect(validate.event({ ...events[4], payload: { recordId: "mem_1", state: "deleted", path: "people/katie.md" } })).toBe(false);
   });
@@ -315,4 +410,22 @@ describe("events", () => {
   it("the error wire form rejects unknown codes", () => {
     expect(validate.error({ code: "teapot", message: "x", retryable: false })).toBe(false);
   });
+});
+
+describe("permissions", () => {
+  const permissions = ajv.compile({ $ref: "https://nova.invalid/contracts/schemas/common.schema.json#/$defs/Permissions" });
+  const withScope = (scope: string[]): object => ({ files: { read: [], write: [] }, network: { egress: [] }, secrets: { scope } });
+
+  it("accepts secret references", () => {
+    expect(errorsOf(permissions as never, withScope(["tavily/api-key", "telegram/bot-token", "smtp/main.password"]))).toEqual([]);
+  });
+
+  // Review 2 of PR #2 (N5): a scope entry is a reference ("<service>/<name>"),
+  // so a raw credential pasted into the list fails.
+  it.each(["tvly-0123456789abcdef", "sk-ant-api03-abcdefghij", "ghp_0123456789abcdefghij", "hunter2", "Tavily/API Key", "tavily/", "/api-key", "tavily//key"])(
+    "rejects the scope entry %j",
+    (ref) => {
+      expect(permissions(withScope([ref]))).toBe(false);
+    },
+  );
 });

@@ -33,6 +33,22 @@
 // is the product, one member per combination of branches. A property may be
 // narrowed by one group only. Any other mix of oneOf/anyOf with "type" throws.
 //
+// A union of closed objects (a oneOf of $refs to objects with
+// "additionalProperties": false) must name every property of every member in
+// every member, `false` where a member forbids it: TS checks excess
+// properties loosely across a union, so a property one member forbids would
+// otherwise typecheck against the union. `false` generates `?: never`.
+//
+// An object with "allOf": [{ "$ref": base }] that redeclares some of base's
+// properties REPLACES them (`Omit<Base, "a" | "b"> & { a: ...; b: ... }`)
+// rather than intersecting with them, so an open base property (e.g. an
+// envelope's `payload: object`) cannot widen the narrowed one. A redeclared
+// property must narrow the base one (same JSON type, a subset of its values).
+//
+// Also rejected, because they would silently mean something else: structural
+// keywords next to "$ref", a "type" its "enum"/"const" values do not match,
+// and a "required" key missing from "properties".
+//
 // Arrays: "maxItems": 0 generates the empty tuple `[]`; "minItems" >= 1
 // generates a non-empty tuple `[T, ...T[]]`.
 //
@@ -180,6 +196,12 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
     declareNamed(ctx, s["title"], s, path);
     return s["title"];
   }
+  if ("$ref" in s) {
+    for (const k of Object.keys(s)) {
+      if (k !== "$ref" && STRUCTURAL.has(k)) fail(ctx, `at ${path}: "${k}" next to "$ref" is not supported (a $ref is used as it is; narrow it in a discriminated-union branch or in the referenced schema)`);
+    }
+  }
+  checkTypeMatchesValues(ctx, s, path);
   const parts: string[] = [];
 
   if (hasUnionGroups(s)) return discriminatedUnion(ctx, s, path, indent);
@@ -197,17 +219,28 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
     parts.push(s["enum"].map(literal).join(" | "));
   } else if (Array.isArray(s["oneOf"]) || Array.isArray(s["anyOf"])) {
     const alts = (s["oneOf"] ?? s["anyOf"]) as Schema[];
+    checkClosedUnion(ctx, alts, path);
     parts.push(alts.map((a, i) => paren(typeOf(ctx, a, `${path}/oneOf/${i}`, false, indent))).join(" | "));
   } else if ("type" in s) {
     parts.push(typeKeyword(ctx, s, path, indent));
   }
 
   if (Array.isArray(s["allOf"])) {
+    const own = isObj(s["properties"]) ? s["properties"] : {};
     const composed = (s["allOf"] as Schema[])
-      .map((a, i) => typeOf(ctx, a, `${path}/allOf/${i}`, false, indent))
+      .map((a, i) => {
+        const where = `${path}/allOf/${i}`;
+        const t = typeOf(ctx, a, where, false, indent);
+        const replaced = isObj(a) && typeof a["$ref"] === "string" ? replacedKeys(ctx, a["$ref"], own, where) : [];
+        // Omit<...> is one type even though its key list holds "|": never parenthesised.
+        return replaced.length > 0 ? { t: `Omit<${t}, ${replaced.map((k) => JSON.stringify(k)).join(" | ")}>`, atom: true } : { t, atom: false };
+      })
       // A member that only constrains (e.g. an if/then rule) adds no type.
-      .filter((t) => t !== "unknown");
-    parts.unshift(...composed.map(paren));
+      .filter(({ t }) => t !== "unknown");
+    const all = [...composed, ...parts.map((t) => ({ t, atom: false }))];
+    if (all.length === 0) return "unknown";
+    if (all.length === 1) return all[0]!.t;
+    return all.map(({ t, atom }) => (atom ? t : paren(t))).join(" & ");
   }
   if (parts.length === 0) return "unknown";
   return parts.map((p) => (parts.length > 1 ? paren(p) : p)).join(" & ");
@@ -243,6 +276,10 @@ function typeKeyword(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: s
 function objectType(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: string): string {
   const props = isObj(s["properties"]) ? s["properties"] : {};
   const required = new Set(Array.isArray(s["required"]) ? s["required"].map(String) : []);
+  // Next to allOf, a required key may be declared by a composed schema.
+  if (!Array.isArray(s["allOf"])) {
+    for (const r of required) if (!(r in props)) fail(ctx, `at ${path}: required "${r}" is not a declared property`);
+  }
   const inner = `${indent}  `;
   const lines: string[] = [];
   for (const [key, sub] of Object.entries(props)) {
@@ -265,6 +302,122 @@ function objectType(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: st
   }
   if (lines.length === 0) return "{}";
   return `{\n${lines.join("\n")}\n${indent}}`;
+}
+
+/** The JSON type name of a value, as "type" spells it ("integer" for whole numbers). */
+function jsonTypeOf(v: Json): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  if (typeof v === "number") return Number.isInteger(v) ? "integer" : "number";
+  return typeof v;
+}
+
+const typeAccepts = (type: string, v: Json): boolean => {
+  const t = jsonTypeOf(v);
+  return t === type || (type === "number" && t === "integer");
+};
+
+/** "type" next to "enum" / "const" must admit every value, or the schema accepts nothing the TS type names. */
+function checkTypeMatchesValues(ctx: Ctx, s: { [k: string]: Json }, path: string): void {
+  const type = s["type"];
+  if (typeof type !== "string") return;
+  const values = "const" in s ? [s["const"]!] : Array.isArray(s["enum"]) ? s["enum"] : [];
+  for (const v of values) {
+    if (!typeAccepts(type, v)) fail(ctx, `at ${path}: value ${JSON.stringify(v)} does not match "type": "${type}"`);
+  }
+}
+
+/** Resolves a $ref (same file or another schema file) to its target and the file the target lives in. */
+function resolveRef(ctx: Ctx, ref: string, fromFile: string, where: string): { file: string; target: Schema } {
+  const [filePart, fragment = ""] = ref.split("#");
+  const file = filePart ? resolve(dirname(fromFile), filePart) : fromFile;
+  const doc = ctx.docs.get(file);
+  if (!doc) fail(ctx, `$ref "${ref}" at ${where} points to an unknown schema file`);
+  return { file, target: pointer(doc, fragment, ref) };
+}
+
+/** Follows $refs until a schema that is not one. */
+function deref(ctx: Ctx, s: Json, file: string, where: string): { file: string; schema: Json } {
+  let node = s;
+  let at = file;
+  for (let hops = 0; isObj(node) && typeof node["$ref"] === "string"; hops++) {
+    if (hops > 16) fail(ctx, `at ${where}: $ref chain too long`);
+    const r = resolveRef(ctx, node["$ref"], at, where);
+    node = r.target as Json;
+    at = r.file;
+  }
+  return { file: at, schema: node };
+}
+
+/** The JSON type a schema admits, when it names exactly one. */
+function singleType(ctx: Ctx, s: Json, file: string, where: string): string | undefined {
+  const { schema } = deref(ctx, s, file, where);
+  if (!isObj(schema)) return undefined;
+  if (typeof schema["type"] === "string") return schema["type"];
+  const values = "const" in schema ? [schema["const"]!] : Array.isArray(schema["enum"]) ? schema["enum"] : undefined;
+  if (values === undefined || values.length === 0) return undefined;
+  const types = new Set(values.map((v) => (jsonTypeOf(v) === "integer" ? "number" : jsonTypeOf(v))));
+  return types.size === 1 ? [...types][0] : undefined;
+}
+
+/**
+ * The properties of an allOf $ref target that `own` redeclares; each must
+ * narrow the base property (same JSON type, and a subset of its values when
+ * the base is a closed set). These are replaced, not intersected.
+ */
+function replacedKeys(ctx: Ctx, ref: string, own: { [k: string]: Json }, where: string): string[] {
+  const { file, schema: base } = deref(ctx, { $ref: ref }, ctx.file, where);
+  if (!isObj(base) || !isObj(base["properties"])) return [];
+  const baseProps = base["properties"];
+  const out: string[] = [];
+  for (const [key, sub] of Object.entries(own)) {
+    if (!(key in baseProps)) continue;
+    const at = `${where}/properties/${key}`;
+    const bt = singleType(ctx, baseProps[key]!, file, at);
+    const st = singleType(ctx, sub, ctx.file, at);
+    const loose = (t: string | undefined): string | undefined => (t === "integer" ? "number" : t);
+    if (bt !== undefined && st !== undefined && loose(bt) !== loose(st)) {
+      fail(ctx, `at ${at}: "${key}" redeclares a property of its allOf base and must narrow it (base is ${bt}, this is ${st})`);
+    }
+    const { schema: b } = deref(ctx, baseProps[key]!, file, at);
+    const { schema: o } = deref(ctx, sub, ctx.file, at);
+    const allowed = isObj(b) ? ("const" in b ? [b["const"]!] : Array.isArray(b["enum"]) ? b["enum"] : undefined) : undefined;
+    const given = isObj(o) ? ("const" in o ? [o["const"]!] : Array.isArray(o["enum"]) ? o["enum"] : undefined) : undefined;
+    if (allowed !== undefined && (given === undefined || given.some((v) => !allowed.some((a) => sameJson(a, v))))) {
+      fail(ctx, `at ${at}: "${key}" redeclares a property of its allOf base and must narrow it to a subset of its values`);
+    }
+    out.push(key);
+  }
+  return out;
+}
+
+/** A closed object: properties, "additionalProperties": false, and no union of its own. */
+function closedObject(s: Json): { [k: string]: Json } | undefined {
+  if (!isObj(s) || s["type"] !== "object" || s["additionalProperties"] !== false || !isObj(s["properties"])) return undefined;
+  if ("oneOf" in s || "anyOf" in s || "allOf" in s) return undefined;
+  return s;
+}
+
+/**
+ * In a union of closed objects every member must declare every property any
+ * member declares (`false` where forbidden). TS's excess-property check is
+ * loose across a union: a property one member declares is accepted for every
+ * member, so `{ ...live, deletion: deleted }` would typecheck as a tombstone.
+ */
+function checkClosedUnion(ctx: Ctx, alts: Schema[], path: string): void {
+  if (alts.length < 2) return;
+  const members = alts.map((a, i) => {
+    const { schema } = deref(ctx, a as Json, ctx.file, `${path}/oneOf/${i}`);
+    const obj = closedObject(schema);
+    return obj && { name: typeof obj["title"] === "string" ? obj["title"] : `oneOf/${i}`, props: obj["properties"] as { [k: string]: Json } };
+  });
+  if (members.some((m) => m === undefined)) return;
+  const all = new Set(members.flatMap((m) => Object.keys(m!.props)));
+  for (const m of members) {
+    for (const key of all) {
+      if (!(key in m!.props)) fail(ctx, `at ${path}: union member "${m!.name}" does not declare "${key}" (declare it as false where it is forbidden, so the TS type forbids it too)`);
+    }
+  }
 }
 
 /** Keywords a discriminated-union branch may use: it narrows the base, it does not reshape it. */
