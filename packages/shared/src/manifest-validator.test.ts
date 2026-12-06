@@ -6,7 +6,7 @@ import type { PackageManifest } from "@nova/contracts/schemas/package-manifest";
 import type { ServiceManifest } from "@nova/contracts/schemas/service-manifest";
 import { validatePackageManifest, validateServiceManifest, validateSkillManifest } from "./manifest-validator.ts";
 
-const FIXTURES = join(import.meta.dirname, "../../../tests/fixtures/contracts");
+const FIXTURES = join(import.meta.dirname, "../../../tests/fixtures/schemas");
 const load = (rel: string): Record<string, unknown> =>
   JSON.parse(readFileSync(join(FIXTURES, rel), "utf8")) as Record<string, unknown>;
 
@@ -190,6 +190,32 @@ describe("validatePackageManifest", () => {
   it("rejects a duplicate namespace (semantic check)", () => {
     const found = issues(validatePackageManifest(variant(PACKAGE, (m) => m.namespaceScope.push({ namespace: "personal", mode: "read" }))));
     expect(found).toEqual([{ path: "/namespaceScope/1/namespace", message: 'duplicate namespace "personal"' }]);
+  });
+});
+
+// Review 4 of PR #2: an adapter or package that emits its own event type
+// ships the type's schema and declares it, so the bus can register it at
+// install; a type with no schema is refused (ADR 0001).
+describe("event declarations", () => {
+  const decl = { type: "sync.done", schema: "events/sync-done.schema.json" };
+
+  it("a service manifest and a package manifest may declare the events they emit", () => {
+    const svc = validateServiceManifest(variant(SEARXNG, (m) => { m.events = [decl]; }));
+    expect(svc.ok ? [] : svc.error.issues).toEqual([]);
+    const pkg = validatePackageManifest(variant(PACKAGE, (m) => { m.events = [decl]; }));
+    expect(pkg.ok ? [] : pkg.error.issues).toEqual([]);
+  });
+
+  it.each<[string, object]>([
+    ["a malformed event type", { ...decl, type: "Sync Done" }],
+    ["a schema path that leaves the package", { ...decl, schema: "../core/events/x.schema.json" }],
+    ["an absolute schema path", { ...decl, schema: "/etc/x.schema.json" }],
+    ["a schema that is not a .schema.json file", { ...decl, schema: "events/sync-done.json" }],
+    ["a declaration with no schema", { type: "sync.done" }],
+    ["an extra field", { ...decl, note: "my PIN is 1234" }],
+  ])("rejects %s", (_n, d) => {
+    expect(validateServiceManifest(variant(SEARXNG, (m) => { m.events = [d]; })).ok).toBe(false);
+    expect(validatePackageManifest(variant(PACKAGE, (m) => { m.events = [d]; })).ok).toBe(false);
   });
 });
 

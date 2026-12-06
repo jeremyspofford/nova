@@ -1,4 +1,4 @@
-import type { Identifier, NamespaceAccess, Permissions, Semver, Timestamp } from "./common.ts";
+import type { EventDeclaration, Identifier, NamespaceAccess, Permissions, Semver, Timestamp } from "./common.ts";
 /** Trust level of a source, highest first. 'first-party' is Nova's own; 'verified' is signed by a key Nova knows; 'community' is a known source without a known key; 'unverified' is anything else. 'verified' and 'first-party' are DERIVED at install time from a signature that verifies against a key Nova holds; a manifest's own claim is never trusted, and a manifest claiming either without a signature is rejected. */
 export type TrustLevel = "first-party" | "verified" | "community" | "unverified";
 /** Where the package came from and how far that source is trusted. */
@@ -40,6 +40,8 @@ export interface SignedPackageManifest {
     /** Pin: the digest of the exact package contents that were audited. Install refuses contents that do not match. */
     integrity: PackageIntegrity;
     signature: PackageSignature;
+    /** Event types this package emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
+    events?: EventDeclaration[];
 }
 /** An unsigned package: only from an external source (not the Nova catalogue) that claims no more than 'community' trust. */
 export interface UnsignedPackageManifest {
@@ -64,6 +66,8 @@ export interface UnsignedPackageManifest {
     /** Pin: the digest of the exact package contents that were audited. Install refuses contents that do not match. */
     integrity: PackageIntegrity;
     signature?: never;
+    /** Event types this package emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
+    events?: EventDeclaration[];
 }
 /** One package shape for everything installable (#47): skills, plugins, MCP servers, connectors, themes and generated site APIs. One installer, one permission model, one update path. */
 export type PackageManifest = SignedPackageManifest | UnsignedPackageManifest;
@@ -138,6 +142,15 @@ export declare const packageManifestSchema: {
         };
         readonly signature: {
             readonly $ref: "#/$defs/PackageSignature";
+        };
+        readonly events: {
+            readonly description: "Event types this package emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus.";
+            readonly type: "array";
+            readonly items: {
+                readonly $ref: "common.schema.json#/$defs/EventDeclaration";
+            };
+            readonly maxItems: 64;
+            readonly uniqueItems: true;
         };
     };
     readonly $comment: "Signing rule. A package from the Nova catalogue, or one whose source claims 'verified' or 'first-party' trust, must carry a signature. Unsigned packages from other external sources ('community' / 'unverified' trust) are still accepted for now: whether stage-1 external sources may install unsigned is a pending owner decision (docs/spec/13-build-vs-integrate-map-v3.md, Marketplace #47). The schema only checks that a signature is present; the installer verifies it.";
