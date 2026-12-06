@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func TestARefusedBatchEndsItsTurnWithAFailure(t *testing.T) {
 	a, posted, mu := fakeHubAgent(t, func(req seats.EventsRequest) error {
 		for _, e := range req.Events {
 			if e.Text == "poison" {
-				return &hubclient.HubError{Status: 400, Code: "invalid-input"}
+				return &hubclient.HubError{Status: 400, Code: "invalid-input", Signed: true}
 			}
 		}
 		return nil
@@ -181,5 +182,56 @@ func TestShutdownPostsTheStoppedTurnsEnd(t *testing.T) {
 	p := *posted
 	if len(p) < 2 || p[0].Type != "started" || p[len(p)-1].Type != "failed" || p[len(p)-1].Code != seats.CodeStopped {
 		t.Fatalf("posted %+v", p)
+	}
+}
+
+// Review 2, item 12: only a refusal signed by the paired hub ends a turn. An
+// unsigned 4xx (anyone on the path could forge it) is transient: the batch is
+// sent again, and the turn goes on.
+func TestAnUnsignedRefusalIsRetriedNotTurnEnding(t *testing.T) {
+	calls := 0
+	a, posted, mu := fakeHubAgent(t, func(req seats.EventsRequest) error {
+		calls++
+		if calls == 1 {
+			return &hubclient.HubError{Status: 400, Code: "invalid-input"} // not signed
+		}
+		return nil
+	})
+	box := newOutbox()
+	box.put(ev("turn-aaaaaaaaaa", 0, "started", ""))
+	box.put(ev("turn-aaaaaaaaaa", 1, "text", "hello"))
+	box.put(ev("turn-aaaaaaaaaa", 2, "done", ""))
+	box.close()
+	done := make(chan struct{})
+	go func() { defer close(done); a.seatSend(context.Background(), box) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sender did not end")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	p := *posted
+	if len(p) != 3 || p[1].Text != "hello" || p[2].Type != "done" {
+		t.Fatalf("posted %+v", p)
+	}
+	if _, ok := refused(&hubclient.HubError{Status: 400}); ok {
+		t.Fatal("an unsigned 400 counts as a refusal")
+	}
+	if _, ok := refused(&hubclient.HubError{Status: 400, Signed: true}); !ok {
+		t.Fatal("a signed 400 does not count as a refusal")
+	}
+}
+
+// Review 2, item 12: the long back-off for a hub without seat driving needs a signed 404.
+func TestTheLongPollBackOffNeedsASigned404(t *testing.T) {
+	if got := pollRetryWait(&hubclient.HubError{Status: 404}, 1); got != backoff(1) {
+		t.Fatalf("unsigned 404: %s", got)
+	}
+	if got := pollRetryWait(&hubclient.HubError{Status: 404, Signed: true}, 1); got != time.Minute {
+		t.Fatalf("signed 404: %s", got)
+	}
+	if got := pollRetryWait(errors.New("unreachable"), 3); got != backoff(3) {
+		t.Fatalf("other: %s", got)
 	}
 }

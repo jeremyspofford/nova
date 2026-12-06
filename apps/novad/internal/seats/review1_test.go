@@ -74,7 +74,8 @@ func TestClaudeTurnRunsWithTheFixedReadOnlyArgv(t *testing.T) {
 		"--tools", "Read,Grep,Glob",
 		"--disallowedTools", "mcp__*",
 		"--setting-sources", "user",
-		"--settings", `{"disableAllHooks":true}`,
+		"--settings", `{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}`,
+		"--no-session-persistence",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--disable-slash-commands",
 		"--permission-mode", "dontAsk",
@@ -95,10 +96,11 @@ func TestClaudeTurnRunsWithTheFixedReadOnlyArgv(t *testing.T) {
 func TestCLIBelowTheMinimumVersionIsNotDriven(t *testing.T) {
 	for _, tc := range []struct{ version, want string }{
 		{"2.1.313 (Claude Code)", CodeCLIUnsupported},
+		{"2.1.322 (Claude Code)", CodeCLIUnsupported},
 		{"1.0.68", CodeCLIUnsupported},
 		{"Claude Code, version unknown", CodeCLIUnsupported},
 		{"", CodeCLIUnsupported},
-		{"2.1.314 (Claude Code)", ""},
+		{"2.1.323 (Claude Code)", ""},
 		{"3.0.0", ""},
 	} {
 		cli, dir := fakeCLI(t)

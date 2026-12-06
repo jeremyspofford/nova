@@ -81,7 +81,7 @@ interface Turn {
   started: boolean;
   events: SeatTurnStreamEvent[];
   ended: boolean;
-  /** The hub asked the device to stop it (sent in event answers until the device ends it). */
+  /** The hub asked the device to stop it (a stop-turn command; the record is kept a while so a late event is answered with a stop). */
   stopRequested: boolean;
   notify?: (() => void) | undefined;
   lastEventAt: number;
@@ -227,7 +227,6 @@ export class SeatRelay implements SeatDriverPort {
       t.nextSeq = e.seq + 1;
       this.#apply(t, e);
     }
-    for (const t of this.#turns.values()) if (t.deviceId === deviceId && t.stopRequested && !t.ended) stop.add(t.id);
     return ok({ stop: [...stop].slice(0, 64) });
   }
 
@@ -327,9 +326,10 @@ export class SeatRelay implements SeatDriverPort {
     d.wake?.();
     this.#log(`seats: turn ${id} on ${seat.id} sent to device ${deviceId}`);
 
-    // Wait for the first event of any kind (novad's "started" counts), then
-    // for the first reply event: a failure before any text is an Err result.
-    const first = await this.#next(t, this.#firstMs, request.signal, () => t.started);
+    // Wait for the first event of any kind (novad's "started" counts, and so
+    // does a gap, which ends the turn at once), then for the first reply
+    // event: a failure before any text is an Err result.
+    const first = await this.#next(t, this.#firstMs, request.signal, () => t.started || t.events.length > 0);
     const giveUp = (error: NovaError): Result<never> => {
       this.#stop(t);
       this.#forget(t);
@@ -483,14 +483,28 @@ export class SeatRelay implements SeatDriverPort {
   #limit(seatId: string, untilMs: number, deviceId: string): void {
     const seat = this.#seats.get(seatId);
     if (!seat || !Number.isFinite(untilMs) || untilMs <= this.#now()) return;
-    // Only the device that drives the seat may mark it.
-    const found = this.#driver(seat);
-    if ("deviceId" in found && found.deviceId !== deviceId) return;
+    if (!this.#boundTo(seat, deviceId)) {
+      this.#log(`seats: ignored a usage limit for ${seatId} from device ${deviceId}: it is not the seat's machine`);
+      return;
+    }
     const before = this.#limits.get(seatId);
     if (before === untilMs) return;
     this.#limits.set(seatId, untilMs);
     this.#log(`seats: ${seatId} is usage-limited until ${new Date(untilMs).toISOString()}`);
     this.#o.onUsageLimit?.(seatId, new Date(untilMs));
+  }
+
+  /**
+   * Whether the device is bound to the seat's machine: its paired name is the
+   * seat's machine, and no other device of that name is online (two would be
+   * machine-ambiguous). Whether the seat's machine is online does not matter:
+   * another paired device never speaks for it.
+   */
+  #boundTo(seat: DrivenSeat, deviceId: string): boolean {
+    const machine = seat.machine.toLowerCase();
+    const d = this.#devices.get(deviceId);
+    if (d?.name === undefined || d.name.toLowerCase() !== machine) return false;
+    return ![...this.#devices.entries()].some(([id, o]) => id !== deviceId && o.name !== undefined && o.name.toLowerCase() === machine && this.#online(o));
   }
 
   #limitUntil(seatId: string): number | undefined {

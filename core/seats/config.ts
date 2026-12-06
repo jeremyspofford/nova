@@ -65,6 +65,8 @@ export function parseSeatsConfig(seatsRaw: unknown, namespacesRaw: unknown, prob
       if (!COST_CLASSES.includes(s["costClass"] as never)) problems.push(`${at}.costClass must be cheap, front or frontier`);
       if (!["local", "cloud"].includes(s["location"] as string)) problems.push(`${at}.location must be local or cloud`);
       if (s["kind"] === "local" && s["location"] === "cloud") problems.push(`${at}: a local seat cannot have location cloud`);
+      // Owner decision item D3: a driven (subscription) seat sends the prompt to its agent's cloud service, so it is never local.
+      if (s["kind"] === "subscription" && s["location"] === "local") problems.push(`${at}: a subscription seat is driven through its agent's cloud service, so its location must be cloud`);
       const until = s["usageLimitedUntil"];
       if (until !== undefined && (typeof until !== "string" || Number.isNaN(new Date(until).getTime()))) problems.push(`${at}.usageLimitedUntil must be a date-time`);
       const max = s["maxConcurrent"];

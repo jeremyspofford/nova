@@ -30,8 +30,18 @@ type Runner struct {
 	Now  func() time.Time
 	// StopGrace is how long a stopped (or finished) CLI gets after SIGINT before it is killed. Default 3 s.
 	StopGrace time.Duration
-	// ProblemFor is how long a "not signed in" or failed CLI is offered as unavailable. Default 60 s.
+	// ProblemFor is how long a failed CLI is offered as unavailable. Default 60 s.
+	// A CLI that is not signed in stays unavailable until its sign-in probe
+	// (Driver.AuthProbeArgs) succeeds, tried every AuthProbeEvery.
 	ProblemFor time.Duration
+	// AuthProbeEvery is how often a not-signed-in seat's sign-in probe runs. Default 60 s.
+	AuthProbeEvery time.Duration
+	// CLIProbe runs a CLI's sign-in probe; a nil error means signed in.
+	// Default RunVersion (the same child-process runner as the version check).
+	CLIProbe func(ctx context.Context, command string, args []string) (string, error)
+	// OutputGrace is how long a CLI that has closed its output may keep
+	// running before its group is killed and the turn ends (cli-failed). Default 5 s.
+	OutputGrace time.Duration
 	// DefaultLimit is how long a usage limit without a reset time lasts. Default 1 hour.
 	DefaultLimit time.Duration
 	// MaxLine bounds one line of a CLI's output; a longer line fails the turn
@@ -58,9 +68,16 @@ type versionMark struct {
 	ok      bool
 }
 
+// problemMark: the seat is offered as unavailable with code until then; a
+// not-signed-in mark has no end, only the time of its next sign-in probe.
 type problemMark struct {
-	code  string
-	until time.Time
+	code    string
+	until   time.Time
+	probeAt time.Time
+}
+
+func (p problemMark) active(now time.Time) bool {
+	return p.code == CodeNotSignedIn || p.until.After(now)
 }
 
 type turn struct {
@@ -82,6 +99,12 @@ func (r *Runner) init() {
 	}
 	if r.CLIVersion == nil {
 		r.CLIVersion = RunVersion
+	}
+	if r.CLIProbe == nil {
+		r.CLIProbe = RunVersion
+	}
+	if r.AuthProbeEvery == 0 {
+		r.AuthProbeEvery = time.Minute
 	}
 	if r.Now == nil {
 		r.Now = time.Now
@@ -110,6 +133,7 @@ func (r *Runner) Offers() []Offer {
 	for _, s := range r.Config.Seats {
 		cli[s.ID] = r.cliProblem(s)
 	}
+	r.probeSignIn(cli)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.Now()
@@ -122,12 +146,50 @@ func (r *Runner) Offers() []Offer {
 			o.State, o.Problem = "unavailable", p
 		} else if until, ok := r.limited[s.ID]; ok && until.After(now) {
 			o.State, o.Until = "usage-limited", until.UTC().Format(time.RFC3339)
-		} else if p, ok := r.problem[s.ID]; ok && p.until.After(now) {
+		} else if p, ok := r.problem[s.ID]; ok && p.active(now) {
 			o.State, o.Problem = "unavailable", p.code
 		}
 		out = append(out, o)
 	}
 	return out
+}
+
+// probeSignIn runs the sign-in probe of each seat offered as not signed in
+// whose probe is due (and whose CLI novad may run): a zero exit clears the
+// mark. Runs without the lock; the next probe time is set before it runs.
+func (r *Runner) probeSignIn(cli map[string]string) {
+	r.mu.Lock()
+	now := r.Now()
+	var due []SeatConfig
+	for _, s := range r.Config.Seats {
+		p, ok := r.problem[s.ID]
+		if !ok || p.code != CodeNotSignedIn || now.Before(p.probeAt) || cli[s.ID] != "" {
+			continue
+		}
+		p.probeAt = now.Add(r.AuthProbeEvery)
+		r.problem[s.ID] = p
+		due = append(due, s)
+	}
+	r.mu.Unlock()
+	for _, s := range due {
+		driver, ok := Drivers[s.Agent]
+		if !ok {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err := r.CLIProbe(ctx, s.Command, driver.AuthProbeArgs())
+		cancel()
+		if err != nil {
+			r.Log("seats: %s: the CLI is still not signed in", s.ID)
+			continue
+		}
+		r.mu.Lock()
+		if p, ok := r.problem[s.ID]; ok && p.code == CodeNotSignedIn {
+			delete(r.problem, s.ID)
+		}
+		r.mu.Unlock()
+		r.Log("seats: %s: the CLI is signed in again", s.ID)
+	}
 }
 
 // cliProblem is "" when novad may run the seat's CLI now, or the code that
@@ -234,14 +296,17 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 func (b *limitedBuffer) String() string { return string(b.buf) }
 
-// Running is the turns running now (at most 64), sorted.
+// Running is the turns running now (at most 64), sorted. A turn whose end
+// has been sent is not running, even while its CLI is still being stopped.
 func (r *Runner) Running() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.init()
 	out := make([]string, 0, len(r.turns))
-	for id := range r.turns {
-		out = append(out, id)
+	for id, t := range r.turns {
+		if !t.ended {
+			out = append(out, id)
+		}
 	}
 	sort.Strings(out)
 	if len(out) > maxRunningListed {
@@ -299,9 +364,11 @@ func (r *Runner) start(ctx context.Context, c Command) {
 		dir, ok = seat.Projects[c.Project]
 	}
 	_, hasDriver := Drivers[seat.Agent]
+	// A turn whose end has been sent no longer holds its seat: its CLI is
+	// stopped (and its group killed) in the background.
 	busy := false
 	for _, other := range r.turns {
-		if other.seatID == c.SeatID {
+		if other.seatID == c.SeatID && !other.ended {
 			busy = true
 		}
 	}
@@ -385,7 +452,11 @@ func (r *Runner) mark(seatID string, e Event) {
 		}
 		r.limited[seatID] = until
 		r.Log("seats: %s hit its usage limit; free again at %s", seatID, until.UTC().Format(time.RFC3339))
-	case e.Type == "failed" && (e.Code == CodeNotSignedIn || e.Code == CodeCLIFailed || e.Code == CodeCLIMissing || e.Code == CodeBadOutput):
+	case e.Type == "failed" && e.Code == CodeNotSignedIn:
+		// Until a sign-in probe succeeds (Offers), not for a fixed time.
+		r.problem[seatID] = problemMark{code: CodeNotSignedIn, probeAt: now.Add(r.AuthProbeEvery)}
+		r.Log("seats: %s: the CLI is not signed in; offered as unavailable until it is", seatID)
+	case e.Type == "failed" && (e.Code == CodeCLIFailed || e.Code == CodeCLIMissing || e.Code == CodeBadOutput):
 		code := e.Code
 		if code == CodeBadOutput {
 			code = CodeCLIFailed
@@ -411,6 +482,13 @@ func (r *Runner) emitText(t *turn, text string) {
 	}
 }
 
+func (r *Runner) outputGrace() time.Duration {
+	if r.OutputGrace > 0 {
+		return r.OutputGrace
+	}
+	return 5 * time.Second
+}
+
 func (r *Runner) ended(t *turn) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -418,7 +496,8 @@ func (r *Runner) ended(t *turn) bool {
 }
 
 // run runs one turn. However it ends (a terminal event, a stop, a timeout,
-// novad stopping, the CLI exiting or closing its output), the turn's process
+// novad stopping, the CLI exiting or closing its output; a CLI that closes its
+// output and keeps running is killed after OutputGrace), the turn's process
 // group is killed once the CLI has exited, so nothing it started outlives the
 // turn; and nothing here waits on the CLI's output or exit without also
 // watching stop, the timeout and ctx.
@@ -467,7 +546,7 @@ func (r *Runner) run(ctx context.Context, t *turn, seat SeatConfig, dir, prompt 
 	parser := driver.NewParser()
 	timeout := time.NewTimer(time.Duration(seat.TurnTimeoutSeconds) * time.Second)
 	defer timeout.Stop()
-	var killAt, drainAt <-chan time.Time
+	var killAt, drainAt, closedAt <-chan time.Time
 	// After the turn has ended (done, a limit, stopped), the CLI is asked to exit and killed after the grace.
 	finish := func() {
 		if killAt == nil {
@@ -490,6 +569,10 @@ func (r *Runner) run(ctx context.Context, t *turn, seat SeatConfig, dir, prompt 
 		case line, open := <-lines:
 			if !open {
 				outputClosed, lines = true, nil
+				if !waited {
+					// Its output is closed but it lives on: it cannot answer any more.
+					closedAt = time.After(r.outputGrace())
+				}
 				continue
 			}
 			if r.ended(t) {
@@ -517,6 +600,13 @@ func (r *Runner) run(ctx context.Context, t *turn, seat SeatConfig, dir, prompt 
 			// Its output closes once everything holding it is gone; a process that
 			// left the group could hold it open, so stop reading after the grace.
 			drainAt = time.After(r.StopGrace)
+		case <-closedAt:
+			closedAt = nil
+			if !waited {
+				r.Log("seats: turn %s on %s: the CLI closed its output but kept running; stopping it", t.id, seat.ID)
+				r.emit(t, Event{Type: "failed", Code: CodeCLIFailed})
+				proc.Kill()
+			}
 		case <-drainAt:
 			drainAt = nil
 			proc.Close()

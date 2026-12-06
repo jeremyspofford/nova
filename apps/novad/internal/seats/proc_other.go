@@ -7,6 +7,12 @@ import (
 	"os/exec"
 )
 
+// pdeathsigSupported: Windows has no parent-death signal for a plain child
+// process (a Job Object with KILL_ON_JOB_CLOSE would be the equivalent; not
+// built). A CLI outlives a novad that is killed hard; on a normal shutdown
+// novad stops every turn first.
+const pdeathsigSupported = false
+
 func setGroup(*exec.Cmd) {}
 
 func interrupt(cmd *exec.Cmd) {

@@ -135,8 +135,8 @@ machine's own allow-list names it: `--seats <file>`, by default
 - Only `claude-code` has a driver in this slice; another agent is offered as
   unavailable (`unsupported-agent`).
 
-**Claude Code: minimum version 2.1.314.** novad runs `<command> --version`
-once per CLI file (again after an upgrade) and drives only 2.1.314 or later;
+**Claude Code: minimum version 2.1.323.** novad runs `<command> --version`
+once per CLI file (again after an upgrade) and drives only 2.1.323 or later;
 an older CLI, or one whose version cannot be read, is offered as unavailable
 (`cli-unsupported`). Every turn runs with this fixed argv, which nothing in
 this file or from the hub can change (design note, D4):
@@ -144,14 +144,34 @@ this file or from the hub can change (design note, D4):
 ```
 claude -p --output-format stream-json --verbose --include-partial-messages \
   --tools Read,Grep,Glob --disallowedTools 'mcp__*' \
-  --setting-sources user --settings '{"disableAllHooks":true}' \
+  --setting-sources user \
+  --settings '{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}' \
+  --no-session-persistence \
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
   --disable-slash-commands --permission-mode dontAsk
 ```
 
-Only Read, Grep and Glob exist in the session; the project's and local
-settings files, `.mcp.json`, hooks, MCP servers and skills are not loaded. The
-prompt goes on standard input.
+Only Read, Grep and Glob exist in the session, and they refuse paths outside
+the project folder (`blockReadsOutsideWorkingDirectories`; a `Read` allow rule
+in your own `~/.claude/settings.json` cannot widen that, but a folder you list
+there under `permissions.additionalDirectories` counts as a working directory
+and stays readable). The project's and local settings files, `.mcp.json`,
+hooks, MCP servers and skills are not loaded. The session is not saved to
+disk (`--no-session-persistence`): no transcript of the assembled context
+stays on the machine. The prompt goes on standard input.
+
+A project folder must be the project's own folder: `/`, a top-level folder
+(`/home`, `/usr`, `/tmp`...), your home folder or one of its ancestors are
+refused (also when reached through a link). Every link on the way to the seat
+list and to the CLI is checked: each folder holding a link must be yours (or
+root's, for the CLI) and not writable by group or others.
+
+A CLI that reports it is not signed in is offered as unavailable
+(`not-signed-in`) until `<command> auth status` exits 0; novad asks once a
+minute and never sends a prompt to ask. On Linux the CLI gets SIGKILL if
+novad itself dies (`Pdeathsig`); on macOS and Windows a novad killed hard
+leaves the CLI running until it writes again (its output pipe is gone) or its
+turn ends. A normal shutdown stops every turn first, on every system.
 
 The CLI uses its own sign-in on this machine; novad never reads or sends it.
 It runs with an allow-listed environment only: HOME, PATH, USER, LOGNAME,
@@ -160,8 +180,12 @@ keeps its login when it is not `~/.claude`); never ANTHROPIC_*,
 CLAUDE_CODE_USE_*, AWS_*, GOOGLE_*, OPENAI_*, NOVA*, GH_TOKEN, GITHUB_TOKEN or
 any *_TOKEN, *_KEY or *_SECRET (an `ANTHROPIC_API_KEY` would make a
 subscription seat bill the API). When a turn ends, however it ends, novad
-kills the CLI's whole process group. One turn per seat at
-a time. A usage limit the CLI reports is sent to the hub with its reset time,
+kills the CLI's whole process group (a CLI that closes its output but keeps
+running is killed after 5 s, and the turn ends `cli-failed`). One turn per
+seat at a time; the seat is free again as soon as the turn's end is sent,
+while the finished CLI is still being stopped in the background. Only a
+refusal signed by the paired hub ends a turn; an unsigned one is retried like
+a network error. A usage limit the CLI reports is sent to the hub with its reset time,
 and the seat is offered as usage-limited until then; the hub moves the chat to
 another seat. novad pulls: it long-polls `POST /api/device/seats/poll` (signed)
 and posts each turn's events to `POST /api/device/seats/events`; the hub never

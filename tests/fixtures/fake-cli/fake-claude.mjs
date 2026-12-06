@@ -15,7 +15,7 @@
 
 import { appendFileSync } from "node:fs";
 
-// novad asks the version before it drives a CLI (it needs 2.1.314 or later).
+// novad asks the version before it drives a CLI (it needs 2.1.323 or later).
 if (process.argv[2] === "--version") {
   process.stdout.write(`${process.env.FAKE_CLAUDE_VERSION ?? "2.1.337"} (Claude Code)\n`);
   process.exit(0);
