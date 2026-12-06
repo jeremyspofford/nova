@@ -1,4 +1,4 @@
-import type { ApprovalTier, BudgetEnvelope, HealthStatus, Identifier, Provenance, ServiceHealth } from "../schemas/common.ts";
+import type { ApprovalTier, BudgetEnvelope, HealthStatus, Identifier, ServiceHealth } from "../schemas/common.ts";
 import type { NovaErrorWire } from "../schemas/nova-error.ts";
 import type { EventEnvelope } from "./envelope.ts";
 export interface ServiceHealthChangedPayload {
@@ -35,11 +35,9 @@ export type AgentFinishedEvent = EventEnvelope & {
     type: "agent.finished";
     payload: AgentFinishedPayload;
 };
-/** A memory was created or changed. Carries no content; subscribers read it through the memory port. */
+/** A memory was created or changed. Carries the id only: no content, title, path or provenance (a path and a provenance source ref are free text that can hold what the memory says), so the event log cannot keep anything a later deletion removes (ADR 0001). Subscribers read the memory through the memory port. */
 export interface MemoryWrittenPayload {
     recordId: string;
-    path: string;
-    provenance: Provenance;
 }
 export type MemoryWrittenEvent = EventEnvelope & {
     type: "memory.written";
@@ -160,23 +158,16 @@ export declare const baseEventsSchema: {
         };
         readonly MemoryWrittenPayload: {
             readonly title: "MemoryWrittenPayload";
-            readonly description: "A memory was created or changed. Carries no content; subscribers read it through the memory port.";
+            readonly description: "A memory was created or changed. Carries the id only: no content, title, path or provenance (a path and a provenance source ref are free text that can hold what the memory says), so the event log cannot keep anything a later deletion removes (ADR 0001). Subscribers read the memory through the memory port.";
             readonly type: "object";
             readonly additionalProperties: false;
-            readonly required: readonly ["recordId", "path", "provenance"];
+            readonly required: readonly ["recordId"];
             readonly properties: {
                 readonly recordId: {
                     readonly type: "string";
                     readonly minLength: 1;
                     readonly maxLength: 128;
-                };
-                readonly path: {
-                    readonly type: "string";
-                    readonly minLength: 1;
-                    readonly maxLength: 1024;
-                };
-                readonly provenance: {
-                    readonly $ref: "../schemas/common.schema.json#/$defs/Provenance";
+                    readonly pattern: "^[A-Za-z0-9_-]+$";
                 };
             };
         };
@@ -191,6 +182,7 @@ export declare const baseEventsSchema: {
                     readonly type: "string";
                     readonly minLength: 1;
                     readonly maxLength: 128;
+                    readonly pattern: "^[A-Za-z0-9_-]+$";
                 };
                 readonly state: {
                     readonly type: "string";

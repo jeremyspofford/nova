@@ -14,15 +14,27 @@
 // so a schema never silently means more than its generated types say, and the
 // same subset stays easy to generate Python/Go stubs from later.
 //
-// Discriminated unions: an object schema with "properties" and a "oneOf" of
-// branches that only narrow those properties (a `const` per branch on a shared
-// required property, `false` to forbid one, extra "required", extra
-// validation keywords) becomes a TS union with one member per branch, each the
-// base properties with that branch's narrowing applied. So a state machine
-// in a schema is a state machine in TS, not one loose interface. Any other mix
-// of oneOf/anyOf with "type" throws.
+// Conditional rules (if/then/else) are not supported: a TS type cannot follow
+// them, so a schema using one would accept less than its generated type says.
+// Write the rule as a discriminated union instead.
 //
-// Arrays: "maxItems": 0 generates the empty tuple `[]`.
+// Discriminated unions: an object schema with "properties" and a "oneOf" of
+// branches that only narrow those properties becomes a TS union with one
+// member per branch, each the base properties with that branch's narrowing
+// applied. A branch may fix a property with `const` or an `enum` subset,
+// forbid it with `false`, narrow a nested object's properties the same way,
+// require more properties, and add validation keywords. The branches must
+// exclude each other (as oneOf demands): every pair differs on a required
+// property's values, or one requires a property the other forbids. So a state
+// machine in a schema is a state machine in TS, not one loose interface.
+//
+// Independent rules on different properties go in "allOf" as several oneOf
+// groups ({ "allOf": [{ "oneOf": [...] }, { "oneOf": [...] }] }); the TS type
+// is the product, one member per combination of branches. A property may be
+// narrowed by one group only. Any other mix of oneOf/anyOf with "type" throws.
+//
+// Arrays: "maxItems": 0 generates the empty tuple `[]`; "minItems" >= 1
+// generates a non-empty tuple `[T, ...T[]]`.
 //
 // Naming: every schema with a "title" becomes a named, exported type in the
 // file that contains it. A $ref to a titled schema in another file becomes an
@@ -46,7 +58,6 @@ const VALIDATION_ONLY = new Set([
   "pattern", "minLength", "maxLength", "format",
   "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
   "minItems", "maxItems", "uniqueItems",
-  "if", "then", "else",
 ]);
 /** Keywords that shape the TS type. */
 const STRUCTURAL = new Set([
@@ -149,7 +160,7 @@ function declareNamed(ctx: Ctx, name: string, s: Schema, path: string): void {
   ctx.declaring.add(name);
   const doc = isObj(s) ? jsdoc(s["description"], "") : "";
   const body = typeOf(ctx, s, path, true);
-  const isPlainObject = isObj(s) && s["type"] === "object" && !s["oneOf"] && !s["anyOf"];
+  const isPlainObject = isObj(s) && s["type"] === "object" && !s["oneOf"] && !s["anyOf"] && !hasUnionGroups(s);
   const decl = isPlainObject && body.startsWith("{") && body.endsWith("}")
     ? `${doc}export interface ${name} ${body}\n`
     : `${doc}export type ${name} = ${body};\n`;
@@ -171,12 +182,13 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
   }
   const parts: string[] = [];
 
+  if (hasUnionGroups(s)) return discriminatedUnion(ctx, s, path, indent);
   const alternatives = s["oneOf"] ?? s["anyOf"];
   if (alternatives !== undefined && ("type" in s || "properties" in s || "const" in s || "enum" in s || "$ref" in s)) {
     if (s["type"] !== "object" || !Array.isArray(s["oneOf"]) || "anyOf" in s || "allOf" in s) {
       fail(ctx, `at ${path}: oneOf/anyOf next to other type keywords is only supported as a discriminated object union (type "object" + properties + oneOf)`);
     }
-    parts.push(discriminatedUnion(ctx, s, path, indent));
+    fail(ctx, `at ${path}: a discriminated object union needs "properties"`);
   } else if ("$ref" in s) {
     parts.push(refType(ctx, String(s["$ref"]), path));
   } else if ("const" in s) {
@@ -217,7 +229,9 @@ function typeKeyword(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: s
       const items = s["items"];
       if (s["maxItems"] === 0) return "[]";
       if (items === undefined) return "unknown[]";
-      return `${paren(typeOf(ctx, items as Schema, `${path}/items`, false, indent))}[]`;
+      const item = paren(typeOf(ctx, items as Schema, `${path}/items`, false, indent));
+      if (typeof s["minItems"] === "number" && s["minItems"] >= 1) return `[${item}, ...${item}[]]`;
+      return `${item}[]`;
     }
     case "object":
       return objectType(ctx, s, path, indent);
@@ -255,78 +269,210 @@ function objectType(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: st
 
 /** Keywords a discriminated-union branch may use: it narrows the base, it does not reshape it. */
 const BRANCH_KEYWORDS = new Set(["title", "description", "$comment", "properties", "required"]);
-/** Keywords a branch property may set on top of the base property. */
-const BRANCH_PROPERTY_STRUCTURAL = new Set(["const"]);
+/** Keywords an allOf member of a discriminated union may use: it is one oneOf group. */
+const GROUP_KEYWORDS = new Set(["oneOf", "description", "$comment"]);
+/** Structural keywords a branch property may set on top of the base property. */
+const BRANCH_PROPERTY_STRUCTURAL = new Set(["const", "enum", "properties", "required"]);
+/** Most members a product of oneOf groups may generate. */
+const MAX_UNION_MEMBERS = 32;
+
+/** An object schema whose oneOf (or allOf of oneOf groups) is a discriminated union. */
+function hasUnionGroups(s: Schema): boolean {
+  if (!isObj(s) || s["type"] !== "object") return false;
+  if (Array.isArray(s["oneOf"]) && "properties" in s) return true;
+  return Array.isArray(s["allOf"]) && s["allOf"].some((m) => isObj(m) && "oneOf" in m);
+}
+
+/** Follows a same-file $ref; other schemas are returned as they are. */
+function resolveLocal(ctx: Ctx, s: Json, where: string): Json {
+  let node = s;
+  for (let hops = 0; isObj(node) && typeof node["$ref"] === "string"; hops++) {
+    const ref = node["$ref"];
+    if (!ref.startsWith("#") || hops > 16) fail(ctx, `at ${where}: only a same-file $ref can be narrowed in a branch`);
+    node = pointer(ctx.docs.get(ctx.file)!, ref.slice(1), ref) as Json;
+  }
+  return node;
+}
+
+/** The values a schema allows, when it is a closed set (const, enum, boolean, or a same-file $ref to one). */
+function closedValues(ctx: Ctx, s: Json | undefined): Json[] | undefined {
+  if (!isObj(s)) return undefined;
+  if ("const" in s) return [s["const"]!];
+  if (Array.isArray(s["enum"])) return s["enum"];
+  if (s["type"] === "boolean") return [true, false];
+  if (typeof s["$ref"] === "string" && s["$ref"].startsWith("#")) return closedValues(ctx, resolveLocal(ctx, s, "$ref"));
+  return undefined;
+}
+
+const sameJson = (a: Json, b: Json): boolean => JSON.stringify(a) === JSON.stringify(b);
+const withoutTitle = (o: { [k: string]: Json }): { [k: string]: Json } => {
+  const { title: _t, ...rest } = o;
+  return rest;
+};
+
+/** A branch's narrowing of one base property, as the merged property schema. */
+function narrowProperty(ctx: Ctx, base: Json, sub: Json, where: string): Json {
+  if (sub === false) return false;
+  if (!isObj(sub) || !isObj(base)) fail(ctx, `at ${where}: only object or false property schemas are supported`);
+  checkKeywords(ctx, sub, where);
+  for (const k of Object.keys(sub)) {
+    if (STRUCTURAL.has(k) && !BRANCH_PROPERTY_STRUCTURAL.has(k)) {
+      fail(ctx, `at ${where}: a branch may narrow with "const", "enum", nested "properties" or validation keywords, not "${k}"`);
+    }
+  }
+  const validation = Object.fromEntries(Object.entries(sub).filter(([k]) => VALIDATION_ONLY.has(k)));
+  if ("const" in sub || "enum" in sub) {
+    if ("properties" in sub) fail(ctx, `at ${where}: narrow with values or with nested properties, not both`);
+    const values = "const" in sub ? [sub["const"]!] : Array.isArray(sub["enum"]) ? sub["enum"] : fail(ctx, `at ${where}: "enum" must be an array`);
+    const allowed = closedValues(ctx, base);
+    for (const v of values) {
+      if (allowed !== undefined && !allowed.some((a) => sameJson(a, v))) fail(ctx, `at ${where}: ${JSON.stringify(v)} is not in the base enum`);
+    }
+    const out: { [k: string]: Json } = { ...validation };
+    if (typeof base["description"] === "string") out["description"] = base["description"];
+    if ("const" in sub) out["const"] = sub["const"]!;
+    else out["enum"] = values;
+    return out;
+  }
+  if ("properties" in sub || "required" in sub) {
+    const target = resolveLocal(ctx, base, where);
+    if (!isObj(target) || target["type"] !== "object" || !isObj(target["properties"])) {
+      fail(ctx, `at ${where}: nested "properties" can only narrow an object schema with properties`);
+    }
+    const props: { [k: string]: Json } = { ...target["properties"] };
+    for (const [key, nested] of Object.entries(isObj(sub["properties"]) ? sub["properties"] : {})) {
+      if (!(key in props)) fail(ctx, `at ${where}/properties/${key}: a branch may only narrow a property the base declares`);
+      props[key] = narrowProperty(ctx, props[key]!, nested, `${where}/properties/${key}`);
+    }
+    const required = [...new Set([...(Array.isArray(target["required"]) ? target["required"].map(String) : []), ...(Array.isArray(sub["required"]) ? sub["required"].map(String) : [])])];
+    const out: { [k: string]: Json } = { type: "object", required, properties: props };
+    if ("additionalProperties" in target) out["additionalProperties"] = target["additionalProperties"]!;
+    if (typeof base["description"] === "string") out["description"] = base["description"];
+    return out;
+  }
+  return withoutTitle({ ...base, ...sub });
+}
+
+interface Branch {
+  where: string;
+  title?: string;
+  description?: string;
+  /** Only the properties this branch narrows. */
+  narrowed: { [k: string]: Json };
+  /** Base required plus the branch's own. */
+  required: Set<string>;
+}
 
 /**
- * `type: "object"` + `properties` + `oneOf: [branch, ...]`. Each branch is
- * merged into the base (branch property keywords layered over the base
- * property; `false` forbids the property) and generated as its own object
- * type. Requires a discriminant: a property every branch makes required and
- * fixes with a distinct `const`.
+ * True when no value can match both property sets, as oneOf needs: some
+ * property required by both has disjoint values, one requires a property the
+ * other forbids, or a nested object property excludes in the same way.
+ */
+function excludes(ctx: Ctx, a: { [k: string]: Json }, reqA: Set<string>, b: { [k: string]: Json }, reqB: Set<string>): boolean {
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const pa = a[key];
+    const pb = b[key];
+    if ((pa === false && reqB.has(key)) || (pb === false && reqA.has(key))) return true;
+    if (!reqA.has(key) || !reqB.has(key)) continue;
+    const va = closedValues(ctx, pa);
+    const vb = closedValues(ctx, pb);
+    if (va && vb && !va.some((x) => vb.some((y) => sameJson(x, y)))) return true;
+    if (isObj(pa) && isObj(pb) && isObj(pa["properties"]) && isObj(pb["properties"])) {
+      const ra = new Set(Array.isArray(pa["required"]) ? pa["required"].map(String) : []);
+      const rb = new Set(Array.isArray(pb["required"]) ? pb["required"].map(String) : []);
+      if (excludes(ctx, pa["properties"], ra, pb["properties"], rb)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * `type: "object"` + `properties` + `oneOf: [branch, ...]` (or `allOf` of
+ * several such oneOf groups). Each branch is merged into the base (branch
+ * property keywords layered over the base property; `false` forbids the
+ * property) and generated as its own object type; several groups generate
+ * every combination of their branches.
  */
 function discriminatedUnion(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: string): string {
   if (s["additionalProperties"] !== false) fail(ctx, `at ${path}: a discriminated object union needs "additionalProperties": false`);
   const baseProps = isObj(s["properties"]) ? s["properties"] : fail(ctx, `at ${path}: a discriminated object union needs "properties"`);
   const baseRequired = Array.isArray(s["required"]) ? s["required"].map(String) : [];
-  const branches = s["oneOf"] as Json[];
-  if (branches.length < 2) fail(ctx, `at ${path}: oneOf needs at least two branches`);
 
-  const merged = branches.map((b, i) => {
-    const where = `${path}/oneOf/${i}`;
-    if (!isObj(b)) return fail(ctx, `at ${where}: a branch must be an object schema`);
-    for (const k of Object.keys(b)) {
-      if (!BRANCH_KEYWORDS.has(k)) fail(ctx, `unsupported keyword "${k}" in a discriminated union branch at ${where}`);
-    }
-    const props: { [k: string]: Json } = { ...baseProps };
-    for (const [key, sub] of Object.entries(isObj(b["properties"]) ? b["properties"] : {})) {
-      const base = baseProps[key];
-      if (base === undefined) fail(ctx, `at ${where}/properties/${key}: a branch may only narrow a property the base declares`);
-      if (sub === false) {
-        props[key] = false;
-        continue;
+  let groups: { branches: Json[]; where: string }[];
+  if (Array.isArray(s["oneOf"])) {
+    if ("allOf" in s) fail(ctx, `at ${path}: put every oneOf group of a discriminated union in "allOf", or use a single "oneOf"`);
+    groups = [{ branches: s["oneOf"], where: `${path}/oneOf` }];
+  } else {
+    groups = (s["allOf"] as Json[]).map((m, gi) => {
+      const where = `${path}/allOf/${gi}`;
+      if (!isObj(m) || !Array.isArray(m["oneOf"]) || Object.keys(m).some((k) => !GROUP_KEYWORDS.has(k))) {
+        fail(ctx, `at ${where}: in a discriminated union, each allOf member must be a oneOf group ({ "oneOf": [...] })`);
       }
-      if (!isObj(sub) || !isObj(base)) fail(ctx, `at ${where}/properties/${key}: only object or false property schemas are supported`);
-      checkKeywords(ctx, sub, `${where}/properties/${key}`);
-      for (const k of Object.keys(sub)) {
-        if (STRUCTURAL.has(k) && !BRANCH_PROPERTY_STRUCTURAL.has(k)) {
-          fail(ctx, `at ${where}/properties/${key}: a branch may narrow with "const" or validation keywords, not "${k}"`);
-        }
-      }
-      if ("const" in sub && Array.isArray(base["enum"]) && !base["enum"].some((v) => v === sub["const"])) {
-        fail(ctx, `at ${where}/properties/${key}: const ${JSON.stringify(sub["const"])} is not in the base enum`);
-      }
-      props[key] = { ...base, ...sub };
-    }
-    const required = [...new Set([...baseRequired, ...(Array.isArray(b["required"]) ? b["required"].map(String) : [])])];
-    for (const r of required) if (!(r in props)) fail(ctx, `at ${where}: required "${r}" is not a declared property`);
-    const schema: { [k: string]: Json } = { type: "object", additionalProperties: false, required, properties: props };
-    if (typeof b["title"] === "string") schema["title"] = b["title"];
-    if (typeof b["description"] === "string") schema["description"] = b["description"];
-    return schema;
-  });
-
-  const discriminants = Object.keys(baseProps).filter((key) =>
-    merged.every((m) => {
-      const p = (m["properties"] as { [k: string]: Json })[key];
-      return isObj(p) && "const" in p && (m["required"] as string[]).includes(key);
-    }),
-  );
-  const distinct = discriminants.find((key) => {
-    const values = merged.map((m) => JSON.stringify(((m["properties"] as { [k: string]: Json })[key] as { [k: string]: Json })["const"]));
-    return new Set(values).size === values.length;
-  });
-  if (distinct === undefined) {
-    fail(ctx, `at ${path}: oneOf branches need a discriminant, a required property each branch fixes with a distinct "const"`);
+      return { branches: m["oneOf"], where: `${where}/oneOf` };
+    });
   }
 
-  return merged
-    .map((m, i) => {
-      if (typeof m["title"] === "string") {
-        declareNamed(ctx, m["title"], m, `${path}/oneOf/${i}`);
-        return m["title"];
+  const narrowedBy = new Map<string, number>();
+  const parsed: Branch[][] = groups.map(({ branches, where: groupWhere }, gi) => {
+    if (branches.length < 2) fail(ctx, `at ${groupWhere}: oneOf needs at least two branches`);
+    const out = branches.map((b, i): Branch => {
+      const where = `${groupWhere}/${i}`;
+      if (!isObj(b)) return fail(ctx, `at ${where}: a branch must be an object schema`);
+      for (const k of Object.keys(b)) {
+        if (!BRANCH_KEYWORDS.has(k)) fail(ctx, `unsupported keyword "${k}" in a discriminated union branch at ${where}`);
       }
-      return typeOf(ctx, m, `${path}/oneOf/${i}`, true, indent);
+      const narrowed: { [k: string]: Json } = {};
+      for (const [key, sub] of Object.entries(isObj(b["properties"]) ? b["properties"] : {})) {
+        const base = baseProps[key];
+        if (base === undefined) fail(ctx, `at ${where}/properties/${key}: a branch may only narrow a property the base declares`);
+        const owner = narrowedBy.get(key);
+        if (owner !== undefined && owner !== gi) fail(ctx, `at ${where}/properties/${key}: "${key}" is narrowed by more than one oneOf group`);
+        narrowedBy.set(key, gi);
+        narrowed[key] = narrowProperty(ctx, base, sub, `${where}/properties/${key}`);
+      }
+      const required = new Set([...baseRequired, ...(Array.isArray(b["required"]) ? b["required"].map(String) : [])]);
+      for (const r of required) if (!(r in baseProps)) fail(ctx, `at ${where}: required "${r}" is not a declared property`);
+      const branch: Branch = { where, narrowed, required };
+      if (typeof b["title"] === "string") branch.title = b["title"];
+      if (typeof b["description"] === "string") branch.description = b["description"];
+      return branch;
+    });
+    for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const a = { ...baseProps, ...out[i]!.narrowed };
+        const b = { ...baseProps, ...out[j]!.narrowed };
+        if (!excludes(ctx, a, out[i]!.required, b, out[j]!.required)) {
+          fail(ctx, `at ${groupWhere}: branches ${i} and ${j} must exclude each other (oneOf): differ on a required property's const/enum values, or one requires a property the other forbids`);
+        }
+      }
+    }
+    return out;
+  });
+
+  if (parsed.length > 1 && parsed.some((g) => g.some((b) => b.title !== undefined))) {
+    fail(ctx, `at ${path}: branch titles are only allowed in a single oneOf group (a product of groups has no one name per member)`);
+  }
+  let combos: Branch[][] = [[]];
+  for (const g of parsed) combos = combos.flatMap((c) => g.map((b) => [...c, b]));
+  if (combos.length > MAX_UNION_MEMBERS) fail(ctx, `at ${path}: the oneOf groups make ${combos.length} union members (max ${MAX_UNION_MEMBERS})`);
+
+  return combos
+    .map((combo, i) => {
+      const props: { [k: string]: Json } = { ...baseProps };
+      const required = new Set<string>();
+      for (const b of combo) {
+        Object.assign(props, b.narrowed);
+        for (const r of b.required) required.add(r);
+      }
+      const schema: { [k: string]: Json } = { type: "object", additionalProperties: false, required: [...required], properties: props };
+      const only = combo.length === 1 ? combo[0]! : undefined;
+      if (only?.description !== undefined) schema["description"] = only.description;
+      if (only?.title !== undefined) {
+        schema["title"] = only.title;
+        declareNamed(ctx, only.title, schema, only.where);
+        return only.title;
+      }
+      return typeOf(ctx, schema, `${path}/union/${i}`, true, indent);
     })
     .join(" | ");
 }

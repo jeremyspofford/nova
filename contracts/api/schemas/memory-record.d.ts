@@ -26,7 +26,7 @@ export interface DeletingState {
     requestedBy: Actor;
     completedAt?: never;
     /** Targets the deletion has not reached yet. */
-    pending: DeletionTarget[];
+    pending: [DeletionTarget, ...DeletionTarget[]];
 }
 /** Gone from every target: nothing pending, and a completion time. */
 export interface DeletedState {

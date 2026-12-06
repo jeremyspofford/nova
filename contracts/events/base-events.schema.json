@@ -52,14 +52,12 @@
     },
     "MemoryWrittenPayload": {
       "title": "MemoryWrittenPayload",
-      "description": "A memory was created or changed. Carries no content; subscribers read it through the memory port.",
+      "description": "A memory was created or changed. Carries the id only: no content, title, path or provenance (a path and a provenance source ref are free text that can hold what the memory says), so the event log cannot keep anything a later deletion removes (ADR 0001). Subscribers read the memory through the memory port.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["recordId", "path", "provenance"],
+      "required": ["recordId"],
       "properties": {
-        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
-        "provenance": { "$ref": "../schemas/common.schema.json#/$defs/Provenance" }
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
       }
     },
     "MemoryDeletedPayload": {
@@ -69,7 +67,7 @@
       "additionalProperties": false,
       "required": ["recordId", "state"],
       "properties": {
-        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
         "state": { "type": "string", "enum": ["deleting", "deleted"] }
       }
     },

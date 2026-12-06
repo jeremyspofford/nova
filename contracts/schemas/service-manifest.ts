@@ -17,15 +17,23 @@ export interface PortImplementation {
   contractVersion: Semver;
 }
 
-export interface Capability {
+export type Capability = {
   /** '<port>.<capability>', e.g. 'search.extract'. */
   name: string;
   /** Whether the port marks this capability optional. */
-  optional: boolean;
+  optional: false;
+  supported: true;
+  /** Known gap, in plain words. */
+  note?: string;
+} | {
+  /** '<port>.<capability>', e.g. 'search.extract'. */
+  name: string;
+  /** Whether the port marks this capability optional. */
+  optional: true;
   supported: boolean;
   /** Known gap, in plain words. */
   note?: string;
-}
+};
 
 export interface HealthCheck {
   /** Health endpoint: an absolute http(s) URL or a path on the service's own base URL, e.g. '/healthz'. */
@@ -34,15 +42,40 @@ export interface HealthCheck {
   timeoutMs?: number;
 }
 
-/** The manifest every adapter and Nova service ships (rule 3, docs/architecture/14-repo-structure-and-contracts.md). No manifest, no install. The Service Manager and MCP gateway read only manifests and ports. */
-export interface ServiceManifest {
+/** An adapter: names the upstream service it wraps and implements at least one port. */
+export interface AdapterManifest {
   /** Version of this manifest format. */
   manifestVersion: 1;
   id: Identifier;
   /** Human name, e.g. 'SearXNG search'. */
   name: string;
   /** 'adapter' wraps one external service behind a port; 'service' is one of Nova's own deployables (service-manager, gateway, site-adapter-factory). */
-  kind: "adapter" | "service";
+  kind: "adapter";
+  /** This adapter or service's own version. */
+  version: Semver;
+  /** Licence of the wrapped service (SPDX id where one exists, e.g. 'AGPL-3.0-only'). */
+  licence: string;
+  /** The external service an adapter wraps. */
+  upstream: UpstreamService;
+  /** The ports implemented and the contract version of each (rule 4). */
+  implements: [PortImplementation, ...PortImplementation[]];
+  /** Capabilities the ports define, and whether this implementation supports each. A required capability must be supported; an optional one may be absent, and core degrades gracefully. */
+  capabilities: Capability[];
+  permissions: Permissions;
+  /** Namespaces this service may reach. Empty means none. */
+  namespaces: NamespaceAccess[];
+  health: HealthCheck;
+}
+
+/** One of Nova's own deployables. */
+export interface NovaServiceManifest {
+  /** Version of this manifest format. */
+  manifestVersion: 1;
+  id: Identifier;
+  /** Human name, e.g. 'SearXNG search'. */
+  name: string;
+  /** 'adapter' wraps one external service behind a port; 'service' is one of Nova's own deployables (service-manager, gateway, site-adapter-factory). */
+  kind: "service";
   /** This adapter or service's own version. */
   version: Semver;
   /** Licence of the wrapped service (SPDX id where one exists, e.g. 'AGPL-3.0-only'). */
@@ -58,6 +91,9 @@ export interface ServiceManifest {
   namespaces: NamespaceAccess[];
   health: HealthCheck;
 }
+
+/** The manifest every adapter and Nova service ships (rule 3, docs/architecture/14-repo-structure-and-contracts.md). No manifest, no install. The Service Manager and MCP gateway read only manifests and ports. */
+export type ServiceManifest = AdapterManifest | NovaServiceManifest;
 
 /** The JSON Schema (draft 2020-12) these types are generated from. */
 export const serviceManifestSchema = {
@@ -186,23 +222,28 @@ export const serviceManifestSchema = {
       }
     }
   },
-  "allOf": [
+  "oneOf": [
     {
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "adapter"
-          }
+      "title": "AdapterManifest",
+      "description": "An adapter: names the upstream service it wraps and implements at least one port.",
+      "required": [
+        "upstream"
+      ],
+      "properties": {
+        "kind": {
+          "const": "adapter"
+        },
+        "implements": {
+          "minItems": 1
         }
-      },
-      "then": {
-        "required": [
-          "upstream"
-        ],
-        "properties": {
-          "implements": {
-            "minItems": 1
-          }
+      }
+    },
+    {
+      "title": "NovaServiceManifest",
+      "description": "One of Nova's own deployables.",
+      "properties": {
+        "kind": {
+          "const": "service"
         }
       }
     }
@@ -254,20 +295,27 @@ export const serviceManifestSchema = {
           "maxLength": 512
         }
       },
-      "if": {
-        "properties": {
-          "optional": {
-            "const": false
+      "oneOf": [
+        {
+          "description": "A capability the port requires: always supported.",
+          "properties": {
+            "optional": {
+              "const": false
+            },
+            "supported": {
+              "const": true
+            }
+          }
+        },
+        {
+          "description": "An optional capability: supported or not.",
+          "properties": {
+            "optional": {
+              "const": true
+            }
           }
         }
-      },
-      "then": {
-        "properties": {
-          "supported": {
-            "const": true
-          }
-        }
-      }
+      ]
     }
   }
 } as const;

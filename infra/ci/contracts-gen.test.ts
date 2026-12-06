@@ -95,7 +95,7 @@ describe("contracts-gen", () => {
   it("emits a discriminated union for an object with oneOf branches on a const", () => {
     const out = gen(job([running, done]));
     expect(out).toContain(
-      'export interface RunningJob {\n  state: "running";\n  finishedAt?: never;\n  items: string[];\n}',
+      'export interface RunningJob {\n  state: "running";\n  finishedAt?: never;\n  items: [string, ...string[]];\n}',
     );
     expect(out).toContain(
       'export type Job = RunningJob | {\n  state: "done";\n  /** When it finished. */\n  finishedAt: string;\n  items: [];\n};',
@@ -103,8 +103,10 @@ describe("contracts-gen", () => {
   });
 
   it.each<[string, object, RegExp]>([
-    ["no discriminant", job([{ properties: { finishedAt: false } }, { required: ["finishedAt"] }]), /need a discriminant/],
-    ["a repeated discriminant value", job([{ properties: { state: { const: "done" } } }, { properties: { state: { const: "done" } } }]), /need a discriminant/],
+    ["branches that overlap", job([{ properties: { finishedAt: false } }, { properties: { items: { minItems: 1 } } }]), /must exclude each other/],
+    ["an enum outside the base enum", job([running, { properties: { state: { enum: ["done", "lost"] } } }]), /not in the base enum/],
+    ["a repeated discriminant value", job([{ properties: { state: { const: "done" } } }, { properties: { state: { const: "done" } } }]), /must exclude each other/],
+    ["overlapping enums", job([{ properties: { state: { enum: ["running", "done"] } } }, { properties: { state: { const: "done" } } }]), /must exclude each other/],
     ["a const outside the base enum", job([running, { properties: { state: { const: "lost" } } }]), /not in the base enum/],
     ["a branch adding a property", job([running, { properties: { state: { const: "done" }, extra: { type: "string" } } }]), /only narrow a property the base declares/],
     ["a branch reshaping a property", job([running, { properties: { state: { const: "done" }, items: { type: "string" } } }]), /not "type"/],
@@ -114,6 +116,81 @@ describe("contracts-gen", () => {
     ["oneOf next to a non-object type", { $schema: DRAFT, title: "X", type: "string", oneOf: [{ const: "a" }, { const: "b" }] }, /only supported as a discriminated object union/],
   ])("throws on a oneOf object union with %s", (_name, schema, message) => {
     expect(() => gen(schema)).toThrow(message);
+  });
+
+  it.each(["if", "then", "else"])("throws on %j: a conditional rule the TS type could not express", (kw) => {
+    const root = repo({
+      "contracts/schemas/x.schema.json": { $schema: DRAFT, title: "X", type: "object", properties: { a: { type: "string" } }, [kw]: { required: ["a"] } },
+    });
+    expect(() => generate(root)).toThrow(new RegExp(`unsupported keyword "${kw}"`));
+  });
+
+  it("throws on if/then hidden inside allOf", () => {
+    const root = repo({
+      "contracts/schemas/x.schema.json": {
+        $schema: DRAFT, title: "X", type: "object", properties: { a: { type: "string" } },
+        allOf: [{ if: { properties: { a: { const: "x" } } }, then: { required: ["a"] } }],
+      },
+    });
+    expect(() => generate(root)).toThrow(/unsupported keyword "if"/);
+  });
+
+  it("emits a non-empty tuple for minItems >= 1", () => {
+    const out = gen({ $schema: DRAFT, title: "Job", type: "object", additionalProperties: false, properties: { items: { type: "array", minItems: 1, items: { type: "string" } } } });
+    expect(out).toContain("items?: [string, ...string[]];");
+    const narrowed = gen(job([running, done]));
+    expect(narrowed).toContain('export interface RunningJob {\n  state: "running";\n  finishedAt?: never;\n  items: [string, ...string[]];\n}');
+  });
+
+  it("narrows a discriminant to an enum subset in a branch", () => {
+    const out = gen({
+      $schema: DRAFT, title: "Job", type: "object", additionalProperties: false, required: ["state"],
+      properties: { state: { $ref: "#/$defs/State" }, finishedAt: { type: "string" } },
+      oneOf: [
+        { properties: { state: { enum: ["queued", "running"] }, finishedAt: false } },
+        { properties: { state: { const: "done" } }, required: ["finishedAt"] },
+      ],
+      $defs: { State: { title: "State", type: "string", enum: ["queued", "running", "done"] } },
+    });
+    expect(out).toContain('export type Job = {\n  state: "queued" | "running";\n  finishedAt?: never;\n} | {\n  state: "done";\n  finishedAt: string;\n};');
+  });
+
+  it("accepts branches told apart by a property one requires and the other forbids", () => {
+    const out = gen({
+      $schema: DRAFT, title: "Pkg", type: "object", additionalProperties: false, required: ["source"],
+      properties: { source: { $ref: "#/$defs/Source" }, signature: { type: "string" } },
+      oneOf: [
+        { title: "SignedPkg", required: ["signature"] },
+        { title: "UnsignedPkg", properties: { signature: false, source: { properties: { trust: { enum: ["low"] } } } } },
+      ],
+      $defs: { Source: { title: "Source", type: "object", additionalProperties: false, required: ["trust"], properties: { trust: { type: "string", enum: ["high", "low"] }, url: { type: "string" } } } },
+    });
+    expect(out).toContain("export interface SignedPkg {\n  source: Source;\n  signature: string;\n}");
+    expect(out).toContain('export interface UnsignedPkg {\n  source: {\n    trust: "low";\n    url?: string;\n  };\n  signature?: never;\n}');
+    expect(out).toContain("export type Pkg = SignedPkg | UnsignedPkg;");
+  });
+
+  it("emits the product of several oneOf groups under allOf", () => {
+    const out = gen({
+      $schema: DRAFT, title: "Job", type: "object", additionalProperties: false, required: ["state", "kind"],
+      properties: { state: { type: "string", enum: ["running", "done"] }, kind: { type: "string", enum: ["child", "root"] }, parent: { type: "string" }, finishedAt: { type: "string" } },
+      allOf: [
+        { oneOf: [{ properties: { state: { const: "running" }, finishedAt: false } }, { properties: { state: { const: "done" } }, required: ["finishedAt"] }] },
+        { oneOf: [{ properties: { kind: { const: "child" } }, required: ["parent"] }, { properties: { kind: { const: "root" } } }] },
+      ],
+    });
+    const members = out.slice(out.indexOf("export type Job = "), out.indexOf("/** The JSON Schema")).split("} | {");
+    expect(members).toHaveLength(4);
+    expect(out).toContain('{\n  state: "done";\n  kind: "child";\n  parent: string;\n  finishedAt: string;\n}');
+    expect(out).toContain('{\n  state: "running";\n  kind: "root";\n  parent?: string;\n  finishedAt?: never;\n}');
+  });
+
+  it.each<[string, object[], RegExp]>([
+    ["two groups narrowing the same property", [{ oneOf: [{ properties: { state: { const: "running" } } }, { properties: { state: { const: "done" } } }] }, { oneOf: [{ properties: { state: { const: "running" } } }, { properties: { state: { const: "done" } } }] }], /narrowed by more than one oneOf group/],
+    ["an allOf member that is not a oneOf group", [{ required: ["finishedAt"] }, { oneOf: [{ properties: { state: { const: "running" } } }, { properties: { state: { const: "done" } } }] }], /each allOf member must be a oneOf group/],
+    ["titled branches in a product", [{ oneOf: [{ title: "A", properties: { state: { const: "running" } } }, { properties: { state: { const: "done" } } }] }, { oneOf: [{ properties: { items: { minItems: 1 } }, required: ["finishedAt"] }, { properties: { finishedAt: false } }] }], /titles are only allowed/],
+  ])("throws on an allOf union with %s", (_n, allOf, message) => {
+    expect(() => gen({ ...(job([running, done]) as Record<string, unknown>), oneOf: undefined, allOf })).toThrow(message);
   });
 
   it("throws on a $ref to a schema with no title", () => {

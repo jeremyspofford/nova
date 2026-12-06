@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { NovaInvalidInputError } from "@nova/contracts/errors/errors";
+import type { PackageManifest } from "@nova/contracts/schemas/package-manifest";
+import type { ServiceManifest } from "@nova/contracts/schemas/service-manifest";
 import { validatePackageManifest, validateServiceManifest, validateSkillManifest } from "./manifest-validator.ts";
 
 const FIXTURES = join(import.meta.dirname, "../../../tests/fixtures/contracts");
@@ -80,6 +82,37 @@ describe("validateServiceManifest", () => {
   it.each([null, "manifest", 42, []])("rejects a non-object input: %j", (input) => {
     expect(validateServiceManifest(input).ok).toBe(false);
   });
+
+  // Type-level: `npm run typecheck` fails if any @ts-expect-error below stops
+  // being an error; each value also goes through the schema, so both agree.
+  it("the generated type rejects what the schema rejects", () => {
+    const base = {
+      manifestVersion: 1 as const, id: "search-x", name: "X", version: "0.1.0", licence: "MIT",
+      capabilities: [{ name: "search.search", optional: false as const, supported: true as const }],
+      permissions: { files: { read: [], write: [] }, network: { egress: [] }, secrets: { scope: [] } },
+      namespaces: [], health: { endpoint: "/healthz" },
+    };
+    const port = { port: "search", contractVersion: "1.0.0" };
+    const good: ServiceManifest[] = [
+      { ...base, kind: "adapter", upstream: { name: "X" }, implements: [port] },
+      { ...base, kind: "service", implements: [], capabilities: [] },
+    ];
+    for (const m of good) {
+      const r = validateServiceManifest(m);
+      expect(r.ok ? [] : r.error.issues).toEqual([]);
+    }
+    const bad: unknown[] = [
+      // @ts-expect-error an adapter names the service it wraps
+      { ...base, kind: "adapter", implements: [port] } satisfies ServiceManifest,
+      // @ts-expect-error an adapter implements at least one port
+      { ...base, kind: "adapter", upstream: { name: "X" }, implements: [] } satisfies ServiceManifest,
+      // @ts-expect-error a required capability must be supported
+      { ...base, kind: "adapter", upstream: { name: "X" }, implements: [port], capabilities: [{ name: "search.search", optional: false, supported: false }] } satisfies ServiceManifest,
+    ];
+    for (const m of bad) expect(validateServiceManifest(m).ok).toBe(false);
+    // Each bad value fails only on the rule it names: fixing that rule makes it valid.
+    expect(validateServiceManifest({ ...(bad[2] as object), capabilities: base.capabilities }).ok).toBe(true);
+  });
 });
 
 describe("validatePackageManifest", () => {
@@ -110,6 +143,31 @@ describe("validatePackageManifest", () => {
   ])("accepts a signed package %s", (_name, edit) => {
     const r = validatePackageManifest(variant(PACKAGE, edit));
     expect(r.ok ? [] : r.error.issues).toEqual([]);
+  });
+
+  it("the generated type rejects what the schema rejects for signatures", () => {
+    const { signature, ...unsigned } = load(PACKAGE) as unknown as PackageManifest & { signature: NonNullable<unknown> };
+    const pkg = unsigned as Omit<PackageManifest, "source" | "signature">;
+    const good: PackageManifest[] = [
+      { ...pkg, source: { type: "git", location: "https://example.com/x.git", trust: "community" } },
+      { ...pkg, source: { type: "nova-catalogue", location: "nova:x", trust: "verified" }, signature: signature as never },
+    ];
+    for (const m of good) {
+      const r = validatePackageManifest(m);
+      expect(r.ok ? [] : r.error.issues).toEqual([]);
+    }
+    const bad: unknown[] = [
+      // @ts-expect-error a catalogue package must be signed
+      { ...pkg, source: { type: "nova-catalogue", location: "nova:x", trust: "community" } } satisfies PackageManifest,
+      // @ts-expect-error a package claiming verified trust must be signed
+      { ...pkg, source: { type: "git", location: "https://example.com/x.git", trust: "verified" } } satisfies PackageManifest,
+      // @ts-expect-error a package claiming first-party trust must be signed
+      { ...pkg, source: { type: "local", location: "/opt/x", trust: "first-party" } } satisfies PackageManifest,
+    ];
+    for (const m of bad) {
+      expect(validatePackageManifest(m).ok).toBe(false);
+      expect(validatePackageManifest({ ...(m as object), signature }).ok).toBe(true);
+    }
   });
 
   it("rejects a package with no integrity pin", () => {

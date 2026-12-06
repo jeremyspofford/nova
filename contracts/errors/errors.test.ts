@@ -146,9 +146,9 @@ describe("error taxonomy", () => {
       for (const leak of leaks) expect(text).not.toContain(leak);
     }
     expect(back).toBeInstanceOf(NovaUpstreamError);
-    expect((back as NovaUpstreamError).upstream.summary).toBe("Authorization: [redacted] [redacted]");
+    expect((back as NovaUpstreamError).upstream.summary).toBe("Authorization: [redacted]");
     expect(back.toWire().details).toEqual({
-      cause: { service: "tavily", status: 401, summary: "Authorization: [redacted] [redacted]" },
+      cause: { service: "tavily", status: 401, summary: "Authorization: [redacted]" },
       echo: { client_secret: "[redacted]", nested: [{ refresh_token: "[redacted]" }, "Bearer [redacted]"] },
     });
   });
@@ -158,7 +158,7 @@ describe("error taxonomy", () => {
     expect((back as NovaNotSupportedError).capability).toBe("[redacted]");
   });
 
-  it.each(["password", "Passwd", "client_secret", "accessToken", "API_KEY", "apiKey", "authorization", "Set-Cookie", "credentials", "private_key", "sessionId"])(
+  it.each(["password", "Passwd", "client_secret", "accessToken", "API_KEY", "apiKey", "authorization", "Set-Cookie", "credentials", "private_key", "session_cookie"])(
     "redacts the value under key %j",
     (key) => {
       expect(sanitizeDetails({ [key]: "plain words" })).toEqual({ [key]: "[redacted]" });
@@ -203,6 +203,110 @@ describe("error taxonomy", () => {
 
   it("caps message length", () => {
     expect(new NovaConflictError("x".repeat(5000)).message).toHaveLength(2048);
+  });
+
+  // Review of PR #2: keys are split into words (camelCase, "_", "-", space,
+  // ".") and matched as words, so separators cannot hide a secret key and a
+  // harmless word that merely contains "token" or "secret" is kept.
+  it.each([
+    "Api Key", "api key", "x.api.key", "private key", "auth", "X-Auth", "passphrase", "pass", "privKey", "accessKey",
+    "ssh_key", "creds", "bearer", "jwt", "AWS_SECRET_ACCESS_KEY", "clientSecret", "x-amz-security-token", "sessionToken",
+    "session", "Proxy-Authorization", "id_token", "signing-key", "encryptionKey", "pin", "otp", "pwd", "PASSWD",
+  ])("redacts the value under the separated or abbreviated key %j", (key) => {
+    expect(sanitizeDetails({ [key]: "plain words" })).toEqual({ [key]: "[redacted]" });
+  });
+
+  it.each(["sessionId", "maxTokens", "inputTokens", "tokenCount", "secretary", "keyboard", "keys", "authorName", "author", "passage", "compass", "bypass", "monkey", "spinner", "sessions", "tokenizer"])(
+    "keeps the value under the harmless key %j",
+    (key) => {
+      expect(sanitizeDetails({ [key]: "plain words" })).toEqual({ [key]: "plain words" });
+    },
+  );
+
+  it("redacts keys with spaces and headers through toWire() and fromWire()", () => {
+    const e = new NovaUnavailableError("x", { details: { "Api Key": "SUPERSECRET", headers: { "X-Auth": "SUPERSECRET" } } });
+    expect(JSON.stringify(e.toWire())).not.toContain("SUPERSECRET");
+    const received = { code: "unavailable", message: "x", retryable: true, details: { "Api Key": "SUPERSECRET", headers: { "X-Auth": "SUPERSECRET" } } } as NovaErrorWire;
+    const back = fromWire(received);
+    expect(JSON.stringify(back.toWire())).not.toContain("SUPERSECRET");
+    expect(back.toWire().details).toEqual({ "Api Key": "[redacted]", headers: { "X-Auth": "[redacted]" } });
+  });
+
+  it.each([
+    ["client_secret=abc123xyz", "abc123xyz"],
+    ["secret_key=abc123xyz", "abc123xyz"],
+    ["AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENG", "wJalrXUtnFEMIK7MDENG"],
+    ["Authorization: Token abcdefghijk123", "abcdefghijk123"],
+    ["Authorization: Digest username=bob, response=abcdefghijk123", "abcdefghijk123"],
+    ["Proxy-Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+    ["Cookie: sid=abcdef123456", "abcdef123456"],
+    ["Set-Cookie: sid=abcdef123456; Path=/", "abcdef123456"],
+    ["Bearer: X1y2Z3w4", "X1y2Z3w4"],
+    ["Bearer short1", "short1"],
+    ["apikey X1y2Z3w4", "X1y2Z3w4"],
+    ["api key: X1y2Z3w4", "X1y2Z3w4"],
+    ["?password%3DX1y2Z3w4", "X1y2Z3w4"],
+    ["/login?user=bob&password=hunter2&x=1", "hunter2"],
+    ["key AKIAIOSFODNN7EXAMPLE used", "AKIAIOSFODNN7EXAMPLE"],
+    ["key AIzaSyA-1234567890abcdefghijklmnopqrstu used", "AIzaSyA-1234567890abcdefghijklmnopqrstu"],
+    ["glpat-abcdefghij1234567890", "glpat-abcdefghij1234567890"],
+    ["DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=Zm9vYmFyYmF6cXV4==;EndpointSuffix=core.windows.net", "Zm9vYmFyYmF6cXV4=="],
+    ["Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=r;SharedAccessKey=Zm9vYmFyYmF6cXV4=", "Zm9vYmFyYmF6cXV4="],
+    ["https://x.blob.core.windows.net/c?SharedAccessSignature=sv=2020&sig=Zm9vYmFyYmF6", "Zm9vYmFyYmF6"],
+    ["https://x.blob.core.windows.net/c/b?sv=2020-08-04&sig=Zm9vYmFyYmF6cXV4%3D", "Zm9vYmFyYmF6cXV4"],
+    ["-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAabc\ndef123\n-----END RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEAabc"],
+    ["-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\n-----END OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAA"],
+    ["-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg", "MIIEvQIBADANBg"],
+    ["passphrase: correct horse", "correct"],
+    ["x-api-key=abc123xyz", "abc123xyz"],
+    ["sk_live_0123456789abcdef", "sk_live_0123456789abcdef"],
+    ["xoxb-1234567890-abcdefghij", "1234567890-abcdefghij"],
+  ])("redactSecrets removes the credential in %j", (input, secret) => {
+    expect(redactSecrets(input)).not.toContain(secret);
+    expect(redactSecrets(input)).toContain("[redacted]");
+    expect(redactSecrets(redactSecrets(input))).toBe(redactSecrets(input));
+  });
+
+  it.each([
+    "search for cats returned 0 hits",
+    "maxTokens: 4096 exceeded",
+    "the session expired after 30 minutes",
+    "token count 512 over the limit",
+    "the secretary was not found",
+    "upstream returned 502 Bad Gateway",
+    "authentication failed for the service",
+  ])("redactSecrets leaves plain words alone: %j", (input) => {
+    expect(redactSecrets(input)).toBe(input);
+  });
+
+  it("redacts a message changed after construction when serialising", () => {
+    const e = new NovaConflictError("clash");
+    (e as { message: string }).message = "now with password=late-leak-0002";
+    expect(JSON.stringify(e.toWire())).not.toContain("late-leak-0002");
+    expect(e.toWire().message.length).toBeLessThanOrEqual(2048);
+  });
+
+  it("fromWire() on an unknown code still returns a NovaError", () => {
+    const back = fromWire({ code: "teapot", message: "short and stout", retryable: false } as unknown as NovaErrorWire);
+    expect(back).toBeInstanceOf(NovaError);
+    expect(back).toBeInstanceOf(NovaUpstreamError);
+    expect(back.code).toBe("upstream-error");
+    expect(back.message).toBe("short and stout");
+    expect(back.toWire().details).toEqual({ cause: { service: "unknown", summary: "unknown error code" } });
+  });
+
+  it.each([42, null, undefined, { text: "x" }, ["x"]])("fromWire() with a non-string message %j does not throw", (message) => {
+    const back = fromWire({ code: "conflict", message, retryable: false } as unknown as NovaErrorWire);
+    expect(back).toBeInstanceOf(NovaConflictError);
+    expect(typeof back.message).toBe("string");
+  });
+
+  it.each([null, undefined, "x", 42, []])("fromWire() with a non-object wire %j does not throw", (wire) => {
+    expect(fromWire(wire as unknown as NovaErrorWire)).toBeInstanceOf(NovaError);
+  });
+
+  it("fromWire() with a non-boolean retryable falls back to the code's default", () => {
+    expect(fromWire({ code: "timeout", message: "x", retryable: "yes" } as unknown as NovaErrorWire).retryable).toBe(true);
   });
 });
 

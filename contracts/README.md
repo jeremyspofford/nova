@@ -34,10 +34,18 @@ JSON Schema and fails on anything else. Every schema a `$ref` points at needs a
 
 A state machine in a schema is written as a discriminated object union: an
 object with the shared `properties` plus a `oneOf` whose branches only narrow
-them (each fixes a shared required property with a distinct `const`, may
-forbid a property with `false` or require more). The generator emits one TS
-union member per branch, so the TS type rejects the same states the schema
-does (`DeletionState` in `memory-record.schema.json` is the example).
+them (fix a property with `const` or an `enum` subset, forbid one with
+`false`, narrow a nested object's properties, require more). The branches
+must exclude each other: they differ on a required property's values, or one
+requires a property another forbids. The generator emits one TS union member
+per branch, so the TS type rejects the same states the schema does
+(`DeletionState` in `memory-record.schema.json` is the example). Independent
+rules go in `allOf` as several `oneOf` groups, and the TS type is their
+product (`Run` in `run.schema.json`: one group by status, one by kind).
+
+`if` / `then` / `else` are not supported: a TS type cannot follow a
+conditional, so the schema would reject values its type accepts. Write the
+rule as a union instead.
 
 Manifests are validated at runtime by `packages/shared/src/manifest-validator.ts`
 (it needs Ajv, so it cannot live here).
@@ -56,12 +64,15 @@ unsigned at all is a pending owner decision.
 
 ## Error details
 
-`NovaError` details are sanitised when an error is built, when it is
-serialised (`toWire()`), and when one is received (`fromWire()`): every string
-goes through `redactSecrets`, values under secret-looking keys (password,
-secret, token, api key, authorization, cookie, credential, private key,
-session) become `"[redacted]"`, and depth, size and string length are capped.
-This is a backstop; adapters must still never put credentials in an error.
+`NovaError` messages and details are sanitised when an error is built, when
+it is serialised (`toWire()`), and when one is received (`fromWire()`): every
+string goes through `redactSecrets`, values under secret-looking keys become
+`"[redacted]"`, and depth, size and string length are capped. Keys are split
+into words (camelCase, `_`, `-`, `.`, spaces) and matched by word: `Api Key`,
+`x.api.key`, `X-Auth`, `sessionToken`, `ssh_key` are secret; `sessionId`,
+`maxTokens`, `tokenCount`, `secretary` are not. `fromWire()` never throws on
+malformed input and maps an unknown code to `NovaUpstreamError`. This is a
+backstop; adapters must still never put credentials in an error.
 
 ## Adding a port
 

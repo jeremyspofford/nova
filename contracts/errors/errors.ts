@@ -46,9 +46,10 @@ export abstract class NovaError extends Error {
 
   /** The wire form, safe to log, store, or send to another service. */
   toWire(): NovaErrorWire {
-    const wire: NovaErrorWire = { code: this.code, message: this.message, retryable: this.retryable };
-    // Sanitised again: `details` is a plain object and could have been
-    // mutated after construction.
+    // Sanitised again: `message` and `details` are writable and could have
+    // been changed after construction.
+    const message = typeof this.message === "string" ? redactSecrets(this.message).slice(0, MAX_MESSAGE) : "";
+    const wire: NovaErrorWire = { code: this.code, message, retryable: this.retryable };
     const details = sanitizeDetails(this.details);
     if (Object.keys(details).length > 0) wire.details = details;
     return wire;
@@ -197,38 +198,117 @@ export class NovaNotSupportedError extends NovaError {
   }
 }
 
-const SECRET_PATTERNS: RegExp[] = [
-  /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd|authorization)\b(["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,;]+)/gi,
-  /\b(sk|pk|rk|ghp|gho|ghs|github_pat|xox[abpr])[-_][A-Za-z0-9_-]{10,}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
-  /(\/\/[^/\s:@]+):[^@\s/]+@/g,
+export const REDACTED = "[redacted]";
+
+// Text patterns, applied in this order. Each keeps the label and replaces only
+// the credential, so a message stays readable.
+
+/** A PEM private key block, or its start if the end was cut off. */
+const PEM_PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+
+/**
+ * An Authorization or Cookie header: the whole value goes, whatever the
+ * scheme ("Token x", "Digest a=b, c=d", "sid=x; Path=/"), to the end of the line.
+ */
+const HEADER = /(?<![A-Za-z0-9])((?:proxy-)?authorization|(?:set-)?cookie)(\s*[:=]\s*)(?!\s*\[redacted\])[^\r\n]+/gi;
+
+/**
+ * Names of a secret in "name=value" / "name: value" text. The edges are
+ * "not a letter or digit" rather than \b, because "_" is a word character and
+ * \b would miss "client_secret=" and "AWS_SECRET_ACCESS_KEY=".
+ */
+const SECRET_NAME = [
+  "(?:api|access|secret|private|priv|client|ssh|signing|encryption|master|account|shared[ _.-]?access)[ _.-]?key",
+  "(?:access|refresh|id|auth|session|bearer|security|csrf|xsrf)[ _.-]?token",
+  "client[ _.-]?secret",
+  "token", "secret", "password", "passwd", "pwd", "passphrase", "passcode", "pass",
+  "credentials?", "creds", "jwt", "sig", "shared[ _.-]?access[ _.-]?signature",
+].join("|");
+/** name, separator (":", "=", or URL-encoded "=" / ":"), value. */
+const KEY_VALUE = new RegExp(
+  `(?<![A-Za-z0-9])(${SECRET_NAME})(?![A-Za-z0-9])(["']?\\s*(?:[:=]|%3[dDaA])\\s*)(?!\\[redacted\\])("[^"]*"|'[^']*'|[^\\s&,;"']+)`,
+  "gi",
+);
+/** "apikey X" / "api key X": names unambiguous enough to need no separator. */
+const KEY_SPACE_VALUE = /(?<![A-Za-z0-9])(api[ _.-]?key)(\s+)(?!\[redacted\])([A-Za-z0-9._~+/=-]{4,})/gi;
+
+/**
+ * "Bearer X" / "Bearer: X" / "Basic X". The credential must hold a digit or
+ * be long, so "the bearer of bad news" and "basic training" survive.
+ */
+const SCHEME = /(?<![A-Za-z0-9])(bearer|basic)(\s*:\s*|\s+)((?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{4,}|[A-Za-z0-9._~+/=-]{16,})/gi;
+
+/** Credentials recognisable by their prefix alone. */
+const PREFIXED = [
+  /(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|xox[abpre])[-_][A-Za-z0-9_-]{10,}/g, // OpenAI/Anthropic/Stripe, GitHub, Slack
+  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/g, // GitLab
+  /(?<![A-Za-z0-9])(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}(?![A-Za-z0-9])/g, // AWS access key id
+  /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{30,}/g, // Google API key
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
 ];
 
+/** user:password@ in a URL. */
+const URL_PASSWORD = /(\/\/[^/\s:@]+):[^@\s/]+@/g;
+
 /**
- * Backstop redaction of obvious credentials in text (bearer tokens,
- * key=value secrets, common token prefixes, JWTs, URL passwords). It is a
- * second line of defence: adapters must not put secrets in messages at all.
+ * Backstop redaction of obvious credentials in text: private key blocks,
+ * Authorization/Cookie headers, name=value secrets (also URL-encoded and in
+ * query strings), bearer/basic credentials, well-known token prefixes (AWS,
+ * Google, GitHub, GitLab, Slack, sk-/pk-), JWTs, Azure AccountKey / SAS
+ * values, and URL passwords. It is a second line of defence: adapters must
+ * not put secrets in messages at all. Idempotent.
  */
 export function redactSecrets(text: string): string {
-  return text
-    .replace(SECRET_PATTERNS[0]!, (_m, scheme: string) => `${scheme} [redacted]`)
-    .replace(SECRET_PATTERNS[1]!, (_m, key: string, sep: string) => `${key}${sep}[redacted]`)
-    .replace(SECRET_PATTERNS[2]!, "[redacted]")
-    .replace(SECRET_PATTERNS[3]!, "[redacted]")
-    .replace(SECRET_PATTERNS[4]!, "$1:[redacted]@");
+  let out = text
+    .replace(PEM_PRIVATE_KEY, REDACTED)
+    .replace(HEADER, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
+    .replace(KEY_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
+    .replace(KEY_SPACE_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
+    .replace(SCHEME, (_m, scheme: string, sep: string) => `${scheme}${sep}${REDACTED}`);
+  for (const p of PREFIXED) out = out.replace(p, REDACTED);
+  return out.replace(URL_PASSWORD, `$1:${REDACTED}@`);
 }
 
+/** "X-Api-Key" -> ["x", "api", "key"]; "privKey" -> ["priv", "key"]; "APIKey" -> ["api", "key"]. */
+function keyWords(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** A word that marks a secret wherever it appears in the key ("AWS_SECRET_ACCESS_KEY", "session_cookie"). */
+const SECRET_WORD = new Set([
+  "password", "passwords", "passwd", "pwd", "passphrase", "passcode", "secret", "secrets", "cookie", "cookies",
+  "credential", "credentials", "creds", "cred", "authorization", "bearer",
+  // Written as one word.
+  "apikey", "apikeys", "privatekey", "privkey", "accesskey", "secretkey", "accesstoken", "refreshtoken",
+  "idtoken", "authtoken", "sessiontoken", "clientsecret",
+]);
+/** A word that marks a secret as the key's last word only: "sessionToken" yes, "tokenCount" no. */
+const SECRET_LAST_WORD = new Set(["token", "auth", "session", "pass", "pin", "otp", "jwt"]);
+/** "key" as the last word marks a secret after one of these: "api key", "ssh_key", "privKey". */
+const KEY_QUALIFIER = new Set([
+  "api", "access", "secret", "private", "priv", "client", "ssh", "signing", "encryption", "master", "account", "shared",
+  "session", "auth", "subscription", "license", "licence",
+]);
+
 /**
- * Keys whose values are never kept, whatever they hold. Matched
- * case-insensitively on the key with "_" and "-" removed, as a substring,
- * so "api_key", "X-Api-Key", "sessionToken" and "private_key" all match.
+ * Keys whose values are never kept, whatever they hold. The key is split into
+ * words (camelCase, "_", "-", ".", spaces) and matched by word, so "Api Key",
+ * "x.api.key", "X-Auth" and "sessionToken" match, while "sessionId",
+ * "maxTokens", "tokenCount" and "secretary" do not.
  */
-const SECRET_KEY = /pass(word|wd)|pwd|secret|token|apikey|authorization|cookie|credential|privatekey|session/;
-
-export const isSecretKey = (key: string): boolean => SECRET_KEY.test(key.toLowerCase().replace(/[_-]/g, ""));
-
-export const REDACTED = "[redacted]";
+export function isSecretKey(key: string): boolean {
+  const words = keyWords(key);
+  const last = words.at(-1);
+  if (last === undefined) return false;
+  if (words.some((w) => SECRET_WORD.has(w))) return true;
+  if (SECRET_LAST_WORD.has(last)) return true;
+  return last === "key" && words.length > 1 && KEY_QUALIFIER.has(words.at(-2)!);
+}
 export const TRUNCATED = "[truncated]";
 
 /** Size caps on error details, so an error cannot carry a payload. */
@@ -322,20 +402,30 @@ function sanitizeValue(v: unknown, depth: number, budget: { nodes: number }): Js
 const n = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
 const s = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
-/** Rebuilds a typed error from its wire form (e.g. received from a Python sidecar). */
+/**
+ * Rebuilds a typed error from its wire form (e.g. received from a Python
+ * sidecar). The input is untrusted and may not match the schema: a
+ * non-string message becomes "", a non-boolean retryable falls back to the
+ * code's default, and an unknown code becomes a NovaUpstreamError (the
+ * other side failed in a way this side has no code for), so the result is
+ * always a NovaError.
+ */
 export function fromWire(wire: NovaErrorWire): NovaError {
-  // Received data is untrusted: sanitise before any field is read from it,
-  // so the typed fields (capability, namespace, upstream summary...) are as
-  // clean as the details.
-  const d = sanitizeDetails(wire.details);
-  const opts: NovaErrorOptions = { retryable: wire.retryable, details: d };
-  switch (wire.code) {
+  const w: Record<string, unknown> = isPlainRecord(wire) ? wire : {};
+  // Sanitise before any field is read, so the typed fields (capability,
+  // namespace, upstream summary...) are as clean as the details.
+  const d = sanitizeDetails(w["details"]);
+  const message = s(w["message"]) ?? "";
+  const opts: NovaErrorOptions = { details: d };
+  if (typeof w["retryable"] === "boolean") opts.retryable = w["retryable"];
+  const code = w["code"] as NovaErrorCode;
+  switch (code) {
     case "timeout":
-      return new NovaTimeoutError(wire.message, n(d["timeoutMs"]) ?? 0, opts);
+      return new NovaTimeoutError(message, n(d["timeoutMs"]) ?? 0, opts);
     case "unavailable":
-      return new NovaUnavailableError(wire.message, opts);
+      return new NovaUnavailableError(message, opts);
     case "not-found":
-      return new NovaNotFoundError(wire.message, opts);
+      return new NovaNotFoundError(message, opts);
     case "permission-denied": {
       const reason = s(d["reason"]);
       const info: PermissionDeniedInfo = {
@@ -347,10 +437,10 @@ export function fromWire(wire: NovaErrorWire): NovaError {
       if (ns !== undefined) info.namespace = ns;
       if (req === 0 || req === 1 || req === 2 || req === 3) info.requiredTier = req;
       if (held === 0 || held === 1 || held === 2 || held === 3) info.heldTier = held;
-      return new NovaPermissionDeniedError(wire.message, info, opts);
+      return new NovaPermissionDeniedError(message, info, opts);
     }
     case "budget-exceeded":
-      return new NovaBudgetExceededError(wire.message, n(d["limitCents"]) ?? 0, n(d["spentCents"]) ?? 0, opts);
+      return new NovaBudgetExceededError(message, n(d["limitCents"]) ?? 0, n(d["spentCents"]) ?? 0, opts);
     case "invalid-input": {
       const raw = Array.isArray(d["issues"]) ? d["issues"] : [];
       const issues: InputIssue[] = raw.flatMap((i) =>
@@ -358,12 +448,12 @@ export function fromWire(wire: NovaErrorWire): NovaError {
           ? [{ path: s(i["path"]) ?? "", message: s(i["message"]) ?? "" }]
           : [],
       );
-      return new NovaInvalidInputError(wire.message, issues, opts);
+      return new NovaInvalidInputError(message, issues, opts);
     }
     case "conflict":
-      return new NovaConflictError(wire.message, opts);
+      return new NovaConflictError(message, opts);
     case "rate-limited":
-      return new NovaRateLimitedError(wire.message, n(d["retryAfterMs"]), opts);
+      return new NovaRateLimitedError(message, n(d["retryAfterMs"]), opts);
     case "upstream-error": {
       const c = d["cause"];
       const cause: UpstreamCause = { service: "unknown" };
@@ -374,10 +464,12 @@ export function fromWire(wire: NovaErrorWire): NovaError {
         if (st !== undefined) cause.status = st;
         if (sum !== undefined) cause.summary = sum;
       }
-      return new NovaUpstreamError(wire.message, cause, opts);
+      return new NovaUpstreamError(message, cause, opts);
     }
     case "not-supported":
-      return new NovaNotSupportedError(wire.message, s(d["capability"]) ?? "unknown", opts);
+      return new NovaNotSupportedError(message, s(d["capability"]) ?? "unknown", opts);
+    default:
+      return new NovaUpstreamError(message, { service: "unknown", summary: "unknown error code" }, opts);
   }
 }
 
