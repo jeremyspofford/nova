@@ -133,10 +133,31 @@ describe("journal entry", () => {
     namespace: "personal",
     sessionId: "sess_7",
     role: "owner",
-    content: "Katie prefers Apple Home.",
+    kind: "message.appended",
+    ref: { kind: "message", id: "msg_000041", path: "messages/sess_7/msg_000041.md" },
   };
 
   it("accepts an entry", () => expect(errorsOf(validate.journal, entry)).toEqual([]));
+
+  it("accepts an entry without a ref, and a ref without a path", () => {
+    const { ref: _ref, ...bare } = entry;
+    expect(errorsOf(validate.journal, bare)).toEqual([]);
+    expect(errorsOf(validate.journal, { ...entry, ref: { kind: "memory", id: "mem_01JF3K2" } })).toEqual([]);
+  });
+
+  // ADR 0001: the journal holds no content, ever. No field of any name can carry text.
+  it.each(["content", "text", "body", "message", "note", "summary", "title"])("rejects an entry carrying a %s field", (field) => {
+    expect(validate.journal({ ...entry, [field]: "my bank PIN is 4921" })).toBe(false);
+  });
+
+  it.each(["content", "text", "body", "title"])("rejects a ref carrying a %s field", (field) => {
+    expect(validate.journal({ ...entry, ref: { ...entry.ref, [field]: "my bank PIN is 4921" } })).toBe(false);
+  });
+
+  it("requires a kind", () => {
+    const { kind: _kind, ...noKind } = entry;
+    expect(validate.journal(noKind)).toBe(false);
+  });
 
   it.each<[string, Partial<Record<keyof JournalEntry, unknown>>]>([
     ["a bad shard date", { shard: { ...entry.shard, date: "2026-13-01" } }],
@@ -144,6 +165,18 @@ describe("journal entry", () => {
     ["a negative seq", { seq: -1 }],
     ["an unknown role", { role: "user" }],
     ["a time without an offset", { time: "2026-12-05T14:02:58" }],
+    ["a kind with spaces", { kind: "message.appended my bank PIN is 4921" }],
+    ["a kind that is a sentence", { kind: "my bank PIN is 4921" }],
+    ["a kind without a dot", { kind: "message" }],
+    ["an upper-case kind", { kind: "Message.Appended" }],
+    ["a kind over 64 characters", { kind: `message.${"a".repeat(60)}` }],
+    ["a session id with spaces", { sessionId: "PIN is 4921" }],
+    ["a ref of an unknown kind", { ref: { kind: "note", id: "n1" } }],
+    ["a ref id with spaces", { ref: { kind: "message", id: "PIN is 4921" } }],
+    ["a ref path with spaces", { ref: { kind: "message", id: "m1", path: "messages/PIN is 4921.md" } }],
+    ["a ref path that climbs out", { ref: { kind: "message", id: "m1", path: "../secrets.md" } }],
+    ["an absolute ref path", { ref: { kind: "message", id: "m1", path: "/etc/passwd" } }],
+    ["a ref path over 256 characters", { ref: { kind: "message", id: "m1", path: `${"a".repeat(254)}.md` } }],
   ])("rejects %s", (_n, patch) => {
     expect(validate.journal({ ...entry, ...patch })).toBe(false);
   });
