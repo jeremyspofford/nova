@@ -2,16 +2,25 @@ package seats
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"time"
 )
 
 // Driver knows one agent CLI's headless mode: the fixed arguments novad runs
-// it with, and how to read its output.
+// it with, the oldest version that honours them, and how to read its output.
 type Driver interface {
-	// Args are the CLI's arguments for one turn. Never the prompt (it goes to
-	// standard input), never anything the hub sent.
-	Args(seat SeatConfig) []string
+	// Args are the CLI's arguments for one turn: fixed in novad's code. Never
+	// the prompt (it goes to standard input), never anything the hub sent or
+	// the seat list names.
+	Args() []string
+	// VersionArgs ask the CLI for its version (one line on standard output).
+	VersionArgs() []string
+	// MinVersion is the oldest version that honours every argument in Args.
+	// novad does not drive an older CLI, or one whose version it cannot read.
+	MinVersion() Version
 	// NewParser reads one turn's output.
 	NewParser() Parser
 }
@@ -35,17 +44,61 @@ var Drivers = map[string]Driver{
 	"claude-code": ClaudeCode{},
 }
 
-// ClaudeCode drives Claude Code's print mode with streamed JSON:
+// ClaudeCode drives Claude Code's print mode with streamed JSON, the prompt
+// on standard input. A chat turn is read-only by tool pinning (owner decision
+// item D4); every argument below is fixed here and documented at
+// https://code.claude.com/docs/en/cli-reference unless noted:
 //
-//	claude -p --output-format stream-json --verbose --include-partial-messages --permission-mode <mode>
+//   - -p --output-format stream-json --verbose --include-partial-messages:
+//     headless, one JSON object per line, text deltas.
+//   - --tools Read,Grep,Glob: the only built-in tools that exist in the
+//     session. Bash, Edit, Write, WebFetch and the rest are not offered at all,
+//     whatever any settings file allows.
+//   - --disallowedTools mcp__*: --tools does not cover MCP tools; deny them all.
+//   - --setting-sources user: read neither the project's .claude/settings.json
+//     nor its settings.local.json (their permissions, hooks, env, apiKeyHelper)
+//     nor its .mcp.json (https://code.claude.com/docs/en/permissions, "What
+//     runs before you trust a folder").
+//   - --settings {"disableAllHooks":true}: no hooks from any settings file;
+//     --settings sits above user, project and local settings
+//     (https://code.claude.com/docs/en/hooks).
+//   - --strict-mcp-config --mcp-config {"mcpServers":{}}: no MCP servers from
+//     .mcp.json, ~/.claude.json or plugins; only the (empty) list given.
+//   - --disable-slash-commands: no skills or custom commands.
+//   - --permission-mode dontAsk: anything that would ask is denied. A mode is
+//     not what makes the turn read-only (pre-approved tools still run under
+//     it); the pinned tool set is.
 //
-// with the prompt on standard input. Not --bare: bare mode does not use the
-// subscription login (https://code.claude.com/docs/en/headless).
+// Not --bare: bare mode does not use the subscription login
+// (https://code.claude.com/docs/en/headless). MinVersion is 2.1.314, the
+// first release with every fix these arguments rely on (CHANGELOG.md:
+// 2.1.69 "--setting-sources user" blocks project skills; 2.1.274 an empty
+// --mcp-config no longer holds the first turn; 2.1.295 --tools applies to
+// built-in tools that register after launch; 2.1.314 a settings file excluded
+// with --setting-sources no longer supplies saved permission consents).
 type ClaudeCode struct{}
 
-func (ClaudeCode) Args(seat SeatConfig) []string {
-	return []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", seat.PermissionMode}
+// ClaudeReadOnlyArgs is the exact argv (after the program) of every Claude Code turn.
+var ClaudeReadOnlyArgs = []string{
+	"-p",
+	"--output-format", "stream-json",
+	"--verbose",
+	"--include-partial-messages",
+	"--tools", "Read,Grep,Glob",
+	"--disallowedTools", "mcp__*",
+	"--setting-sources", "user",
+	"--settings", `{"disableAllHooks":true}`,
+	"--strict-mcp-config",
+	"--mcp-config", `{"mcpServers":{}}`,
+	"--disable-slash-commands",
+	"--permission-mode", "dontAsk",
 }
+
+func (ClaudeCode) Args() []string { return append([]string(nil), ClaudeReadOnlyArgs...) }
+
+func (ClaudeCode) VersionArgs() []string { return []string{"--version"} }
+
+func (ClaudeCode) MinVersion() Version { return Version{2, 1, 314} }
 
 func (ClaudeCode) NewParser() Parser { return &claudeParser{} }
 
@@ -121,8 +174,8 @@ func (p *claudeParser) Line(raw []byte) []Outcome {
 	case "rate_limit_event":
 		if l.RateLimitInfo != nil && l.RateLimitInfo.Status == "rejected" {
 			p.limited = true
-			if r := l.RateLimitInfo.ResetsAt; r != nil && *r > 0 {
-				p.limitUntil = time.Unix(int64(*r), 0).UTC().Format(time.RFC3339)
+			if r := l.RateLimitInfo.ResetsAt; r != nil {
+				p.limitUntil = resetTime(*r, time.Now())
 			}
 			return []Outcome{p.limitOutcome()}
 		}
@@ -191,3 +244,43 @@ func (p *claudeParser) End(exitOK bool) Outcome {
 	}
 	return Outcome{Type: "failed", Code: CodeCLIFailed}
 }
+
+// resetTime is a reported reset time (Unix seconds) as RFC 3339, or "" when
+// it is not in (now, now+31 days]: the default limit applies then.
+func resetTime(unix float64, now time.Time) string {
+	if math.IsNaN(unix) || unix <= float64(now.Unix()) || unix > float64(now.Add(maxLimitAhead).Unix()) {
+		return ""
+	}
+	return time.Unix(int64(unix), 0).UTC().Format(time.RFC3339)
+}
+
+// Version is a CLI's major.minor.patch.
+type Version [3]int
+
+var versionRE = regexp.MustCompile(`^\s*v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:[^0-9.]|$)`)
+
+// ParseVersion reads a version from the start of a CLI's --version output,
+// e.g. "2.1.337 (Claude Code)".
+func ParseVersion(out string) (Version, bool) {
+	m := versionRE.FindStringSubmatch(out)
+	if m == nil {
+		return Version{}, false
+	}
+	var v Version
+	for i := range v {
+		v[i], _ = strconv.Atoi(m[i+1])
+	}
+	return v, true
+}
+
+// AtLeast reports whether v >= min.
+func (v Version) AtLeast(min Version) bool {
+	for i := range v {
+		if v[i] != min[i] {
+			return v[i] > min[i]
+		}
+	}
+	return true
+}
+
+func (v Version) String() string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2]) }

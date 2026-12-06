@@ -41,8 +41,11 @@ latency. The shapes are `contracts/schemas/seat-drive.schema.json`.
 project id, never a program, argument or path. novad maps them through its
 own allow-list (`<state-dir>/seats.json`, written by the owner on that
 machine; novad refuses a file others can write): per seat, the agent kind, the
-CLI's absolute path, the projects (id -> folder) and the permission mode. The
-arguments are fixed per agent kind in novad's code. The prompt goes to the
+CLI's absolute path and the projects (id -> folder). There is no permission
+mode to choose: the arguments are fixed per agent kind in novad's code, and
+they make a chat turn read-only (D4 below). novad refuses a seat list, or a
+CLI file, that is not owned by its user (root for the CLI) or that group or
+others can write, and checks the CLI's version before driving it. The prompt goes to the
 CLI's standard input, never on its command line (so it is not in the process
 list). The CLI keeps its own login on that machine; novad never reads it,
 and nothing about it crosses to the hub.
@@ -178,9 +181,36 @@ relay directly. Adding the member is an additive (minor) change to
 - **D4 (what a chat turn may do on the machine).** Plain words: Claude Code in
   a chat turn can read files in the project folder; should it also edit them?
   Example: "fix the typo in README" from your phone would edit the file on the
-  Beelink with no tap from you. Default taken: novad's allow-list permits only
-  Claude Code's `dontAsk` (deny anything that would ask) and `plan` modes;
-  editing waits for approval tiers.
+  Beelink with no tap from you. Default taken: a chat turn is **read-only by
+  tool pinning**, not by a permission mode. A mode alone is not enough (review
+  1 of PR #22): under `dontAsk` or `plan`, tools pre-approved in the user's,
+  the project's or the local settings still run, and so do hooks and a slash
+  command's allowed tools; `-p` skips the trust dialog, so a project's own
+  `.claude/settings.json` (this repo's allows Edit, Write and Bash) applies.
+  So novad runs every turn with a fixed argv the hub cannot influence:
+
+  ```
+  claude -p --output-format stream-json --verbose --include-partial-messages
+         --tools Read,Grep,Glob --disallowedTools mcp__*
+         --setting-sources user --settings {"disableAllHooks":true}
+         --strict-mcp-config --mcp-config {"mcpServers":{}}
+         --disable-slash-commands --permission-mode dontAsk
+  ```
+
+  `--tools` is the set of built-in tools that exist in the session; `mcp__*`
+  denies MCP tools, which `--tools` does not cover; `--setting-sources user`
+  skips the project's and local settings files and `.mcp.json`;
+  `disableAllHooks` given through `--settings` (above user, project and local
+  settings) turns hooks off; the strict empty MCP config loads no servers;
+  `--disable-slash-commands` loads no skills or commands. novad drives Claude
+  Code 2.1.314 or later only (the first release with every fix these flags
+  rely on); an older CLI, or one whose version it cannot read, is offered as
+  unavailable (`cli-unsupported`). The CLI also runs with an allow-listed
+  environment (HOME, PATH, USER, LOGNAME, LANG, LC_*, TERM, TMPDIR, XDG_*,
+  SHELL, CLAUDE_CONFIG_DIR; never ANTHROPIC_*, CLAUDE_CODE_USE_*, AWS_*,
+  GOOGLE_*, OPENAI_*, NOVA*, or any *_TOKEN, *_KEY, *_SECRET), so an API key
+  in novad's environment cannot make a subscription seat bill the API.
+  Editing waits for approval tiers.
 
 ## Sources
 
@@ -189,6 +219,17 @@ relay directly. Adding the member is an additive (minor) change to
 - herdr socket API: https://herdr.dev/docs/socket-api/
 - herdr session state: https://herdr.dev/docs/session-state/
 - Claude Code headless / stream-json: https://code.claude.com/docs/en/headless
+- Claude Code CLI flags (`--tools`, `--setting-sources`, `--settings`,
+  `--strict-mcp-config`, `--mcp-config`, `--disable-slash-commands`,
+  `--permission-mode`): https://code.claude.com/docs/en/cli-reference
+- What a `-p` run in an untrusted folder reads, `--setting-sources user`:
+  https://code.claude.com/docs/en/permissions
+- `disableAllHooks` through `--settings`: https://code.claude.com/docs/en/hooks
+- `ANTHROPIC_API_KEY` wins over the subscription in `-p`; `CLAUDE_CONFIG_DIR`
+  holds the login: https://code.claude.com/docs/en/env-vars,
+  https://code.claude.com/docs/en/authentication
+- Version floor: https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
+  (2.1.69, 2.1.274, 2.1.295, 2.1.314 entries)
 - Claude Agent SDK types (`SDKRateLimitEvent`, `SDKResultMessage`,
   assistant `error` values): https://code.claude.com/docs/en/agent-sdk/typescript
 - Codex non-interactive mode: https://learn.chatgpt.com/docs/non-interactive-mode

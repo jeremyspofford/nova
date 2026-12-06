@@ -54,7 +54,7 @@ import { createHubServer } from "../server.ts";
 import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
 import { memoryValidators } from "@nova/shared/memory-validator";
-import { runtimeSeats, type HubConfig } from "./config.ts";
+import { runtimeSeats, staleProviderLimits, type HubConfig } from "./config.ts";
 import { realpath } from "node:fs/promises";
 import { readSoulFile } from "./soul.ts";
 import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
@@ -150,6 +150,9 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log: (l) => log(`service-manager: ${l}`),
   });
 
+  for (const key of staleProviderLimits(config.agents, config.seats.seats)) {
+    log(`hub: agents.providerLimits.${key} names no seat's agent in seats.list; it limits nothing (stale-provider-limit)`);
+  }
   const agents = await AgentRuntime.open({
     dataDir: join(config.dataDir, "agents"),
     bus,

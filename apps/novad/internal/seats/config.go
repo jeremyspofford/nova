@@ -32,9 +32,6 @@ type SeatConfig struct {
 	Command string `json:"command"`
 	// Projects maps a project id the hub may name to an absolute folder.
 	Projects map[string]string `json:"projects"`
-	// PermissionMode is what the CLI may do without asking (Claude Code:
-	// "dontAsk", the default, or "plan"). Editing modes are not allowed yet.
-	PermissionMode string `json:"permissionMode,omitempty"`
 	// TurnTimeoutSeconds caps one turn. Default 1800.
 	TurnTimeoutSeconds int `json:"turnTimeoutSeconds,omitempty"`
 }
@@ -46,24 +43,24 @@ type Config struct {
 
 var idRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// PermissionModes are the Claude Code permission modes the allow-list may
-// name. Owner decision item D4: no editing mode until approval tiers exist.
-var PermissionModes = map[string]bool{"dontAsk": true, "plan": true}
-
-// Load reads and checks the allow-list. It refuses a file that others can
-// write (it decides what runs on this machine), unknown fields, ids that are
-// not identifiers, relative paths, and folders that do not exist.
+// Load reads and checks the allow-list. It decides what runs on this
+// machine, so it refuses a file (or a folder holding it) that is not owned by
+// this user or that group or others can write, unknown fields, ids that are
+// not identifiers, relative paths, folders that do not exist, and a CLI that
+// is not owned by this user or root or that group or others can write.
+//
+// There is no permission mode to choose: a chat turn is read-only by the
+// driver's fixed arguments (owner decision item D4).
 func Load(path string) (*Config, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("seat list: %w", err)
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return nil, fmt.Errorf("seat list %s can be written by other users (mode %o); it decides what runs on this machine: chmod 600 it", path, info.Mode().Perm())
+	if err := privateFile(path, false); err != nil {
+		return nil, fmt.Errorf("seat list %s %w; it decides what runs on this machine: chown it to you and chmod 600 it (and its folder go-w)", path, err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("seat list: %w", err)
+	}
+	if bytes.Contains(raw, []byte(`"permissionMode"`)) {
+		return nil, fmt.Errorf("seat list %s: permissionMode is gone: a chat turn is always read-only (novad pins the CLI's tools); remove it", path)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -112,11 +109,8 @@ func (c *Config) check() error {
 				return fmt.Errorf("%s.projects.%s: %s is not a folder", at, id, dir)
 			}
 		}
-		if s.PermissionMode == "" {
-			s.PermissionMode = "dontAsk"
-		}
-		if !PermissionModes[s.PermissionMode] {
-			return fmt.Errorf("%s.permissionMode must be \"dontAsk\" or \"plan\" (editing modes wait for approval tiers)", at)
+		if commandProblem(s.Command) == CodeCLIUnsafe {
+			return fmt.Errorf("%s.command %s, or the folder holding it, is not owned by you or root or can be written by group or others", at, s.Command)
 		}
 		if s.TurnTimeoutSeconds == 0 {
 			s.TurnTimeoutSeconds = 1800
@@ -146,4 +140,53 @@ func (s SeatConfig) ProjectIDs() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// privateFile checks that path (after links) and the folders holding it and
+// the link are owned by this user (or root, when allowRoot) and not writable
+// by group or others. The error says what is wrong.
+func privateFile(path string, allowRoot bool) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("cannot be read: %w", err)
+	}
+	for _, p := range uniq(real, filepath.Dir(real), filepath.Dir(path)) {
+		st, err := os.Stat(p)
+		if err != nil {
+			return fmt.Errorf("cannot be read: %w", err)
+		}
+		if !ownedBySelf(st, allowRoot) {
+			return fmt.Errorf("is not owned by you (%s)", p)
+		}
+		if st.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("can be written by group or others (%s, mode %o)", p, st.Mode().Perm())
+		}
+	}
+	return nil
+}
+
+func uniq(paths ...string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// commandProblem is "" for a CLI novad may run, cli-missing when it is not
+// an executable file, cli-unsafe when it (after links) or a folder holding it
+// is not owned by this user or root, or is writable by group or others.
+func commandProblem(path string) string {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+		return CodeCLIMissing
+	}
+	if privateFile(path, true) != nil {
+		return CodeCLIUnsafe
+	}
+	return ""
 }

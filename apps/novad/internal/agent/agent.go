@@ -58,6 +58,9 @@ type Agent struct {
 	ProbeTimeout time.Duration
 	// Seats drives the seats in this machine's allow-list; nil: no seat driving.
 	Seats *seats.Runner
+	// pollSeats and postSeatEvents stand in for the hub's seat routes in tests.
+	pollSeats      func(ctx context.Context, req seats.PollRequest, res *seats.PollResponse) error
+	postSeatEvents func(ctx context.Context, req seats.EventsRequest, res *seats.EventsResponse) error
 
 	started time.Time
 	port    int

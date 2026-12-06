@@ -3,6 +3,7 @@
 package seats
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -21,4 +22,14 @@ func kill(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+}
+
+// ownedBySelf: the file's owner is this user (or root, when allowRoot).
+func ownedBySelf(st os.FileInfo, allowRoot bool) bool {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	uid := int(sys.Uid)
+	return uid == os.Getuid() || (allowRoot && uid == 0)
 }

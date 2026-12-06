@@ -32,9 +32,34 @@ main 672094a), worktree `.worktrees/p1-6-seat-driving`. Design:
   hub + real novad + fake Claude CLI: streamed reply, usage limit migrates);
   `tests/seats/driven-provider.test.ts`.
 
+### Review 1 fixes (2026-12-06)
+
+- B1: chat turns read-only by tool pinning (fixed argv `ClaudeReadOnlyArgs`
+  in `apps/novad/internal/seats/claude.go`: --tools Read,Grep,Glob,
+  --disallowedTools mcp__*, --setting-sources user, --settings
+  {"disableAllHooks":true}, --strict-mcp-config + empty --mcp-config,
+  --disable-slash-commands, --permission-mode dontAsk). `permissionMode`
+  removed from seats.json (refused). Claude Code >= 2.1.314 checked via
+  `--version` per CLI file, else offer `cli-unsupported`.
+- B2: allow-listed child env (`ChildEnv`, host.go).
+- B3/N1: own stdout pipe, Wait in a goroutine, SIGKILL -pgid after the CLI
+  exits and on every path, drain bound, line limit -> `output-too-long`.
+- N2: per-turn batches sized on marshalled bytes; events cleaned to the
+  schema before numbering; a refused batch ends its turn with `failed
+  bad-output` at the first refused seq; hub ends a turn on a seq gap.
+- N3: `started` event; hub first-event timeout counts it, then idle limit.
+- N4: shutdown waits for turns and posts their final events (bounded).
+- N5: relay forgets turns on timeout/aborted/quiet paths (`trackedTurns()`).
+- N6: seats.json + folder owned by user, not g/o-writable; CLI file + folders
+  owned by user or root (`cli-unsafe`); hub commands validated (`Valid()`).
+- N7: `tests/schemas/seat-drive.test.ts`; stale providerLimits keys logged
+  (`stale-provider-limit`).
+- Schema seat-drive 1.0.0 (new in this PR): `started`, codes
+  cli-unsupported, cli-unsafe, output-too-long.
+
 ### Next
 
-- PR review under the spec-19 gate; then Codex and Gemini drivers, the
+- Owner's manual check with the real CLI (PR body); re-review; then Codex and Gemini drivers, the
   runtime seat client (#20 item 3), a herdr host (D1), local CLI seats (D3).
 
 ## Previous milestone: chat core (#7 MERGED 672094a)

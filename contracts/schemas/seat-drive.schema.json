@@ -16,7 +16,7 @@
     },
     "SeatOffer": {
       "title": "SeatOffer",
-      "description": "A seat novad's allow-list lets the hub drive on this machine, and its state. available: it can take a turn. usage-limited: the agent reported its usage limit; free again at until. unavailable: it cannot run now, problem says why as a code (cli-missing: the CLI is not at the allowed path or not executable; not-signed-in: the CLI says it is not signed in; cli-failed: its last run failed in a way that is not a usage limit; unsupported-agent: this novad has no driver for the agent kind). Ids and codes only, never a path or the CLI's own words.",
+      "description": "A seat novad's allow-list lets the hub drive on this machine, and its state. available: it can take a turn. usage-limited: the agent reported its usage limit; free again at until. unavailable: it cannot run now, problem says why as a code (cli-missing: the CLI is not at the allowed path or not executable; not-signed-in: the CLI says it is not signed in; cli-failed: its last run failed in a way that is not a usage limit; unsupported-agent: this novad has no driver for the agent kind; cli-unsupported: the CLI's version is below the oldest that honours novad's fixed read-only arguments, or could not be read; cli-unsafe: the CLI file or a folder holding it is not owned by the machine's user or root, or can be written by group or others). Ids and codes only, never a path or the CLI's own words.",
       "type": "object",
       "additionalProperties": false,
       "required": ["seatId", "agent", "projects", "state"],
@@ -31,7 +31,7 @@
         },
         "state": { "type": "string", "enum": ["available", "usage-limited", "unavailable"] },
         "until": { "$ref": "common.schema.json#/$defs/Timestamp" },
-        "problem": { "type": "string", "enum": ["cli-missing", "not-signed-in", "cli-failed", "unsupported-agent"] }
+        "problem": { "type": "string", "enum": ["cli-missing", "not-signed-in", "cli-failed", "unsupported-agent", "cli-unsupported", "cli-unsafe"] }
       },
       "oneOf": [
         { "description": "Can take a turn.", "properties": { "state": { "const": "available" }, "until": false, "problem": false } },
@@ -92,20 +92,21 @@
     },
     "SeatTurnEvent": {
       "title": "SeatTurnEvent",
-      "description": "One event of a turn, numbered from 0 per turn (seq); the hub ignores a seq it has seen. text: a piece of the reply. done: the reply is complete. usage-limited: the agent reported its usage limit (until: when it lifts, when the agent says). failed: the turn ended without a reply; code says why (cli-missing, not-signed-in, cli-failed, bad-output: the CLI's output could not be read, refused: the seat or project is not in the allow-list, busy: the seat is running another turn, stopped: the hub or novad stopped it, timeout). done, usage-limited and failed end the turn: nothing follows them.",
+      "description": "One event of a turn, numbered from 0 per turn (seq); the hub ignores a seq it has seen, and ends the turn with an error on a gap (a seq past the next one it expects: part of the reply was lost). started: novad spawned the CLI (the first event of a turn that runs). text: a piece of the reply. done: the reply is complete. usage-limited: the agent reported its usage limit (until: when it lifts, when the agent says). failed: the turn ended without a reply; code says why (cli-missing, not-signed-in, cli-failed, bad-output: the CLI's output could not be read, refused: the seat or project is not in the allow-list, busy: the seat is running another turn, stopped: the hub or novad stopped it, timeout, cli-unsupported, cli-unsafe: as in SeatOffer.problem, output-too-long: a line of the CLI's output or the turn's event count passed novad's bound). done, usage-limited and failed end the turn: nothing follows them.",
       "type": "object",
       "additionalProperties": false,
       "required": ["turnId", "seq", "type"],
       "properties": {
         "turnId": { "$ref": "#/$defs/TurnId" },
         "seq": { "type": "integer", "minimum": 0, "maximum": 1000000 },
-        "type": { "type": "string", "enum": ["text", "done", "usage-limited", "failed"] },
+        "type": { "type": "string", "enum": ["started", "text", "done", "usage-limited", "failed"] },
         "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
         "usage": { "$ref": "#/$defs/SeatTurnUsage" },
         "until": { "$ref": "common.schema.json#/$defs/Timestamp" },
-        "code": { "type": "string", "enum": ["cli-missing", "not-signed-in", "cli-failed", "bad-output", "refused", "busy", "stopped", "timeout"] }
+        "code": { "type": "string", "enum": ["cli-missing", "not-signed-in", "cli-failed", "bad-output", "refused", "busy", "stopped", "timeout", "cli-unsupported", "cli-unsafe", "output-too-long"] }
       },
       "oneOf": [
+        { "description": "The CLI was spawned.", "properties": { "type": { "const": "started" }, "text": false, "usage": false, "until": false, "code": false } },
         { "description": "A piece of the reply.", "required": ["text"], "properties": { "type": { "const": "text" }, "usage": false, "until": false, "code": false } },
         { "description": "The reply is complete.", "required": ["usage"], "properties": { "type": { "const": "done" }, "text": false, "until": false, "code": false } },
         { "description": "The agent hit its usage limit.", "properties": { "type": { "const": "usage-limited" }, "text": false, "usage": false, "code": false } },

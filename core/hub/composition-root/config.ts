@@ -73,6 +73,17 @@ export function runtimeSeats(agents: AgentsConfig, seats: readonly Seat[]): { ma
   };
 }
 
+/**
+ * agents.providerLimits keys that name no seat's provider (a seat's agent kind,
+ * since the runtime's seats come from the one seat list): left over from
+ * an older config, they limit nothing. The hub logs them with the code
+ * stale-provider-limit.
+ */
+export function staleProviderLimits(agents: AgentsConfig, seats: readonly Seat[]): string[] {
+  const providers = new Set(seats.map((s) => s.agent));
+  return Object.keys(agents.providerLimits).filter((k) => !providers.has(k)).sort();
+}
+
 export interface AgentsConfig {
   machines: MachineConfig[];
   providerLimits: Record<string, number>;

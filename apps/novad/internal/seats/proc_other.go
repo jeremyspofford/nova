@@ -2,7 +2,10 @@
 
 package seats
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
 
 func setGroup(*exec.Cmd) {}
 
@@ -17,3 +20,6 @@ func kill(cmd *exec.Cmd) {
 		_ = cmd.Process.Kill()
 	}
 }
+
+// ownedBySelf: ownership is not checked on this system (only the mode bits are).
+func ownedBySelf(os.FileInfo, bool) bool { return true }

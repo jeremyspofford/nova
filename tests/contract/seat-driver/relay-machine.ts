@@ -53,6 +53,7 @@ export async function relayWithScriptedMachine(): Promise<{ driver: SeatRelay; m
     const stopped$ = new Promise<void>((r) => (wakeStop = r));
     running.set(turnId, { stop: () => ((stop = true), wakeStop()) });
     try {
+      if (!script.noStart) await post([{ turnId, seq: seq++, type: "started" }]); // as novad does once the CLI is spawned
       for (const e of script.events) {
         await new Promise((r) => setTimeout(r, 15));
         if (stop) break;

@@ -77,6 +77,8 @@ interface Turn {
   seatId: string;
   deviceId: string;
   nextSeq: number;
+  /** novad said it spawned the CLI (or any event came). */
+  started: boolean;
   events: SeatTurnStreamEvent[];
   ended: boolean;
   /** The hub asked the device to stop it (sent in event answers until the device ends it). */
@@ -90,6 +92,8 @@ const PROBLEM_WORDS: Record<SeatProblem, string> = {
   "not-signed-in": "its CLI is not signed in on its machine",
   "cli-failed": "its CLI failed on its last run",
   "unsupported-agent": "novad on its machine cannot drive that kind of agent yet",
+  "cli-unsupported": "its CLI on its machine is too old for novad's read-only settings, or its version could not be read",
+  "cli-unsafe": "its CLI on its machine can be changed by other users (the file or its folder)",
   "machine-offline": "its machine is offline (novad has not been heard from)",
   "not-offered": "no paired machine of that name offers it (novad's seat list on the machine does not include it, or the machine is not paired)",
   "agent-mismatch": "its machine offers that seat for a different agent",
@@ -110,6 +114,9 @@ const FAILED_WORDS: Record<Extract<SeatTurnEvent, { type: "failed" }>["code"], s
   busy: "it is busy with another turn",
   stopped: "the turn was stopped",
   timeout: "the turn took too long",
+  "cli-unsupported": "its CLI is too old for novad's read-only settings, or its version could not be read",
+  "cli-unsafe": "its CLI can be changed by other users on its machine",
+  "output-too-long": "its CLI's output was longer than novad accepts",
 };
 
 export class SeatRelay implements SeatDriverPort {
@@ -207,8 +214,17 @@ export class SeatRelay implements SeatDriverPort {
         continue;
       }
       if (e.seq < t.nextSeq) continue; // seen
-      t.nextSeq = e.seq + 1;
       t.lastEventAt = this.#now();
+      if (e.seq > t.nextSeq) {
+        // Part of the reply was lost on the way: the turn ends with an error, never as a complete reply.
+        this.#log(`seats: turn ${t.id} on ${t.seatId}: event ${t.nextSeq} never came (got ${e.seq}); ending the turn`);
+        t.events.push({ type: "error", error: new NovaUnavailableError("Part of the seat's reply was lost on the way from its machine; the turn was ended.") });
+        this.#stop(t);
+        stop.add(t.id);
+        t.notify?.();
+        continue;
+      }
+      t.nextSeq = e.seq + 1;
       this.#apply(t, e);
     }
     for (const t of this.#turns.values()) if (t.deviceId === deviceId && t.stopRequested && !t.ended) stop.add(t.id);
@@ -216,7 +232,10 @@ export class SeatRelay implements SeatDriverPort {
   }
 
   #apply(t: Turn, e: SeatTurnEvent): void {
+    t.started = true;
     switch (e.type) {
+      case "started":
+        break;
       case "text":
         t.events.push({ type: "text", text: e.text });
         break;
@@ -301,27 +320,28 @@ export class SeatRelay implements SeatDriverPort {
     if (request.signal?.aborted) return err(new NovaUnavailableError("The turn was stopped before it started."));
 
     const id = `turn-${base32(randomBytes(13))}`;
-    const t: Turn = { id, seatId: seat.id, deviceId, nextSeq: 0, events: [], ended: false, stopRequested: false, lastEventAt: this.#now() };
+    const t: Turn = { id, seatId: seat.id, deviceId, nextSeq: 0, started: false, events: [], ended: false, stopRequested: false, lastEventAt: this.#now() };
     this.#turns.set(id, t);
     const d = this.#device(deviceId);
     d.pending.set(id, { kind: "start-turn", turnId: id, seatId: seat.id, project: request.project, prompt: request.prompt });
     d.wake?.();
     this.#log(`seats: turn ${id} on ${seat.id} sent to device ${deviceId}`);
 
-    // Wait for the first event: a failure before any text is an Err result.
-    const first = await this.#next(t, this.#firstMs, request.signal);
-    if (first === "timeout") {
+    // Wait for the first event of any kind (novad's "started" counts), then
+    // for the first reply event: a failure before any text is an Err result.
+    const first = await this.#next(t, this.#firstMs, request.signal, () => t.started);
+    const giveUp = (error: NovaError): Result<never> => {
       this.#stop(t);
-      return err(new NovaTimeoutError("The seat's machine did not start the turn in time.", this.#firstMs));
-    }
-    if (first === "aborted") {
-      this.#stop(t);
-      return err(new NovaUnavailableError("The turn was stopped."));
-    }
-    if (first === "quiet") {
-      this.#stop(t);
-      return err(new NovaUnavailableError("The seat's machine went quiet before the turn started."));
-    }
+      this.#forget(t);
+      return err(error);
+    };
+    if (first === "timeout") return giveUp(new NovaTimeoutError("The seat's machine did not start the turn in time.", this.#firstMs));
+    if (first === "aborted") return giveUp(new NovaUnavailableError("The turn was stopped."));
+    if (first === "quiet") return giveUp(new NovaUnavailableError("The seat's machine went quiet before the turn started."));
+    const reply = await this.#next(t, this.#idleMs, request.signal);
+    if (reply === "timeout") return giveUp(new NovaTimeoutError("The seat's machine started the turn but sent no reply in time.", this.#idleMs));
+    if (reply === "aborted") return giveUp(new NovaUnavailableError("The turn was stopped."));
+    if (reply === "quiet") return giveUp(new NovaUnavailableError("The seat's machine went quiet after it started the turn."));
     const head = t.events[0]!;
     if (head.type === "error") {
       t.events.shift();
@@ -354,6 +374,7 @@ export class SeatRelay implements SeatDriverPort {
         const r = await this.#next(t, this.#idleMs, signal);
         if (r === "event") continue;
         this.#stop(t);
+        this.#forget(t);
         yield {
           type: "error",
           error:
@@ -366,14 +387,15 @@ export class SeatRelay implements SeatDriverPort {
         return;
       }
     } finally {
-      // The consumer stopped reading (or the stream ended): a turn still running is stopped.
+      // The consumer stopped reading (or the stream ended): a turn still running is stopped, and forgotten.
       if (!t.ended) this.#stop(t);
+      this.#forget(t);
     }
   }
 
-  /** Waits for an event on the turn: "event", or why not. */
-  #next(t: Turn, limitMs: number, signal: AbortSignal | undefined): Promise<"event" | "timeout" | "aborted" | "quiet"> {
-    if (t.events.length > 0) return Promise.resolve("event");
+  /** Waits for an event on the turn (by default one for the stream; `ready` says otherwise): "event", or why not. */
+  #next(t: Turn, limitMs: number, signal: AbortSignal | undefined, ready: () => boolean = () => t.events.length > 0): Promise<"event" | "timeout" | "aborted" | "quiet"> {
+    if (ready()) return Promise.resolve("event");
     if (signal?.aborted) return Promise.resolve("aborted");
     return new Promise((resolve) => {
       const started = this.#now();
@@ -389,7 +411,9 @@ export class SeatRelay implements SeatDriverPort {
         t.notify = undefined;
         resolve(r);
       };
-      t.notify = () => finish("event");
+      t.notify = () => {
+        if (ready()) finish("event");
+      };
       signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
@@ -417,6 +441,11 @@ export class SeatRelay implements SeatDriverPort {
     t.ended = true;
     if (!t.stopRequested) this.#turns.delete(t.id);
     else setTimeout(() => this.#turns.delete(t.id), this.#staleMs).unref?.();
+  }
+
+  /** How many turns the relay still keeps a record of (running, or ended with a stop still owed). */
+  trackedTurns(): number {
+    return this.#turns.size;
   }
 
   #take(d: DeviceState): SeatCommand[] {

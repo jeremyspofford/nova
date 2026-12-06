@@ -2,6 +2,7 @@ package seats
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,28 +11,43 @@ import (
 	"time"
 )
 
-// fakeCLI writes a shell script that acts like an agent CLI: it records its
-// arguments, folder, standard input and environment, prints the stream in
-// $FAKE_DIR/script, and hangs when $FAKE_DIR/hang exists.
+// fakeCLI writes a shell script that acts like an agent CLI: it answers
+// --version with $D/version (default 2.1.337), records its arguments,
+// folder, standard input and environment, prints the stream in $D/script,
+// and hangs when $D/hang exists. $D is the folder it is in (written into the
+// script: the CLI's environment is allow-listed).
 func fakeCLI(t *testing.T) (cli, dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	cli = filepath.Join(dir, "claude")
 	script := `#!/bin/sh
-printf '%s\n' "$@" > "$FAKE_DIR/args"
-pwd > "$FAKE_DIR/cwd"
-cat > "$FAKE_DIR/stdin"
-env > "$FAKE_DIR/env"
-cat "$FAKE_DIR/script"
-if [ -f "$FAKE_DIR/hang" ]; then sleep 30; fi
+D='` + dir + `'
+if [ "$1" = "--version" ]; then
+  if [ -f "$D/version" ]; then cat "$D/version"; else echo '2.1.337 (Claude Code)'; fi
+  exit 0
+fi
+printf '%s\n' "$@" > "$D/args"
+pwd > "$D/cwd"
+cat > "$D/stdin"
+env > "$D/env"
+cat "$D/script"
+if [ -f "$D/hang" ]; then sleep 30; fi
 exit 0
 `
 	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_DIR", dir)
 	t.Setenv("NOVAD_SECRET_SETTING", "must-not-reach-the-cli")
 	return cli, dir
+}
+
+// withoutStarted is a turn's events after the "started" event (which must be first, seq 0).
+func withoutStarted(t *testing.T, events []Event) []Event {
+	t.Helper()
+	if len(events) == 0 || events[0].Type != "started" || events[0].Seq != 0 {
+		t.Fatalf("the first event is not started: %+v", events)
+	}
+	return events[1:]
 }
 
 func writeScript(t *testing.T, dir string, lines ...string) {
@@ -128,7 +144,7 @@ func TestTurnStreamsReplyFromFakeCLI(t *testing.T) {
 	if strings.Contains(string(args), "private-prompt") {
 		t.Fatal("the prompt reached the CLI's command line")
 	}
-	want := "-p\n--output-format\nstream-json\n--verbose\n--include-partial-messages\n--permission-mode\ndontAsk\n"
+	want := strings.Join(ClaudeReadOnlyArgs, "\n") + "\n"
 	if string(args) != want {
 		t.Fatalf("args = %q", args)
 	}
@@ -149,11 +165,13 @@ func TestTurnStreamsReplyFromFakeCLI(t *testing.T) {
 func TestUsageLimitEndsTurnAndMarksTheSeat(t *testing.T) {
 	cli, dir := fakeCLI(t)
 	r, c, _ := newRunner(t, cli)
-	writeScript(t, dir, initLine, deltaHello, limited, resultErr)
+	reset := time.Now().Add(2 * time.Hour).Truncate(time.Second).UTC()
+	resetLine := strings.Replace(limited, "4102444800", fmt.Sprint(reset.Unix()), 1)
+	writeScript(t, dir, initLine, deltaHello, resetLine, resultErr)
 	r.Handle(context.Background(), Command{Kind: "start-turn", TurnID: "turn-bbbbbbbbbb", SeatID: "claude-sub", Project: "nova", Prompt: "hi"})
-	events := c.wait(t, "turn-bbbbbbbbbb")
+	events := withoutStarted(t, c.wait(t, "turn-bbbbbbbbbb"))
 	last := events[len(events)-1]
-	if last.Type != "usage-limited" || last.Until != "2100-01-01T00:00:00Z" {
+	if last.Type != "usage-limited" || last.Until != reset.Format(time.RFC3339) {
 		t.Fatalf("last = %+v", last)
 	}
 	for _, e := range events[:len(events)-1] {
@@ -162,7 +180,7 @@ func TestUsageLimitEndsTurnAndMarksTheSeat(t *testing.T) {
 		}
 	}
 	o := r.Offers()[0]
-	if o.State != "usage-limited" || o.Until != "2100-01-01T00:00:00Z" {
+	if o.State != "usage-limited" || o.Until != reset.Format(time.RFC3339) {
 		t.Fatalf("offer = %+v", o)
 	}
 }
@@ -172,7 +190,7 @@ func TestLimitFromResultOnly(t *testing.T) {
 	r, c, _ := newRunner(t, cli)
 	writeScript(t, dir, initLine, resultErr)
 	r.Handle(context.Background(), Command{Kind: "start-turn", TurnID: "turn-cccccccccc", SeatID: "claude-sub", Project: "nova", Prompt: "hi"})
-	events := c.wait(t, "turn-cccccccccc")
+	events := withoutStarted(t, c.wait(t, "turn-cccccccccc"))
 	if len(events) != 1 || events[0].Type != "usage-limited" || events[0].Until != "" {
 		t.Fatalf("events = %+v", events)
 	}
@@ -303,7 +321,7 @@ func TestLoadRefusesUnsafeSeatLists(t *testing.T) {
 		return p
 	}
 	good := `{"seats":[{"id":"claude-sub","agent":"claude-code","command":"/usr/bin/claude","projects":{"nova":"` + project + `"}}]}`
-	if c, err := Load(write(good, 0o600)); err != nil || c.Seats[0].PermissionMode != "dontAsk" || c.Seats[0].TurnTimeoutSeconds != 1800 {
+	if c, err := Load(write(good, 0o600)); err != nil || c.Seats[0].TurnTimeoutSeconds != 1800 {
 		t.Fatalf("good list: %v %+v", err, c)
 	}
 	cases := map[string]struct {
@@ -314,6 +332,8 @@ func TestLoadRefusesUnsafeSeatLists(t *testing.T) {
 		"relative command":   {strings.Replace(good, "/usr/bin/claude", "claude", 1), 0o600},
 		"unknown field":      {strings.Replace(good, `"agent"`, `"args":["--danger"],"agent"`, 1), 0o600},
 		"editing mode":       {strings.Replace(good, `"agent"`, `"permissionMode":"bypassPermissions","agent"`, 1), 0o600},
+		"any mode at all":    {strings.Replace(good, `"agent"`, `"permissionMode":"dontAsk","agent"`, 1), 0o600},
+		"group can write":    {good, 0o620},
 		"missing folder":     {strings.Replace(good, project, "/nonexistent/folder", 1), 0o600},
 		"bad project id":     {strings.Replace(good, `"nova"`, `"../nova"`, 1), 0o600},
 		"relative folder":    {strings.Replace(good, project, "work/nova", 1), 0o600},

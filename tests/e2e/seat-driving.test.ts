@@ -192,7 +192,17 @@ describe("subscription seat driving: hub + novad + a fake Claude CLI", () => {
     const runs = readFileSync(cliLog(), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { name: string; args: string[]; cwd: string; promptInArgs: boolean });
     expect(runs).toHaveLength(1);
     expect(runs[0]!.cwd).toBe(projectDir());
-    expect(runs[0]!.args).toEqual(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "dontAsk"]);
+    // The fixed read-only argv (review 1, B1): pinned tools, no project or local settings, no hooks, no MCP, no slash commands.
+    expect(runs[0]!.args).toEqual([
+      "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+      "--tools", "Read,Grep,Glob",
+      "--disallowedTools", "mcp__*",
+      "--setting-sources", "user",
+      "--settings", '{"disableAllHooks":true}',
+      "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+      "--disable-slash-commands",
+      "--permission-mode", "dontAsk",
+    ]);
     expect(runs[0]!.promptInArgs).toBe(false);
   }, 30_000);
 

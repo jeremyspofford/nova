@@ -6,7 +6,7 @@ import type { Identifier, Timestamp } from "./common.ts";
 /** One turn (one prompt, one reply) on a driven seat, made by the hub: 'turn-' and 10 to 40 lower-case letters or digits. */
 export type TurnId = string;
 
-/** A seat novad's allow-list lets the hub drive on this machine, and its state. available: it can take a turn. usage-limited: the agent reported its usage limit; free again at until. unavailable: it cannot run now, problem says why as a code (cli-missing: the CLI is not at the allowed path or not executable; not-signed-in: the CLI says it is not signed in; cli-failed: its last run failed in a way that is not a usage limit; unsupported-agent: this novad has no driver for the agent kind). Ids and codes only, never a path or the CLI's own words. */
+/** A seat novad's allow-list lets the hub drive on this machine, and its state. available: it can take a turn. usage-limited: the agent reported its usage limit; free again at until. unavailable: it cannot run now, problem says why as a code (cli-missing: the CLI is not at the allowed path or not executable; not-signed-in: the CLI says it is not signed in; cli-failed: its last run failed in a way that is not a usage limit; unsupported-agent: this novad has no driver for the agent kind; cli-unsupported: the CLI's version is below the oldest that honours novad's fixed read-only arguments, or could not be read; cli-unsafe: the CLI file or a folder holding it is not owned by the machine's user or root, or can be written by group or others). Ids and codes only, never a path or the CLI's own words. */
 export type SeatOffer = {
   seatId: Identifier;
   /** The agent kind, e.g. 'claude-code'. The hub uses the offer only when it matches the seat's configured agent. */
@@ -33,7 +33,7 @@ export type SeatOffer = {
   projects: Identifier[];
   state: "unavailable";
   until?: never;
-  problem: "cli-missing" | "not-signed-in" | "cli-failed" | "unsupported-agent";
+  problem: "cli-missing" | "not-signed-in" | "cli-failed" | "unsupported-agent" | "cli-unsupported" | "cli-unsafe";
 };
 
 /** novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. */
@@ -70,8 +70,16 @@ export interface SeatTurnUsage {
   outputTokens: number;
 }
 
-/** One event of a turn, numbered from 0 per turn (seq); the hub ignores a seq it has seen. text: a piece of the reply. done: the reply is complete. usage-limited: the agent reported its usage limit (until: when it lifts, when the agent says). failed: the turn ended without a reply; code says why (cli-missing, not-signed-in, cli-failed, bad-output: the CLI's output could not be read, refused: the seat or project is not in the allow-list, busy: the seat is running another turn, stopped: the hub or novad stopped it, timeout). done, usage-limited and failed end the turn: nothing follows them. */
+/** One event of a turn, numbered from 0 per turn (seq); the hub ignores a seq it has seen, and ends the turn with an error on a gap (a seq past the next one it expects: part of the reply was lost). started: novad spawned the CLI (the first event of a turn that runs). text: a piece of the reply. done: the reply is complete. usage-limited: the agent reported its usage limit (until: when it lifts, when the agent says). failed: the turn ended without a reply; code says why (cli-missing, not-signed-in, cli-failed, bad-output: the CLI's output could not be read, refused: the seat or project is not in the allow-list, busy: the seat is running another turn, stopped: the hub or novad stopped it, timeout, cli-unsupported, cli-unsafe: as in SeatOffer.problem, output-too-long: a line of the CLI's output or the turn's event count passed novad's bound). done, usage-limited and failed end the turn: nothing follows them. */
 export type SeatTurnEvent = {
+  turnId: TurnId;
+  seq: number;
+  type: "started";
+  text?: never;
+  usage?: never;
+  until?: never;
+  code?: never;
+} | {
   turnId: TurnId;
   seq: number;
   type: "text";
@@ -102,7 +110,7 @@ export type SeatTurnEvent = {
   text?: never;
   usage?: never;
   until?: never;
-  code: "cli-missing" | "not-signed-in" | "cli-failed" | "bad-output" | "refused" | "busy" | "stopped" | "timeout";
+  code: "cli-missing" | "not-signed-in" | "cli-failed" | "bad-output" | "refused" | "busy" | "stopped" | "timeout" | "cli-unsupported" | "cli-unsafe" | "output-too-long";
 };
 
 /** novad posting turn events (POST /api/device/seats/events, signed), in order. */
@@ -134,7 +142,7 @@ export const seatDriveSchema = {
     },
     "SeatOffer": {
       "title": "SeatOffer",
-      "description": "A seat novad's allow-list lets the hub drive on this machine, and its state. available: it can take a turn. usage-limited: the agent reported its usage limit; free again at until. unavailable: it cannot run now, problem says why as a code (cli-missing: the CLI is not at the allowed path or not executable; not-signed-in: the CLI says it is not signed in; cli-failed: its last run failed in a way that is not a usage limit; unsupported-agent: this novad has no driver for the agent kind). Ids and codes only, never a path or the CLI's own words.",
+      "description": "A seat novad's allow-list lets the hub drive on this machine, and its state. available: it can take a turn. usage-limited: the agent reported its usage limit; free again at until. unavailable: it cannot run now, problem says why as a code (cli-missing: the CLI is not at the allowed path or not executable; not-signed-in: the CLI says it is not signed in; cli-failed: its last run failed in a way that is not a usage limit; unsupported-agent: this novad has no driver for the agent kind; cli-unsupported: the CLI's version is below the oldest that honours novad's fixed read-only arguments, or could not be read; cli-unsafe: the CLI file or a folder holding it is not owned by the machine's user or root, or can be written by group or others). Ids and codes only, never a path or the CLI's own words.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -176,7 +184,9 @@ export const seatDriveSchema = {
             "cli-missing",
             "not-signed-in",
             "cli-failed",
-            "unsupported-agent"
+            "unsupported-agent",
+            "cli-unsupported",
+            "cli-unsafe"
           ]
         }
       },
@@ -349,7 +359,7 @@ export const seatDriveSchema = {
     },
     "SeatTurnEvent": {
       "title": "SeatTurnEvent",
-      "description": "One event of a turn, numbered from 0 per turn (seq); the hub ignores a seq it has seen. text: a piece of the reply. done: the reply is complete. usage-limited: the agent reported its usage limit (until: when it lifts, when the agent says). failed: the turn ended without a reply; code says why (cli-missing, not-signed-in, cli-failed, bad-output: the CLI's output could not be read, refused: the seat or project is not in the allow-list, busy: the seat is running another turn, stopped: the hub or novad stopped it, timeout). done, usage-limited and failed end the turn: nothing follows them.",
+      "description": "One event of a turn, numbered from 0 per turn (seq); the hub ignores a seq it has seen, and ends the turn with an error on a gap (a seq past the next one it expects: part of the reply was lost). started: novad spawned the CLI (the first event of a turn that runs). text: a piece of the reply. done: the reply is complete. usage-limited: the agent reported its usage limit (until: when it lifts, when the agent says). failed: the turn ended without a reply; code says why (cli-missing, not-signed-in, cli-failed, bad-output: the CLI's output could not be read, refused: the seat or project is not in the allow-list, busy: the seat is running another turn, stopped: the hub or novad stopped it, timeout, cli-unsupported, cli-unsafe: as in SeatOffer.problem, output-too-long: a line of the CLI's output or the turn's event count passed novad's bound). done, usage-limited and failed end the turn: nothing follows them.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -369,6 +379,7 @@ export const seatDriveSchema = {
         "type": {
           "type": "string",
           "enum": [
+            "started",
             "text",
             "done",
             "usage-limited",
@@ -396,11 +407,26 @@ export const seatDriveSchema = {
             "refused",
             "busy",
             "stopped",
-            "timeout"
+            "timeout",
+            "cli-unsupported",
+            "cli-unsafe",
+            "output-too-long"
           ]
         }
       },
       "oneOf": [
+        {
+          "description": "The CLI was spawned.",
+          "properties": {
+            "type": {
+              "const": "started"
+            },
+            "text": false,
+            "usage": false,
+            "until": false,
+            "code": false
+          }
+        },
         {
           "description": "A piece of the reply.",
           "required": [

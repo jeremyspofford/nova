@@ -59,8 +59,8 @@ export type { SeatTurnUsage } from "../schemas/seat-drive.ts";
 
 /**
  * Why a seat cannot take a turn now, as a code:
- * - cli-missing, not-signed-in, cli-failed, unsupported-agent: what its
- *   machine reports (SeatOffer.problem);
+ * - cli-missing, not-signed-in, cli-failed, unsupported-agent,
+ *   cli-unsupported, cli-unsafe: what its machine reports (SeatOffer.problem);
  * - machine-offline: the machine that drives it has gone quiet;
  * - not-offered: no paired machine with the seat's machine name offers it;
  * - agent-mismatch: the machine offers the seat id for another agent kind;
@@ -71,6 +71,8 @@ export type SeatProblem =
   | "not-signed-in"
   | "cli-failed"
   | "unsupported-agent"
+  | "cli-unsupported"
+  | "cli-unsafe"
   | "machine-offline"
   | "not-offered"
   | "agent-mismatch"

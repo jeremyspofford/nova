@@ -32,6 +32,8 @@ export interface TurnScript {
     | { type: "usage-limited"; untilMs?: number }
     | { type: "failed"; code: Extract<SeatTurnEvent, { type: "failed" }>["code"] }
   >;
+  /** The machine never reports the turn as started (no "started" event: the CLI was never spawned). */
+  noStart?: boolean;
   /** After its events, wait until stopped (then report "stopped"). */
   hang?: boolean;
   /** Go quiet (stop polling and posting) after its events. */
@@ -252,7 +254,7 @@ export const seatDriverCases: ContractCase[] = [
     name: "a turn the machine never starts times out (and is stopped)",
     run: async ({ driver, machine }) => {
       await machine.offer([CLAUDE]);
-      machine.script("claude-sub", { events: [], hang: true });
+      machine.script("claude-sub", { events: [], hang: true, noStart: true });
       const t0 = Date.now();
       const r = await driver.turn({ seatId: "claude-sub", project: "nova", prompt: PROMPT });
       expect(!r.ok && r.error.code).toBe("timeout");

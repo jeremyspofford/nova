@@ -2,6 +2,7 @@
 // stream-json --verbose --include-partial-messages`, never calls any model
 // and never needs a login.
 //
+// - Answers --version with $FAKE_CLAUDE_VERSION (default 2.1.337).
 // - Reads the prompt from standard input.
 // - Records how it was run (arguments, folder, whether the prompt was on the
 //   command line) as one JSON line in $FAKE_CLAUDE_LOG, when set. Never the prompt.
@@ -13,6 +14,12 @@
 //   pieces, then a success result with usage.
 
 import { appendFileSync } from "node:fs";
+
+// novad asks the version before it drives a CLI (it needs 2.1.314 or later).
+if (process.argv[2] === "--version") {
+  process.stdout.write(`${process.env.FAKE_CLAUDE_VERSION ?? "2.1.337"} (Claude Code)\n`);
+  process.exit(0);
+}
 
 const name = process.env.FAKE_CLAUDE_NAME ?? "fake";
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);

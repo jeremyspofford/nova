@@ -13,7 +13,7 @@ import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.p
 import { validateEvent } from "@nova/shared/event-validator";
 import { baseManifest } from "../contract/service-runtime/suite.ts";
 import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
-import { parseHubConfig, runtimeSeats } from "@nova/core/hub/composition-root/config";
+import { parseHubConfig, runtimeSeats, staleProviderLimits } from "@nova/core/hub/composition-root/config";
 import { processFixtures as fx } from "../contract/service-runtime/process-fixtures.ts";
 import { waitFor } from "../contract/wait.ts";
 import { counter, harness, Pacer, settle, spawnReq, worker } from "../agents/support.ts";
@@ -595,6 +595,13 @@ describe("hub config: agents", () => {
       { id: "local-qwen", provider: "ollama", machine: "hub" },
     ]);
     expect(() => parseHubConfig({ dataDir: "/tmp/x", seatDriving: { pollWaitMs: 1 } }, "/")).toThrow(/seatDriving\.pollWaitMs/);
+  });
+
+  it("names providerLimits keys that match no seat's agent (stale-provider-limit)", () => {
+    const c = parseHubConfig({ dataDir: "/tmp/x", agents: { providerLimits: { anthropic: 2, "claude-code": 1 } } }, "/");
+    const seats = [{ id: "claude-sub", kind: "subscription", agent: "claude-code", machine: "beelink", name: "Claude", models: ["sonnet"] } as never];
+    expect(staleProviderLimits(c.agents, seats)).toEqual(["anthropic"]);
+    expect(staleProviderLimits(c.agents, [])).toEqual(["anthropic", "claude-code"]);
   });
 });
 

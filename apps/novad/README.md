@@ -114,7 +114,6 @@ machine's own allow-list names it: `--seats <file>`, by default
       "agent": "claude-code",
       "command": "/home/me/.local/bin/claude",
       "projects": { "general": "/home/me/nova-chat", "nova": "/home/me/code/nova" },
-      "permissionMode": "dontAsk",
       "turnTimeoutSeconds": 1800
     }
   ]
@@ -126,15 +125,42 @@ machine's own allow-list names it: `--seats <file>`, by default
 - `command` is an absolute path to the CLI; `projects` maps project ids to
   absolute folders that exist. The hub names a seat and a project, never a
   command, an argument or a path: anything not in this file is refused.
-- `permissionMode` is `dontAsk` (default: tools that would need approval are
-  denied) or `plan` (read-only). Editing modes wait for approval tiers.
-- The file must not be writable by group or others; unknown fields are refused.
-- Only `claude-code` has a driver in this slice (`claude -p --output-format
-  stream-json`, the prompt on standard input); another agent is offered as
+- There is no permission mode: a chat turn is always read-only. A file that
+  still names `permissionMode` is refused with a message saying so.
+- The file and its folder must be owned by you and not writable by group or
+  others; unknown fields are refused. The `command` file (after links) and the
+  folders holding it must be owned by you or root and not writable by group
+  or others: otherwise the list is refused, or the seat is offered as
+  unavailable (`cli-unsafe`) if that changes later.
+- Only `claude-code` has a driver in this slice; another agent is offered as
   unavailable (`unsupported-agent`).
 
-The CLI uses its own sign-in on this machine; novad never reads or sends it,
-and runs it without `NOVA*` variables in its environment. One turn per seat at
+**Claude Code: minimum version 2.1.314.** novad runs `<command> --version`
+once per CLI file (again after an upgrade) and drives only 2.1.314 or later;
+an older CLI, or one whose version cannot be read, is offered as unavailable
+(`cli-unsupported`). Every turn runs with this fixed argv, which nothing in
+this file or from the hub can change (design note, D4):
+
+```
+claude -p --output-format stream-json --verbose --include-partial-messages \
+  --tools Read,Grep,Glob --disallowedTools 'mcp__*' \
+  --setting-sources user --settings '{"disableAllHooks":true}' \
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
+  --disable-slash-commands --permission-mode dontAsk
+```
+
+Only Read, Grep and Glob exist in the session; the project's and local
+settings files, `.mcp.json`, hooks, MCP servers and skills are not loaded. The
+prompt goes on standard input.
+
+The CLI uses its own sign-in on this machine; novad never reads or sends it.
+It runs with an allow-listed environment only: HOME, PATH, USER, LOGNAME,
+LANG, LC_*, TERM, TMPDIR, XDG_*, SHELL and CLAUDE_CONFIG_DIR (where Claude Code
+keeps its login when it is not `~/.claude`); never ANTHROPIC_*,
+CLAUDE_CODE_USE_*, AWS_*, GOOGLE_*, OPENAI_*, NOVA*, GH_TOKEN, GITHUB_TOKEN or
+any *_TOKEN, *_KEY or *_SECRET (an `ANTHROPIC_API_KEY` would make a
+subscription seat bill the API). When a turn ends, however it ends, novad
+kills the CLI's whole process group. One turn per seat at
 a time. A usage limit the CLI reports is sent to the hub with its reset time,
 and the seat is offered as usage-limited until then; the hub moves the chat to
 another seat. novad pulls: it long-polls `POST /api/device/seats/poll` (signed)
