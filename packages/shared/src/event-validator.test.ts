@@ -28,11 +28,19 @@ describe("validateEvent", () => {
   it("checks agent.handoff payloads, finished and parked forms", () => {
     const base = { ...healthChanged(), type: "agent.handoff", source: { kind: "core", id: "agent-runtime" } };
     const to = { kind: "session", ref: "chat-1" };
-    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3, summary: "done" } }).ok).toBe(true);
-    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "parked", question: "Which repo?" } }).ok).toBe(true);
-    // a parked handoff carries no status; a finished one needs its spend
-    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "parked", question: "q", status: "failed" } }).ok).toBe(false);
+    const failure = { code: "timeout", retryable: true };
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3 } }).ok).toBe(true);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "failed", spentCents: 3, error: failure } }).ok).toBe(true);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "parked", spentCents: 0 } }).ok).toBe(true);
+    // a parked handoff carries no status; a finished one needs its spend; a failed one its error code, and only a failed one
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "parked", status: "failed" } }).ok).toBe(false);
     expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "succeeded" } }).ok).toBe(false);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "failed", spentCents: 3 } }).ok).toBe(false);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3, error: failure } }).ok).toBe(false);
+    // no words: the summary and the question live in the run record (ADR 0001)
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3, summary: "done" } }).ok).toBe(false);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "parked", question: "Which repo?" } }).ok).toBe(false);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to: { kind: "session", ref: "my secret chat" }, kind: "parked" } }).ok).toBe(false);
   });
 
   it("accepts a valid base event", () => {

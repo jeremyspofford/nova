@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NovaUnavailableError, type JsonValue } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
-import type { EventEnvelope } from "@nova/contracts/events/envelope";
+import type { BusEvent } from "@nova/contracts/ports/event-bus.port";
 import type { AgentWorker, WorkContext, WorkStep, WorkerRequirements } from "@nova/contracts/ports/agent-worker.port";
 import type { WorkspaceLease, WorkspaceProviderPort, WorkspaceRequest } from "@nova/contracts/ports/workspace-provider.port";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
@@ -130,11 +130,26 @@ export class FakeWorkspaces implements WorkspaceProviderPort {
   health = healthy;
 }
 
+/**
+ * The real validating bus (core/hub + the contract event validator), noting
+ * every event it refused. The runtime only logs a refused event, and a
+ * refused event is never delivered, so without this a bad payload would just
+ * go missing from `events`.
+ */
+export class CheckedBus extends InProcessEventBus {
+  readonly rejected: { type: string; message: string }[] = [];
+  override async publish(event: BusEvent) {
+    const r = await super.publish(event);
+    if (!r.ok) this.rejected.push({ type: event.type, message: `${r.error.message} ${JSON.stringify(r.error.details)}` });
+    return r;
+  }
+}
+
 export interface Harness {
   dir: string;
   clock: FakeClock;
-  bus: InProcessEventBus;
-  events: EventEnvelope[];
+  bus: CheckedBus;
+  events: BusEvent[];
   log: string[];
   open(extra?: Partial<AgentRuntimeOptions>): Promise<AgentRuntime>;
 }
@@ -145,8 +160,8 @@ export const OWNER = { approvalTier: 2, namespaces: ["personal"] } as const;
 export function harness(base: Partial<AgentRuntimeOptions> = {}): Harness {
   const dir = mkdtempSync(join(tmpdir(), "nova-agents-"));
   const clock = new FakeClock();
-  const bus = new InProcessEventBus({ validate: validateEvent, onHandlerError: (i) => console.error(`handler failed: ${String(i.error)}`) });
-  const events: EventEnvelope[] = [];
+  const bus = new CheckedBus({ validate: validateEvent, onHandlerError: (i) => console.error(`handler failed: ${String(i.error)}`) });
+  const events: BusEvent[] = [];
   bus.subscribe({ namespaces: ["personal", "client", "system"], types: ["agent.*"] }, (e) => {
     events.push(e);
   });
@@ -159,6 +174,11 @@ export function harness(base: Partial<AgentRuntimeOptions> = {}): Harness {
         log: (l) => log.push(l), ...base, ...extra,
       }),
   };
+}
+
+/** An event's payload as plain fields, read without assuming which event it is. */
+export function payloadOf(e: BusEvent): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(e.payload));
 }
 
 /** Lets promise chains and event delivery settle. */

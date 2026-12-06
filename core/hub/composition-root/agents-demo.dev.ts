@@ -78,8 +78,11 @@ const hub = await buildHub(config, { devAuth: true, version: "dev-agents-demo", 
 await hub.listen();
 log(`agents demo: hub listening on ${hub.url()} (DEV sign-in; data: ${config.dataDir})`);
 
-hub.agents.onHandoff({ kind: "session", ref: "dev-demo" }, ["personal"], (h) => {
-  log(`agents demo: handoff to session dev-demo: ${h.runId} ${h.kind}${h.kind === "finished" ? ` ${h.status}: ${h.summary}` : `: ${h.question}`}`);
+// The handoff carries ids and the outcome only; the words (summary, question) are read from the run.
+hub.agents.onHandoff({ kind: "session", ref: "dev-demo" }, ["personal"], async (h) => {
+  const v = await hub.agents.get(h.runId);
+  const said = v.ok ? v.value.doing : "(run not found)";
+  log(`agents demo: handoff to session dev-demo: ${h.runId} ${h.kind}${h.kind === "finished" ? ` ${h.status}` : ""}: ${said}`);
 });
 
 const n = Number(values.spawn);

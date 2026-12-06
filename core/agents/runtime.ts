@@ -28,12 +28,15 @@ import {
   NovaNotFoundError,
   NovaNotSupportedError,
   NovaPermissionDeniedError,
+  NovaRateLimitedError,
   NovaTimeoutError,
   NovaUpstreamError,
   type JsonValue,
 } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
-import type { AgentHandoffPayload } from "@nova/contracts/events/agent-events";
+import type { NovaErrorWire } from "@nova/contracts/errors/errors";
+import type { AgentEvent, AgentHandoffEvent } from "@nova/contracts/events/agent-events";
+import type { AgentFinishedEvent, AgentSpawnedEvent } from "@nova/contracts/events/base-events";
 import type { EventEnvelope } from "@nova/contracts/events/envelope";
 import type {
   AgentRuntimePort,
@@ -49,10 +52,10 @@ import type {
   SubagentRequest,
 } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentWorker, SeatAssignment, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
-import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import type { BusEvent, EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import type { ApprovalTier, Namespace, ServiceHealth } from "@nova/contracts/schemas/common";
-import type { Run, RunOrigin, RunStatus } from "@nova/contracts/schemas/run";
+import type { Run, RunId, RunOrigin, RunStatus } from "@nova/contracts/schemas/run";
 import { systemClock, type Clock } from "./clock.ts";
 import { PacingLedger, type PacingOptions } from "./pacing.ts";
 import { RunFiles, type RunRecordFile } from "./run-files.ts";
@@ -126,6 +129,64 @@ export function namespaceWithin(ns: string, allowed: readonly string[]): boolean
   return allowed.some((a) => ns === a || ns.startsWith(`${a}/`));
 }
 
+/** Machine and seat ids ride in run records and agent events, so they are identifiers, never text. */
+const MACHINE_OR_SEAT_ID = /^[A-Za-z0-9_.-]{1,128}$/;
+
+type PauseReason = "owner" | "preempted" | "paced";
+type FinishedStatus = "succeeded" | "failed" | "cancelled";
+type FinishedRun = Extract<Run, { status: FinishedStatus }>;
+
+/** What a run keeps whatever its state: who it is, what it is for and what it has used. */
+type RunCore = Omit<Run, "status" | "kind" | "parentRunId" | "finishedAt" | "parkedQuestion" | "pauseReason" | "summary" | "error">;
+
+/** A subagent names its coordinator; no other kind has one. */
+type RunLineage = { kind: "subagent"; parentRunId: RunId } | { kind: "worker" | "scheduled" | "idle" };
+
+/** The state part of a run: each status with exactly the fields it carries (schemas/run). */
+type RunState =
+  | { status: "queued" | "running" }
+  | { status: "paused"; pauseReason: PauseReason }
+  | { status: "parked"; parkedQuestion: string }
+  | { status: "succeeded" | "cancelled"; finishedAt: string; summary?: string }
+  | { status: "failed"; finishedAt: string; summary?: string; error: NovaErrorWire };
+
+/** How a run ends: a result or a stop, or a failure with its error. */
+type Ending = { status: "succeeded" | "cancelled"; summary?: string; output?: JsonValue } | { status: "failed"; error: NovaError };
+
+function runCore(run: Run): RunCore {
+  return {
+    id: run.id,
+    goal: run.goal,
+    spawnedBy: { ...run.spawnedBy },
+    namespace: run.namespace,
+    approvalTier: run.approvalTier,
+    budget: { ...run.budget },
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    ...(run.machine !== undefined ? { machine: run.machine } : {}),
+    ...(run.seat !== undefined ? { seat: run.seat } : {}),
+    ...(run.checkpointRef !== undefined ? { checkpointRef: run.checkpointRef } : {}),
+    ...(run.progress !== undefined ? { progress: run.progress } : {}),
+  };
+}
+
+function runLineage(run: Run): RunLineage {
+  return run.kind === "subagent" ? { kind: run.kind, parentRunId: run.parentRunId } : { kind: run.kind };
+}
+
+function finishedRun(run: Run): FinishedRun | undefined {
+  return run.status === "succeeded" || run.status === "failed" || run.status === "cancelled" ? run : undefined;
+}
+
+/**
+ * The bus validates every event of a known type against its schema before it
+ * delivers it (contracts/ports/event-bus.port.ts), so a delivered event whose
+ * type is agent.handoff carries a valid handoff payload.
+ */
+function isHandoff(e: BusEvent): e is AgentHandoffEvent {
+  return e.type === "agent.handoff";
+}
+
 function toNovaError(e: unknown): NovaError {
   if (e instanceof NovaError) return e;
   return new NovaUpstreamError("the worker failed", { service: "agent-worker", summary: e instanceof Error ? e.message : String(e) });
@@ -168,10 +229,14 @@ export class AgentRuntime implements AgentRuntimePort {
       if (this.#workers.has(w.id)) throw new Error(`agent runtime: worker "${w.id}" registered twice`);
       this.#workers.set(w.id, w);
     }
-    for (const m of options.machines) this.#machines.set(m.id, m);
+    for (const m of options.machines) {
+      if (!MACHINE_OR_SEAT_ID.test(m.id)) throw new Error(`agent runtime: machine id ${JSON.stringify(m.id)} is not an identifier ([A-Za-z0-9_.-])`);
+      this.#machines.set(m.id, m);
+    }
     this.#defaultMachine = options.defaultMachine ?? options.machines[0]!.id;
     if (!this.#machines.has(this.#defaultMachine)) throw new Error(`agent runtime: default machine "${this.#defaultMachine}" is not configured`);
     for (const s of options.seats ?? []) {
+      if (!MACHINE_OR_SEAT_ID.test(s.id)) throw new Error(`agent runtime: seat id ${JSON.stringify(s.id)} is not an identifier ([A-Za-z0-9_.-])`);
       if (!this.#machines.has(s.machine)) throw new Error(`agent runtime: seat "${s.id}" is on unknown machine "${s.machine}"`);
       this.#seats.set(s.id, s);
     }
@@ -203,7 +268,7 @@ export class AgentRuntime implements AgentRuntimePort {
     for (const live of rt.#sorted()) {
       const run = live.file.run;
       if (run.status === "running" || (run.status === "paused" && run.pauseReason === "preempted")) {
-        rt.#setStatus(live, "queued", { reason: "the hub restarted; resuming from the last checkpoint" });
+        rt.#transition(live, { status: "queued" }, "the hub restarted; resuming from the last checkpoint");
       }
     }
     rt.#scheduleTick();
@@ -257,9 +322,10 @@ export class AgentRuntime implements AgentRuntimePort {
     if (run.status !== "paused" || run.pauseReason !== "owner") {
       return err(new NovaConflictError(`run "${runId}" is not paused by the owner (${run.status}${run.pauseReason ? `, ${run.pauseReason}` : ""})`));
     }
-    this.#setStatus(live, "queued", { reason: "resumed by the owner" });
+    this.#transition(live, { status: "queued" }, "resumed by the owner");
     for (const child of this.#children(runId)) {
-      if (child.file.run.status === "paused" && child.file.run.pauseReason === "owner") this.#setStatus(child, "queued", { reason: "its coordinator was resumed" });
+      const c = child.file.run;
+      if (c.status === "paused" && c.pauseReason === "owner") this.#transition(child, { status: "queued" }, "its coordinator was resumed");
     }
     this.#pump();
     return ok(structuredClone(live.file.run));
@@ -269,7 +335,7 @@ export class AgentRuntime implements AgentRuntimePort {
     const live = this.#runs.get(runId);
     if (!live) return err(new NovaNotFoundError(`no run "${runId}"`));
     if (!TERMINAL.has(live.file.run.status)) {
-      this.#finish(live, "cancelled", { summary: "stopped by the owner" });
+      this.#finish(live, { status: "cancelled", summary: "stopped by the owner" });
       this.#pump();
     }
     return ok(structuredClone(live.file.run));
@@ -283,12 +349,13 @@ export class AgentRuntime implements AgentRuntimePort {
     if (typeof answer !== "string" || answer.trim() === "") return err(new NovaInvalidInputError("the answer is empty"));
     live.file.answers.push({ question: run.parkedQuestion, answer, answeredAt: this.#iso() });
     // A run parked because every seat was at its limit may now take any eligible seat.
-    if (live.file.parkKind === "seat-limit") delete run.seat;
+    const anySeat = live.file.parkKind === "seat-limit";
     delete live.file.parkKind;
-    delete run.parkedQuestion;
-    this.#setStatus(live, "queued", { reason: "the owner answered" });
+    this.#transition(live, { status: "queued" }, "the owner answered");
+    if (anySeat) delete live.file.run.seat;
+    this.#save(live);
     this.#pump();
-    return ok(structuredClone(run));
+    return ok(structuredClone(live.file.run));
   }
 
   beginInteractive(scope: InteractiveScope): Result<InteractiveLease> {
@@ -299,8 +366,7 @@ export class AgentRuntime implements AgentRuntimePort {
       const run = live.file.run;
       if (run.status === "running" && this.#leased(run.machine, run.seat)) {
         this.#deactivate(live);
-        run.pauseReason = "preempted";
-        this.#setStatus(live, "paused", { reason: `the owner started live work on ${scope.seat ?? scope.machine}` });
+        this.#transition(live, { status: "paused", pauseReason: "preempted" }, `the owner started live work on ${scope.seat ?? scope.machine}`);
       }
     }
     let ended = false;
@@ -313,7 +379,7 @@ export class AgentRuntime implements AgentRuntimePort {
         for (const live of this.#sorted()) {
           const run = live.file.run;
           if (run.status === "paused" && run.pauseReason === "preempted" && !this.#leased(run.machine, run.seat)) {
-            this.#setStatus(live, "queued", { reason: "live work ended; resuming from the last checkpoint" });
+            this.#transition(live, { status: "queued" }, "live work ended; resuming from the last checkpoint");
           }
         }
         this.#pump();
@@ -323,7 +389,8 @@ export class AgentRuntime implements AgentRuntimePort {
 
   onHandoff(to: RunOrigin, namespaces: Namespace[], handler: HandoffHandler): Result<HandoffSubscription> {
     const sub = this.#bus.subscribe({ namespaces, types: ["agent.handoff"] }, (e) => {
-      const p = e.payload as unknown as AgentHandoffPayload;
+      if (!isHandoff(e)) return;
+      const p = e.payload;
       if (p.to.kind === to.kind && p.to.ref === to.ref) return handler(p);
     });
     if (!sub.ok) return sub;
@@ -356,14 +423,15 @@ export class AgentRuntime implements AgentRuntimePort {
     const worker = this.#workers.get(request.worker);
     if (!worker) return err(new NovaNotFoundError(`no worker "${request.worker}" is registered`));
     if (typeof request.goal !== "string" || request.goal.trim() === "") return err(new NovaInvalidInputError("a run needs a goal", [{ path: "/goal", message: "empty" }]));
-    const limit = request.budget?.limitCents as number;
-    if (!Number.isInteger(limit) || limit < 0) return err(new NovaInvalidInputError("budget.limitCents must be a whole number of cents >= 0", [{ path: "/budget/limitCents", message: "invalid" }]));
+    const limit = request.budget?.limitCents;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) return err(new NovaInvalidInputError("budget.limitCents must be a whole number of cents >= 0", [{ path: "/budget/limitCents", message: "invalid" }]));
     const maxDur = request.budget?.maxDurationSeconds;
     if (maxDur !== undefined && (!Number.isInteger(maxDur) || maxDur < 1)) return err(new NovaInvalidInputError("budget.maxDurationSeconds must be a whole number >= 1", [{ path: "/budget/maxDurationSeconds", message: "invalid" }]));
 
     // Nesting cap: only a non-subagent run spawns, and only subagents.
     let authority: SpawnerAuthority;
     let parent: Live | undefined;
+    let lineage: RunLineage;
     if (request.spawnedBy.kind === "run") {
       parent = this.#runs.get(request.spawnedBy.ref);
       if (!parent) return err(new NovaNotFoundError(`no run "${request.spawnedBy.ref}" to spawn from`));
@@ -375,12 +443,14 @@ export class AgentRuntime implements AgentRuntimePort {
       }
       if (TERMINAL.has(parent.file.run.status)) return err(new NovaConflictError(`run "${parent.file.run.id}" has finished and cannot spawn`));
       authority = { approvalTier: parent.file.run.approvalTier, namespaces: [parent.file.run.namespace] };
+      lineage = { kind: "subagent", parentRunId: parent.file.run.id };
     } else {
       if (request.kind === "subagent") {
         return err(new NovaInvalidInputError("a subagent is spawned by its coordinator run (spawnedBy.kind \"run\")", [{ path: "/spawnedBy/kind", message: "must be run" }]));
       }
       if (!request.authority) return err(new NovaInvalidInputError("the spawner's authority is required", [{ path: "/authority", message: "missing" }]));
       authority = request.authority;
+      lineage = { kind: request.kind };
     }
 
     // Inherited authority: never more than the spawner.
@@ -435,7 +505,7 @@ export class AgentRuntime implements AgentRuntimePort {
     const now = this.#iso();
     const run: Run = {
       id: `run-${randomUUID()}`,
-      kind: request.kind,
+      ...lineage,
       status: "queued",
       goal: request.goal,
       spawnedBy: { ...request.spawnedBy },
@@ -443,11 +513,10 @@ export class AgentRuntime implements AgentRuntimePort {
       approvalTier: tier,
       budget: { limitCents: limit, spentCents: 0, ...(maxDur !== undefined ? { maxDurationSeconds: maxDur } : {}) },
       machine,
+      ...(seat !== undefined ? { seat } : {}),
       createdAt: now,
       updatedAt: now,
     };
-    if (parent) run.parentRunId = parent.file.run.id;
-    if (seat !== undefined) run.seat = seat;
     if (this.#validateRun) {
       const v = this.#validateRun(run);
       if (!v.ok) return err(v.error);
@@ -457,9 +526,14 @@ export class AgentRuntime implements AgentRuntimePort {
     const live: Live = { file, generation: 0, active: false, awaiting: new Map(), checkpointSeq: 0, order: ++this.#order };
     this.#runs.set(run.id, live);
     this.#save(live);
-    this.#publish(run, "agent.spawned", {
-      runId: run.id, kind: run.kind, goal: run.goal, approvalTier: run.approvalTier, budget: { ...run.budget }, machine,
-      ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}),
+    // No goal: it is the owner's words and stays in the run record (ADR 0001).
+    this.#publish({
+      ...this.#envelope(run),
+      type: "agent.spawned",
+      payload: {
+        runId: run.id, kind: run.kind, approvalTier: run.approvalTier, budget: { ...run.budget }, machine,
+        ...(run.kind === "subagent" ? { parentRunId: run.parentRunId } : {}),
+      },
     });
     this.#log(`spawned ${run.id} (${run.kind}, ${worker.id}) for ${run.spawnedBy.kind}:${run.spawnedBy.ref}: ${run.goal}`);
     return ok(live);
@@ -475,14 +549,15 @@ export class AgentRuntime implements AgentRuntimePort {
       const run = live.file.run;
       const max = run.budget.maxDurationSeconds;
       if (max !== undefined && !TERMINAL.has(run.status) && now - Date.parse(run.createdAt) > max * 1000) {
-        this.#finish(live, "failed", { error: new NovaTimeoutError(`the run went past its ${max} s time limit`, max * 1000) });
+        this.#finish(live, { status: "failed", error: new NovaTimeoutError(`the run went past its ${max} s time limit`, max * 1000) });
       }
     }
     // A new day (or a raised cap): paced runs resume.
     if (!this.#pacing.overCap()) {
       for (const live of this.#sorted()) {
-        if (live.file.run.status === "paused" && live.file.run.pauseReason === "paced") {
-          this.#setStatus(live, "queued", { reason: "a new day's background budget is available" });
+        const run = live.file.run;
+        if (run.status === "paused" && run.pauseReason === "paced") {
+          this.#transition(live, { status: "queued" }, "a new day's background budget is available");
         }
       }
     }
@@ -495,9 +570,10 @@ export class AgentRuntime implements AgentRuntimePort {
       if (last && this.#blockedBySlots(live.file.run.machine!, live.file.run.seat) !== undefined) continue;
       for (const [childId, w] of ready) {
         live.awaiting.delete(childId);
-        const outcome = this.#outcome(this.#runs.get(childId)!);
+        const child = this.#runs.get(childId);
+        const done = child === undefined ? undefined : finishedRun(child.file.run);
         if (live.awaiting.size === 0) live.active = true;
-        w.resolve(ok(outcome));
+        w.resolve(child && done ? ok(this.#outcome(child, done)) : err(new NovaConflictError(`subagent "${childId}" has not finished`)));
       }
     }
     // Queued runs, oldest first.
@@ -584,9 +660,7 @@ export class AgentRuntime implements AgentRuntimePort {
     live.active = true;
     live.generation++;
     const gen = live.generation;
-    const run = live.file.run;
-    delete run.pauseReason;
-    this.#setStatus(live, "running", { reason: live.checkpointSeq > 0 ? "resuming from the last checkpoint" : "started" });
+    this.#transition(live, { status: "running" }, live.checkpointSeq > 0 ? "resuming from the last checkpoint" : "started");
     void this.#execute(live, gen);
   }
 
@@ -599,14 +673,14 @@ export class AgentRuntime implements AgentRuntimePort {
     if (worker.requires?.workspace && !live.file.workspace) {
       const provider = this.#workspaces;
       if (!provider) {
-        this.#finish(live, "failed", { error: new NovaNotSupportedError("no workspace provider is configured", "agents.workspace") });
+        this.#finish(live, { status: "failed", error: new NovaNotSupportedError("no workspace provider is configured", "agents.workspace") });
         this.#pump();
         return;
       }
       const lease = await provider.acquire({ runId: live.file.run.id, namespace: live.file.run.namespace, purpose: live.file.run.goal });
       if (stale()) return;
       if (!lease.ok) {
-        this.#finish(live, "failed", { error: lease.error });
+        this.#finish(live, { status: "failed", error: lease.error });
         this.#pump();
         return;
       }
@@ -625,7 +699,7 @@ export class AgentRuntime implements AgentRuntimePort {
           return;
         }
         if (next.done) {
-          this.#finish(live, "failed", { error: new NovaUpstreamError("the worker stopped without a result", { service: worker.id }) });
+          this.#finish(live, { status: "failed", error: new NovaUpstreamError("the worker stopped without a result", { service: worker.id }) });
           break;
         }
         if (this.#handle(live, next.value)) {
@@ -670,7 +744,8 @@ export class AgentRuntime implements AgentRuntimePort {
   #awaitSubagent(live: Live, gen: number, childId: string): Promise<Result<RunOutcome>> {
     const child = this.#runs.get(childId);
     if (!child || child.file.run.parentRunId !== live.file.run.id) return Promise.resolve(err(new NovaNotFoundError(`run "${childId}" is not a subagent of this run`)));
-    if (TERMINAL.has(child.file.run.status)) return Promise.resolve(ok(this.#outcome(child)));
+    const done = finishedRun(child.file.run);
+    if (done) return Promise.resolve(ok(this.#outcome(child, done)));
     if (live.generation !== gen) return Promise.resolve(err(new NovaConflictError("this run is no longer running")));
     const existing = live.awaiting.get(childId);
     if (existing) return Promise.resolve(err(new NovaConflictError(`already waiting for "${childId}"`)));
@@ -688,7 +763,7 @@ export class AgentRuntime implements AgentRuntimePort {
     const spent = step.spentCents;
     if (spent !== undefined) {
       if (!Number.isInteger(spent) || spent < 0) {
-        this.#finish(live, "failed", { error: new NovaInvalidInputError("the worker reported spend that is not a whole number of cents >= 0") });
+        this.#finish(live, { status: "failed", error: new NovaInvalidInputError("the worker reported spend that is not a whole number of cents >= 0") });
         return true;
       }
       if (spent > 0 && !this.#charge(live, spent)) return true;
@@ -711,13 +786,13 @@ export class AgentRuntime implements AgentRuntimePort {
         this.#park(live, String(step.question), "worker");
         return true;
       case "result":
-        this.#finish(live, "succeeded", { summary: String(step.summary), ...(step.output !== undefined ? { output: step.output } : {}) });
+        this.#finish(live, { status: "succeeded", summary: String(step.summary), ...(step.output !== undefined ? { output: step.output } : {}) });
         return true;
       case "fail":
         this.#fail(live, toNovaError(step.error));
         return true;
       default:
-        this.#finish(live, "failed", { error: new NovaInvalidInputError(`the worker sent an unknown step "${(step as { type?: unknown }).type}"`) });
+        this.#finish(live, { status: "failed", error: new NovaInvalidInputError("the worker sent a step of an unknown type") });
         return true;
     }
   }
@@ -730,7 +805,8 @@ export class AgentRuntime implements AgentRuntimePort {
     this.#touch(live);
     const committed = run.budget.spentCents + this.#reserved(run.id);
     if (committed > run.budget.limitCents) {
-      this.#finish(live, "failed", {
+      this.#finish(live, {
+        status: "failed",
         error: new NovaBudgetExceededError(`the run spent ${dollars(run.budget.spentCents)}, past its ${dollars(run.budget.limitCents)} budget`, run.budget.limitCents, run.budget.spentCents),
       });
       return false;
@@ -740,8 +816,7 @@ export class AgentRuntime implements AgentRuntimePort {
       for (const other of this.#sorted()) {
         if (other.file.run.status !== "running") continue;
         this.#deactivate(other);
-        other.file.run.pauseReason = "paced";
-        this.#setStatus(other, "paused", { reason: `the daily background budget of ${dollars(this.#pacing.capCents)} is used up` });
+        this.#transition(other, { status: "paused", pauseReason: "paced" }, `the daily background budget of ${dollars(this.#pacing.capCents)} is used up`);
       }
       return false;
     }
@@ -752,7 +827,7 @@ export class AgentRuntime implements AgentRuntimePort {
     const run = live.file.run;
     if (error.code === "rate-limited" && run.seat !== undefined) {
       const from = run.seat;
-      const retryAfter = (error.details["retryAfterMs"] as number | undefined) ?? this.#seatCooldownMs;
+      const retryAfter = (error instanceof NovaRateLimitedError ? error.retryAfterMs : undefined) ?? this.#seatCooldownMs;
       this.#cooldowns.set(from, this.#clock.now() + retryAfter);
       const worker = this.#workers.get(live.file.worker)!;
       const to = this.#eligibleSeats(worker).find((s) => s.id !== from && this.#restingUntil(s.id) === undefined);
@@ -760,81 +835,74 @@ export class AgentRuntime implements AgentRuntimePort {
       if (to) {
         run.seat = to.id;
         run.machine = to.machine;
-        this.#setStatus(live, "queued", { reason: `seat ${from} hit its usage limit; moving to ${to.id}` });
-        this.#log(`${run.id}: seat ${from} hit its usage limit, migrating to ${to.id}`);
+        this.#transition(live, { status: "queued" }, `seat ${from} hit its usage limit; moving to ${to.id}`);
       } else {
         const until = new Date(this.#clock.now() + retryAfter).toISOString();
         this.#park(live, `Every seat this run can use is at its usage limit (${from} until ${until}). Answer to let it continue on the next free seat, or stop it.`, "seat-limit");
       }
       return;
     }
-    this.#finish(live, "failed", { error });
+    this.#finish(live, { status: "failed", error });
   }
 
   #park(live: Live, question: string, kind: "worker" | "seat-limit"): void {
-    const run = live.file.run;
     this.#deactivate(live);
-    run.parkedQuestion = question.slice(0, 4096) || "The run needs the owner.";
     live.file.parkKind = kind;
-    this.#setStatus(live, "parked", { reason: "waiting for the owner" });
-    this.#publish(run, "agent.parked", { runId: run.id, question: run.parkedQuestion, spawnedBy: { ...run.spawnedBy } });
-    this.#publish(run, "agent.handoff", { runId: run.id, to: { ...run.spawnedBy }, kind: "parked", question: run.parkedQuestion, spentCents: run.budget.spentCents });
+    // The question stays in the run record; the events say only that the run waits (ADR 0001).
+    const run = this.#transition(live, { status: "parked", parkedQuestion: question.slice(0, 4096) || "The run needs the owner." }, "waiting for the owner");
+    this.#publish({ ...this.#envelope(run), type: "agent.parked", payload: { runId: run.id, spawnedBy: { ...run.spawnedBy } } });
+    this.#publish({
+      ...this.#envelope(run),
+      type: "agent.handoff",
+      payload: { runId: run.id, to: { ...run.spawnedBy }, kind: "parked", spentCents: run.budget.spentCents },
+    });
   }
 
   #ownerPause(live: Live): void {
-    const run = live.file.run;
-    if (run.status === "paused") {
-      run.pauseReason = "owner";
-      this.#touch(live);
-      return;
-    }
-    this.#deactivate(live);
-    run.pauseReason = "owner";
-    this.#setStatus(live, "paused", { reason: "paused by the owner" });
+    if (live.file.run.status !== "paused") this.#deactivate(live);
+    this.#transition(live, { status: "paused", pauseReason: "owner" }, "paused by the owner");
   }
 
-  #finish(live: Live, status: "succeeded" | "failed" | "cancelled", how: { summary?: string; output?: JsonValue; error?: NovaError }): void {
-    const run = live.file.run;
-    if (TERMINAL.has(run.status)) return;
+  #finish(live: Live, ending: Ending): void {
+    if (TERMINAL.has(live.file.run.status)) return;
     this.#deactivate(live);
-    const previous = run.status;
-    const now = this.#iso();
-    run.status = status;
-    run.updatedAt = now;
-    run.finishedAt = now;
-    delete run.pauseReason;
-    delete run.parkedQuestion;
+    const previous = live.file.run.status;
+    const finishedAt = this.#iso();
+    const state: RunState =
+      ending.status === "failed"
+        ? { status: "failed", finishedAt, error: ending.error.toWire() }
+        : { status: ending.status, finishedAt, ...(ending.summary !== undefined ? { summary: ending.summary.slice(0, 4096) } : {}) };
     delete live.file.parkKind;
     delete live.waitReason;
-    if (how.summary !== undefined) live.file.result = { summary: how.summary.slice(0, 4096), ...(how.output !== undefined ? { output: how.output } : {}) };
-    if (how.error) live.file.error = how.error.toWire();
-    this.#save(live);
+    if (ending.status !== "failed" && ending.output !== undefined) live.file.output = ending.output;
+    const run = finishedRun(this.#transition(live, state, undefined));
+    if (!run) return;
+    const status = run.status;
 
     // A coordinator's subagents end with it; their results would have nowhere to go.
     for (const child of this.#children(run.id)) {
-      if (!TERMINAL.has(child.file.run.status)) this.#finish(child, "cancelled", { summary: `its coordinator ${status === "cancelled" ? "was stopped" : status}` });
+      if (!TERMINAL.has(child.file.run.status)) this.#finish(child, { status: "cancelled", summary: `its coordinator ${status === "cancelled" ? "was stopped" : status}` });
     }
     // A subagent's spend is charged to its coordinator (it was reserved there).
-    const parent = run.parentRunId !== undefined ? this.#runs.get(run.parentRunId) : undefined;
+    const parent = run.kind === "subagent" ? this.#runs.get(run.parentRunId) : undefined;
     if (parent) {
       parent.file.run.budget.spentCents += run.budget.spentCents;
       this.#touch(parent);
       for (const [childId, w] of parent.awaiting) if (childId === run.id) w.ready = true;
     }
 
-    const summary = live.file.result?.summary ?? live.file.error?.message;
-    this.#publish(run, "agent.status-changed", { runId: run.id, previous, current: status });
-    this.#publish(run, "agent.finished", {
-      runId: run.id, status, spentCents: run.budget.spentCents,
-      ...(summary !== undefined ? { summary: summary.slice(0, 4096) } : {}),
-      ...(live.file.error ? { error: live.file.error } : {}),
-    });
-    this.#publish(run, "agent.handoff", {
-      runId: run.id, to: { ...run.spawnedBy }, kind: "finished", status, spentCents: run.budget.spentCents,
-      ...(summary !== undefined ? { summary: summary.slice(0, 4096) } : {}),
-      ...(live.file.error ? { error: live.file.error } : {}),
-    });
-    this.#log(`${run.id} ${status}${summary ? `: ${summary}` : ""} (spent ${dollars(run.budget.spentCents)})`);
+    // Outcome by status, spend and error code only: the summary and the full
+    // error stay in the run record, which is deleted with the run (ADR 0001).
+    const spentCents = run.budget.spentCents;
+    const outcome =
+      run.status === "failed"
+        ? { status: run.status, spentCents, error: { code: run.error.code, retryable: run.error.retryable } }
+        : { status: run.status, spentCents };
+    this.#publish({ ...this.#envelope(run), type: "agent.status-changed", payload: { runId: run.id, previous, current: status } });
+    this.#publish({ ...this.#envelope(run), type: "agent.finished", payload: { runId: run.id, ...outcome } });
+    this.#publish({ ...this.#envelope(run), type: "agent.handoff", payload: { runId: run.id, to: { ...run.spawnedBy }, kind: "finished", ...outcome } });
+    const said = run.status === "failed" ? run.error.message : run.summary;
+    this.#log(`${run.id} ${status}${said ? `: ${said}` : ""} (spent ${dollars(spentCents)})`);
   }
 
   /** Abandons the current call of worker.run(): ignore what it yields, abort its signal, free its slot. */
@@ -849,20 +917,32 @@ export class AgentRuntime implements AgentRuntimePort {
 
   // ---------------------------------------------------------------- helpers
 
-  #setStatus(live: Live, status: RunStatus, opts: { reason?: string } = {}): void {
-    const run = live.file.run;
-    const previous = run.status;
-    run.status = status;
-    if (status !== "paused") delete run.pauseReason;
-    this.#touch(live);
-    if (previous === status) return;
-    this.#publish(run, "agent.status-changed", {
-      runId: run.id, previous, current: status,
-      ...(run.pauseReason ? { pauseReason: run.pauseReason } : {}),
-      ...(opts.reason ? { reason: opts.reason.slice(0, 1024) } : {}),
-      ...(run.machine ? { machine: run.machine } : {}),
-      ...(run.seat ? { seat: run.seat } : {}),
-    });
+  /**
+   * Moves a run to a new state by building the next run record from its core,
+   * its lineage and the new state's own fields, so nothing of the old state
+   * (a pause reason, a park question) carries over. Saves it, and tells
+   * subscribers when the status changed. The reason is for the log only:
+   * events carry identifiers, never words (ADR 0001).
+   */
+  #transition(live: Live, state: RunState, reason: string | undefined): Run {
+    const prev = live.file.run;
+    const next: Run = { ...runCore(prev), ...runLineage(prev), ...state, updatedAt: this.#iso() };
+    live.file.run = next;
+    this.#save(live);
+    if (reason !== undefined) this.#log(`${next.id}: ${prev.status} -> ${next.status}: ${reason}`);
+    if (prev.status !== next.status && !TERMINAL.has(next.status)) {
+      this.#publish({
+        ...this.#envelope(next),
+        type: "agent.status-changed",
+        payload: {
+          runId: next.id, previous: prev.status, current: next.status,
+          ...(next.status === "paused" ? { pauseReason: next.pauseReason } : {}),
+          ...(next.machine !== undefined ? { machine: next.machine } : {}),
+          ...(next.seat !== undefined ? { seat: next.seat } : {}),
+        },
+      });
+    }
+    return next;
   }
 
   #touch(live: Live): void {
@@ -890,15 +970,21 @@ export class AgentRuntime implements AgentRuntimePort {
     return Math.max(0, b.limitCents - b.spentCents - this.#reserved(live.file.run.id));
   }
 
-  #outcome(live: Live): RunOutcome {
-    const run = live.file.run;
+  #outcome(live: Live, run: FinishedRun): RunOutcome {
     return {
       runId: run.id,
-      status: run.status as RunOutcome["status"],
+      status: run.status,
       spentCents: run.budget.spentCents,
-      ...(live.file.result ? { result: structuredClone(live.file.result) } : {}),
-      ...(live.file.error ? { error: structuredClone(live.file.error) } : {}),
+      ...this.#ended(live, run),
     };
+  }
+
+  /** A finished run's result (summary and output) or error, from the run record. */
+  #ended(live: Live, run: Run): Pick<RunOutcome, "result" | "error"> {
+    if (run.status === "failed") return { error: structuredClone(run.error) };
+    if (run.status !== "succeeded" && run.status !== "cancelled") return {};
+    if (run.summary === undefined) return {};
+    return { result: { summary: run.summary, ...(live.file.output !== undefined ? { output: structuredClone(live.file.output) } : {}) } };
   }
 
   #view(live: Live): RunView {
@@ -913,13 +999,16 @@ export class AgentRuntime implements AgentRuntimePort {
         doing = live.waitReason ?? "queued";
         break;
       case "paused":
-        doing = `paused (${run.pauseReason ?? "owner"})${run.progress ? `: ${run.progress}` : ""}`;
+        doing = `paused (${run.pauseReason})${run.progress ? `: ${run.progress}` : ""}`;
         break;
       case "running":
         doing = live.awaiting.size > 0 ? `waiting for ${live.awaiting.size} subagent(s)` : run.progress ?? run.goal;
         break;
+      case "failed":
+        doing = run.summary ?? run.error.message;
+        break;
       default:
-        doing = live.file.result?.summary ?? live.file.error?.message ?? run.status;
+        doing = run.summary ?? run.status;
     }
     return {
       run: structuredClone(run),
@@ -927,8 +1016,7 @@ export class AgentRuntime implements AgentRuntimePort {
       doing,
       elapsedMs: Math.max(0, end - Date.parse(run.createdAt)),
       spentCents: run.budget.spentCents,
-      ...(live.file.result ? { result: structuredClone(live.file.result) } : {}),
-      ...(live.file.error ? { error: structuredClone(live.file.error) } : {}),
+      ...this.#ended(live, run),
     };
   }
 
@@ -948,22 +1036,17 @@ export class AgentRuntime implements AgentRuntimePort {
     }, this.#tickMs);
   }
 
-  #publish(run: Run, type: string, payload: Record<string, unknown>): void {
-    const event = {
-      specVersion: 1,
-      id: randomUUID(),
-      type,
-      time: this.#iso(),
-      namespace: run.namespace,
-      source: { ...SOURCE },
-      correlationId: run.id,
-      payload,
-    } as EventEnvelope;
+  #envelope(run: Run): Omit<EventEnvelope, "type" | "payload"> {
+    return { specVersion: 1, id: randomUUID(), time: this.#iso(), namespace: run.namespace, source: { ...SOURCE }, correlationId: run.id };
+  }
+
+  #publish(event: AgentSpawnedEvent | AgentFinishedEvent | AgentEvent): void {
+    const runId = event.payload.runId;
     this.#bus.publish(event).then(
       (r) => {
-        if (!r.ok) this.#log(`event ${type} for ${run.id} was rejected: ${r.error.message}`);
+        if (!r.ok) this.#log(`event ${event.type} for ${runId} was rejected: ${r.error.message}`);
       },
-      (e: unknown) => this.#log(`event ${type} for ${run.id} failed: ${String(e)}`),
+      (e: unknown) => this.#log(`event ${event.type} for ${runId} failed: ${String(e)}`),
     );
   }
 }

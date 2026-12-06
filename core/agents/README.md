@@ -23,6 +23,7 @@ worker port (Track B adapters); nothing here changes when they do.
 | Inherited authority | Tier <= spawner's, namespace within the spawner's; defaults inherited. |
 | Park on owner question | The worker yields `park`; the run parks, `agent.parked` + a parked `agent.handoff` go out; `answer()` resumes it with `ctx.answers`. |
 | Survives interruption | `<dataDir>/agents/runs/<id>.json`, `checkpoints/<id>.json`, `pacing.json`, atomic writes. `AgentRuntime.open()` over the same dir resumes running/preempted runs from the last checkpoint; owner pauses, pacing pauses and parked runs stay. A `rate-limited` error moves the run to another eligible seat, or parks it. |
+| Events hold no words | Every event carries ids, statuses, spend and, for a failed run, the error code (ADR 0001). The goal, progress, park question, summary and full error live in the run record, which moves between states by building a new record per status (`#transition`), so no field of the old state carries over. `onHandoff` handlers read the words through `get(runId)`. |
 | Visible and killable | `list()` / `GET /api/agents`: what it is doing, elapsed, spend; pause / resume / stop (cascade to subagents). |
 
 Pausing, preempting, pacing, parking, migrating and stopping are one

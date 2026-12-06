@@ -8,6 +8,7 @@ import addFormatsModule from "ajv-formats";
 import { NovaInvalidInputError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import { commonSchema } from "@nova/contracts/schemas/common";
+import { novaErrorSchema } from "@nova/contracts/schemas/nova-error";
 import { runSchema, type Run } from "@nova/contracts/schemas/run";
 import { issuesFrom } from "./manifest-validator.ts";
 
@@ -15,6 +16,7 @@ const addFormats = addFormatsModule.default;
 const ajv = new Ajv2020({ allErrors: true, strict: true, strictTypes: false, strictRequired: false });
 addFormats(ajv);
 ajv.addSchema(commonSchema);
+ajv.addSchema(novaErrorSchema);
 const validate = ajv.compile(runSchema);
 
 export function validateRun(input: unknown): Result<Run, NovaInvalidInputError> {

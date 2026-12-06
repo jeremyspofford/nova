@@ -12,9 +12,8 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JsonValue, NovaErrorWire } from "@nova/contracts/errors/errors";
+import type { JsonValue } from "@nova/contracts/errors/errors";
 import type { Result } from "@nova/contracts/errors/result";
-import type { RunResult } from "@nova/contracts/ports/agent-runtime.port";
 import type { OwnerAnswer } from "@nova/contracts/ports/agent-worker.port";
 import type { WorkspaceLease } from "@nova/contracts/ports/workspace-provider.port";
 import type { Run } from "@nova/contracts/schemas/run";
@@ -29,8 +28,8 @@ export interface RunRecordFile {
   /** Why the run is parked: the worker asked, or every eligible seat is at its usage limit. */
   parkKind?: "worker" | "seat-limit";
   workspace?: WorkspaceLease;
-  result?: RunResult;
-  error?: NovaErrorWire;
+  /** The worker's structured output, for a run that succeeded with one. Its summary and any error live on the run itself. */
+  output?: JsonValue;
 }
 
 export interface CheckpointFile {

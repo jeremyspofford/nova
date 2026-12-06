@@ -2,96 +2,230 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nova.invalid/contracts/events/agent-events.schema.json",
   "title": "AgentEvent",
-  "description": "Background agent events beyond spawn and finish (#48): status changes the Activity view shows, a run parking on a question only the owner can answer, and the handoff of a result (or a question) to whatever spawned the run. agent.spawned and agent.finished stay in base-events.schema.json.",
+  "description": "Background agent events beyond spawn and finish (#48): status changes the Activity view shows, a run parking on a question only the owner can answer, and the handoff of a result (or a question) to whatever spawned the run. agent.spawned and agent.finished stay in base-events.schema.json. Like every event (ADR 0001), these carry identifiers only: the goal, progress, park question, summary and full error are the owner's or the agent's words and live in the run record (read it through runId), which is deleted with the run.",
   "oneOf": [
-    { "$ref": "#/$defs/AgentStatusChangedEvent" },
-    { "$ref": "#/$defs/AgentParkedEvent" },
-    { "$ref": "#/$defs/AgentHandoffEvent" }
+    {
+      "$ref": "#/$defs/AgentStatusChangedEvent"
+    },
+    {
+      "$ref": "#/$defs/AgentParkedEvent"
+    },
+    {
+      "$ref": "#/$defs/AgentHandoffEvent"
+    }
   ],
   "$defs": {
     "AgentStatusChangedPayload": {
       "title": "AgentStatusChangedPayload",
-      "description": "A run moved between states (started, paused, preempted, paced, resumed, migrated to another seat). Finishing is agent.finished.",
+      "description": "A run moved between states (started, paused, preempted, paced, resumed, migrated to another seat). Finishing is agent.finished. No plain-words reason: the runtime logs it, and the Activity view reads what the run is doing from the run.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["runId", "previous", "current"],
+      "required": [
+        "runId",
+        "previous",
+        "current"
+      ],
       "properties": {
-        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "previous": { "$ref": "../schemas/run.schema.json#/$defs/RunStatus" },
-        "current": { "$ref": "../schemas/run.schema.json#/$defs/RunStatus" },
-        "pauseReason": { "type": "string", "enum": ["owner", "preempted", "paced"] },
-        "reason": { "description": "Plain words, e.g. 'seat claude-a hit its usage limit; moved to codex-b'.", "type": "string", "minLength": 1, "maxLength": 1024 },
-        "machine": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "seat": { "type": "string", "minLength": 1, "maxLength": 128 }
+        "runId": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
+        },
+        "previous": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunStatus"
+        },
+        "current": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunStatus"
+        },
+        "pauseReason": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "preempted",
+            "paced"
+          ]
+        },
+        "machine": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "Machine id the run is on."
+        },
+        "seat": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "Seat id the run uses."
+        }
       }
     },
     "AgentParkedPayload": {
       "title": "AgentParkedPayload",
-      "description": "A run needs an answer only the owner can give. It waits (parked) until answered; it never guesses.",
+      "description": "A run needs an answer only the owner can give. It waits (parked) until answered; it never guesses. The question is in the run record (parkedQuestion), not here.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["runId", "question", "spawnedBy"],
+      "required": [
+        "runId",
+        "spawnedBy"
+      ],
       "properties": {
-        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "question": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "spawnedBy": { "$ref": "../schemas/run.schema.json#/properties/spawnedBy" }
+        "runId": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
+        },
+        "spawnedBy": {
+          "$ref": "../schemas/run.schema.json#/properties/spawnedBy"
+        }
       }
     },
     "AgentHandoffPayload": {
       "title": "AgentHandoffPayload",
-      "description": "Delivered to whatever spawned the run (spawn and forget: no polling). 'finished' carries the outcome; 'parked' carries the owner question.",
+      "description": "Delivered to whatever spawned the run (spawn and forget: no polling). 'finished' carries the outcome by status, spend and, for a failed run, the error code; 'parked' says the run waits for the owner. The summary, the question and the full error are read from the run record through runId.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["runId", "to", "kind"],
+      "required": [
+        "runId",
+        "to",
+        "kind"
+      ],
       "properties": {
-        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "to": { "$ref": "../schemas/run.schema.json#/properties/spawnedBy" },
-        "kind": { "type": "string", "enum": ["finished", "parked"] },
-        "status": { "type": "string", "enum": ["succeeded", "failed", "cancelled"] },
-        "summary": { "description": "Plain-words result.", "type": "string", "maxLength": 4096 },
-        "question": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "spentCents": { "type": "integer", "minimum": 0 },
-        "error": { "$ref": "../schemas/nova-error.schema.json" }
+        "runId": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
+        },
+        "to": {
+          "$ref": "../schemas/run.schema.json#/properties/spawnedBy"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "finished",
+            "parked"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "spentCents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "$ref": "base-events.schema.json#/$defs/AgentFinishedPayload/properties/error"
+        }
       },
       "oneOf": [
         {
-          "properties": { "kind": { "const": "finished" }, "question": false },
-          "required": ["status", "spentCents"]
+          "description": "A failed run hands off its error code.",
+          "properties": {
+            "kind": {
+              "const": "finished"
+            },
+            "status": {
+              "const": "failed"
+            }
+          },
+          "required": [
+            "status",
+            "spentCents",
+            "error"
+          ]
         },
         {
-          "properties": { "kind": { "const": "parked" }, "status": false, "summary": false, "error": false },
-          "required": ["question"]
+          "description": "A run that did not fail has no error.",
+          "properties": {
+            "kind": {
+              "const": "finished"
+            },
+            "status": {
+              "enum": [
+                "succeeded",
+                "cancelled"
+              ]
+            },
+            "error": false
+          },
+          "required": [
+            "status",
+            "spentCents"
+          ]
+        },
+        {
+          "description": "A parked run: no outcome yet.",
+          "properties": {
+            "kind": {
+              "const": "parked"
+            },
+            "status": false,
+            "error": false
+          }
         }
       ]
     },
     "AgentStatusChangedEvent": {
       "title": "AgentStatusChangedEvent",
-      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "allOf": [
+        {
+          "$ref": "envelope.schema.json"
+        }
+      ],
       "type": "object",
-      "required": ["type", "payload"],
+      "required": [
+        "type",
+        "payload"
+      ],
       "properties": {
-        "type": { "const": "agent.status-changed" },
-        "payload": { "$ref": "#/$defs/AgentStatusChangedPayload" }
+        "type": {
+          "const": "agent.status-changed"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentStatusChangedPayload"
+        }
       }
     },
     "AgentParkedEvent": {
       "title": "AgentParkedEvent",
-      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "allOf": [
+        {
+          "$ref": "envelope.schema.json"
+        }
+      ],
       "type": "object",
-      "required": ["type", "payload"],
+      "required": [
+        "type",
+        "payload"
+      ],
       "properties": {
-        "type": { "const": "agent.parked" },
-        "payload": { "$ref": "#/$defs/AgentParkedPayload" }
+        "type": {
+          "const": "agent.parked"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentParkedPayload"
+        }
       }
     },
     "AgentHandoffEvent": {
       "title": "AgentHandoffEvent",
-      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "allOf": [
+        {
+          "$ref": "envelope.schema.json"
+        }
+      ],
       "type": "object",
-      "required": ["type", "payload"],
+      "required": [
+        "type",
+        "payload"
+      ],
       "properties": {
-        "type": { "const": "agent.handoff" },
-        "payload": { "$ref": "#/$defs/AgentHandoffPayload" }
+        "type": {
+          "const": "agent.handoff"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentHandoffPayload"
+        }
       }
     }
   }

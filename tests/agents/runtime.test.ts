@@ -8,7 +8,7 @@ import { NovaRateLimitedError } from "@nova/contracts/errors/errors";
 import type { AgentHandoffPayload } from "@nova/contracts/events/agent-events";
 import type { RunOutcome } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentRuntime } from "@nova/core/agents/runtime";
-import { counter, FakeWorkspaces, harness, OWNER, Pacer, SESSION, settle, spawnReq, worker, type Harness } from "./support.ts";
+import { counter, FakeWorkspaces, harness, OWNER, Pacer, payloadOf, SESSION, settle, spawnReq, worker, type Harness } from "./support.ts";
 
 let h: Harness;
 const opened: AgentRuntime[] = [];
@@ -19,6 +19,9 @@ async function open(hh: Harness, extra: Parameters<Harness["open"]>[0] = {}): Pr
 }
 afterEach(async () => {
   for (const rt of opened.splice(0)) await rt.close();
+  // Every event any test made the runtime publish went through the real
+  // validating bus; a refused one is never delivered, so check none was.
+  if (h) expect(h.bus.rejected).toEqual([]);
   if (h) rmSync(h.dir, { recursive: true, force: true });
 });
 
@@ -49,7 +52,9 @@ describe("spawn and forget: results hand off to the spawning session as an event
     await settle();
 
     expect(handoffs).toHaveLength(1);
-    expect(handoffs[0]).toMatchObject({ runId: run.id, to: SESSION, kind: "finished", status: "succeeded", summary: "counted to 2", spentCents: 2 });
+    // The handoff carries the outcome, not the words: the summary is on the run record.
+    expect(handoffs[0]).toEqual({ runId: run.id, to: SESSION, kind: "finished", status: "succeeded", spentCents: 2 });
+    expect(must(await rt.get(run.id)).run.summary).toBe("counted to 2");
     expect(other).toHaveLength(0);
     const types = h.events.filter((e) => e.correlationId === run.id).map((e) => e.type);
     expect(types[0]).toBe("agent.spawned");
@@ -206,7 +211,7 @@ describe("hard limits per spawn", () => {
     expect(v.error?.code).toBe("budget-exceeded");
     expect(v.spentCents).toBe(12); // the third step went past 10; spend is recorded as it happened
     const finished = h.events.find((e) => e.type === "agent.finished" && e.correlationId === run.id)!;
-    expect((finished.payload as { error?: { code: string } }).error?.code).toBe("budget-exceeded");
+    expect(payloadOf(finished)["error"]).toEqual({ code: "budget-exceeded", retryable: false });
   });
 
   it("a subagent's budget comes out of what its coordinator has left; its spend rolls up", async () => {
@@ -418,7 +423,8 @@ describe("park on a question only the owner can answer", () => {
     expect(v.run.parkedQuestion).toBe("Which repo should I clean up?");
     expect(v.doing).toBe("waiting for the owner: Which repo should I clean up?");
     expect(h.events.some((e) => e.type === "agent.parked" && e.correlationId === run.id)).toBe(true);
-    expect(handoffs[0]).toMatchObject({ kind: "parked", question: "Which repo should I clean up?" });
+    expect(handoffs[0]).toEqual({ runId: run.id, to: SESSION, kind: "parked", spentCents: 0 });
+    expect(JSON.stringify(h.events)).not.toContain("Which repo");
 
     expect((await rt.pause(run.id)).ok).toBe(false); // parked: answer or stop
     must(await rt.answer(run.id, "nova"));
@@ -499,8 +505,9 @@ describe("survives interruption", () => {
     expect(v.result?.summary).toBe("finished on codex-b from 1");
     expect(v.run.machine).toBe("dell");
     expect(calls).toBe(2);
-    const moved = h.events.find((e) => e.type === "agent.status-changed" && (e.payload as { reason?: string }).reason?.includes("moving to codex-b"));
+    const moved = h.events.find((e) => e.type === "agent.status-changed" && payloadOf(e)["current"] === "queued" && payloadOf(e)["seat"] === "codex-b");
     expect(moved).toBeDefined();
+    expect(h.log.some((l) => l.includes("seat claude-a hit its usage limit; moving to codex-b"))).toBe(true);
   });
 
   it("parks when no other seat is free of its usage limit, and continues on the next free seat when answered", async () => {
@@ -616,5 +623,49 @@ describe("concurrency", () => {
     for (let i = 0; i < 12; i++) expect(must(await rt.get(ids[i]!)).spentCents).toBe(2 * (3 + (i % 4)));
     await settle();
     expect(new Set(h.events.filter((e) => e.type === "agent.finished").map((e) => e.correlationId)).size).toBe(12);
+  });
+});
+
+describe("events carry identifiers, never words (ADR 0001)", () => {
+  it("every event the runtime publishes passes the real event validator and holds no goal, summary, question or error text", async () => {
+    h = harness();
+    const words = ["Tidy the photo archive", "Which album first", "archive tidied", "disk on fire"];
+    const asker = worker("asker", async function* (ctx) {
+      if (ctx.answers.length === 0) {
+        yield { type: "progress", note: "looking at the photo archive" };
+        yield { type: "park", question: "Which album first?" };
+        return;
+      }
+      const child = await ctx.spawnSubagent({ worker: "breaker", goal: "Tidy the photo archive, part 2", budget: { limitCents: 5 } });
+      if (!child.ok) throw child.error;
+      const out = await ctx.awaitSubagent(child.value.id);
+      if (!out.ok) throw out.error;
+      yield { type: "result", summary: `archive tidied; child ${out.value.status}` };
+    });
+    const breaker = worker("breaker", async function* () {
+      yield { type: "spend", spentCents: 1 };
+      throw new Error("disk on fire");
+    });
+    const rt = await open(h, { workers: [asker, breaker] });
+    const run = must(await rt.spawn(spawnReq("asker", { goal: "Tidy the photo archive" })));
+    await settle();
+    must(await rt.answer(run.id, "the 2019 one"));
+    await settle();
+    const stopped = must(await rt.spawn(spawnReq("asker", { goal: "Tidy the photo archive again" })));
+    await settle();
+    must(await rt.stop(stopped.id));
+    await settle();
+
+    const done = must(await rt.get(run.id));
+    expect(done.run.status).toBe("succeeded");
+    expect(done.run.summary).toBe("archive tidied; child failed");
+    expect(h.bus.rejected).toEqual([]);
+    const types = new Set(h.events.map((e) => e.type));
+    for (const t of ["agent.spawned", "agent.status-changed", "agent.parked", "agent.handoff", "agent.finished"]) expect(types).toContain(t);
+    const failed = h.events.find((e) => e.type === "agent.finished" && payloadOf(e)["status"] === "failed");
+    expect(failed && payloadOf(failed)["error"]).toEqual({ code: "upstream-error", retryable: false });
+    const text = JSON.stringify(h.events);
+    for (const w of words) expect(text).not.toContain(w);
+    expect(text).not.toContain("2019");
   });
 });

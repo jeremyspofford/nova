@@ -266,6 +266,20 @@ describe("run", () => {
       { ...open, kind: "subagent" } satisfies Run,
       // @ts-expect-error a parked run needs its question
       { ...open, status: "parked" } satisfies Run,
+      // @ts-expect-error only a parked run has a question
+      { ...open, status: "queued", parkedQuestion: "Which account should pay?" } satisfies Run,
+      // @ts-expect-error a paused run says why
+      { ...open, status: "paused" } satisfies Run,
+      // @ts-expect-error only a paused run has a pause reason
+      { ...open, status: "running", pauseReason: "owner" } satisfies Run,
+      // @ts-expect-error a failed run carries its error
+      { ...open, status: "failed", finishedAt: "2026-12-05T15:00:00Z" } satisfies Run,
+      // @ts-expect-error only a failed run has an error
+      { ...open, status: "succeeded", finishedAt: "2026-12-05T15:00:00Z", error: { code: "timeout", message: "slow", retryable: true } } satisfies Run,
+      // @ts-expect-error only a finished run has a summary
+      { ...open, status: "running", summary: "half done" } satisfies Run,
+      // @ts-expect-error only a subagent has a parent
+      { ...open, kind: "worker", parentRunId: "run_80" } satisfies Run,
     ];
     for (const r of bad) expect(validate.run(r)).toBe(false);
     const finishedAt = (r: Run): string | undefined => (r.status === "succeeded" ? r.finishedAt.slice(0, 10) : undefined);
@@ -277,6 +291,8 @@ describe("run", () => {
     ["a parked run with no question", { status: "parked" }],
     ["a finished run with no finish time", { status: "failed" }],
     ["a running run with a finish time", { finishedAt: "2026-12-05T15:00:00Z" }],
+    ["a spawner ref that is text, not an id", { spawnedBy: { kind: "session", ref: "my secret chat" } }],
+    ["a machine id that is text", { machine: "the box under my desk" }],
     ["tier 4", { approvalTier: 4 }],
     ["an unknown kind", { kind: "daemon" }],
     ["fractional cents", { budget: { limitCents: 1.5, spentCents: 0 } }],

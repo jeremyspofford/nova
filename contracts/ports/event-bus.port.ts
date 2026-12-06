@@ -24,6 +24,7 @@
 //
 // Contract suite: tests/contract/event-bus/.
 
+import type { AgentEvent } from "../events/agent-events.ts";
 import type { BaseEvent } from "../events/base-events.ts";
 import type { EventEnvelope } from "../events/envelope.ts";
 import type { Namespace, Result, ServiceHealth } from "./primitives.ts";
@@ -40,11 +41,11 @@ export interface EventFilter {
 
 /**
  * What publish() takes and handlers receive: a contract event with its own
- * closed payload (BaseEvent, built as e.g. `AgentSpawnedEvent` so an extra
- * payload field fails the type check), or an envelope of a type that is not a
- * base event. Either way publish() validates it against the schemas.
+ * closed payload (BaseEvent or AgentEvent, built as e.g. `AgentSpawnedEvent`
+ * so an extra payload field fails the type check), or an envelope of a type
+ * that is not one of them. Either way publish() validates it against the schemas.
  */
-export type BusEvent = BaseEvent | EventEnvelope;
+export type BusEvent = BaseEvent | AgentEvent | EventEnvelope;
 
 export type EventHandler = (event: BusEvent) => void | Promise<void>;
 
