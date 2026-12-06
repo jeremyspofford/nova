@@ -1,0 +1,91 @@
+# core/hub
+
+The hub process: an HTTP API (node:http), the in-process event bus, and the
+composition root that wires adapters and services together.
+
+```sh
+npm run hub                    # denies every request (no sign-in configured)
+npm run hub -- --dev-auth      # DEV ONLY: prints a sign-in token; see "Dev sign-in" below
+npm run hub -- --config <file> # another config; see composition-root/config.ts
+```
+
+Dev config: `composition-root/hub.dev.json` (listens on 127.0.0.1:7300, data
+in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
+
+## API
+
+| Route | |
+|---|---|
+| `GET /health` | hub status, version, uptime, components (service manager, runtime, event bus, auth) and every service's version, state and health. 200 while the hub's own parts are up (`degraded` when a service is not healthy), 503 when a hub part is unhealthy. |
+| `GET /api/services` | every installed service (`ServiceRecord`) |
+| `GET /api/services/:id` | one service |
+| `POST /api/services` | install; body: a service manifest (JSON) |
+| `POST /api/services/:id/update` | stage, health-check, promote or roll back; body: the new manifest |
+| `POST /api/services/:id/rollback` | one-click rollback to the previous version |
+| `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
+
+Errors: `{ "error": { code, message, retryable, details? } }` (the shared taxonomy, `contracts/errors/`).
+
+Responses never show a service's environment values: `run.process.env` keeps
+its variable names, every value reads `"[redacted]"`.
+
+## Browser guards (every request, before sign-in)
+
+So that a web page open in the owner's browser, or a DNS-rebinding page,
+cannot drive the API:
+
+| Rule | Refused with |
+|---|---|
+| `Host` must be `127.0.0.1`, `localhost` or `[::1]` at the hub's port, or one of `listen.publicHosts` in the config | 421 |
+| `Sec-Fetch-Site: cross-site` | 403 |
+| an `Origin` other than the hub's own or one in `allowedOrigins` in the config | 403 |
+| a request body without `Content-Type: application/json` | 415 |
+
+They apply to every method, `GET /api/events` included. An origin in
+`allowedOrigins` (e.g. the console's dev server, `"http://localhost:5173"`)
+gets CORS answers: `OPTIONS` preflight (methods GET, POST; headers
+`authorization`, `content-type`) and `Access-Control-Allow-Origin` on
+responses. No other origin does.
+
+An event-stream client that stops reading is dropped once 1 MiB is queued for
+it, and its subscription ends.
+
+## Sign-in seam
+
+Every request goes through `RequestAuthPort` (`contracts/ports/request-auth.port.ts`)
+before routing. Default: `DenyAllRequestAuth`, so a fresh hub serves nothing.
+Both implementations here pass the port's contract suite
+(`tests/contract/request-auth/hub-auth.test.ts`).
+
+### Dev sign-in (`--dev-auth`)
+
+`--dev-auth` switches on `DevTokenRequestAuth`. At every start the hub makes a
+random token (32 bytes, base64url), prints it once to the terminal and writes
+it to `<dataDir>/dev-auth-token` (mode 0600; removed on a clean shutdown). A
+request is the owner only when it carries
+
+```
+Authorization: Bearer <token>
+```
+
+and comes straight from this machine (loopback peer, no
+`Forwarded`/`X-Forwarded-*`/`X-Real-IP` header), to a hub that listens on a
+loopback address. No token, wrong token, or a token from an earlier start:
+401. It is a command-line flag only, never a config setting.
+
+```sh
+npm run hub -- --dev-auth
+curl -H "Authorization: Bearer $(cat .tmp/hub-data/dev-auth-token)" http://127.0.0.1:7300/health
+curl -H "Authorization: Bearer $(cat .tmp/hub-data/dev-auth-token)" \
+     -H "Content-Type: application/json" --data @manifest.json http://127.0.0.1:7300/api/services
+```
+
+A browser client (the console) needs the token too, and its origin in
+`allowedOrigins`. `EventSource` cannot send an `Authorization` header, so it
+reads `/api/events` with `fetch()` and a streamed body.
+
+Web SSO (Authentik, #27) lands as an adapter behind the same port, wired in
+`composition-root/build.ts`, with a break-glass local admin. Nothing else in the
+hub changes when it does. `/health` is behind sign-in too, for now: an external
+watchdog (Uptime Kuma, #37) will need its own credential or a public liveness
+route; that is an open owner question.

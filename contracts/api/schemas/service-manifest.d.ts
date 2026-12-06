@@ -32,6 +32,21 @@ export interface HealthCheck {
     intervalSeconds?: number;
     timeoutMs?: number;
 }
+/** Run as a local child process. The runtime picks a free loopback port and passes it in the PORT environment variable; the service's base URL is then http://127.0.0.1:<PORT>, and a path health endpoint is resolved against it. */
+export interface ProcessRun {
+    /** Executable, looked up on PATH unless it is a path. */
+    command: string;
+    args?: string[];
+    /** Working directory; a relative path is resolved against the runtime's work directory. */
+    cwd?: string;
+    /** Extra environment variables (non-secret configuration only). The runtime passes none of its own environment through except PATH. */
+    env?: Record<string, string>;
+}
+/** How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest. */
+export interface RunSpec {
+    /** Run as a local child process. The runtime picks a free loopback port and passes it in the PORT environment variable; the service's base URL is then http://127.0.0.1:<PORT>, and a path health endpoint is resolved against it. */
+    process: ProcessRun;
+}
 /** An adapter: names the upstream service it wraps and implements at least one port. */
 export interface AdapterManifest {
     /** Version of this manifest format. */
@@ -57,6 +72,8 @@ export interface AdapterManifest {
     /** Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
     events?: EventDeclaration[];
     health: HealthCheck;
+    /** How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest. */
+    run?: RunSpec;
 }
 /** One of Nova's own deployables. */
 export interface NovaServiceManifest {
@@ -83,6 +100,8 @@ export interface NovaServiceManifest {
     /** Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
     events?: EventDeclaration[];
     health: HealthCheck;
+    /** How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest. */
+    run?: RunSpec;
 }
 /** The manifest every adapter and Nova service ships (rule 3, docs/architecture/14-repo-structure-and-contracts.md). No manifest, no install. The Service Manager and MCP gateway read only manifests and ports. */
 export type ServiceManifest = AdapterManifest | NovaServiceManifest;
@@ -199,6 +218,52 @@ export declare const serviceManifestSchema: {
                 readonly timeoutMs: {
                     readonly type: "integer";
                     readonly minimum: 1;
+                };
+            };
+        };
+        readonly run: {
+            readonly title: "RunSpec";
+            readonly description: "How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["process"];
+            readonly properties: {
+                readonly process: {
+                    readonly title: "ProcessRun";
+                    readonly description: "Run as a local child process. The runtime picks a free loopback port and passes it in the PORT environment variable; the service's base URL is then http://127.0.0.1:<PORT>, and a path health endpoint is resolved against it.";
+                    readonly type: "object";
+                    readonly additionalProperties: false;
+                    readonly required: readonly ["command"];
+                    readonly properties: {
+                        readonly command: {
+                            readonly description: "Executable, looked up on PATH unless it is a path.";
+                            readonly type: "string";
+                            readonly minLength: 1;
+                            readonly maxLength: 1024;
+                        };
+                        readonly args: {
+                            readonly type: "array";
+                            readonly items: {
+                                readonly type: "string";
+                                readonly maxLength: 4096;
+                            };
+                            readonly maxItems: 64;
+                        };
+                        readonly cwd: {
+                            readonly description: "Working directory; a relative path is resolved against the runtime's work directory.";
+                            readonly type: "string";
+                            readonly minLength: 1;
+                            readonly maxLength: 1024;
+                        };
+                        readonly env: {
+                            readonly description: "Extra environment variables (non-secret configuration only). The runtime passes none of its own environment through except PATH.";
+                            readonly type: "object";
+                            readonly additionalProperties: {
+                                readonly type: "string";
+                                readonly maxLength: 4096;
+                            };
+                        };
+                    };
                 };
             };
         };

@@ -1,0 +1,13 @@
+{
+  "name": "@nova/service-manager",
+  "private": true,
+  "type": "module",
+  "description": "Installs, versions, health-checks, updates and rolls back services (contracts/ports/service-manager.port.ts).",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@nova/contracts": "*",
+    "@nova/shared": "*"
+  }
+}

@@ -48,7 +48,7 @@ Removing a contract module takes two PRs (the deprecation window of rule 4):
 
 Import zones (from file path): `contracts/` imports nothing internal;
 `core/` → contracts and core only; `core/hub/composition-root/` → also
-`packages/shared` and adapters (it is the one wiring place); `adapters/<x>/`, `services/<x>/`, `packages/<x>/` → contracts,
+`packages/shared`, adapters and services (it is the one wiring place, and wires the in-process Service Manager); `adapters/<x>/`, `services/<x>/`, `packages/<x>/` → contracts,
 `packages/shared`, themselves; `apps/<x>/` → also `packages/*`; `tests/`,
 `tools/`, `infra/` are unrestricted (contract suites import adapters).
 
