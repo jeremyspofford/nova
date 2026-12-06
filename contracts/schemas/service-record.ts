@@ -4,8 +4,8 @@
 import type { Identifier, Semver, ServiceHealth, Timestamp } from "./common.ts";
 import type { ServiceManifest } from "./service-manifest.ts";
 
-/** installing: first install in progress. running: the active version is started (its health is reported separately). stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention. */
-export type ServiceState = "installing" | "running" | "stopped" | "updating" | "rolling-back" | "failed";
+/** installing: first install in progress. running: the active version is started (its health is reported separately). exited: the active version's process stopped on its own (crashed or quit) and is not running; an update or a hub restart brings it back. stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention. */
+export type ServiceState = "installing" | "running" | "exited" | "stopped" | "updating" | "rolling-back" | "failed";
 
 export interface ServiceVersion {
   version: Semver;
@@ -103,11 +103,12 @@ export const serviceRecordSchema = {
   "$defs": {
     "ServiceState": {
       "title": "ServiceState",
-      "description": "installing: first install in progress. running: the active version is started (its health is reported separately). stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention.",
+      "description": "installing: first install in progress. running: the active version is started (its health is reported separately). exited: the active version's process stopped on its own (crashed or quit) and is not running; an update or a hub restart brings it back. stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention.",
       "type": "string",
       "enum": [
         "installing",
         "running",
+        "exited",
         "stopped",
         "updating",
         "rolling-back",

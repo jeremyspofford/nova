@@ -65,7 +65,9 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
   (stage -> health gate -> promote, else auto rollback) / one-click rollback,
   restart recovery, designed health polling, `service.health-changed` events.
 - `core/hub/`: node:http API (`/health`, `/api/services...`, SSE `/api/events`),
-  default-deny auth seam with `--dev-auth` (loopback only, no proxies),
+  default-deny auth seam with `--dev-auth` (random bearer token per start,
+  `<dataDir>/dev-auth-token` 0600, loopback only, no proxies), browser guards
+  (Host / Origin / Sec-Fetch-Site / JSON content type), env values redacted,
   composition root from a JSON config; `npm run hub`.
 - Boundary rule: composition root may import `services/*` (to wire the
   in-process Service Manager). Flagged to the owner (see below).
@@ -89,7 +91,11 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 ## Next
 
 1. Merge #3 and #4 under the spec-19 gate (CI green + clean fresh-context reviewer), then #5-#8 in stack order: after each merge, merge main into the next branch and retarget its PR to main.
-2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik.
+2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik
+   (declare `idpUnreachable` in the harness). PR #4 review fixes (2026-12-06): dev token sign-in,
+   browser guards, process-group reaping, Service Manager contract suite, `exited` state.
+   Downstream (#5-#8) must adapt: console sends `Authorization: Bearer <dev token>` and
+   `Content-Type: application/json`, its origin goes in `allowedOrigins`, events via fetch stream.
 3. Remaining Phase 1: novad + agent-seat seam (subscription seats are CLI agents driven on their machine, #10/#13b; needs Go); restore-proof flow + recovery page (restic adapter is Track B).
 
 ## Blockers / owner items

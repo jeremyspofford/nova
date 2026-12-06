@@ -6,6 +6,8 @@
 //
 // The adapter supplies manifests in its own run format through `fixtures`;
 // everything else (calls, result shapes, error codes) is identical.
+// `cleanup()` is the runtime's shutdown (for the process runtime, close()):
+// the suite checks it too, and it must be safe to call twice.
 
 import { afterEach, describe, expect, it } from "vitest";
 import type { InstanceRef, ServiceRuntimePort } from "@nova/contracts/ports/service-runtime.port";
@@ -20,6 +22,13 @@ export interface FixtureOptions {
   unhealthy?: boolean;
   /** Extra non-secret environment the service should see (it echoes GREETING on GET /info). */
   env?: Record<string, string>;
+  /**
+   * The service starts a helper process that ignores SIGTERM (as a worker or
+   * a shell pipeline might) and reports its address as `helperUrl` on GET /info.
+   */
+  helper?: boolean;
+  /** The service exits on its own (code 4) this long after it starts. */
+  exitAfterMs?: number;
 }
 
 export interface RuntimeFixtures {
@@ -59,6 +68,16 @@ async function post(baseUrl: string, path: string): Promise<void> {
   await fetch(new URL(path, baseUrl), { method: "POST", signal: AbortSignal.timeout(2000) }).catch(() => {});
 }
 
+/** True when something answers at `url` within half a second. */
+async function answers(url: string): Promise<boolean> {
+  return fetch(url, { signal: AbortSignal.timeout(500) })
+    .then(async (r) => {
+      await r.body?.cancel();
+      return true;
+    })
+    .catch(() => false);
+}
+
 async function getInfo(baseUrl: string): Promise<Record<string, unknown>> {
   const res = await fetch(new URL("/info", baseUrl), { signal: AbortSignal.timeout(2000) });
   return (await res.json()) as Record<string, unknown>;
@@ -85,6 +104,7 @@ export function serviceRuntimeContract(name: string, make: () => Promise<Runtime
       const { fixtures } = await setup();
       for (const m of [
         fixtures.service({ id: "fx-a", version: "1.0.0" }),
+        fixtures.service({ id: "fx-a", version: "1.0.0", helper: true, exitAfterMs: 1000, unhealthy: true }),
         fixtures.unstartable({ id: "fx-a", version: "1.0.0" }),
         fixtures.unrunnable({ id: "fx-a", version: "1.0.0" }),
       ]) {
@@ -285,6 +305,103 @@ export function serviceRuntimeContract(name: string, make: () => Promise<Runtime
         .then(() => true)
         .catch(() => false);
       expect(answered).toBe(false);
+    });
+
+    describe("leaves no helper process behind", () => {
+      // A service's own child processes (workers, a shell pipeline's other
+      // half) belong to it: when the runtime stops the service, by any route,
+      // they stop too, even when they ignore the polite signal.
+      async function startWithHelper(runtime: ServiceRuntimePort, fixtures: RuntimeFixtures, id: string, version = "1.0.0") {
+        await runtime.install(fixtures.service({ id, version, helper: true }));
+        const s = await runtime.start(ref(id, version));
+        expect(s.ok).toBe(true);
+        const info = await waitFor("service answers with its helper", () =>
+          getInfo(s.ok ? s.value.baseUrl! : "").catch(() => undefined),
+        );
+        const helperUrl = info["helperUrl"];
+        expect(typeof helperUrl, "fixture: the service reports its helper").toBe("string");
+        expect(await answers(helperUrl as string), "fixture: the helper runs").toBe(true);
+        return { baseUrl: s.ok ? s.value.baseUrl! : "", helperUrl: helperUrl as string };
+      }
+
+      const gone = (url: string) => waitFor("helper gone", async () => !(await answers(url)), 1000);
+
+      it("after stop", async () => {
+        const { runtime, fixtures } = await setup();
+        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-stop");
+        expect((await runtime.stop(ref("fx-helper-stop", "1.0.0"))).ok).toBe(true);
+        await gone(helperUrl);
+      });
+
+      it("after the service exited on its own and is then stopped", async () => {
+        const { runtime, fixtures } = await setup();
+        const r = ref("fx-helper-exit", "1.0.0");
+        const { baseUrl, helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-exit");
+        await post(baseUrl, "/exit");
+        await waitFor("exited", async () => {
+          const i = await runtime.inspect(r);
+          return i.ok && i.value.state === "exited";
+        });
+        expect((await runtime.stop(r)).ok).toBe(true);
+        await gone(helperUrl);
+      });
+
+      it("after the service exited on its own and is started again", async () => {
+        const { runtime, fixtures } = await setup();
+        const r = ref("fx-helper-restart", "1.0.0");
+        const { baseUrl, helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-restart");
+        await post(baseUrl, "/exit");
+        await waitFor("exited", async () => {
+          const i = await runtime.inspect(r);
+          return i.ok && i.value.state === "exited";
+        });
+        expect((await runtime.start(r)).ok).toBe(true);
+        await gone(helperUrl);
+      });
+
+      it("after update", async () => {
+        const { runtime, fixtures } = await setup();
+        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-update");
+        const u = await runtime.update(ref("fx-helper-update", "1.0.0"), fixtures.service({ id: "fx-helper-update", version: "2.0.0" }));
+        expect(u.ok).toBe(true);
+        await gone(helperUrl);
+      });
+
+      it("after rollback", async () => {
+        const { runtime, fixtures } = await setup();
+        await runtime.install(fixtures.service({ id: "fx-helper-rb", version: "1.0.0" }));
+        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-rb", "2.0.0");
+        const r = await runtime.rollback(ref("fx-helper-rb", "2.0.0"), ref("fx-helper-rb", "1.0.0"));
+        expect(r.ok).toBe(true);
+        await gone(helperUrl);
+      });
+
+      it("after remove", async () => {
+        const { runtime, fixtures } = await setup();
+        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-remove");
+        expect((await runtime.remove(ref("fx-helper-remove", "1.0.0"))).ok).toBe(true);
+        await gone(helperUrl);
+      });
+
+      it("after the runtime shuts down (cleanup)", async () => {
+        const under = await setup();
+        const { helperUrl } = await startWithHelper(under.runtime, under.fixtures, "fx-helper-close");
+        await under.cleanup();
+        await gone(helperUrl);
+      });
+
+      it("after shutdown, even when the service had already exited", async () => {
+        const under = await setup();
+        const r = ref("fx-helper-close-exited", "1.0.0");
+        const { baseUrl, helperUrl } = await startWithHelper(under.runtime, under.fixtures, "fx-helper-close-exited");
+        await post(baseUrl, "/exit");
+        await waitFor("exited", async () => {
+          const i = await under.runtime.inspect(r);
+          return i.ok && i.value.state === "exited";
+        });
+        await under.cleanup();
+        await gone(helperUrl);
+      });
     });
 
     it("never throws, even on nonsense input", async () => {

@@ -13,14 +13,18 @@ import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 let dataDir: string;
 let hub: Hub | undefined;
 
-async function startHub(devAuth = true): Promise<Hub> {
-  const config = parseHubConfig({ listen: { host: "127.0.0.1", port: 0 }, dataDir, devAuthNamespaces: ["system", "personal"], memory: { device: "beelink" } }, process.cwd());
+async function startHub(devAuth = true, extra: Record<string, unknown> = {}): Promise<Hub> {
+  const config = parseHubConfig({ listen: { host: "127.0.0.1", port: 0 }, dataDir, devAuthNamespaces: ["system", "personal"], memory: { device: "beelink" }, ...extra }, process.cwd());
   hub = await buildHub(config, { devAuth, version: "0.1.0-test", log: () => {} });
   await hub.listen();
   return hub;
 }
 
-const api = (path: string, init?: RequestInit) => fetch(new URL(path, hub!.url()), init);
+const api = (path: string, init: RequestInit = {}) =>
+  fetch(new URL(path, hub!.url()), {
+    ...init,
+    headers: { ...(hub?.devToken ? { authorization: `Bearer ${hub.devToken}` } : {}), ...(init.headers as Record<string, string>) },
+  });
 const post = (body: unknown) => api("/api/memory", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 beforeEach(() => {
@@ -76,5 +80,15 @@ describe("hub memory API", () => {
     expect(forged.status).toBe(400);
     expect((await api("/api/memory?namespace=client")).status).toBe(401);
     expect((await api("/api/memory/search")).status).toBe(400);
+  });
+
+  it("the console's allowed origin may delete (DELETE is in the CORS preflight answer)", async () => {
+    await startHub(true, { allowedOrigins: ["http://localhost:5173"] });
+    const pre = await api("/api/memory/m-1", {
+      method: "OPTIONS",
+      headers: { origin: "http://localhost:5173", "access-control-request-method": "DELETE", "access-control-request-headers": "authorization" },
+    });
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get("access-control-allow-methods")).toContain("DELETE");
   });
 });
