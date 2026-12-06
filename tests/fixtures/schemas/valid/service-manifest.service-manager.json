@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 1,
+  "id": "service-manager",
+  "name": "Service Manager",
+  "kind": "service",
+  "version": "0.1.0",
+  "licence": "LicenseRef-Nova",
+  "implements": [],
+  "capabilities": [],
+  "permissions": {
+    "files": { "read": ["/srv/nova/services/**"], "write": ["/srv/nova/services/**"] },
+    "network": { "egress": [] },
+    "secrets": { "scope": [] }
+  },
+  "namespaces": [],
+  "health": { "endpoint": "http://service-manager:7400/healthz" }
+}

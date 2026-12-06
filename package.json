@@ -18,10 +18,12 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "check:boundaries": "node infra/ci/check-boundaries.ts",
+    "contracts:gen": "node infra/ci/contracts-gen.ts --write",
+    "check:contracts-gen": "node infra/ci/contracts-gen.ts --check",
     "contracts:api": "node infra/ci/contract-api.ts --write",
     "check:contracts": "node infra/ci/contract-api.ts --check",
     "check:contracts-semver": "node infra/ci/contract-semver.ts",
-    "ci": "npm run typecheck && npm test && npm run check:boundaries && npm run check:contracts"
+    "ci": "npm run typecheck && npm test && npm run check:boundaries && npm run check:contracts-gen && npm run check:contracts"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

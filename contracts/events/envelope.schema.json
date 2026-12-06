@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/events/envelope.schema.json",
+  "title": "EventEnvelope",
+  "description": "The base every event on the hub's event bus composes (rule 5: services talk only through port calls or contract events). Not publishable on its own: its payload is open, so the bus validates each event against its type's own schema (a core type in BaseEvent, or an extension type registered from a manifest's events) and refuses a type that has none (ADR 0001). Publishers take BaseEvent, not EventEnvelope.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["specVersion", "id", "type", "time", "namespace", "source", "payload"],
+  "properties": {
+    "specVersion": { "description": "Envelope format version.", "const": 1 },
+    "id": { "description": "Unique per event; consumers de-duplicate on it. An identifier, never text.", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "type": { "description": "Names the event's schema. A type with no registered schema is refused, never envelope-checked only.", "$ref": "../schemas/common.schema.json#/$defs/EventType" },
+    "time": { "$ref": "../schemas/common.schema.json#/$defs/Timestamp" },
+    "namespace": {
+      "description": "Namespace the event belongs to. Subscribers only receive events from namespaces they may access.",
+      "$ref": "../schemas/common.schema.json#/$defs/Namespace"
+    },
+    "source": {
+      "title": "EventSource",
+      "description": "Who emitted the event.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["core", "service", "adapter", "agent", "device"] },
+        "id": { "description": "An identifier such as 'agents', 'search-searxng' or 'claude@dell', never text.", "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:-]*$" }
+      }
+    },
+    "correlationId": { "description": "Groups events of one flow (e.g. one run id).", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "causationId": { "description": "Id of the event that caused this one.", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "payload": { "description": "Event-specific body. Open here only because this is the base: each event type replaces it with its own closed payload (ADR 0001: identifiers, never content).", "type": "object" }
+  }
+}

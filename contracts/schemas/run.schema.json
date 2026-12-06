@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/schemas/run.schema.json",
+  "title": "Run",
+  "description": "One background agent's unit of work (#19, #48). Four kinds, one machinery. A run carries the approval tier and namespace of whatever spawned it and can never exceed them (enforced by core/agents against the parent, not expressible in this schema). Every run checkpoints so it can resume or migrate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "kind", "status", "goal", "namespace", "approvalTier", "budget", "spawnedBy", "createdAt", "updatedAt"],
+  "properties": {
+    "id": { "$ref": "#/$defs/RunId" },
+    "kind": {
+      "description": "subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop.",
+      "type": "string",
+      "enum": ["subagent", "worker", "scheduled", "idle"]
+    },
+    "status": { "$ref": "#/$defs/RunStatus" },
+    "goal": { "description": "What the run is doing, in plain words, as shown in the Activity view.", "type": "string", "minLength": 1, "maxLength": 2048 },
+    "parentRunId": { "description": "The coordinator run, for a subagent.", "$ref": "#/$defs/RunId" },
+    "spawnedBy": {
+      "title": "RunOrigin",
+      "description": "What started the run; results hand off back here.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "ref"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["session", "schedule", "proactive-loop", "run"] },
+        "ref": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "namespace": { "description": "Inherited from the spawner.", "$ref": "common.schema.json#/$defs/Namespace" },
+    "approvalTier": { "description": "Highest tier this run may act at. Inherited from the spawner, never higher.", "$ref": "common.schema.json#/$defs/ApprovalTier" },
+    "budget": { "$ref": "common.schema.json#/$defs/BudgetEnvelope" },
+    "machine": { "description": "Machine the run executes on.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "seat": { "description": "Agent seat (provider/account) the run uses.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "checkpointRef": { "description": "Opaque reference to the latest checkpoint; absent until the first checkpoint.", "type": "string", "minLength": 1, "maxLength": 1024 },
+    "summary": { "description": "Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001).", "type": "string", "maxLength": 4096 },
+    "error": { "description": "Why the run failed. The full error lives here; agent.finished carries only its code and retryability.", "$ref": "nova-error.schema.json" },
+    "parkedQuestion": { "description": "The question for the owner; present only while status is 'parked'.", "type": "string", "minLength": 1, "maxLength": 4096 },
+    "createdAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
+    "finishedAt": { "$ref": "common.schema.json#/$defs/Timestamp" }
+  },
+  "allOf": [
+    {
+      "description": "By status: only a finished run has a finish time, and only a parked run carries a question (it needs one).",
+      "oneOf": [
+        { "properties": { "status": { "enum": ["queued", "running", "paused"] }, "finishedAt": false, "parkedQuestion": false } },
+        { "required": ["parkedQuestion"], "properties": { "status": { "const": "parked" }, "finishedAt": false } },
+        { "required": ["finishedAt"], "properties": { "status": { "enum": ["succeeded", "failed", "cancelled"] }, "parkedQuestion": false } }
+      ]
+    },
+    {
+      "description": "By kind: a subagent names the coordinator run it reports to.",
+      "oneOf": [
+        { "required": ["parentRunId"], "properties": { "kind": { "const": "subagent" } } },
+        { "properties": { "kind": { "enum": ["worker", "scheduled", "idle"] } } }
+      ]
+    }
+  ],
+  "$defs": {
+    "RunId": {
+      "title": "RunId",
+      "description": "A run's id. An identifier, never text: events carry it in place of the run's goal, summary or error.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "RunStatus": {
+      "title": "RunStatus",
+      "description": "queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished.",
+      "type": "string",
+      "enum": ["queued", "running", "paused", "parked", "succeeded", "failed", "cancelled"]
+    }
+  }
+}
