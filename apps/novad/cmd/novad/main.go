@@ -6,7 +6,9 @@
 //	             asks for the pairing code (from the hub) on stdin, claims it,
 //	             prints this machine's key fingerprint, and waits until the
 //	             owner confirms that fingerprint on the hub
-//	novad run    [--mesh tailscale|loopback-dev|off] [--listen 127.0.0.1:7310]
+//	novad run    [--mesh tailscale|loopback-dev|off] [--listen 127.0.0.1:7310] [--seats <file>]
+//	             with a seat list (default <state-dir>/seats.json when it exists),
+//	             also drives those seats for the hub (docs/plans/phase1-seat-driving.md)
 //	novad status
 //	novad unpair [--forget]
 //	novad version
@@ -31,6 +33,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -41,6 +44,7 @@ import (
 	"github.com/jeremyspofford/nova/apps/novad/internal/hubclient"
 	"github.com/jeremyspofford/nova/apps/novad/internal/identity"
 	"github.com/jeremyspofford/nova/apps/novad/internal/mesh"
+	"github.com/jeremyspofford/nova/apps/novad/internal/seats"
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
 	"github.com/jeremyspofford/nova/apps/novad/internal/term"
 )
@@ -114,6 +118,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		meshKind := fs.String("mesh", "tailscale", "mesh client to read: tailscale, loopback-dev (development stand-in) or off")
 		tsBin := fs.String("tailscale-bin", "tailscale", "the tailscale CLI")
 		listen := fs.String("listen", "127.0.0.1:7310", `local status address (GET /health); "off" for none`)
+		seatsFile := fs.String("seats", "", "the owner's seat list: which seats, projects and CLIs the hub may drive here (default <state-dir>/seats.json when it exists)")
 		if !parse() {
 			return exitUsage
 		}
@@ -141,6 +146,20 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		a := &agent.Agent{
 			Version: Version, StateDir: *stateDir, State: st, Key: key,
 			Hub: hubclient.New(st.HubURL, st.HubPublicKey), Mesh: provider, Listen: *listen, Log: logf,
+		}
+		path := *seatsFile
+		if path == "" {
+			if p := filepath.Join(*stateDir, "seats.json"); fileExists(p) {
+				path = p
+			}
+		}
+		if path != "" {
+			cfg, err := seats.Load(path)
+			if err != nil {
+				fmt.Fprintf(stderr, "novad run: %v\n", err)
+				return exitFailed
+			}
+			a.Seats = &seats.Runner{Config: cfg, Host: seats.ProcessHost{}, Log: logf}
 		}
 		logf("running as %s (%s), hub %s", st.DeviceID, st.Name, st.HubURL)
 		err = a.Run(ctx)
@@ -335,6 +354,11 @@ func readCode(ctx context.Context, stdin io.Reader, stdout io.Writer) (string, e
 		}
 		return strings.ToUpper(strings.TrimSpace(r.line)), nil
 	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 var nameRE = regexp.MustCompile(`[^A-Za-z0-9 ._'-]`)

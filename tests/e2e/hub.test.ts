@@ -13,7 +13,7 @@ import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.p
 import { validateEvent } from "@nova/shared/event-validator";
 import { baseManifest } from "../contract/service-runtime/suite.ts";
 import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
-import { parseHubConfig } from "@nova/core/hub/composition-root/config";
+import { parseHubConfig, runtimeSeats, staleProviderLimits } from "@nova/core/hub/composition-root/config";
 import { processFixtures as fx } from "../contract/service-runtime/process-fixtures.ts";
 import { waitFor } from "../contract/wait.ts";
 import { counter, harness, Pacer, settle, spawnReq, worker } from "../agents/support.ts";
@@ -240,7 +240,7 @@ describe("hub API", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, any>;
     expect(body).toMatchObject({ status: "healthy", version: "0.1.0-test", services: [] });
-    expect(Object.keys(body["components"]).sort()).toEqual(["agents", "auth", "devices", "event-bus", "memory", "runtime", "service-manager"]);
+    expect(Object.keys(body["components"]).sort()).toEqual(["agents", "auth", "devices", "event-bus", "memory", "runtime", "seats", "service-manager"]);
   });
 
   it("installs a service, lists it, shows it healthy, and streams its health events", async () => {
@@ -574,12 +574,34 @@ describe("hub API: a worker's exception text never reaches GET /api/agents/:id (
 describe("hub config: agents", () => {
   it("defaults to one hub machine and $10/day background pacing", () => {
     const c = parseHubConfig({ dataDir: "/tmp/x" }, "/");
-    expect(c.agents).toEqual({ machines: [{ id: "hub", maxConcurrent: 4 }], seats: [], providerLimits: {}, dailyBackgroundBudgetCents: 1000, overCap: "defer" });
+    expect(c.agents).toEqual({ machines: [{ id: "hub", maxConcurrent: 4 }], providerLimits: {}, dailyBackgroundBudgetCents: 1000, overCap: "defer" });
   });
 
-  it("rejects bad agents settings", () => {
+  it("rejects bad agents settings, and the old second seat list", () => {
     expect(() => parseHubConfig({ dataDir: "/tmp/x", agents: { overCap: "maybe", seats: [{ id: "s", provider: "p", machine: "nowhere" }], timeZone: "Mars/Olympus" } }, "/"))
-      .toThrow(/machine must be one of[\s\S]*overCap[\s\S]*timeZone/);
+      .toThrow(/agents\.seats is gone: list every seat once under "seats\.list"[\s\S]*overCap[\s\S]*timeZone/);
+  });
+
+  it("derives the runtime's seats from the one seat list, adding their machines", () => {
+    const c = parseHubConfig({ dataDir: "/tmp/x", seatDriving: { pollWaitMs: 500 } }, "/");
+    expect(c.seatDriving).toMatchObject({ pollWaitMs: 500 });
+    const derived = runtimeSeats(c.agents, [
+      { id: "claude-sub", kind: "subscription", agent: "claude-code", machine: "beelink", name: "Claude", models: ["sonnet"], maxConcurrent: 1 } as never,
+      { id: "local-qwen", kind: "local", agent: "ollama", machine: "hub", name: "Qwen", models: ["qwen3"] } as never,
+    ]);
+    expect(derived.machines).toEqual([{ id: "hub", maxConcurrent: 4 }, { id: "beelink", maxConcurrent: 4 }]);
+    expect(derived.seats).toEqual([
+      { id: "claude-sub", provider: "claude-code", machine: "beelink", maxConcurrent: 1 },
+      { id: "local-qwen", provider: "ollama", machine: "hub" },
+    ]);
+    expect(() => parseHubConfig({ dataDir: "/tmp/x", seatDriving: { pollWaitMs: 1 } }, "/")).toThrow(/seatDriving\.pollWaitMs/);
+  });
+
+  it("names providerLimits keys that match no seat's agent (stale-provider-limit)", () => {
+    const c = parseHubConfig({ dataDir: "/tmp/x", agents: { providerLimits: { anthropic: 2, "claude-code": 1 } } }, "/");
+    const seats = [{ id: "claude-sub", kind: "subscription", agent: "claude-code", machine: "beelink", name: "Claude", models: ["sonnet"] } as never];
+    expect(staleProviderLimits(c.agents, seats)).toEqual(["anthropic"]);
+    expect(staleProviderLimits(c.agents, [])).toEqual(["anthropic", "claude-code"]);
   });
 });
 

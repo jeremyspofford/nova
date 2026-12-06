@@ -59,6 +59,11 @@
 //   GET  /api/device/pairing           (signed with the claimed key) how the pairing stands
 //   POST /api/device/heartbeat         (signed) body DeviceReport -> HeartbeatResponse
 //   POST /api/device/unpair            (signed) the device leaves
+//   POST /api/device/seats/poll        (signed) body SeatPollRequest -> SeatPollResponse: the seats
+//                                      the machine offers; commands back (held open while none)
+//   POST /api/device/seats/events      (signed) body SeatEventsRequest -> SeatEventsResponse: a
+//                                      driven seat's turn events; the turns to stop back
+//                                      (contracts/schemas/seat-drive.schema.json, core/seats/relay.ts)
 //
 // Errors are the shared taxonomy's wire form: { "error": { code, message, retryable, details? } }.
 //
@@ -99,11 +104,19 @@ import { namespaceMatches } from "./event-bus.ts";
 import { actorOf, HttpError, parseJson, readBody, readJson, send, sendError, STATUS_BY_CODE } from "./http.ts";
 import { seatsRoute, sessionsRoute, type ChatRoutesOptions } from "./chat-routes.ts";
 import type { ServiceRecord } from "@nova/contracts/schemas/service-record";
+import type { Result } from "@nova/contracts/errors/result";
+import type { SeatEventsResponse, SeatPollResponse } from "@nova/contracts/schemas/seat-drive";
 
 /** Every run status (schemas/run RunStatus); the satisfies check keeps the list in step with the type. */
 const RUN_STATUSES: ReadonlySet<string> = new Set(
   ["queued", "running", "paused", "parked", "succeeded", "failed", "cancelled"] as const satisfies readonly RunStatus[],
 );
+
+/** What the hub's device routes call for seat driving (core/seats/relay.ts). */
+export interface SeatRelayRoutes {
+  poll(deviceId: string, body: unknown, signal?: AbortSignal): Promise<Result<SeatPollResponse>>;
+  events(deviceId: string, body: unknown): Promise<Result<SeatEventsResponse>>;
+}
 
 export interface HealthReporter {
   health(): Promise<ServiceHealth>;
@@ -121,6 +134,8 @@ export interface HubServerOptions {
   chat?: Omit<ChatRoutesOptions, "maxBodyBytes" | "log">;
   /** Device registry; without it the pairing and device routes answer 404. */
   devices?: DeviceRegistryPort;
+  /** Seat driving (novad's side): without it the /api/device/seats/* routes answer 404. */
+  seatRelay?: SeatRelayRoutes;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
   components: Record<string, HealthReporter>;
   version: string;
@@ -579,6 +594,18 @@ export function createHubServer(options: HubServerOptions): Server {
       if (caller.kind !== "device") throw refused(403, "this machine is not paired yet");
       if (url.pathname === "/api/device/heartbeat" && method === "POST") {
         const r = await devices.heartbeat(caller.deviceId, parseJson(body));
+        return r.ok ? reply(200, r.value) : fail(r.error);
+      }
+      if (url.pathname === "/api/device/seats/poll" && method === "POST" && options.seatRelay) {
+        // The poll is held open; a device that hangs up ends it.
+        const gone = new AbortController();
+        res.on("close", () => gone.abort());
+        const r = await options.seatRelay.poll(caller.deviceId, parseJson(body), gone.signal);
+        if (res.destroyed) return;
+        return r.ok ? reply(200, r.value) : fail(r.error);
+      }
+      if (url.pathname === "/api/device/seats/events" && method === "POST" && options.seatRelay) {
+        const r = await options.seatRelay.events(caller.deviceId, parseJson(body));
         return r.ok ? reply(200, r.value) : fail(r.error);
       }
       if (url.pathname === "/api/device/unpair" && method === "POST") {

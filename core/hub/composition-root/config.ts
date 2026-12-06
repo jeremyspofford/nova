@@ -14,7 +14,7 @@
 //   "devAuthNamespaces": ["system"],              // what the dev principal may see
 //   "agents": {                                   // background-agent runtime (#48); all optional
 //     "machines": [{ "id": "hub", "maxConcurrent": 4 }],   // first = default machine
-//     "seats": [{ "id": "claude-a", "provider": "anthropic", "machine": "hub", "maxConcurrent": 1 }],
+//                                                 // (its seats are the "seats" list below: one list)
 //     "providerLimits": { "anthropic": 2 },
 //     "dailyBackgroundBudgetCents": 1000,         // $10/day background pacing (spec 13)
 //     "overCap": "defer",                         // or "refuse"
@@ -29,8 +29,15 @@
 //   "namespaces": { "personal/health": { "localOnly": true } },
 //   "devices": { "heartbeatMs": 15000,            // optional: heartbeat interval asked of novad,
 //                "offlineAfterMs": 50000,         // silence before a device reads offline,
-//                "pairingTtlMs": 600000 }         // how long a pairing code lives
+//                "pairingTtlMs": 600000 },        // how long a pairing code lives
+//   "seatDriving": { "pollWaitMs": 20000,         // optional: how long novad's seat poll is held open,
+//                    "staleAfterMs": 35000,       // silence before a driving machine reads offline,
+//                    "firstEventMs": 120000,      // longest a turn waits for its machine to start it,
+//                    "idleMs": 600000 }           // longest a turn waits between two pieces of reply
 // }
+//
+// Subscription seats are driven by novad on the paired machine whose name is
+// the seat's "machine" (docs/plans/phase1-seat-driving.md); nothing to set here.
 //
 // No LLM provider is configured here yet: the first adapter
 // (adapters/llm-litellm/, Track B) brings its own "llm" setting. Until then
@@ -47,10 +54,38 @@ import type { HealthPolicy } from "@nova/service-manager/health-policy";
 import { parseSeatsConfig } from "../../seats/config.ts";
 import type { SeatsConfig } from "../../seats/config.ts";
 import type { MachineConfig, SeatConfig } from "../../agents/runtime.ts";
+import type { Seat } from "../../seats/seat.ts";
+
+/** Default run limit of a machine that only the seat list names. */
+export const SEAT_MACHINE_MAX_CONCURRENT = 4;
+
+/**
+ * The runtime's seats and machines from the one seat list (issue #21 item 7):
+ * each seat is a runtime seat (provider = its agent); a seat's machine that
+ * agents.machines does not list is added with the default run limit.
+ */
+export function runtimeSeats(agents: AgentsConfig, seats: readonly Seat[]): { machines: MachineConfig[]; seats: SeatConfig[] } {
+  const machines = [...agents.machines];
+  for (const s of seats) if (!machines.some((m) => m.id === s.machine)) machines.push({ id: s.machine, maxConcurrent: SEAT_MACHINE_MAX_CONCURRENT });
+  return {
+    machines,
+    seats: seats.map((s) => ({ id: s.id, provider: s.agent, machine: s.machine, ...(s.maxConcurrent !== undefined ? { maxConcurrent: s.maxConcurrent } : {}) })),
+  };
+}
+
+/**
+ * agents.providerLimits keys that name no seat's provider (a seat's agent kind,
+ * since the runtime's seats come from the one seat list): left over from
+ * an older config, they limit nothing. The hub logs them with the code
+ * stale-provider-limit.
+ */
+export function staleProviderLimits(agents: AgentsConfig, seats: readonly Seat[]): string[] {
+  const providers = new Set(seats.map((s) => s.agent));
+  return Object.keys(agents.providerLimits).filter((k) => !providers.has(k)).sort();
+}
 
 export interface AgentsConfig {
   machines: MachineConfig[];
-  seats: SeatConfig[];
   providerLimits: Record<string, number>;
   dailyBackgroundBudgetCents: number;
   overCap: "defer" | "refuse";
@@ -70,6 +105,7 @@ export interface HubConfig {
   chat: { root: string; soulFile?: string; contextBudgetTokens?: number; recentMessages?: number };
   seats: SeatsConfig;
   devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
+  seatDriving: { pollWaitMs?: number; staleAfterMs?: number; firstEventMs?: number; idleMs?: number };
 }
 
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -78,21 +114,14 @@ const isCount = (v: unknown): v is number => typeof v === "number" && Number.isI
 function parseAgents(raw: unknown, problems: string[]): AgentsConfig {
   const a = (raw ?? {}) as Record<string, unknown>;
   for (const k of Object.keys(a)) {
-    if (!["machines", "seats", "providerLimits", "dailyBackgroundBudgetCents", "overCap", "timeZone"].includes(k)) problems.push(`agents.${k} is not an agents setting`);
+    if (k === "seats") problems.push('agents.seats is gone: list every seat once under "seats.list" (the runtime takes its seats from there; add "maxConcurrent" to a seat for its run limit)');
+    else if (!["machines", "providerLimits", "dailyBackgroundBudgetCents", "overCap", "timeZone"].includes(k)) problems.push(`agents.${k} is not an agents setting`);
   }
   const machines = (a["machines"] ?? [{ id: "hub", maxConcurrent: 4 }]) as MachineConfig[];
   if (!Array.isArray(machines) || machines.length === 0) problems.push("agents.machines must list at least one machine");
   else for (const m of machines) {
     if (typeof m?.id !== "string" || !IDENTIFIER.test(m.id)) problems.push("agents.machines[].id must be a lower-case id");
     if (!isCount(m?.maxConcurrent)) problems.push(`agents.machines[${String(m?.id)}].maxConcurrent must be a whole number >= 0`);
-  }
-  const seats = (a["seats"] ?? []) as SeatConfig[];
-  if (!Array.isArray(seats)) problems.push("agents.seats must be a list");
-  else for (const s of seats) {
-    if (typeof s?.id !== "string" || !IDENTIFIER.test(s.id)) problems.push("agents.seats[].id must be a lower-case id");
-    if (typeof s?.provider !== "string" || s.provider === "") problems.push(`agents.seats[${String(s?.id)}].provider is required`);
-    if (!Array.isArray(machines) || !machines.some((m) => m?.id === s?.machine)) problems.push(`agents.seats[${String(s?.id)}].machine must be one of agents.machines`);
-    if (s?.maxConcurrent !== undefined && !isCount(s.maxConcurrent)) problems.push(`agents.seats[${String(s?.id)}].maxConcurrent must be a whole number >= 0`);
   }
   const providerLimits = (a["providerLimits"] ?? {}) as Record<string, number>;
   if (typeof providerLimits !== "object" || Array.isArray(providerLimits) || Object.values(providerLimits).some((v) => !isCount(v))) {
@@ -111,7 +140,7 @@ function parseAgents(raw: unknown, problems: string[]): AgentsConfig {
     }
   }
   return {
-    machines, seats, providerLimits,
+    machines, providerLimits,
     dailyBackgroundBudgetCents: daily as number,
     overCap: overCap as "defer" | "refuse",
     ...(typeof tz === "string" ? { timeZone: tz } : {}),
@@ -171,8 +200,13 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     if (!["heartbeatMs", "offlineAfterMs", "pairingTtlMs"].includes(k)) problems.push(`unknown setting "devices.${k}"`);
     else if (typeof v !== "number" || !Number.isInteger(v) || v < 100) problems.push(`devices.${k} must be a whole number of milliseconds, at least 100`);
   }
+  const seatDriving = (o["seatDriving"] ?? {}) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(seatDriving)) {
+    if (!["pollWaitMs", "staleAfterMs", "firstEventMs", "idleMs"].includes(k)) problems.push(`unknown setting "seatDriving.${k}"`);
+    else if (typeof v !== "number" || !Number.isInteger(v) || v < 50) problems.push(`seatDriving.${k} must be a whole number of milliseconds, at least 50`);
+  }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "chat", "seats", "namespaces", "llm", "devices"].includes(k)) {
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "chat", "seats", "namespaces", "llm", "devices", "seatDriving"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
@@ -204,6 +238,7 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     },
     seats,
     devices: devices as HubConfig["devices"],
+    seatDriving: seatDriving as HubConfig["seatDriving"],
   };
 }
 

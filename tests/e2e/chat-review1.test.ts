@@ -444,7 +444,7 @@ describe("review 1, findings 2 and 4 in the hub", () => {
     ]);
     const pick = h.seats.pick({ task: { kind: "chat" }, namespace: "personal" });
     expect(pick.chosen?.id).toBe("local-qwen");
-    expect(pick.reason).toContain("Your Default Seat Claude (subscription) can't take this: it is not connected yet.");
+    expect(pick.reason).toContain("Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it.");
   });
 
   it("a SOUL file that cannot be read is logged with its error code only", async () => {

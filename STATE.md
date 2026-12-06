@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06
+Updated: 2026-12-06 (console, main 4c9f393 merged in)
 
 ## Current milestone
 
@@ -90,6 +90,67 @@ Review 1 (2026-12-06), all findings fixed:
    emptied, because the text is the saved message shown above ("Saved ·
    nothing answered"); keeping it in the field too would invite a duplicate.
    Every refusal before storing keeps the text in the field.
+
+## Merged milestone: seat driving (#22 MERGED 4c9f393)
+
+Phase 1 item 3, part B — seat driving: subscription seats (Claude Code CLI
+first) driven on the owner's machines through novad, replies streamed into
+chat, usage limits moving the session. Branch `phase1/seat-driving` (from
+main 672094a), worktree `.worktrees/p1-6-seat-driving`. Design:
+`docs/plans/phase1-seat-driving.md` (decision items D1-D4).
+
+### Done in this milestone
+
+- Contracts (additive only): `ports/seat-driver.port` 1.0.0,
+  `schemas/seat-drive` 1.0.0 (poll/events wire shapes),
+  `ports/llm-provider.port` 1.0.0 -> 1.1.0 (optional `attribution.project`).
+  Suite `tests/contract/seat-driver/` (14 cases) + 5 broken variants.
+- Hub: `core/seats/relay.ts` (SeatRelay: long-poll commands, ordered events,
+  stale/idle/first-event timeouts, usage-limit marks from the bound machine
+  only), `core/seats/driven-provider.ts` (a driven seat as an LlmProviderPort;
+  fresh run per message, D2), routes `POST /api/device/seats/poll|events`
+  (signed), `seatDriving` config, `seats` health component, plain-words
+  not-connected reasons naming the machine.
+- One seat list: `agents.seats` removed (refused with a message); the runtime
+  derives its slots from `seats.list` (`maxConcurrent` per seat).
+- novad: `internal/seats` (allow-list `seats.json`, dontAsk/plan only, Claude
+  Code stream-json parser, usage-limit/auth detection, one turn per seat,
+  SIGINT then kill, timeouts, Host seam for herdr later), `--seats` flag,
+  poll/send loops; hubclient refuses redirects (#17).
+- Tests: Go unit tests with fake CLIs; `tests/e2e/seat-driving.test.ts` (real
+  hub + real novad + fake Claude CLI: streamed reply, usage limit migrates);
+  `tests/seats/driven-provider.test.ts`.
+
+### Review 1 fixes (2026-12-06)
+
+- B1: chat turns read-only by tool pinning (fixed argv `ClaudeReadOnlyArgs`
+  in `apps/novad/internal/seats/claude.go`: --tools Read,Grep,Glob,
+  --disallowedTools mcp__*, --setting-sources user, --settings
+  {"disableAllHooks":true}, --strict-mcp-config + empty --mcp-config,
+  --disable-slash-commands, --permission-mode dontAsk). `permissionMode`
+  removed from seats.json (refused). Claude Code >= 2.1.314 checked via
+  `--version` per CLI file, else offer `cli-unsupported`.
+- B2: allow-listed child env (`ChildEnv`, host.go).
+- B3/N1: own stdout pipe, Wait in a goroutine, SIGKILL -pgid after the CLI
+  exits and on every path, drain bound, line limit -> `output-too-long`.
+- N2: per-turn batches sized on marshalled bytes; events cleaned to the
+  schema before numbering; a refused batch ends its turn with `failed
+  bad-output` at the first refused seq; hub ends a turn on a seq gap.
+- N3: `started` event; hub first-event timeout counts it, then idle limit.
+- N4: shutdown waits for turns and posts their final events (bounded).
+- N5: relay forgets turns on timeout/aborted/quiet paths (`trackedTurns()`).
+- N6: seats.json + folder owned by user, not g/o-writable; CLI file + folders
+  owned by user or root (`cli-unsafe`); hub commands validated (`Valid()`).
+- N7: `tests/schemas/seat-drive.test.ts`; stale providerLimits keys logged
+  (`stale-provider-limit`).
+- Schema seat-drive 1.0.0 (new in this PR): `started`, codes
+  cli-unsupported, cli-unsafe, output-too-long.
+
+### Next
+
+- Owner's manual check with the real CLI (PR body); re-review; then Codex and Gemini drivers, the
+  runtime seat client (#20 item 3), a herdr host (D1), local CLI seats (D3).
+
 
 ## Previous milestone (part A): chat core, MERGED
 
@@ -188,6 +249,8 @@ review fixes) follows "Merged to main".
   3.0.0, schemas/run 2.0.0, ADRs 0002/0003, `/api/agents`).
 - #7 phase1/chat-core — 672094a (LLM provider port, seat picker, chat
   sessions; `/api/seats`, `/api/sessions`).
+- #22 phase1/seat-driving — 4c9f393 (subscription seats driven through
+  novad into chat; `ports/seat-driver.port`, `schemas/seat-drive`).
 
 ### #5 memory files: done
 
@@ -369,8 +432,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Open PRs (stack)
 
-- #3, #4, #5 (487ebce), #6 (0af57ac) and #7 (672094a): MERGED.
-- #8 phase1/console -> main (main 672094a merged in). Console chat UI; adapted to the merged chat API.
+- #1-#7, #13, #16, #18, #22 (4c9f393): MERGED.
+- #8 phase1/console -> main (main 4c9f393 merged in). Console chat UI; adapted to the merged chat API and seat driving.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next

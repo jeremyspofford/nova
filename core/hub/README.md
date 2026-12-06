@@ -27,7 +27,7 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `GET /api/agents/:id` | one run (404 when outside the caller's namespaces) |
 | `POST /api/agents/:id/pause` / `resume` / `stop` | owner pause (subagents too) / undo it / cancel (subagents too); the owner only (403 for any other principal) |
 | `POST /api/agents/:id/answer` | answer a parked run; body `{ "answer": "..." }`; the owner only (403 for any other principal) |
-| `GET /api/seats[?namespace=&task=&machine=&seat=]` | the seats with availability, whether something serves them (`connected`), and the Default Seat. The owner sees every seat; any other principal only the seats usable in its namespaces (a cloud seat is not usable in a local-only namespace). With `namespace`, the seat Nova would pick, the plain-words reason, every seat considered, and whether an override (`seat=`) was honoured. The picker is given only the seats the caller can see, so no reason or list names another; `task`, `machine` and `seat` must be identifiers (400 otherwise, value not echoed), and a value that matches no visible seat is never named back. A seat that is not connected is never picked ("it is not connected yet"); a subscription seat is not connected until seat driving lands (it is not served through the LLM provider port) |
+| `GET /api/seats[?namespace=&task=&machine=&seat=]` | the seats with availability, whether something serves them (`connected`), and the Default Seat. The owner sees every seat; any other principal only the seats usable in its namespaces (a cloud seat is not usable in a local-only namespace). With `namespace`, the seat Nova would pick, the plain-words reason, every seat considered, and whether an override (`seat=`) was honoured. The picker is given only the seats the caller can see, so no reason or list names another; `task`, `machine` and `seat` must be identifiers (400 otherwise, value not echoed), and a value that matches no visible seat is never named back. A seat that is not connected is never picked, and the reason says why in plain words. A subscription seat is connected when a paired machine whose name is the seat's `machine` runs novad and offers the seat (see "Seat driving" below); otherwise "it is not connected: no paired machine named beelink offers it" (or "its machine beelink is offline"). A seat whose machine reports its CLI missing or not signed in reads offline with that reason |
 | `GET /api/sessions` | `{ sessions, unreadable, unreadableIds? }`: chat sessions in the caller's namespaces, newest first. A session's `seatReason` that names a seat the caller cannot see is replaced by a neutral one; a caller who cannot see the session's own seat gets no `seatId`, `agent`, `account`, `machine` or `pinnedMachine` and `seatHidden: true`. A `session.json` that does not fit the session shape is logged (by code) and skipped, never a failed list, and counted in `unreadable` (the caller's namespaces only; a file whose namespace is unknown counts for the owner only); the owner also gets the skipped ids in `unreadableIds`. An unknown session id answers 404 "no session with that id (unknown-session)", naming the id only when it is a valid id |
 | `POST /api/sessions` | body `{ namespace, project, machine?, seat?, task? }`; the session keeps its `task` (default `chat`) and the machine it was limited to (`pinnedMachine`), and a move to another seat picks under both; the picker chooses the seat (owner override wins unless it breaks a hard rule) and the session is on that machine/seat/project/namespace (it moves only when its seat hits its usage limit, see below). The session records where its seat runs (`seatLocation`) and whether it has used a local-only scope (`localOnly`, sticky); 201 `{ session, pick }`. With no seat connected (none is in this build yet) 503 "No model seat is connected yet, so nothing can answer. ..." and no session |
 | `GET /api/sessions/:id/messages` | the session's messages, oldest first. A caller who cannot see the seat that wrote a message (or the session's seat) gets no `seatId`, `provenance.agentId`, `provenance.deviceId` or `usage.model`, and a seat author reads as `hidden-seat`; the stream's events follow the same rule. A message file that cannot be read (other than one deleted meanwhile) or parsed, or a session folder that cannot be listed, fails the list with 503 and a code, never a list with a silent gap |
@@ -67,6 +67,8 @@ the device's Ed25519 key (`contracts/ports/device-registry.port.ts`). See
 | `GET /api/device/pairing` | signed with the claimed key: how the pairing stands |
 | `POST /api/device/heartbeat` | signed: body `DeviceReport`; answers `HeartbeatResponse` (next interval, peers) |
 | `POST /api/device/unpair` | signed: the device leaves |
+| `POST /api/device/seats/poll` | signed: body `SeatPollRequest` (the seats the machine offers, its running turns); held up to `seatDriving.pollWaitMs` until there is a command; answers `SeatPollResponse` (start-turn / stop-turn). One poll per device is held; a newer one ends the older |
+| `POST /api/device/seats/events` | signed: body `SeatEventsRequest` (each turn's text, done with usage, usage-limited with a reset time, or failed with a code, numbered per turn); answers `SeatEventsResponse` (turns to stop) |
 
 Every answer to a request whose signature header parses carries
 `Nova-Hub-Signature`: the hub key's signature over the request's key id and
@@ -86,6 +88,26 @@ stamped before the restart (or not after the last request accepted from that
 key before it, kept in `devices.json` as `lastAccepted`) is refused as
 `predates-restart`. Config:
 `"devices": { "heartbeatMs", "offlineAfterMs", "pairingTtlMs" }`.
+
+#### Seat driving
+
+`docs/plans/phase1-seat-driving.md`. The composition root builds a
+`SeatRelay` (`core/seats/relay.ts`, `SeatDriverPort`) for the subscription
+seats in `seats.list`, and gives chat a provider per seat over it
+(`core/seats/driven-provider.ts`): each message is one fresh headless run on
+the seat's machine, the reply streams back through the same SSE events as an
+API seat's, and a usage limit the machine reports marks the seat
+usage-limited and moves the session (spec 13 #10). Only the machine bound to
+a seat (paired name = the seat's `machine`) may drive or limit it. A turn
+whose machine goes quiet ends with an error and the machine is told to stop
+it. Config, all milliseconds and optional:
+`"seatDriving": { "pollWaitMs": 20000, "staleAfterMs", "firstEventMs": 120000, "idleMs": 600000 }`.
+`/health` lists the relay as the `seats` component.
+
+There is one seat list: `seats.list`. The background runtime takes its
+scheduling slots from it (a seat's optional `maxConcurrent`; a seat's machine
+missing from `agents.machines` is added with 4 slots). `agents.seats` is gone
+and refused with a message saying so.
 
 Errors: `{ "error": { code, message, retryable, details? } }` (the shared taxonomy, `contracts/errors/`).
 
