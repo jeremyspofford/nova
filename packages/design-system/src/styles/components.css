@@ -436,8 +436,9 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 .nova-message[data-from="owner"] .nova-message-time { padding-right: var(--nova-space-1); }
-/* Delete: a quiet text button in the time line. Its hit area is padded out
-   with negative margins, so it never changes the line's height, and it is
+/* Delete: a quiet text button in the time line. Its hit area is one control
+   (44px on a phone), padded out with negative margins, so it never changes
+   the line's height, and it is
    always in the layout (faded until hover/focus on pointer devices), so
    showing it never moves anything. */
 .nova-message-actions { display: inline-flex; gap: var(--nova-space-3); align-items: baseline; }
@@ -450,12 +451,26 @@ html, body {
   background: transparent;
   font: inherit;
   color: var(--nova-color-text-muted);
-  padding: var(--nova-space-1) var(--nova-space-1-5);
-  margin: calc(-1 * var(--nova-space-1)) calc(-1 * var(--nova-space-1-5));
+  --nova-hit: calc((var(--nova-size-control) - var(--nova-text-xs-line)) / 2);
+  min-width: var(--nova-size-control);
+  padding: var(--nova-hit) var(--nova-space-1-5);
+  margin: calc(-1 * var(--nova-hit)) calc(-1 * var(--nova-space-1-5));
   border-radius: var(--nova-radius-sm);
   cursor: pointer;
 }
-.nova-message-action:hover { color: var(--nova-color-text); background: var(--nova-color-surface-hover); }
+/* Its hover and focus are drawn around the word, not the hit area, which reaches over the message above. */
+.nova-message-action { position: relative; isolation: isolate; }
+.nova-message-action::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--nova-hit) - var(--nova-space-1)) 0;
+  z-index: -1;
+  border-radius: var(--nova-radius-sm);
+}
+.nova-message-action:hover { color: var(--nova-color-text); }
+.nova-message-action:hover::before { background: var(--nova-color-surface-hover); }
+.nova-message-action:focus-visible { outline: none; }
+.nova-message-action:focus-visible::before { outline: 2px solid var(--nova-color-accent); outline-offset: var(--nova-space-0-5); }
 .nova-message-action[data-tone="critical"] { color: var(--nova-color-critical); }
 .nova-message-action:disabled { opacity: 0.5; cursor: default; }
 @media (hover: hover) {
@@ -898,7 +913,7 @@ html, body {
 .nova-notice[data-tone="critical"] { background: var(--nova-color-critical-soft); }
 .nova-notice[data-tone="critical"] .nova-notice-icon { color: var(--nova-color-critical); }
 .nova-notice-text { flex: 1; min-width: 0; }
-.nova-notice-action { flex: none; }
+.nova-notice-action { flex: none; display: flex; flex-wrap: wrap; gap: var(--nova-space-2); }
 
 /* Notices inside a conversation or a state panel: compact cards in the
    reading column, part of its one scroll region (never stacked bars above

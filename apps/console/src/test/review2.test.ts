@@ -76,7 +76,7 @@ describe("B2: notices sit in the conversation's one scroll region, after the mes
   const stored = applyChatEvent(emptyConversation([ownerMessage]), { type: "owner-message", message: { ...ownerMessage, id: "m-2", text: "Hello?" } });
   const moved = applyChatEvent(stored, { type: "seat-changed", move: { seatHidden: false, from: "claude-sub", to: "local-qwen", reason: MOVED } });
   const failed = applyChatEvent(moved, { type: "error", error: { code: "unavailable", message: NO_SEAT, retryable: false } });
-  const every = { conversation: failed, hubOffline: true, actionProblem: { action: "delete" as const, problem: { kind: "offline" as const } } };
+  const every = { conversation: failed, hubOffline: true, actionProblem: { action: "delete" as const, messageId: "m-1", problem: { kind: "offline" as const } } };
   it("every notice is inside the message list, after the last message; none sits between the header and the list", () => {
     show(every);
     const list = host.querySelector(".nova-message-list")!;

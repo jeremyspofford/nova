@@ -10,7 +10,7 @@ export type { BackLinkProps } from "./components/BackLink.tsx";
 export { Button } from "./components/Button.tsx";
 export type { ButtonProps, ButtonVariant } from "./components/Button.tsx";
 export { Composer } from "./components/Composer.tsx";
-export { afterAccepted, clearNotSent, discardDraft, keptDraft, keptDraftKeys, settleSend, trySend } from "./components/Composer.tsx";
+export { afterAccepted, clearDrafts, clearNotSent, discardDraft, keptDraft, settleSend, trySend, unsentDrafts } from "./components/Composer.tsx";
 export { ConfirmBar } from "./components/ConfirmBar.tsx";
 export type { ConfirmBarProps } from "./components/ConfirmBar.tsx";
 export { Choices } from "./components/Choices.tsx";

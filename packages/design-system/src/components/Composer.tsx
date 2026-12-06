@@ -270,6 +270,36 @@ export function clearNotSent(cause: string): void {
   }
 }
 
+/** The keys of the drafts kept here that hold unsent text, shown or not. */
+export function unsentDrafts(): string[] {
+  const keys = new Set([...slots].filter(([, s]) => s.text.trim() !== "").map(([key]) => key));
+  try {
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (!k?.startsWith(STORAGE_PREFIX)) continue;
+      const key = k.slice(STORAGE_PREFIX.length);
+      if (!slots.has(key) && sessionStorage.getItem(k)?.trim()) keys.add(key);
+    }
+  } catch {
+    // Storage blocked: the drafts in memory are all there are.
+  }
+  return [...keys];
+}
+
+/** Forgets every keyed draft (the owner signed out: their unsent text does not stay behind), and what happens to a send of one still pending. */
+export function clearDrafts(): void {
+  for (const slot of slots.values()) {
+    slot.persist = false;
+    slot.text = "";
+  }
+  slots.clear();
+  try {
+    for (const k of Object.keys(sessionStorage)) if (k.startsWith(STORAGE_PREFIX)) sessionStorage.removeItem(k);
+  } catch {
+    // Nothing stored.
+  }
+}
+
 /**
  * A send that came back { unconfirmed } is settled: the receiver was asked
  * again and it is now known what happened. A string result is shown as the
@@ -304,20 +334,6 @@ export function settleSend(draftKey: string, result: { saved: string } | { notSe
 /** The text kept for a draft key, shown or not ("" when there is none): so a view can keep showing the field while it holds something the owner typed. */
 export function keptDraft(draftKey: string): string {
   return slots.get(draftKey)?.text ?? stored(draftKey) ?? "";
-}
-
-/** The draft keys starting with `prefix` that hold something the owner typed, shown or not. */
-export function keptDraftKeys(prefix: string): string[] {
-  const keys = new Set(slots.keys());
-  try {
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const k = sessionStorage.key(i)!;
-      if (k.startsWith(STORAGE_PREFIX)) keys.add(k.slice(STORAGE_PREFIX.length));
-    }
-  } catch {
-    // Storage blocked: the drafts are in memory.
-  }
-  return [...keys].filter((k) => k.startsWith(prefix) && keptDraft(k) !== "");
 }
 
 /** Throws a kept draft away, because the owner asked to. A send still pending is left to land. */

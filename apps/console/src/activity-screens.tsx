@@ -549,17 +549,3 @@ function KeptText({ words, onDiscard }: { words: string; onDiscard: () => void }
     </Notice>
   );
 }
-
-// ---------------------------------------------------------------- Signing out
-
-/** Before signing out throws typed answers away. */
-export function SignOutPage({ runs, onSignOut, onStay }: { runs: number; onSignOut: () => void; onStay: () => void }) {
-  return (
-    <>
-      <Header mark={<Orb state="idle" />} title="Sign out?" />
-      <Page width="reading">
-        <ConfirmBar question={`${runs === 1 ? "An answer you typed for a background run isn't sent" : `Answers you typed for ${runs} background runs aren't sent`}. Signing out throws ${runs === 1 ? "it" : "them"} away.`} confirmLabel="Sign out" keepLabel="Stay signed in" onConfirm={onSignOut} onKeep={onStay} />
-      </Page>
-    </>
-  );
-}

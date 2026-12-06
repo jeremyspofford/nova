@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityStore, ANSWER_NOT_TAKEN, POLL_MS, STALE_AFTER_MS } from "../activity-store.ts";
-import { discardDraft, keptDraftKeys } from "@nova/design-system";
+import { clearDrafts } from "@nova/design-system";
 import { App } from "../App.tsx";
 import { HubRequestError } from "../api.ts";
 import type { HubClient, HubProblem } from "../api.ts";
@@ -94,7 +94,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   // Drafts outlive their Composer, and each test.
-  keptDraftKeys("").forEach(discardDraft);
+  clearDrafts();
   vi.useRealTimers();
 });
 
@@ -686,8 +686,8 @@ describe("signing out (B3)", () => {
     await open(`#activity/${id}`);
     type("No, four.");
     await signOut();
-    expect(text()).toContain("isn't sent");
-    await click("Sign out");
+    expect(text()).toContain("unsent text");
+    await click("Sign out and delete it");
     expect(Object.keys(sessionStorage).filter((k) => k.includes(id))).toEqual([]);
     await signIn();
     expect(field()!.value).toBe("");
@@ -706,6 +706,22 @@ describe("signing out (B3)", () => {
     await signOut();
     expect(text()).toContain("Sign in to the hub");
   });
+  it("an answer waiting to go out when the owner signs out never does", async () => {
+    await open(`#activity/${id}`);
+    const { agent } = hub.client;
+    let go = () => {};
+    hub.client.agent = async (x) => {
+      await new Promise<void>((done) => (go = done));
+      return agent(x);
+    };
+    await answer("No, four.");
+    await signOut();
+    await click("Sign out and delete it");
+    go();
+    await pass(300);
+    expect(hub.posts).toEqual([]);
+    expect(Object.keys(sessionStorage).filter((k) => k.includes(id))).toEqual([]);
+  });
   it("a run this sign-in can't see: its page doesn't show what was typed for it", async () => {
     await open(`#activity/${id}`);
     type("my private words");
@@ -713,6 +729,16 @@ describe("signing out (B3)", () => {
     await pass(POLL_MS + 10);
     expect(text()).toContain("isn't on the hub");
     expect(text()).not.toContain("my private words");
+  });
+});
+
+describe("away from Activity", () => {
+  it("the badge follows the console's refresh, without an event", async () => {
+    hub.runs = [runView(id)];
+    await open("#sessions");
+    hub.runs = [parked(id)];
+    await pass(10_100);
+    expect(host.querySelector('a[href="#activity"] [role=img]')?.getAttribute("aria-label")).toBe("1 needs your answer");
   });
 });
 

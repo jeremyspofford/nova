@@ -4,6 +4,12 @@
 // the hub's list is merged in (conversation.ts), so no change of view,
 // connection or sign-in takes away what is known.
 //
+// The hub is the truth. The open session's list is asked for again at every
+// refresh the hub answers (`ask`), and more often while a reply is being
+// written that no stream here brings; what is kept here only is what the hub
+// cannot know or has not said yet (a Send or a delete whose answer was lost, a
+// reply streaming in), and it ends with the hub's answer.
+//
 // A Send that may have been stored (send.ts) is settled before anything else
 // is sent in that session: the hub is asked for the messages, and the Send's
 // id says exactly whether it is there. Until then nothing more goes out. The
@@ -35,6 +41,7 @@ interface Kept {
   loading: boolean;
   /** Why the last fetch of the list failed. */
   loadProblem: HubProblem | null;
+  /** A delete that was refused, or whose answer was lost, until the hub's list says what happened. */
   actionProblem: ActionProblem | null;
 }
 const nothing: Kept = { state: emptySession, loaded: false, loading: false, loadProblem: null, actionProblem: null };
@@ -69,6 +76,12 @@ export class ChatSessions {
   readonly #client: HubClient;
   #kept = new Map<string, Kept>();
   readonly #attempts = storedAttempts();
+  /** One number per list asked for; by session, the latest that answered and how many are out. */
+  #asked = 0;
+  readonly #merged = new Map<string, number>();
+  readonly #out = new Map<string, number>();
+  /** Who is signed in, counted: what was asked for before a sign-out is not kept after it. */
+  #reader = 0;
   readonly #streams = new Map<string, number>();
   readonly #listeners = new Set<() => void>();
   #version = 0;
@@ -110,13 +123,27 @@ export class ChatSessions {
     }
   }
 
-  /** The hub answers again: asks about what it couldn't be asked about. */
+  /** Asks the hub how the session is now. What is on screen stays until it answers; the next refresh asks again whatever comes of it. */
   async ask(id: string): Promise<void> {
-    const k = this.#get(id);
-    const behind = k.loaded && k.loadProblem?.kind === "offline";
-    const attempt = this.#attempts.get(id);
-    if (!behind && (!attempt || attempt.state === "sending") && !repliesOpen(k.state)) return;
-    await this.#fetch(id).catch(() => undefined); // Still can't be asked: the next answer tries again.
+    if ((this.#out.get(id) ?? 0) > 0) return;
+    try {
+      await this.#fetch(id);
+    } catch (e) {
+      const p = problemOf(e);
+      // With messages to show, only the session being gone for this device takes them away.
+      if (!this.#get(id).loaded || (p.kind === "error" && (p.status === 403 || p.status === 404))) this.#set(id, { loadProblem: p });
+      this.onProblem(p);
+    }
+  }
+
+  /** A reply is being written that no stream here brings: worth asking for soon. */
+  waiting(id: string): boolean {
+    return repliesOpen(this.#get(id).state);
+  }
+
+  /** A Send may not have been stored: signing out would lose its text. */
+  unsent(): boolean {
+    return [...this.#attempts.values()].some((a) => a.state !== "absent");
   }
 
   /** "sent" once the hub has stored the message; otherwise why not, and the Composer keeps the text. Nothing is queued (send.ts). */
@@ -139,14 +166,16 @@ export class ChatSessions {
     const last = this.#attempts.get(id);
     const sendId = last?.state === "absent" && last.text === text ? last.sendId : newSendId();
     this.#attempt(id, { sendId, text, state: "sending" });
+    const reader = this.#reader;
+    const mine = () => reader === this.#reader;
     return sendMessage(this.#client, id, text, {
       sendId,
-      onEvent: (e) => this.#event(id, sendId, e),
+      onEvent: (e) => mine() && this.#event(id, sendId, e),
       onFate: (fate) => {
         // Only while it is still this Send: a later one has its own fate.
-        if (this.#attempts.get(id)?.sendId === sendId) this.#attempt(id, fate === "unsettled" || fate === "absent" ? { sendId, text, state: fate } : null);
+        if (mine() && this.#attempts.get(id)?.sendId === sendId) this.#attempt(id, fate === "unsettled" || fate === "absent" ? { sendId, text, state: fate } : null);
       },
-      onLive: (on) => this.#stream(id, on ? 1 : -1),
+      onLive: (on) => mine() && this.#stream(id, on ? 1 : -1),
       onProblem: (p) => this.onProblem(p),
       afterSend: () => this.afterSend(),
     });
@@ -159,23 +188,63 @@ export class ChatSessions {
       this.#set(id, { state: removeFrom(this.#get(id).state, messageId) });
     } catch (e) {
       const p = problemOf(e);
-      this.#set(id, { actionProblem: { action: "delete", problem: p } });
       this.onProblem(p);
+      const refused = p.kind === "signed-out" || (p.kind === "error" && p.status >= 400 && p.status < 500 && p.status !== 404 && p.error.code !== "upstream-error");
+      if (refused) return this.#set(id, { actionProblem: { action: "delete", messageId, problem: p } });
+      // The answer was lost, or it says there is no such message (already deleted: here, by the browser's own repeat, in another tab): the hub's list says whether it is gone.
+      const reader = this.#reader;
+      try {
+        const there = (await this.#fetch(id)).some((m) => m.id === messageId);
+        if (there && reader === this.#reader) this.#set(id, { actionProblem: { action: "delete", messageId, problem: p } });
+      } catch {
+        if (reader === this.#reader) this.#set(id, { actionProblem: { action: "delete", messageId, problem: p, unsure: true } });
+      }
     }
   }
 
-  /** The owner signed out: nothing read so far is kept for whoever signs in next. */
+  /** The owner signed out: nothing read or written so far is kept for whoever signs in next. */
   forget = (): void => {
+    this.#reader++;
     this.#kept = new Map();
+    this.#attempts.clear();
+    this.#streams.clear();
+    this.live = new Set();
+    try {
+      sessionStorage.removeItem(STORED);
+    } catch {
+      // Nothing stored.
+    }
     this.#changed();
   };
 
   /** Fetches the hub's list, merges it in, and settles the Send that was over but not known to be stored when it was asked for (also one that looked absent: a copy of it may land late). */
   async #fetch(id: string): Promise<ChatMessage[]> {
-    const known = new Set(this.#get(id).state.messages.map((m) => m.id));
+    const { state: before, actionProblem } = this.#get(id);
+    const known = new Set(before.messages.map((m) => m.id));
     const asked = this.#attempts.get(id);
-    const messages = await this.#client.messages(id);
-    this.#set(id, { state: mergeList(this.#get(id).state, messages, known), loaded: true, loadProblem: null });
+    const reader = this.#reader;
+    const n = ++this.#asked;
+    let messages: ChatMessage[];
+    this.#out.set(id, (this.#out.get(id) ?? 0) + 1);
+    try {
+      messages = await this.#client.messages(id);
+    } finally {
+      this.#out.set(id, this.#out.get(id)! - 1);
+    }
+    if (reader !== this.#reader) return messages;
+    // One that was asked for earlier and comes later is older news.
+    if (n > (this.#merged.get(id) ?? 0)) {
+      this.#merged.set(id, n);
+      const k = this.#get(id);
+      const state = mergeList(k.state, messages, known);
+      // Nothing new: nothing is drawn again.
+      if (!k.loaded || k.loadProblem || JSON.stringify([state.messages, state.turns]) !== JSON.stringify([k.state.messages, k.state.turns])) this.#set(id, { state, loaded: true, loadProblem: null });
+    }
+    // A delete that failed before this was asked: the message being gone ends it, the message being there says it was not deleted.
+    if (actionProblem && this.#get(id).actionProblem === actionProblem) {
+      if (!messages.some((m) => m.id === actionProblem.messageId)) this.#set(id, { actionProblem: null });
+      else if (actionProblem.unsure) this.#set(id, { actionProblem: { ...actionProblem, unsure: false } });
+    }
     // A list asked for before the Send ended says nothing about it.
     if (asked && asked.state !== "sending" && this.#attempts.get(id) === asked) this.#settle(id, asked, messages);
     return messages;

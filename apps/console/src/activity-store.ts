@@ -18,17 +18,16 @@
 //   never sent to another one unless the owner says it still fits.
 
 import type { SendResult } from "@nova/design-system";
-import { discardDraft, keptDraft, keptDraftKeys, settleSend } from "@nova/design-system";
+import { discardDraft, keptDraft, settleSend } from "@nova/design-system";
 import { achieved } from "./activity.ts";
 import { problemOf } from "./api.ts";
 import type { HubClient, HubProblem } from "./api.ts";
 import { notSentReason, provenNotStored, SIGNED_OUT } from "./send.ts";
 import type { Run, RunAction, RunView } from "./wire.ts";
 
-/** A list older than this is not current (it is asked for at least every POLL_AWAY_MS). */
+/** A list older than this is not current (it is asked for with every refresh of the console, 10 s apart). */
 export const STALE_AFTER_MS = 35_000;
 export const POLL_MS = 4_000;
-export const POLL_AWAY_MS = 15_000;
 const SOON_MS = 150;
 const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 20_000];
 
@@ -62,10 +61,9 @@ export interface Asked {
 export const askedBy = (run: Run): Asked | null => (run.status === "parked" && run.parkedQuestion !== undefined ? { question: run.parkedQuestion, updatedAt: run.updatedAt } : null);
 const same = (a: Asked | null | undefined, b: Asked | null | undefined) => !!a && !!b && a.question === b.question && a.updatedAt === b.updatedAt;
 
-const DRAFTS = "run:";
 /** In sessionStorage, next to the Composer's draft: the question it was typed under. */
 const TYPED = "nova-asked:";
-export const answerKey = (runId: string) => `${DRAFTS}${runId}`;
+export const answerKey = (runId: string) => `run:${runId}`;
 
 /** It is not known whether the hub took the answer. */
 export const ANSWER_UNKNOWN = "it may already have reached this run. Nova checks when the hub is back.";
@@ -124,9 +122,6 @@ export class ActivityStore {
     this.#set({});
   };
 
-  /** The runs with a typed answer that is not sent. */
-  readonly unsent = (): string[] => keptDraftKeys(DRAFTS).map((k) => k.slice(DRAFTS.length));
-
   /** The owner throws a typed answer away. */
   readonly discard = (id: string): void => {
     discardDraft(answerKey(id));
@@ -135,10 +130,16 @@ export class ActivityStore {
     this.#set({});
   };
 
-  /** The owner signs out: what they typed does not wait for whoever signs in next. */
+  /** The owner signs out on purpose: what they typed is thrown away (the drafts themselves by clearDrafts). */
   readonly forget = (): void => {
     this.#forgotten++;
-    for (const id of new Set([...this.unsent(), ...this.#typed.keys(), ...this.#lost.keys()])) this.discard(id);
+    this.#lost.clear();
+    this.#typed.clear();
+    try {
+      for (const k of Object.keys(sessionStorage)) if (k.startsWith(TYPED)) sessionStorage.removeItem(k);
+    } catch {
+      // Nothing stored.
+    }
     this.reset();
   };
 
@@ -333,6 +334,8 @@ export class ActivityStore {
       if (this.#lost.has(id)) return { unconfirmed: ANSWER_UNKNOWN };
       return this.#notSent(p);
     }
+    // Thrown away on signing out: it must not go out under the next sign-in.
+    if (forgotten !== this.#forgotten) return "sent";
     if (!asked || !same(askedBy(before), asked)) {
       const lost = this.#lost.get(id);
       if (lost) {
@@ -359,7 +362,6 @@ export class ActivityStore {
         return this.#notSent(p);
       }
     }
-    // Thrown away on signing out: there is nothing left to say about it.
     if (forgotten !== this.#forgotten) return "sent";
     // It may have arrived: ask, and go on asking (#settle).
     const lost = { asked, told: false };

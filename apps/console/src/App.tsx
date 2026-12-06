@@ -3,18 +3,18 @@
 // design-system components.
 
 import { Activity, MessageSquare } from "lucide-react";
-import { AppShell, clearNotSent, SessionList, StatusText } from "@nova/design-system";
+import { AppShell, clearDrafts, clearNotSent, SessionList, StatusText, unsentDrafts } from "@nova/design-system";
 import type { Destination, SendResult, Status } from "@nova/design-system";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { needAnswer, needAnswerWords } from "./activity.ts";
-import { ActivityView, RunPage, SignOutPage } from "./activity-screens.tsx";
+import { ActivityView, RunPage } from "./activity-screens.tsx";
 import type { HubClient, HubProblem } from "./api.ts";
 import { problemOf } from "./api.ts";
 import { cleanToken } from "./auth.ts";
 import type { TokenStore } from "./auth.ts";
 import { ChatSessions } from "./chat-sessions.ts";
 import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
-import { SIGNED_OUT } from "./send.ts";
+import { newSendId, SIGNED_OUT } from "./send.ts";
 import { useActivity } from "./use-activity.ts";
 import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups } from "./view.ts";
 import type { Health, Pick, Seat, Session } from "./wire.ts";
@@ -27,11 +27,20 @@ const destinationsWith = (waiting: number): Destination[] => [
 
 /** How often the session list, seat status and hub health are refreshed. */
 const REFRESH_MS = 10_000;
+/** How often the open session is asked for while the hub writes a reply that no stream here brings. */
+const WAITING_MS = 3000;
+/** How soon a question that failed is asked again. */
+const RETRY_MS = 3000;
 
 export type Route = { name: "sessions" } | { name: "new" } | { name: "session"; id: string } | { name: "seat"; id: string } | { name: "activity" } | { name: "run"; id: string };
 
 export function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  let parts: string[];
+  try {
+    parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return { name: "sessions" }; // Not an address the console makes.
+  }
   if (parts[0] === "new") return { name: "new" };
   if (parts[0] === "activity") return parts[1] ? { name: "run", id: parts[1] } : { name: "activity" };
   if (parts[0] === "session" && parts[1]) return parts[2] === "seat" ? { name: "seat", id: parts[1] } : { name: "session", id: parts[1] };
@@ -66,20 +75,35 @@ interface HubState {
 
 function useHub(client: HubClient, signedIn: boolean) {
   const [hub, setHub] = useState<HubState>({ sessions: null, unreadable: { count: 0, ids: [] }, seats: [], health: null, problem: null });
-  /** Counts the refreshes the hub answered: each one is a moment the hub is reachable. */
+  /** The newest refresh the hub answered, by its number (0: none yet): each one is a moment the hub is reachable. */
   const [answered, setAnswered] = useState(0);
+  /** Refreshes asked for, and the newest that ended: one that ends after a newer one is old news. */
+  const turn = useRef({ asked: 0, ended: 0 });
+  /** Sessions started here that no list asked for since has had the chance to hold. */
+  const added = useRef<{ after: number; session: Session }[]>([]);
   const refresh = useCallback(async () => {
     if (!signedIn) return;
+    const n = ++turn.current.asked;
+    const old = () => n < turn.current.ended || ((turn.current.ended = n), false);
     try {
       const [health, list, seats] = await Promise.all([client.health(), client.sessions(), client.seats()]);
-      setHub({ health, sessions: list.sessions, unreadable: { count: list.unreadable, ids: list.unreadableIds ?? [] }, seats: seats.seats, problem: null });
-      setAnswered((n) => n + 1);
+      if (old()) return;
+      added.current = added.current.filter((a) => a.after >= n && !list.sessions.some((s) => s.id === a.session.id));
+      setHub({ health, sessions: [...added.current.map((a) => a.session), ...list.sessions], unreadable: { count: list.unreadable, ids: list.unreadableIds ?? [] }, seats: seats.seats, problem: null });
+      setAnswered(n);
     } catch (e) {
-      setHub((h) => ({ ...h, problem: problemOf(e) }));
+      if (!old()) setHub((h) => ({ ...h, problem: problemOf(e) }));
     }
   }, [client, signedIn]);
+  /** A session the hub just started: in the list at once, whatever becomes of the next refresh. */
+  const add = useCallback((session: Session) => {
+    added.current.push({ after: turn.current.asked, session });
+    setHub((h) => ({ ...h, sessions: [session, ...(h.sessions ?? []).filter((s) => s.id !== session.id)] }));
+  }, []);
   useEffect(() => {
     if (!signedIn) {
+      turn.current.ended = ++turn.current.asked;
+      added.current = [];
       setHub({ sessions: null, unreadable: { count: 0, ids: [] }, seats: [], health: null, problem: null });
       return;
     }
@@ -100,7 +124,9 @@ function useHub(client: HubClient, signedIn: boolean) {
       removeEventListener("online", onOnline);
     };
   }, [refresh]);
-  return { hub, refresh, answered };
+  /** The newest refresh asked for: one the hub answers with a higher number was asked after now. */
+  const asked = useCallback(() => turn.current.asked, []);
+  return { hub, refresh, add, answered, asked };
 }
 
 function hubFooter(hub: HubState): { status: Status; words: string } {
@@ -109,6 +135,7 @@ function hubFooter(hub: HubState): { status: Status; words: string } {
   if (!hub.health) return { status: "idle", words: "Hub · checking" };
   if (hub.health.status === "healthy") return { status: "live", words: "Hub · online" };
   if (hub.health.status === "degraded") return { status: "attention", words: "Hub · a service is not healthy" };
+  if (hub.health.status === "unknown") return { status: "attention", words: "Hub · health not known" };
   return { status: "down", words: "Hub · unhealthy" };
 }
 
@@ -116,7 +143,7 @@ function hubFooter(hub: HubState): { status: Status; words: string } {
  * The open session (null: none is). The sessions themselves are kept in
  * ChatSessions, whatever is on screen: this only says which one to keep fresh.
  */
-function useSession(client: HubClient, id: string | null, hubUp: boolean, answered: number, afterSend: () => void, onProblem: (p: HubProblem) => void) {
+function useSession(client: HubClient, id: string | null, answered: number, afterSend: () => void, onProblem: (p: HubProblem) => void) {
   const [chats] = useState(() => new ChatSessions(client));
   useLayoutEffect(() => {
     chats.afterSend = afterSend;
@@ -127,84 +154,100 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, answer
   useEffect(() => {
     void reload();
   }, [reload]);
-  // The hub came back after opening failed because it was down: try again.
-  const offline = id !== null && chats.view(id).loadProblem?.kind === "offline";
-  useEffect(() => {
-    if (hubUp && offline) void reload();
-  }, [hubUp, offline, reload]);
-  // The hub answered again: settle what it couldn't be asked about in the open session.
+  // Every refresh the hub answers: the open session as it is now, whatever was believed about it.
   useEffect(() => {
     if (id && answered > 0) void chats.ask(id);
   }, [chats, id, answered]);
+  const waiting = id !== null && chats.waiting(id);
+  useEffect(() => {
+    if (!id || !waiting) return;
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") void chats.ask(id);
+    }, WAITING_MS);
+    return () => clearInterval(t);
+  }, [chats, id, waiting]);
   const send = useCallback(async (text: string): Promise<SendResult> => (id ? chats.send(id, text) : { notSent: "no session is open. Your text is still here." }), [chats, id]);
   const del = useCallback(async (messageId: string) => (id ? chats.deleteMessage(id, messageId) : undefined), [chats, id]);
-  return { ...chats.view(id), send, del, reload, live: chats.live, forget: chats.forget };
+  const view = chats.view(id);
+  // The open session's reply may be one only the hub hears.
+  const heard = chats.live;
+  const working = id !== null && view.conv.working;
+  const live = useMemo(() => (working && !heard.has(id!) ? new Set([...heard, id!]) : heard), [heard, working, id]);
+  return { ...view, send, del, reload, live, forget: chats.forget, unsent: () => chats.unsent() };
 }
 
 type FieldErrors = { namespace?: string | undefined; project?: string | undefined };
 
-function useNewSession(client: HubClient, active: boolean, suggested: string) {
-  const [namespace, setNamespace] = useState("");
-  const [project, setProject] = useState("");
-  const [touched, setTouched] = useState(false);
-  const [pick, setPick] = useState<Pick | null>(null);
-  // The owner's seat override: "" lets Nova pick. The hub's answer for it comes from its own query.
-  const [seatChoice, setSeatChoice] = useState("");
-  const [seatPick, setSeatPick] = useState<Pick | null>(null);
-  const [problem, setProblem] = useState<HubProblem | null>(null);
-  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [submitting, setSubmitting] = useState(false);
-
-  // Start from the namespace of the newest session, if there is one.
+/**
+ * The picker's answer (`null`: nothing to ask). Asked again at every refresh
+ * the hub answers, and soon after a failure; what it last said stays until the
+ * hub says otherwise, so asking again is never seen.
+ */
+function usePick(client: HubClient, query: { namespace: string; seat?: string } | null, answered: number, debounceMs = 0): { pick: Pick | null; problem: HubProblem | null; /** `answered` when it was asked. */ at: number } {
+  const [state, setState] = useState<{ key: string; pick: Pick | null; problem: HubProblem | null; at: number }>({ key: "", pick: null, problem: null, at: 0 });
+  const key = query ? JSON.stringify([query.namespace, query.seat ?? null]) : "";
   useEffect(() => {
-    if (active && !touched && suggested) setNamespace(suggested);
-  }, [active, touched, suggested]);
-
-  useEffect(() => {
-    if (!active) return;
-    setPick(null);
-    if (!NAMESPACE.test(namespace)) return;
+    if (key === "") return;
+    const [namespace, seat] = JSON.parse(key) as [string, string | null];
     let stale = false;
-    const t = setTimeout(async () => {
+    let t: ReturnType<typeof setTimeout>;
+    const ask = async () => {
       try {
-        const r = await client.seats({ namespace });
-        if (!stale) {
-          setPick(r.pick);
-          setProblem(null);
-          setFieldErrors((f) => ({ ...f, namespace: undefined }));
-        }
+        const r = await client.seats({ namespace, ...(seat !== null ? { seat } : {}) });
+        if (!stale) setState({ key, pick: r.pick, problem: null, at: answered });
       } catch (e) {
         if (stale) return;
-        const p = problemOf(e);
-        if (p.kind === "error" && (p.error.code === "permission-denied" || p.error.code === "invalid-input")) setFieldErrors((f) => ({ ...f, namespace: p.error.message }));
-        else setProblem(p);
+        const problem = problemOf(e);
+        setState((s) => ({ key, pick: s.key === key && problem.kind === "offline" ? s.pick : null, problem, at: answered }));
+        t = setTimeout(ask, RETRY_MS);
       }
-    }, 200);
+    };
+    t = setTimeout(ask, debounceMs);
     return () => {
       stale = true;
       clearTimeout(t);
     };
-  }, [client, active, namespace]);
+  }, [client, key, answered, debounceMs]);
+  return state.key === key && key !== "" ? state : { pick: null, problem: null, at: 0 };
+}
 
-  // A seat chosen: ask the hub whether it takes that seat here (seat=), and why not if it doesn't.
+type Lost = { startId: string; words: string; known: ReadonlySet<string>; since: number };
+
+function useNewSession(client: HubClient, active: boolean, suggested: string, { answered, asked }: { answered: number; asked: () => number }, sessions: readonly Session[] | null) {
+  const [namespace, setNamespace] = useState("");
+  const [project, setProject] = useState("");
+  // The owner's seat override: "" lets Nova pick. The hub's answer for it comes from its own query.
+  const [seatChoice, setSeatChoice] = useState("");
+  /** Why the last Start was refused. */
+  const [refused, setRefused] = useState<{ problem: HubProblem; since: number } | null>(null);
+  /** The last Start's answer was lost. Whether it was started is read off the hub's list, at every refresh. */
+  const [lost, setLost] = useState<Lost | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [submitting, setSubmitting] = useState(false);
+  const valid = active && NAMESPACE.test(namespace);
+  const auto = usePick(client, valid ? { namespace } : null, answered, 200);
+  const chosen = usePick(client, valid && seatChoice !== "" ? { namespace, seat: seatChoice } : null, answered, 200);
+
+  // Start from the namespace of the newest session, if there is one; never over one that is there.
+  const suggest = useRef(true);
   useEffect(() => {
-    if (!active) return;
-    setSeatPick(null);
-    if (seatChoice === "" || !NAMESPACE.test(namespace)) return;
-    let stale = false;
-    const t = setTimeout(async () => {
-      try {
-        const r = await client.seats({ namespace, seat: seatChoice });
-        if (!stale) setSeatPick(r.pick);
-      } catch (e) {
-        if (!stale) setProblem(problemOf(e));
-      }
-    }, 200);
-    return () => {
-      stale = true;
-      clearTimeout(t);
-    };
-  }, [client, active, namespace, seatChoice]);
+    if (active && suggest.current && suggested) {
+      suggest.current = false;
+      setNamespace((n) => n || suggested);
+    }
+  }, [active, suggested]);
+
+  const over = useCallback(() => {
+    setRefused(null);
+    setLost(null);
+  }, []);
+  useEffect(() => {
+    if (!active) over();
+  }, [active, over]);
+  // Refused because no seat could take it, and asked since, one can: the refusal is over.
+  const current = seatChoice === "" ? auto : chosen;
+  const canNow = current.pick?.seatId != null && (seatChoice === "" || current.pick.override?.honoured === true);
+  const refusal = refused && !(refused.problem.kind === "error" && refused.problem.error.code === "unavailable" && canNow && current.at > refused.since) ? refused.problem : null;
 
   const validate = () => {
     const errors: FieldErrors = {};
@@ -216,11 +259,15 @@ function useNewSession(client: HubClient, active: boolean, suggested: string) {
 
   const submit = async (): Promise<Session | null> => {
     if (!validate()) return null;
+    const input = { namespace, project, ...(seatChoice ? { seat: seatChoice } : {}) };
+    const words = JSON.stringify(input);
+    // The same again after a lost answer is the same Start: the hub starts it once.
+    const startId = lost?.words === words ? lost.startId : newSendId();
+    const known = lost?.words === words ? lost.known : new Set(sessions?.map((x) => x.id));
     setSubmitting(true);
-    setProblem(null);
+    over();
     try {
-      const r = await client.createSession({ namespace, project, ...(seatChoice ? { seat: seatChoice } : {}) });
-      setTouched(false);
+      const r = await client.createSession({ ...input, startId });
       setProject("");
       setSeatChoice("");
       return r.session;
@@ -229,31 +276,42 @@ function useNewSession(client: HubClient, active: boolean, suggested: string) {
       const issues = p.kind === "error" && Array.isArray(p.error.details?.["issues"]) ? (p.error.details["issues"] as { path: string; message: string }[]) : [];
       if (issues.length > 0) {
         setFieldErrors(Object.fromEntries(issues.map((i) => [i.path.replace(/^\//, ""), i.message])));
-      } else setProblem(p);
+      } else if (p.kind === "offline" || (p.kind === "error" && (p.error.code === "upstream-error" || p.status === 0 || (p.status >= 500 && p.status !== 503)))) setLost({ startId, words, known, since: asked() });
+      else setRefused({ problem: p, since: asked() });
       return null;
     } finally {
       setSubmitting(false);
     }
   };
 
+  // The namespace the hub refuses is said at its field; anything else is a notice.
+  const askProblem = auto.problem ?? chosen.problem;
+  const atField = askProblem?.kind === "error" && (askProblem.error.code === "permission-denied" || askProblem.error.code === "invalid-input") ? askProblem.error.message : undefined;
+  const found = lost ? sessions?.find((x) => !lost.known.has(x.id) && x.namespace === namespace && x.project === project) : undefined;
   return {
     namespace,
     project,
     setNamespace: (v: string) => {
-      setTouched(true);
+      suggest.current = false;
+      over();
       setNamespace(v.trim().toLowerCase());
       setFieldErrors((f) => ({ ...f, namespace: undefined }));
     },
     setProject: (v: string) => {
+      over();
       setProject(v.trim().toLowerCase());
       setFieldErrors((f) => ({ ...f, project: undefined }));
     },
-    pick,
+    pick: auto.pick,
     seatChoice,
-    setSeatChoice,
-    seatPick,
-    problem,
-    fieldErrors,
+    setSeatChoice: (v: string) => {
+      over();
+      setSeatChoice(v);
+    },
+    seatPick: chosen.pick,
+    problem: refusal ?? (atField === undefined ? askProblem : null),
+    lost: lost ? { state: found ? ("started" as const) : answered > lost.since ? ("not-started" as const) : ("unsure" as const), session: found } : null,
+    fieldErrors: { ...fieldErrors, namespace: fieldErrors.namespace ?? atField },
     submitting,
     submit,
   };
@@ -291,6 +349,18 @@ function useSignIn(client: HubClient, tokens: TokenStore) {
       setChecking(false);
     }
   };
+
+  // The hub didn't answer: until it does, that is asked again (without a token it answers "not signed in", which is an answer).
+  useEffect(() => {
+    if (!offline || signedIn) return;
+    const t = setInterval(() => {
+      client.health().then(
+        () => setOffline(false),
+        (e: unknown) => void (problemOf(e).kind !== "offline" && setOffline(false)),
+      );
+    }, RETRY_MS);
+    return () => clearInterval(t);
+  }, [client, offline, signedIn]);
 
   /** Forgets the token. `why` is shown on the sign-in screen. */
   const signOut = useCallback(
@@ -331,40 +401,48 @@ function useRoute(): [Route, (r: Route) => void] {
 export function App({ client, tokens }: { client: HubClient; tokens: TokenStore }) {
   const [route, go] = useRoute();
   const auth = useSignIn(client, tokens);
-  const { hub, refresh, answered } = useHub(client, auth.signedIn);
+  const { hub, refresh, add, answered, asked } = useHub(client, auth.signedIn);
   const { onProblem } = auth;
   useEffect(() => {
     if (hub.problem) onProblem(hub.problem);
   }, [hub.problem, onProblem]);
-  /** The owner asked to sign out with typed answers unsent. */
-  const [leaving, setLeaving] = useState(false);
-  useEffect(() => setLeaving(false), [route.name]);
   const onActivity = route.name === "activity" || route.name === "run";
-  const activity = useActivity(client, auth.signedIn, onActivity, onProblem);
+  const activity = useActivity(client, auth.signedIn, onActivity, answered, onProblem);
   // Counted only while it is known: a badge is never a guess.
   const waitingForOwner = activity.state.problem || activity.tooOld ? 0 : needAnswer(activity.state.views ?? []);
   const openId = route.name === "session" || route.name === "seat" ? route.id : null;
-  const hubUp = hub.problem === null && hub.sessions !== null;
   const offline = hub.problem?.kind === "offline";
-  const session = useSession(client, auth.signedIn && route.name === "session" ? route.id : null, hubUp, answered, refresh, onProblem);
+  const session = useSession(client, auth.signedIn && route.name === "session" ? route.id : null, answered, refresh, onProblem);
   const suggested = hub.sessions?.[0]?.namespace ?? "";
-  const create = useNewSession(client, auth.signedIn && route.name === "new", suggested);
+  const create = useNewSession(client, auth.signedIn && route.name === "new", suggested, { answered, asked }, hub.sessions);
 
-  // The seat page asks the picker what it would choose for this namespace now.
-  const [pickNow, setPickNow] = useState<{ pick: Pick | null; problem: HubProblem | null }>({ pick: null, problem: null });
   const openSession = hub.sessions?.find((s) => s.id === openId) ?? null;
+  // The seat page asks the picker what it would choose for this namespace now.
+  const pickNow = usePick(client, auth.signedIn && route.name === "seat" && openSession ? { namespace: openSession.namespace } : null, answered);
+  // Not in the list this tab has (started elsewhere since): the hub is asked before it is called not found.
+  const missing = auth.signedIn && openId !== null && hub.sessions !== null && openSession === null;
+  const [sought, setSought] = useState<string | null>(null);
   useEffect(() => {
-    if (!auth.signedIn || route.name !== "seat" || !openSession) return;
+    if (!missing) return;
     let stale = false;
-    setPickNow({ pick: null, problem: null });
-    client.seats({ namespace: openSession.namespace }).then(
-      (r) => !stale && setPickNow({ pick: r.pick, problem: null }),
-      (e: unknown) => !stale && setPickNow({ pick: null, problem: problemOf(e) }),
-    );
+    void refresh().then(() => !stale && setSought(openId));
     return () => {
       stale = true;
     };
-  }, [client, auth.signedIn, route.name, openSession?.namespace]);
+  }, [missing, openId, refresh]);
+  const seeking = (missing && sought !== openId) || (hub.sessions === null && !hub.problem);
+  const notFound: HubProblem = { kind: "error", status: 404, error: { code: "not-found", message: "This session was not found on the hub. It may have been started in a namespace this device can't reach.", retryable: false } };
+  // Signing out deletes unsent text: asked first.
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    if (route.name !== "sessions" || !auth.signedIn) setLeaving(false);
+  }, [route.name, auth.signedIn]);
+  const signOut = () => {
+    session.forget();
+    activity.store.forget();
+    clearDrafts();
+    auth.signOut();
+  };
 
   const groups = useMemo(() => sessionGroups(hub.sessions ?? [], hub.seats, { live: session.live, offline }), [hub.sessions, hub.seats, session.live, offline]);
   const loadingList = hub.sessions === null && hub.problem === null;
@@ -375,13 +453,6 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   const open = (id: string) => go({ name: "session", id });
 
   const sidebarEmpty = !auth.signedIn ? "Sign in to see sessions" : loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
-
-  const signOut = () => {
-    setLeaving(false);
-    session.forget();
-    activity.store.forget();
-    auth.signOut();
-  };
 
   let main;
   if (!auth.signedIn) {
@@ -396,8 +467,6 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onSubmit={() => void auth.submit()}
       />
     );
-  } else if (leaving && route.name === "sessions") {
-    main = <SignOutPage runs={activity.store.unsent().length} onSignOut={signOut} onStay={() => setLeaving(false)} />;
   } else if (onActivity) {
     const common = {
       state: activity.state,
@@ -429,28 +498,28 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onSeatChoice={create.setSeatChoice}
         seatPick={create.seatPick}
         problem={create.problem ?? (offline ? hub.problem : null)}
+        lost={create.lost?.state === "started" ? { state: "started", onOpen: () => create.lost?.session && open(create.lost.session.id) } : create.lost?.state ? { state: create.lost.state } : null}
         submitting={create.submitting}
         noSeatConnected={noSeatConnected}
         onSubmit={async () => {
           const s = await create.submit();
-          if (s) {
-            await refresh();
-            open(s.id);
-          }
+          if (s) add(s);
+          void refresh();
+          // Unless the owner has gone elsewhere meanwhile.
+          if (s && parseRoute(location.hash).name === "new") open(s.id);
         }}
         onBack={() => go({ name: "sessions" })}
       />
     );
   } else if (route.name === "session") {
-    const waiting = hub.sessions === null && !hub.problem;
     main = (
       <ChatView
         session={openSession}
         seat={seatOf(openSession)}
         seats={hub.seats}
         conversation={session.conv}
-        loading={session.loading || waiting}
-        loadProblem={session.loadProblem ?? (openSession === null && hub.sessions !== null ? { kind: "error", status: 404, error: { code: "not-found", message: "This session was not found on the hub. It may have been started in a namespace this device can't reach.", retryable: false } } : hub.sessions === null ? hub.problem : null)}
+        loading={session.loading || seeking}
+        loadProblem={session.loadProblem ?? (openSession === null ? (hub.problem ?? notFound) : null)}
         hubOffline={offline && hub.sessions !== null}
         actionProblem={session.actionProblem}
         unconfirmedSend={session.unconfirmedSend}
@@ -472,7 +541,8 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         seat={seatOf(openSession)}
         seats={hub.seats}
         pickNow={pickNow.pick}
-        pickProblem={pickNow.problem ?? (openSession ? null : hub.problem)}
+        pickProblem={openSession ? pickNow.problem : (hub.problem ?? notFound)}
+        loading={seeking}
         onBack={() => go({ name: "session", id: route.id })}
         onRetry={() => void refresh()}
       />
@@ -487,7 +557,8 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onOpen={open}
         onNew={() => go({ name: "new" })}
         onRetry={() => void refresh()}
-        onSignOut={() => (activity.store.unsent().length > 0 ? setLeaving(true) : signOut())}
+        onSignOut={() => (session.unsent() || unsentDrafts().length > 0 ? setLeaving(true) : signOut())}
+        signOutAsk={leaving ? { onSignOut: signOut, onStay: () => setLeaving(false) } : null}
         unreadable={hub.unreadable}
         noSeatConnected={noSeatConnected}
       />

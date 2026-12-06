@@ -199,11 +199,9 @@ export async function sendMessage(client: HubClient, sessionId: string, text: st
       h.onProblem(p);
       return notSent(p);
     }
-    h.onLive(true);
     try {
       return await settle(p);
     } finally {
-      h.onLive(false);
       h.afterSend();
     }
   }
@@ -233,11 +231,12 @@ export async function sendMessage(client: HubClient, sessionId: string, text: st
         problem = problemOf(e);
         cut = true;
       }
+      // No reply comes in while the hub is only being asked what it stored.
+      h.onLive(false);
       try {
         if (ownerId === null) resolve(await settle(problem));
         else if (cut) await checkReply(ownerId);
       } finally {
-        h.onLive(false);
         h.afterSend();
       }
     })();

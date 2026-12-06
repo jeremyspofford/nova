@@ -106,6 +106,24 @@ console's dev origins are in the hub's `allowedOrigins`
   tell whether a reply came", settled when it is back.
 - **Scrolling**: sending brings the conversation to its newest message;
   scrolled up while something new arrives, "Jump to latest" takes you down.
+- **The hub is the truth** (review 5): what a screen shows is asked for again
+  at every refresh the hub answers (every 10 s while the tab is visible, when
+  it becomes visible, when the network is back, after a Send), and what was on
+  screen stays until the answer: the session list, the seats, the open
+  session's messages, the picker's answer on Start a session and the seat page.
+  While the hub writes a reply that no stream here brings (after a reload, a
+  cut, or a send from another tab) the open session is asked for every 3 s.
+  Kept here only: a Send, Start or delete whose answer was lost, a reply
+  streaming in, typed text. Each ends with the hub's answer.
+- **A message without a reply** says what the hub says about it (`reply` in
+  its list): "Saved · replying", "Saved · nothing answered", "Saved · no
+  reply". The part of a reply that streamed in before it broke off stays under
+  its own message; only the newest message's failure is also a notice.
+- **Delete and Start**: "Not deleted" and "Not started" only when the hub's
+  list says so. A lost answer is asked about; until the hub can be asked, it
+  "isn't known". Start carries an id (`startId`), so it is done once.
+- **Signing out** deletes unsent text from this tab, and says so first. Being
+  signed out by the hub (401) keeps it.
 - **Content Security Policy** (`csp.ts`, a meta tag in `index.html`):
   `default-src 'self'`, `connect-src 'self'` (the hub is reached through this
   origin), no inline script; only the dev server allows inline styles.
@@ -122,7 +140,8 @@ spent, with pause, resume, stop and answer. Reference: Things 3.
   many runs wait for an answer.
 - **Keeping current** (`src/activity-store.ts`): events hold no content (ADR
   0001) and progress has no events, so an `agent.*` event, coming back to the
-  tab, and a poll (4 s on Activity, 15 s elsewhere) each fetch the list again.
+  tab, and the console's own refresh (10 s; every 4 s on Activity) each fetch
+  the list again.
   When a refresh fails, or the list is older than 35 s, the header says "Last
   known" and when, times stop, the controls are off and the badge goes.
 - **Rows hold their place** while the list is open: a run that ends or asks
@@ -147,8 +166,7 @@ spent, with pause, resume, stop and answer. Reference: Things 3.
   changes when a finished subagent's spend is added to its coordinator, so the
   console sometimes asks when nothing changed. It cannot rule out a question
   that changes while the answer is on its way.
-- **Signing out** forgets typed answers, after a warning. A sign-in that ran
-  out (401) keeps them.
+- **Signing out** deletes typed answers with the chat's unsent text (above).
 
 ## Screenshots and gates
 

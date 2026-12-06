@@ -44,15 +44,6 @@ async function shootActivity(page, hub, { token, base, out, only }) {
   await scene("run-not-found", "#activity/no-such-run");
   await scene("activity-signed-out", "#activity", { token: null });
 
-  await scene("run-sign-out", `#activity/${question}`, {
-    prepare: async () => {
-      await page.fill("textarea", "Count the four records only.");
-      await page.evaluate(() => { location.hash = "#sessions"; });
-      await page.click("button[aria-label='Sign out of the hub']");
-      await wait(300);
-    },
-  });
-
   // Simulated failures.
   const answer = (code, error) => (r) => r.fulfill({ status: code, contentType: "application/json", body: JSON.stringify({ error: { message: "simulated", retryable: false, ...error } }) });
   const list = /\/api\/agents$/;

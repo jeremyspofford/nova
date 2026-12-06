@@ -1,13 +1,14 @@
-// The Activity store, kept fresh while signed in: the hub's events, a timer
-// (faster while an Activity page is shown), and at once when the tab or the
+// The Activity store, kept fresh while signed in: the hub's events, every
+// refresh of the console the hub answers (`answered`, App.tsx), and, while an
+// Activity page is shown, a faster timer and at once when the tab or the
 // network comes back.
 
 import { useEffect, useMemo, useReducer, useSyncExternalStore } from "react";
-import { ActivityStore, POLL_AWAY_MS, POLL_MS, STALE_AFTER_MS } from "./activity-store.ts";
+import { ActivityStore, POLL_MS, STALE_AFTER_MS } from "./activity-store.ts";
 import type { ActivityState } from "./activity-store.ts";
 import type { HubClient, HubProblem } from "./api.ts";
 
-export function useActivity(client: HubClient, signedIn: boolean, watching: boolean, onProblem: (p: HubProblem) => void): { store: ActivityStore; state: ActivityState; tooOld: boolean } {
+export function useActivity(client: HubClient, signedIn: boolean, watching: boolean, answered: number, onProblem: (p: HubProblem) => void): { store: ActivityStore; state: ActivityState; tooOld: boolean } {
   const store = useMemo(() => new ActivityStore(client, onProblem), [client, onProblem]);
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const [, look] = useReducer((n: number) => n + 1, 0);
@@ -23,13 +24,16 @@ export function useActivity(client: HubClient, signedIn: boolean, watching: bool
   }, [store, signedIn]);
 
   useEffect(() => {
-    if (!signedIn) return;
-    void store.refresh();
+    if (signedIn) void store.refresh();
+  }, [store, signedIn, watching, answered]);
+
+  useEffect(() => {
+    if (!signedIn || !watching) return;
     const visible = () => document.visibilityState === "visible";
     const t = setInterval(() => {
       look();
       if (visible()) void store.refresh();
-    }, watching ? POLL_MS : POLL_AWAY_MS);
+    }, POLL_MS);
     const onBack = () => {
       look();
       if (visible()) void store.refresh();
