@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["infra/**/*.ts", "vitest.config.ts"],
+  "exclude": ["infra/ci/test/fixtures/**"]
+}

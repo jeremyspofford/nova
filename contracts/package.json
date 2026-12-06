@@ -1,0 +1,7 @@
+{
+  "name": "@nova/contracts",
+  "private": true,
+  "type": "module",
+  "description": "Nova's ports, schemas, events and error taxonomy. No implementations.",
+  "exports": { "./*": "./*.ts", ".": "./index.ts" }
+}
