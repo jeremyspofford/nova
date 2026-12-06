@@ -139,7 +139,7 @@ export interface HubServerOptions {
   devices?: DeviceRegistryPort;
   /** Backups; without it the /api/backup routes answer 404. */
   backup?: BackupService;
-  /** Called after a memory or a chat message was deleted through the API (backups use it to back up soon after). */
+  /** Called after a memory or a chat message was deleted, or a machine unpaired, through the API (backups use it to back up soon after). */
   onDeleted?: () => void;
   /** Seat driving (novad's side): without it the /api/device/seats/* routes answer 404. */
   seatRelay?: SeatRelayRoutes;
@@ -564,7 +564,10 @@ export function createHubServer(options: HubServerOptions): Server {
       if (id !== undefined && parts.length === 3 && method === "GET") return reply(await devices.getDevice(id));
       if (id !== undefined && parts.length === 4 && method === "POST" && action === "unpair") {
         const r = await devices.unpair(id, "owner");
-        if (r.ok) log(`${principal.id} unpaired device ${id}`);
+        if (r.ok) {
+          log(`${principal.id} unpaired device ${id}`);
+          options.onDeleted?.();
+        }
         return reply(r, 200, () => ({ deviceId: id, unpaired: true }));
       }
     }
@@ -623,7 +626,10 @@ export function createHubServer(options: HubServerOptions): Server {
       }
       if (url.pathname === "/api/device/unpair" && method === "POST") {
         const r = await devices.unpair(caller.deviceId, "device");
-        if (r.ok) log(`device ${caller.deviceId} unpaired itself`);
+        if (r.ok) {
+          log(`device ${caller.deviceId} unpaired itself`);
+          options.onDeleted?.();
+        }
         return r.ok ? reply(200, { deviceId: caller.deviceId, unpaired: true }) : fail(r.error);
       }
       reply(404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname.slice(0, 200)}`, retryable: false } });

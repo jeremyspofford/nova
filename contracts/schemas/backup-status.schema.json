@@ -20,7 +20,17 @@
     "latestSnapshot": { "$ref": "#/$defs/SnapshotRef" },
     "lastBackup": { "$ref": "#/$defs/BackupRun" },
     "lastProof": { "$ref": "#/$defs/ProofRun" },
-    "lastRestore": { "$ref": "#/$defs/RestoreRun" }
+    "lastRestore": { "$ref": "#/$defs/RestoreRun" },
+    "provenSnapshot": { "$ref": "#/$defs/ProvenSnapshot" },
+    "unprovenSnapshots": { "description": "Snapshots made after the one the last passed restore-proof checked: never proven yet.", "type": "integer", "minimum": 0 },
+    "proofStaleAt": { "description": "When the restore-proof is overdue: two proof intervals (48 hours) after the last passed proof, or after the first snapshot when none has passed. Later than this, health is degraded.", "$ref": "common.schema.json#/$defs/Timestamp" },
+    "replacedFolders": {
+      "description": "Folders a restore replaced, kept beside their place (<folder>.replaced-<time>). Deleting a memory or a message does not reach them; npm run hub:restore -- --remove-replaced removes them. Source names and times only, never a path.",
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/ReplacedFolder" }
+    },
+    "restoreInProgress": { "$ref": "#/$defs/RestoreInProgress" }
   },
   "$defs": {
     "SnapshotId": {
@@ -74,7 +84,8 @@
         "files": { "type": "integer", "minimum": 0 },
         "bytes": { "type": "integer", "minimum": 0 },
         "changedDuringBackup": { "description": "Files that changed while the backup ran; the restore-proof does not hold them against the snapshot.", "type": "integer", "minimum": 0 },
-        "removedSnapshots": { "description": "Old snapshots the retention policy removed after this backup.", "type": "integer", "minimum": 0 }
+        "removedSnapshots": { "description": "Old snapshots the retention policy removed after this backup.", "type": "integer", "minimum": 0 },
+        "links": { "description": "Symbolic links in the backed-up folders. A restore refuses a snapshot that holds one, so health is degraded while any is there.", "type": "integer", "minimum": 0 }
       }
     },
     "ProofRun": {
@@ -97,7 +108,7 @@
     },
     "RestoreRun": {
       "title": "RestoreRun",
-      "description": "The last restore. hiddenMemories: memories the snapshot holds that were deleted later, kept hidden (their tombstones carried over). droppedMessages: chat messages the snapshot holds that were deleted later, left out.",
+      "description": "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. code interrupted: a restore was interrupted and --recover put everything back.",
       "type": "object",
       "additionalProperties": false,
       "required": ["at", "outcome"],
@@ -107,7 +118,43 @@
         "snapshotId": { "$ref": "#/$defs/SnapshotId" },
         "code": { "$ref": "common.schema.json#/$defs/Identifier" },
         "hiddenMemories": { "type": "integer", "minimum": 0 },
-        "droppedMessages": { "type": "integer", "minimum": 0 }
+        "droppedMessages": { "type": "integer", "minimum": 0 },
+        "removedDevices": { "type": "integer", "minimum": 0 },
+        "unverified": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ProvenSnapshot": {
+      "title": "ProvenSnapshot",
+      "description": "The snapshot the last passed restore-proof checked, and when.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "time", "provenAt"],
+      "properties": {
+        "id": { "$ref": "#/$defs/SnapshotId" },
+        "time": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "provenAt": { "$ref": "common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "ReplacedFolder": {
+      "title": "ReplacedFolder",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "since"],
+      "properties": {
+        "source": { "$ref": "common.schema.json#/$defs/Identifier" },
+        "since": { "description": "When the restore that replaced it ran.", "$ref": "common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "RestoreInProgress": {
+      "title": "RestoreInProgress",
+      "description": "A restore started and has not finished. While its process (pid) runs it is in progress; once that process is gone it was interrupted: the hub does not start, and npm run hub:restore -- --recover puts back what it moved.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startedAt", "pid"],
+      "properties": {
+        "startedAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "snapshotId": { "$ref": "#/$defs/SnapshotId" },
+        "pid": { "type": "integer", "minimum": 1 }
       }
     }
   }

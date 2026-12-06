@@ -28,6 +28,13 @@
 //   snapshot twice gives the same tree.
 // - On an Err, what restore() left in the target is not to be used (the
 //   caller restores into a staging folder and discards it).
+// - A snapshot is data from outside (a damaged or hostile repository):
+//   restore() never writes outside the target, nor through a link. A
+//   snapshot entry whose path has an empty, "." or ".." segment or is
+//   absolute, or that lies under a link entry, makes restore() fail
+//   (NovaUpstreamError, summary "integrity"), with nothing written outside
+//   the target. Core refuses any link, hard link or special file in a
+//   restored tree before it goes live, as a second wall.
 //
 // Secrets
 // - The repository is encrypted at rest: no file in it holds a backed-up
@@ -58,9 +65,15 @@
 //   its manifest. forget() never removes the newest snapshot.
 //
 // Errors are the shared taxonomy only; an unreachable repository (a remote
-// that is down, a disk not mounted) is NovaUnavailableError.
+// that is down, a disk not mounted) is NovaUnavailableError. No error,
+// log line, health() message or snapshot info ever holds the repository's
+// location: a remote's can hold a credential (user:password@host), and a
+// local one is a path the owner typed. Core passes an engine's error on
+// with a fixed message for its code only (core/backup/service.ts
+// engineError), never the engine's words.
 //
-// Contract suite: tests/contract/backup/.
+// Contract suite: tests/contract/backup/. Its fixture plants raw snapshots
+// (BackupFixture.plantSnapshot) to prove a malicious one is refused.
 
 import type { Result, ServiceHealth, Timestamp } from "./primitives.ts";
 

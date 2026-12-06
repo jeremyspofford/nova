@@ -1,59 +1,61 @@
 // Deletion wins over an older backup (ADR 0001): a chat message deleted
-// after the snapshot being restored must not come back. Chat keeps no
-// tombstones; its journal records every deletion as a content-free
-// "message.deleted" line (session id + message id). Before a restored chat
-// tree goes live, every message the newer journal (the chat folder being
-// replaced, if it is still there, and the newest snapshot's .journal/) says
-// was deleted is removed from the restored tree. Only ids are read; nothing
-// is logged but the count.
+// after the snapshot being restored must not come back, now or later.
+//
+// Chat keeps no tombstones; its journal records every deletion as a
+// content-free "message.deleted" line (session id + message id). Before a
+// restored chat tree goes live, for every such line in newer knowledge (the
+// chat folder being replaced, if it is still there, and the newest
+// snapshot's .journal/):
+//   - the message's file is removed from the restored tree, and
+//   - the line itself is carried into the restored journal (ids only, as it
+//     was), so the deletion is in the next backup too, and a later restore
+//     of this same older snapshot still knows it.
+// Only ids are read; nothing is logged but the count. Files are read
+// without following links (lstat, O_NOFOLLOW): the newer folder is the
+// owner's and may hold anything.
 
-import { lstat, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { JournalEntry } from "@nova/contracts/schemas/journal-entry";
+import { carryJournalLines, readJournalEntries, type JournalValidator } from "../memory/journal.ts";
 
-/** Folders under the chat root holding deletion records, relative to it. */
+/** What under the chat root holds its deletion records, relative to it. */
 export const CHAT_DELETION_PATHS = [".journal"] as const;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-async function jsonlFiles(dir: string): Promise<string[]> {
-  let names: string[];
-  try {
-    names = await readdir(dir);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw e;
-  }
-  const out: string[] = [];
-  for (const n of names) {
-    const p = join(dir, n);
-    const st = await lstat(p);
-    if (st.isDirectory()) out.push(...(await jsonlFiles(p)));
-    else if (st.isFile() && n.endsWith(".jsonl")) out.push(p);
-  }
-  return out;
-}
+const deletedMessage = (e: Record<string, unknown>): { sessionId: string; messageId: string } | undefined => {
+  const ref = e["ref"] as { id?: unknown } | undefined;
+  if (e["kind"] !== "message.deleted" || typeof e["sessionId"] !== "string" || typeof ref?.id !== "string") return undefined;
+  if (!ID.test(e["sessionId"]) || !ID.test(ref.id)) return undefined;
+  return { sessionId: e["sessionId"], messageId: ref.id };
+};
 
-/** Removes from `stagedRoot` every message `newerRoot`'s journal records as deleted. Answers how many were removed. */
-export async function carryChatDeletions(newerRoot: string, stagedRoot: string): Promise<number> {
+/**
+ * Removes from `stagedRoot` every message `newerRoot`'s journal records as
+ * deleted, and carries those journal lines into `stagedRoot`'s journal.
+ * Answers how many messages were removed.
+ */
+export async function carryChatDeletions(newerRoot: string, stagedRoot: string, validateJournal: JournalValidator): Promise<number> {
   let dropped = 0;
-  for (const f of await jsonlFiles(join(newerRoot, ".journal"))) {
-    for (const line of (await readFile(f, "utf8")).split("\n")) {
-      if (!line.includes('"message.deleted"')) continue;
-      let e: { kind?: unknown; sessionId?: unknown; ref?: { id?: unknown } };
-      try {
-        e = JSON.parse(line) as typeof e;
-      } catch {
-        continue; // a torn line
-      }
-      if (e.kind !== "message.deleted" || typeof e.sessionId !== "string" || typeof e.ref?.id !== "string") continue;
-      if (!ID.test(e.sessionId) || !ID.test(e.ref.id)) continue;
-      const file = join(stagedRoot, "sessions", e.sessionId, `${e.ref.id}.md`);
-      const there = await lstat(file).then(() => true, () => false);
-      if (there) {
-        await rm(file, { force: true });
-        dropped++;
-      }
+  for (const e of await readJournalEntries(newerRoot)) {
+    const d = deletedMessage(e);
+    if (!d) continue;
+    const dir = join(stagedRoot, "sessions", d.sessionId);
+    const dirSt = await lstat(dir).catch(() => undefined);
+    if (!dirSt?.isDirectory()) continue;
+    const file = join(dir, `${d.messageId}.md`);
+    const st = await lstat(file).catch(() => undefined);
+    if (st && !st.isDirectory()) {
+      await rm(file, { force: true });
+      dropped++;
     }
   }
+  await carryJournalLines(newerRoot, stagedRoot, (e: JournalEntry) => deletedMessage(e as unknown as Record<string, unknown>) !== undefined, validateJournal);
   return dropped;
+}
+
+/** The chat carrier a restore runs (core/backup/restore.ts), with the journal validator the composition root hands in. */
+export function makeChatCarrier(o: { validateJournal: JournalValidator }) {
+  return { paths: CHAT_DELETION_PATHS, carry: (newer: string, staged: string) => carryChatDeletions(newer, staged, o.validateJournal) };
 }

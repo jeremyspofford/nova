@@ -27,6 +27,8 @@ export interface BackupRun {
     changedDuringBackup?: number;
     /** Old snapshots the retention policy removed after this backup. */
     removedSnapshots?: number;
+    /** Symbolic links in the backed-up folders. A restore refuses a snapshot that holds one, so health is degraded while any is there. */
+    links?: number;
 }
 /** The last restore-proof: the snapshot restored into a scratch folder and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode). failed: code says why; the counts say how much did not match. */
 export interface ProofRun {
@@ -41,7 +43,7 @@ export interface ProofRun {
     /** Files that changed while the backup ran, not checked. */
     skippedChanged?: number;
 }
-/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later, kept hidden (their tombstones carried over). droppedMessages: chat messages the snapshot holds that were deleted later, left out. */
+/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. code interrupted: a restore was interrupted and --recover put everything back. */
 export interface RestoreRun {
     at: Timestamp;
     outcome: "ok" | "failed";
@@ -49,6 +51,25 @@ export interface RestoreRun {
     code?: Identifier;
     hiddenMemories?: number;
     droppedMessages?: number;
+    removedDevices?: number;
+    unverified?: number;
+}
+/** The snapshot the last passed restore-proof checked, and when. */
+export interface ProvenSnapshot {
+    id: SnapshotId;
+    time: Timestamp;
+    provenAt: Timestamp;
+}
+export interface ReplacedFolder {
+    source: Identifier;
+    /** When the restore that replaced it ran. */
+    since: Timestamp;
+}
+/** A restore started and has not finished. While its process (pid) runs it is in progress; once that process is gone it was interrupted: the hub does not start, and npm run hub:restore -- --recover puts back what it moved. */
+export interface RestoreInProgress {
+    startedAt: Timestamp;
+    snapshotId?: SnapshotId;
+    pid: number;
 }
 /** How Nova's backups stand (docs/plans/phase1-backup-restore.md). The hub writes it to <backup stateDir>/backup-status.json (0600, outside the data folder) after every backup, restore-proof and restore; novad's recovery page reads it, so it is there to read when the hub is down. Ids, times, counts and codes only: never a path, a file name, the repository's location (a remote location can hold a credential) or content. */
 export interface BackupStatus {
@@ -64,6 +85,14 @@ export interface BackupStatus {
     lastBackup?: BackupRun;
     lastProof?: ProofRun;
     lastRestore?: RestoreRun;
+    provenSnapshot?: ProvenSnapshot;
+    /** Snapshots made after the one the last passed restore-proof checked: never proven yet. */
+    unprovenSnapshots?: number;
+    /** When the restore-proof is overdue: two proof intervals (48 hours) after the last passed proof, or after the first snapshot when none has passed. Later than this, health is degraded. */
+    proofStaleAt?: Timestamp;
+    /** Folders a restore replaced, kept beside their place (<folder>.replaced-<time>). Deleting a memory or a message does not reach them; npm run hub:restore -- --remove-replaced removes them. Source names and times only, never a path. */
+    replacedFolders?: ReplacedFolder[];
+    restoreInProgress?: RestoreInProgress;
 }
 /** The JSON Schema (draft 2020-12) these types are generated from. */
 export declare const backupStatusSchema: {
@@ -108,6 +137,29 @@ export declare const backupStatusSchema: {
         };
         readonly lastRestore: {
             readonly $ref: "#/$defs/RestoreRun";
+        };
+        readonly provenSnapshot: {
+            readonly $ref: "#/$defs/ProvenSnapshot";
+        };
+        readonly unprovenSnapshots: {
+            readonly description: "Snapshots made after the one the last passed restore-proof checked: never proven yet.";
+            readonly type: "integer";
+            readonly minimum: 0;
+        };
+        readonly proofStaleAt: {
+            readonly description: "When the restore-proof is overdue: two proof intervals (48 hours) after the last passed proof, or after the first snapshot when none has passed. Later than this, health is degraded.";
+            readonly $ref: "common.schema.json#/$defs/Timestamp";
+        };
+        readonly replacedFolders: {
+            readonly description: "Folders a restore replaced, kept beside their place (<folder>.replaced-<time>). Deleting a memory or a message does not reach them; npm run hub:restore -- --remove-replaced removes them. Source names and times only, never a path.";
+            readonly type: "array";
+            readonly maxItems: 1000;
+            readonly items: {
+                readonly $ref: "#/$defs/ReplacedFolder";
+            };
+        };
+        readonly restoreInProgress: {
+            readonly $ref: "#/$defs/RestoreInProgress";
         };
     };
     readonly $defs: {
@@ -205,6 +257,11 @@ export declare const backupStatusSchema: {
                     readonly type: "integer";
                     readonly minimum: 0;
                 };
+                readonly links: {
+                    readonly description: "Symbolic links in the backed-up folders. A restore refuses a snapshot that holds one, so health is degraded while any is there.";
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
             };
         };
         readonly ProofRun: {
@@ -251,7 +308,7 @@ export declare const backupStatusSchema: {
         };
         readonly RestoreRun: {
             readonly title: "RestoreRun";
-            readonly description: "The last restore. hiddenMemories: memories the snapshot holds that were deleted later, kept hidden (their tombstones carried over). droppedMessages: chat messages the snapshot holds that were deleted later, left out.";
+            readonly description: "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. code interrupted: a restore was interrupted and --recover put everything back.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["at", "outcome"];
@@ -276,6 +333,66 @@ export declare const backupStatusSchema: {
                 readonly droppedMessages: {
                     readonly type: "integer";
                     readonly minimum: 0;
+                };
+                readonly removedDevices: {
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+                readonly unverified: {
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+            };
+        };
+        readonly ProvenSnapshot: {
+            readonly title: "ProvenSnapshot";
+            readonly description: "The snapshot the last passed restore-proof checked, and when.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["id", "time", "provenAt"];
+            readonly properties: {
+                readonly id: {
+                    readonly $ref: "#/$defs/SnapshotId";
+                };
+                readonly time: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+                readonly provenAt: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+            };
+        };
+        readonly ReplacedFolder: {
+            readonly title: "ReplacedFolder";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["source", "since"];
+            readonly properties: {
+                readonly source: {
+                    readonly $ref: "common.schema.json#/$defs/Identifier";
+                };
+                readonly since: {
+                    readonly description: "When the restore that replaced it ran.";
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+            };
+        };
+        readonly RestoreInProgress: {
+            readonly title: "RestoreInProgress";
+            readonly description: "A restore started and has not finished. While its process (pid) runs it is in progress; once that process is gone it was interrupted: the hub does not start, and npm run hub:restore -- --recover puts back what it moved.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["startedAt", "pid"];
+            readonly properties: {
+                readonly startedAt: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+                readonly snapshotId: {
+                    readonly $ref: "#/$defs/SnapshotId";
+                };
+                readonly pid: {
+                    readonly type: "integer";
+                    readonly minimum: 1;
                 };
             };
         };

@@ -37,7 +37,9 @@
 //   backup           -> core/backup BackupService when config.backup is set; the engine from
 //                       installedBackupEngine (none yet: adapters/backup-restic/ is Track B's),
 //                       or BuildOptions.backupEngine (tests hand in the reference repository).
-//                       The hub holds <stateDir>/hub.lock while it runs (a restore refuses then).
+//                       The hub takes <stateDir>/data.lock (core/backup/lock.ts) before it opens
+//                       any store and holds it until close(): it does not start while a restore
+//                       holds it or one was interrupted, and a restore refuses while it runs.
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -72,8 +74,10 @@ import { DrivenSeatProvider } from "../../seats/driven-provider.ts";
 import { seatDriveValidators } from "@nova/shared/seat-drive-validator";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { BackupService } from "../../backup/service.ts";
-import { hubRunning, releaseHubLock, takeHubLock } from "../../backup/state.ts";
-import { backupSettingProblems, hubBackupSources, installedBackupEngine, type BackupEngineFactory } from "./backup.ts";
+import { acquireDataLock, type DataLock } from "../../backup/lock.ts";
+import { restoreInterrupted } from "../../backup/restore.ts";
+import { removeRestoringLeftovers, removeStagingLeftovers } from "../../backup/folders.ts";
+import { backupSettingProblems, hubBackupSources, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 
 export interface BuildOptions {
   /** Switch on dev sign-in. Only honoured when the hub listens on a loopback address. */
@@ -125,16 +129,36 @@ export interface Hub {
 
 export async function buildHub(config: HubConfig, options: BuildOptions = {}): Promise<Hub> {
   const log = options.log ?? ((l: string) => console.log(l));
-
-  // Backups first: a hub with bad backup settings, or a second hub on the same
-  // state folder, does not start. The lock (a restore refuses while it is
-  // held) is taken once everything is built.
-  let backup: BackupService | undefined;
+  // Backups first: a hub with bad backup settings does not start, and the data
+  // lock is taken before any store opens: not while a restore holds it, not
+  // after one was interrupted, and never two hubs on one data folder.
+  let lock: DataLock | undefined;
   if (config.backup) {
     const problems = backupSettingProblems(config);
     if (problems.length > 0) throw new Error(`backup settings are invalid:\n  - ${problems.join("\n  - ")}`);
-    if (hubRunning(config.backup.stateDir)) throw new Error("another hub is running with this backup state folder (its hub.lock names a live process)");
+    const taken = acquireDataLock(config.backup.stateDir, "hub", log);
+    if (!taken.ok) throw new Error(`the hub does not start: ${taken.error.message}`);
+    lock = taken.value;
+    if (restoreInterrupted(config.backup.stateDir)) {
+      lock.release();
+      throw new Error("the hub does not start: a restore was interrupted; put it back first: npm run hub:restore -- --recover");
+    }
+    const left = removeStagingLeftovers(config.backup.stateDir) + removeRestoringLeftovers(hubBackupSources(config));
+    if (left > 0) log(`backup: removed ${left} leftover(s) of an earlier restore`);
+  }
+  try {
+    return await buildHubLocked(config, options, log, lock);
+  } catch (e) {
+    lock?.release();
+    throw e;
+  }
+}
+
+async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l: string) => void, lock: DataLock | undefined): Promise<Hub> {
+  let backup: BackupService | undefined;
+  if (config.backup) {
     const b = config.backup;
+    const soulFile = soulOutsideBackup(config);
     backup = new BackupService({
       ...(() => {
         const engine = (options.backupEngine ?? installedBackupEngine)(b);
@@ -146,6 +170,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       retention: b.keep,
       afterDeleteMs: b.afterDeleteMs,
       ...(config.configFile ? { hubConfigFile: config.configFile } : {}),
+      ...(soulFile ? { soulFile } : {}),
       validateStatus: validateBackupStatus,
       log,
     });
@@ -297,10 +322,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log: (l) => log(`hub: ${l}`),
   });
 
-  if (backup && config.backup) {
-    takeHubLock(config.backup.stateDir);
-    await backup.start();
-  }
+  if (backup) await backup.start();
 
   let address: AddressInfo | undefined;
   return {
@@ -339,7 +361,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       await runtime.close();
       if (devToken !== undefined) rmSync(tokenFile, { force: true });
       backup?.close();
-      if (config.backup) releaseHubLock(config.backup.stateDir);
+      lock?.release();
     },
   };
 }

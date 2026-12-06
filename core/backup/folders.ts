@@ -1,0 +1,130 @@
+// What a restore leaves beside the data folders, and the check a staged
+// snapshot passes before anything goes live.
+//
+//   <folder>.replaced-<time>      the folder a restore replaced (D4: kept, never thrown away).
+//                                 Deleting a memory or a message does not reach it: health and
+//                                 the status file say it is there and how old it is, and
+//                                 npm run hub:restore -- --remove-replaced removes them.
+//   .<folder>.restoring-<time>    a restored folder on its way in (next to its place, so the
+//                                 last step is a rename on one file system). Only a crash
+//                                 leaves one; removed by the next restore or hub start.
+
+import { lstat, readdir } from "node:fs/promises";
+import { readdirSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import type { BackupSource } from "@nova/contracts/ports/backup.port";
+
+const STAMP = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;
+
+/** The time a restore stamped into a folder name ("2026-12-06T20-29-05-529Z"), as ISO; undefined when it is not one. */
+export function stampTime(stamp: string): string | undefined {
+  const m = STAMP.exec(stamp);
+  if (!m) return undefined;
+  const iso = `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`;
+  return Number.isNaN(Date.parse(iso)) ? undefined : iso;
+}
+
+/** A time as a folder-name stamp. */
+export const stampOf = (d: Date) => d.toISOString().replace(/[:.]/g, "-");
+
+export interface ReplacedFolder {
+  source: string;
+  path: string;
+  /** When the restore that replaced it ran. */
+  since: string;
+}
+
+/** The replaced folders kept beside the sources' places, oldest first. */
+export function findReplacedFolders(sources: readonly BackupSource[]): ReplacedFolder[] {
+  const out: ReplacedFolder[] = [];
+  for (const s of sources) {
+    const prefix = `${basename(s.path)}.replaced-`;
+    let names: string[];
+    try {
+      names = readdirSync(dirname(s.path));
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      if (!n.startsWith(prefix)) continue;
+      const since = stampTime(n.slice(prefix.length));
+      if (since) out.push({ source: s.name, path: join(dirname(s.path), n), since });
+    }
+  }
+  return out.sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
+}
+
+/** Removes `.<folder>.restoring-*` folders a crash left beside the sources' places. Answers how many. */
+export function removeRestoringLeftovers(sources: readonly BackupSource[]): number {
+  let n = 0;
+  for (const s of sources) {
+    const prefix = `.${basename(s.path)}.restoring-`;
+    let names: string[];
+    try {
+      names = readdirSync(dirname(s.path));
+    } catch {
+      continue;
+    }
+    for (const x of names) {
+      if (!x.startsWith(prefix)) continue;
+      rmSync(join(dirname(s.path), x), { recursive: true, force: true });
+      n++;
+    }
+  }
+  return n;
+}
+
+/** Removes `restore-*` staging folders a crash left in the state folder. Answers how many. */
+export function removeStagingLeftovers(stateDir: string): number {
+  let n = 0;
+  let names: string[];
+  try {
+    names = readdirSync(stateDir);
+  } catch {
+    return 0;
+  }
+  for (const x of names) {
+    if (!/^restore-[0-9a-f]+$/.test(x)) continue;
+    rmSync(join(stateDir, x), { recursive: true, force: true });
+    n++;
+  }
+  return n;
+}
+
+export type TreeProblem = "symbolic link" | "hard link" | "special file";
+
+/**
+ * A staged tree goes live only when it holds folders and plain files: a
+ * symbolic link could carry a later write (a carrier's, a store's) out of
+ * the data folder, a hard link shares its bytes with a file elsewhere, and a
+ * device, fifo or socket is nothing Nova writes. Nothing is followed.
+ */
+export async function checkStagedTree(root: string): Promise<{ ok: true } | { ok: false; problem: TreeProblem; count: number }> {
+  const found = new Map<TreeProblem, number>();
+  const note = (p: TreeProblem) => found.set(p, (found.get(p) ?? 0) + 1);
+  const walk = async (dir: string): Promise<void> => {
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw e;
+    }
+    for (const n of names) {
+      const p = join(dir, n);
+      const st = await lstat(p);
+      if (st.isSymbolicLink()) note("symbolic link");
+      else if (st.isDirectory()) await walk(p);
+      else if (!st.isFile()) note("special file");
+      else if (st.nlink > 1) note("hard link");
+    }
+  };
+  const top = await lstat(root).catch(() => undefined);
+  if (top?.isSymbolicLink()) return { ok: false, problem: "symbolic link", count: 1 };
+  if (top?.isDirectory()) await walk(root);
+  for (const p of ["symbolic link", "hard link", "special file"] as const) {
+    const count = found.get(p);
+    if (count) return { ok: false, problem: p, count };
+  }
+  return { ok: true };
+}
