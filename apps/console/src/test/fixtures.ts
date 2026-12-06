@@ -3,7 +3,7 @@
 import type { ChatMessage, Seat, Session } from "../wire.ts";
 
 export const NO_SEAT =
-  "No model seat is connected yet. This session's seat is Claude (subscription), a subscription seat on beelink, and this hub has no connection to it, so nothing answered. Your message is saved.";
+  "When this was sent, the hub had no connection to Claude (subscription), a subscription seat on beelink, so nothing answered. Your message is saved.";
 
 export const session: Session = {
   id: "s-1",
@@ -35,7 +35,7 @@ export const hiddenSession: Session = {
 
 /** The hub's 409-style conflict, as the stream's final error (core/chat/service.ts). */
 export const LOCATION_CHANGED =
-  "This session's seat, Qwen (local), ran on your own machines when the session recorded it and now runs in the cloud. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved. Start a new session to go on.";
+  "When this was sent, this session's seat, Qwen (local), ran in the cloud; it ran on your own machines when the session recorded it. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved.";
 
 /** The hub's seat-changed reason (core/chat/service.ts #move). */
 export const MOVED =

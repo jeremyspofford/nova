@@ -118,12 +118,12 @@ const fail = (code: string, message: string) => ({ type: "error" as const, error
 describe("refused before the hub stored it: the text stays in the field", () => {
   const cases: [string, Reply, string][] = [
     ["503 a message file unreadable", hubError(503, "unavailable", "a message in this session could not be read (EACCES); the list is not shown with a gap in it"), "could not be read"],
-    ["409 seat location changed", hubError(409, "conflict", LOCATION_CHANGED), "Start a new session to go on"],
+    ["409 seat location changed", hubError(409, "conflict", LOCATION_CHANGED), "so nothing was sent"],
     ["403 outside the namespaces", hubError(403, "permission-denied", 'namespace "client/acme" is outside what you may reach'), "outside what you may reach"],
     ["429 rate-limited", hubError(429, "rate-limited", "Too many messages; try again in a minute."), "try again in a minute"],
     ["401 signed out", { refuse: { kind: "signed-out", message: "Sign-in required." } }, "Sign in again"],
     ["the hub is down (asked, nothing stored)", { refuse: { kind: "offline" } }, "isn't among the saved messages"],
-    ["an error before the message was stored", { events: [fail("unavailable", NO_SEAT)] }, "No model seat is connected yet"],
+    ["an error before the message was stored", { events: [fail("unavailable", NO_SEAT)] }, "the hub had no connection to"],
     ["the stream cut before the message was stored", { events: [], cutBeforeEnd: true }, "isn't among the saved messages"],
   ];
   for (const [name, reply, words] of cases) {
@@ -141,8 +141,8 @@ describe("stored, then no reply: the text is the saved message, and the failure 
     ["no seat connected", [stored, fail("unavailable", NO_SEAT)], NO_SEAT],
     [
       "the seat moved, then the new seat was usage-limited too",
-      [stored, { type: "seat-changed", move: { seatHidden: false, from: "claude-sub", to: "local-qwen", reason: MOVED } }, fail("rate-limited", "Qwen (local) hit its usage limit. Your message is saved. No other seat can take this session right now.")],
-      "No other seat can take this session right now",
+      [stored, { type: "seat-changed", move: { seatHidden: false, from: "claude-sub", to: "local-qwen", reason: MOVED } }, fail("rate-limited", "Qwen (local) hit its usage limit. Your message is saved. No other seat could take this session then.")],
+      "No other seat could take this session then",
     ],
     ["the seat's location changed (conflict)", [stored, fail("conflict", LOCATION_CHANGED)], LOCATION_CHANGED],
     ["the stream cut after storing", [stored, fail("unavailable", "The connection to the hub closed before the reply finished. Your message is saved; no reply was stored.")], "Your message is saved"],

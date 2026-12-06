@@ -148,6 +148,8 @@ export class ChatSessions {
 
   /** "sent" once the hub has stored the message; otherwise why not, and the Composer keeps the text. Nothing is queued (send.ts). */
   async send(id: string, text: string): Promise<SendResult> {
+    const reader = this.#reader;
+    const mine = () => reader === this.#reader;
     const earlier = this.#attempts.get(id);
     if (earlier?.state === "unsettled") {
       // White space at the ends is no other message.
@@ -159,6 +161,8 @@ export class ChatSessions {
         this.onProblem(problemOf(e));
         return same ? { unconfirmed: STILL_UNCONFIRMED } : { notSent: EARLIER_UNSETTLED };
       }
+      // Signed out meanwhile: the text is nobody's here any more.
+      if (!mine()) return { notSent: "signed out." };
       // The hub answered: the rest of the app hears it now, not at the next refresh.
       if (saved) this.afterSend();
       if (saved) return same ? { saved: SAVED_AFTER_ALL } : { notSent: EARLIER_SAVED };
@@ -166,8 +170,6 @@ export class ChatSessions {
     const last = this.#attempts.get(id);
     const sendId = last?.state === "absent" && last.text === text ? last.sendId : newSendId();
     this.#attempt(id, { sendId, text, state: "sending" });
-    const reader = this.#reader;
-    const mine = () => reader === this.#reader;
     return sendMessage(this.#client, id, text, {
       sendId,
       onEvent: (e) => mine() && this.#event(id, sendId, e),

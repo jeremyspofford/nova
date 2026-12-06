@@ -521,6 +521,20 @@ describe("the list says what became of each message's reply (B1, B4)", () => {
     await first;
     expect(await states(chat, store, s.id)).toEqual([]);
   });
+  it("running for a message posted without an id, too", async () => {
+    const p = new SteppedProvider();
+    const { chat, store } = await setup(p);
+    const s = await newSession(chat);
+    const first = collect(await post(chat, s.id, { sendId: undefined }));
+    await waitFor("the turn to start", () => p.turns === 1, 5000, 5);
+    expect(await states(chat, store, s.id)).toEqual([{ state: "running" }]);
+    p.finish();
+    await first;
+    expect(await states(chat, store, s.id)).toEqual([]);
+    p.failWith = new NovaUnavailableError("no");
+    await collect(await post(chat, s.id, { sendId: undefined }));
+    expect(await states(chat, store, s.id)).toEqual([{ state: "none" }]);
+  });
   it("stopped because nobody listened: none, and why", async () => {
     const p = new SteppedProvider();
     const { chat, store } = await setup(p, 20);

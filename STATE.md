@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (console, review 5 fixed)
+Updated: 2026-12-06 (console, review 6 fixed)
 
 ## Current milestone
 
@@ -35,6 +35,13 @@ named dell offers it") show on Start a session and the seat page.
 
 Main 25578e8 (#23 seat-driving hardening) merged in (8a5d30c; STATE.md conflict
 only, both sides kept).
+
+Review 6 (2026-12-06): why a message got no reply is said in the past, by the
+hub and novad's relay (it is kept and read later); what stops the seat now is
+said from the seat's state (`seatTrouble`, screens.tsx; `busy` on `/api/seats`).
+Also: Sessions' notices in its scroll region, a message without a `sendId` reads
+as replying, signing out during a Send keeps nothing. Left with the owner: an
+unwatched reply ends after 10 s.
 
 Review 5 (2026-12-06), all findings fixed. The rule now: the hub is the truth,
 every screen asks again at every refresh the hub answers, and what is kept
@@ -145,7 +152,7 @@ Review 1 (2026-12-06), all findings fixed:
 
 ### Next
 
-- Review 5 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
+- Review 6 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
 - Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
 - Streaming text measured live once a provider adapter exists (none yet).
 

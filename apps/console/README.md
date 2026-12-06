@@ -36,8 +36,11 @@ console's dev origins are in the hub's `allowedOrigins`
 - **Chat**: messages with a time on every one, no avatars. Sending posts to
   the hub and reads the reply's server-sent events (`src/sse.ts`). The owner's
   message shows once the hub has stored it and stays whatever happens to the
-  reply. A failure (no seat connected, usage limit, connection cut) is shown
-  in the hub's own words as a notice, with "Why this seat". Notices sit after
+  reply. Why it got no reply (no seat connected, usage limit, connection cut)
+  is a quiet notice saying what happened then, in the hub's words, and once the
+  seat can take a message again, to send it again. What keeps the seat from
+  answering now is another notice, taken from the seat's state, never from
+  those words. Notices sit after
   the last message, inside the conversation's scroll region, so however many
   there are the composer keeps its full height. Message text is plain text:
   a single line break is kept, a blank line starts a paragraph. A seat that a

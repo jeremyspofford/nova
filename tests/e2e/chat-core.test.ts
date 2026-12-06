@@ -221,7 +221,7 @@ describe("chat core", () => {
     const e = events[1];
     if (e?.type !== "error") throw new Error("no error");
     expect(e.error.code).toBe("unavailable");
-    expect(e.error.message).toBe("No model seat is connected yet. This session's seat is Claude API, an API seat on beelink, and this hub has no connection to it, so nothing answered. Your message is saved.");
+    expect(e.error.message).toBe("When this was sent, the hub had no connection to Claude API, an API seat on beelink, so nothing answered. Your message is saved.");
     const list = await store.listMessages(c.value.session);
     expect(list.ok && list.value.map((m) => m.role)).toEqual(["owner"]);
     expect(upstream.requests).toEqual([]);

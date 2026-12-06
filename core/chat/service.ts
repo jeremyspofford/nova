@@ -25,8 +25,7 @@
 //      rate limit after text has streamed fails that reply (it is not
 //      stored); the next message moves;
 //   4. the seat must be connected and have a provider; otherwise the reply
-//      is an honest "no connection" error naming only a connected seat the
-//      poster can see. Nova never makes up a reply;
+//      is an honest "no connection" error. Nova never makes up a reply;
 //   5. placement (LLMProviderPort "Placement"): a local seat or a localOnly
 //      session sends placement "local-only". Before sending, the seat's
 //      model must be one the provider's models() reports as local; after the
@@ -58,6 +57,10 @@
 // turn without an id is at once. A new message by the same author in the same
 // session stops it sooner: a seat takes one turn at a time, and the message
 // just sent must not lose its answer to a reply nobody is waiting for.
+//
+// Why a reply failed is kept and shown long after, so its words say what
+// happened when the message was sent, never how things are now: that is the
+// seat's state, which the client asks for (/api/seats).
 //
 // What became of a message's reply (sendsRunning, replyStates) is told with
 // the list, so a client never has to guess it from its own connection.
@@ -191,6 +194,8 @@ export class ChatService {
   readonly #turns = new Map<string, Promise<Result<Turn>>>();
   /** Why the latest failed replies failed, by the owner message's id. */
   readonly #failures = new Map<string, NovaError>();
+  /** The owner messages being answered now, with an id or not. */
+  readonly #answering = new Set<string>();
   /** Starts with an id, by who and which. */
   readonly #starts = new Map<string, { asked: string; made: Promise<Result<{ session: ChatSession; pick: PickResult }>> }>();
   constructor(options: ChatServiceOptions) {
@@ -276,9 +281,9 @@ export class ChatService {
     return { ...rest, seatReason: `${seat?.label ?? session.seatId} on ${session.machine}: the seat this session is on.` };
   }
 
-  /** The Sends being answered now. Asked for before the list of messages, so a reply stored in between is never missed (replyStates). */
+  /** The Sends and messages being answered now. Asked for before the list of messages, so a reply stored in between is never missed (replyStates). */
   sendsRunning(): ReadonlySet<string> {
-    return new Set(this.#turns.keys());
+    return new Set([...this.#turns.keys(), ...this.#answering]);
   }
 
   /**
@@ -300,7 +305,7 @@ export class ChatService {
       if (m.role !== "owner" || answered.has(m.id)) continue;
       const author = m.provenance.author;
       const key = m.sendId !== undefined ? sendKey(m.sessionId, author, m.sendId) : undefined;
-      if (key !== undefined && (before.has(key) || this.#turns.has(key))) {
+      if (before.has(m.id) || this.#answering.has(m.id) || (key !== undefined && (before.has(key) || this.#turns.has(key)))) {
         out.set(m.id, { state: "running" });
         continue;
       }
@@ -445,6 +450,7 @@ export class ChatService {
   /** Wraps the reply so it always ends with exactly one "reply" or "error" event, whatever is thrown. */
   async *#reply(session: ChatSession, owner: ChatMessageRecord, history: ChatMessageRecord[], viewer: SeatViewer, signal: AbortSignal | undefined, ready: () => Promise<void>): AsyncGenerator<ChatEvent> {
     const state: { seatId?: string; ended: boolean } = { ended: false };
+    this.#answering.add(owner.id);
     try {
       for await (const e of this.#replyInner(session, owner, history, viewer, signal, state, ready)) {
         if (e.type === "reply" || e.type === "error") state.ended = true;
@@ -456,7 +462,9 @@ export class ChatService {
       if (state.ended) return;
       const code = errorCode(e);
       if (state.seatId !== undefined) this.#o.seats.markOffline(state.seatId, `its last reply failed unexpectedly (${code})`, new Date(this.#now().getTime() + UNEXPECTED_FAILURE_MS));
-      yield await this.#fail(session, new NovaUnavailableError(`The reply failed unexpectedly (${code}). Your message is saved; the seat is left out for a few minutes.`));
+      yield await this.#fail(session, new NovaUnavailableError(`The reply failed unexpectedly (${code}). Your message is saved; the seat was left out for a few minutes after it.`));
+    } finally {
+      this.#answering.delete(owner.id);
     }
   }
 
@@ -475,7 +483,7 @@ export class ChatService {
     for (let attempt = 0; attempt <= seats.list().length; attempt++) {
       const seat = seats.get(session.seatId);
       if (!seat) {
-        yield await fail(new NovaUnavailableError(`This session's seat "${session.seatId}" is no longer registered, so nothing can answer here. Your message is saved. Start a new session to pick another seat.`));
+        yield await fail(new NovaUnavailableError(`This session's seat "${session.seatId}" was no longer registered when this was sent, so nothing answered. Your message is saved.`));
         return;
       }
       state.seatId = seat.id;
@@ -494,15 +502,15 @@ export class ChatService {
       if (seat.location !== session.seatLocation) {
         yield await fail(
           new NovaConflictError(
-            `This session's seat, ${shown.label}, ran ${session.seatLocation === "local" ? "on your own machines" : "in the cloud"} when the session recorded it and now runs ${seat.location === "local" ? "on your own machines" : "in the cloud"}. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved. Start a new session to go on.`,
+            `When this was sent, this session's seat, ${shown.label}, ran ${seat.location === "local" ? "on your own machines" : "in the cloud"}; it ran ${session.seatLocation === "local" ? "on your own machines" : "in the cloud"} when the session recorded it. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved.`,
           ),
         );
         return;
       }
       if (seat.location === "cloud" && session.localOnly) {
-        const why = seats.isLocalOnly(session.namespace) ? `${session.namespace} is set local-only` : "this session has used local-only content";
+        const why = seats.isLocalOnly(session.namespace) ? `${session.namespace} was set local-only` : "this session had used local-only content";
         yield await fail(
-          new NovaPermissionDeniedError(`${why} and this session's seat, ${shown.label}, runs in the cloud. A local-only session never goes to a cloud seat, so nothing was sent. Your message is saved. Start a new session to use a local seat.`, {
+          new NovaPermissionDeniedError(`When this was sent, ${why} and this session's seat, ${shown.label}, ran in the cloud. A local-only session never goes to a cloud seat, so nothing was sent. Your message is saved.`, {
             reason: "permission",
             namespace: session.namespace,
           }),
@@ -522,12 +530,12 @@ export class ChatService {
         continue;
       }
       if (availability.state === "offline") {
-        yield await fail(this.#unavailable(session, shown, `is offline (${availability.reason})`, viewer));
+        yield await fail(new NovaUnavailableError(`${shown.label} was offline when this was sent, so nothing answered. Your message is saved.`));
         return;
       }
       const provider = seats.isConnected(seat.id) ? this.#o.providers(seat) : undefined;
       if (!provider) {
-        yield await fail(this.#notConnected(session, shown, viewer));
+        yield await fail(new NovaUnavailableError(`When this was sent, the hub had no connection to ${shown.label}, ${KIND_WORDS[seat.kind]} on ${shown.machine}, so nothing answered. Your message is saved.`));
         return;
       }
       const model = seat.models[0]!;
@@ -542,7 +550,7 @@ export class ChatService {
         localModels = new Set(ms.value.filter((m) => m.local === true).map((m) => m.id));
         if (!localModels.has(model)) {
           yield await fail(
-            new NovaPermissionDeniedError(`${shown.label}'s model ${model} is not one its provider reports as local, and this work may only go to a local model, so nothing was sent. Your message is saved.`, { reason: "permission" }),
+            new NovaPermissionDeniedError(`${shown.label}'s model ${model} was not one its provider reported as local, and this work could only go to a local model, so nothing was sent. Your message is saved.`, { reason: "permission" }),
           );
           return;
         }
@@ -615,7 +623,7 @@ export class ChatService {
               break;
             }
             // Text has streamed already (that reply is not stored), or no other seat qualifies.
-            yield await fail(moved.ok ? this.#limitedError(shown, "hit its usage limit part-way through this reply, which was not saved; your next message goes to the seat it moved to", moved.value.session) : moved.error);
+            yield await fail(moved.ok ? this.#limitedError(shown, "hit its usage limit part-way through this reply, which was not saved; the session then moved to another seat", moved.value.session) : moved.error);
             return;
           }
           yield await fail(e.error);
@@ -625,7 +633,7 @@ export class ChatService {
             // The provider broke placement: the reply is dropped, and the seat is not used again until the owner looks.
             seats.markOffline(seat.id, "it answered local-only work from a model that is not local");
             yield await fail(
-              new NovaUpstreamError(`${shown.label} answered from a model that is not local, though this work may only go to a local model. The reply was discarded and not saved, and ${shown.label} is marked offline. Your message is saved.`, { service: shown.agent }),
+              new NovaUpstreamError(`${shown.label} answered from a model that is not local, though this work could only go to a local model. The reply was discarded and not saved, and ${shown.label} was marked offline. Your message is saved.`, { service: shown.agent }),
             );
             return;
           }
@@ -662,7 +670,9 @@ export class ChatService {
   async #move(session: ChatSession, from: Seat, why: string, viewer: SeatViewer): Promise<Result<{ session: ChatSession; event: ChatEvent }>> {
     const alt = this.#o.seats.pick(this.#movePick(session, viewer));
     if (!alt.chosen) {
-      return err(this.#limitedError(from, `${why}. Your message is saved. No other seat can take this session right now${session.localOnly ? " (it is local-only, so only a local seat may)" : ""}: ${alt.reason}`, undefined));
+      const a = this.#o.seats.availability(from.id);
+      const until = a.state === "usage-limited" ? `, until ${plainTime(a.until)}` : "";
+      return err(this.#limitedError(from, `was at its usage limit when this was sent${until}. Your message is saved. No other seat could take this session then${session.localOnly ? " (local-only: only a local seat may)" : ""}.`, undefined));
     }
     const to = alt.chosen;
     const reason = clip(`Moved from ${from.label} to ${to.label}: ${from.label} ${why}. ${alt.reason}`);
@@ -691,26 +701,9 @@ export class ChatService {
     return new NovaRateLimitedError(text, ms);
   }
 
-  /** Nothing serves the session's seat. Says so, and names a connected seat the poster can see that could take over, if any. */
-  #notConnected(session: ChatSession, seat: Seat, viewer: SeatViewer): NovaError {
-    const what = `This session's seat is ${seat.label}, ${KIND_WORDS[seat.kind]} on ${seat.machine}, and this hub has no connection to it, so nothing answered. Your message is saved.`;
-    if (!this.#o.seats.visibleTo(viewer).some((s) => this.#o.seats.isConnected(s.id))) return new NovaUnavailableError(`No model seat is connected yet. ${what}`);
-    return new NovaUnavailableError(`${what} This session stays on ${seat.label}.${this.#instead(session, viewer)}`);
-  }
-
-  /** The seat is offline: say why, and which seat could take the work instead (one the poster can see, and that the session allows). */
-  #unavailable(session: ChatSession, seat: Seat, why: string, viewer: SeatViewer): NovaError {
-    return new NovaUnavailableError(`${seat.label} ${why}. Your message is saved. This session stays on ${seat.label} while it is offline.${this.#instead(session, viewer)}`);
-  }
-
   /** The pick for a seat to take over this session: its own task kind and machine limit, the viewer's view, local seats only for a localOnly session. */
   #movePick(session: ChatSession, viewer: SeatViewer): PickRequest {
     return { task: { kind: session.task, pace: "interactive" }, namespace: session.namespace, viewer, localOnly: session.localOnly, ...(session.pinnedMachine ? { machine: session.pinnedMachine } : {}) };
-  }
-
-  #instead(session: ChatSession, viewer: SeatViewer): string {
-    const alt = this.#o.seats.pick(this.#movePick(session, viewer));
-    return alt.chosen ? ` ${alt.chosen.label} could take it: start a new session to use it.` : " No other seat can take it right now.";
   }
 
   #now(): Date {

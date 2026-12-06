@@ -90,7 +90,7 @@ export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, 
   // The owner sees every seat; any other principal only those usable in at least one of its namespaces.
   const shown = o.seats.status().filter((s) => o.seats.canSee(viewer, s.seat));
   const ids = new Set(shown.map((s) => s.seat.id));
-  const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected }));
+  const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected, busy: s.busy }));
   const defaultSeat = o.seats.defaultSeatId !== undefined && ids.has(o.seats.defaultSeatId) ? o.seats.defaultSeatId : null;
   const namespace = q.get("namespace");
   if (namespace === null) return send(res, 200, { defaultSeat, seats, pick: null, note: "add ?namespace= (and optionally task, machine, seat) to see which seat Nova would pick and why" });

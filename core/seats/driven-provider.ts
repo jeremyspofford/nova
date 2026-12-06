@@ -51,9 +51,9 @@ export class DrivenSeatProvider implements LlmProviderPort {
 
   #check(request: ChatRequest): Result<string> {
     if (request.placement === "local-only") {
-      return err(new NovaInvalidInputError("this seat runs in the cloud and the request may only go to a local model; nothing was sent", [{ path: "/model", message: "not a local model" }]));
+      return err(new NovaInvalidInputError("the seat ran in the cloud and the request could only go to a local model; nothing was sent", [{ path: "/model", message: "not a local model" }]));
     }
-    if (!this.#o.models.includes(request.model)) return err(new NovaInvalidInputError("the seat does not serve that model", [{ path: "/model", message: "unknown" }]));
+    if (!this.#o.models.includes(request.model)) return err(new NovaInvalidInputError("the seat did not serve that model", [{ path: "/model", message: "unknown" }]));
     if (request.messages.length === 0) return err(new NovaInvalidInputError("at least one message", [{ path: "/messages", message: "empty" }]));
     return ok(renderPrompt(request.messages));
   }

@@ -138,7 +138,7 @@ describe("hub chat API", () => {
     expect(events.map(([e]) => e)).toEqual(["owner-message", "error"]);
     const error = events[1]![1]["error"] as { code: string; message: string };
     expect(error.code).toBe("unavailable");
-    expect(error.message).toBe("No model seat is connected yet. This session's seat is Qwen (local), a local model seat on dell, and this hub has no connection to it, so nothing answered. Your message is saved.");
+    expect(error.message).toBe("When this was sent, the hub had no connection to Qwen (local), a local model seat on dell, so nothing answered. Your message is saved.");
     expect(upstream.requests).toEqual([]);
 
     const messages = (await (await api(`/api/sessions/${session.id}/messages`)).json()) as { messages: { id: string; role: string; text: string }[] };

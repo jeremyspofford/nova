@@ -33,6 +33,7 @@ import { seatsRoute, sessionsRoute, type ChatRoutesOptions } from "@nova/core/hu
 import { HttpError } from "@nova/core/hub/http";
 import { FileMemoryStore } from "@nova/core/memory/file-store";
 import { GrepIndex } from "@nova/core/memory/grep-index";
+import { failedWords, problemThen } from "@nova/core/seats/relay";
 import { SeatRegistry } from "@nova/core/seats/registry";
 import type { Seat } from "@nova/core/seats/seat";
 import { memoryValidators, validateJournalEntry } from "@nova/shared/memory-validator";
@@ -128,6 +129,9 @@ function journalLines(dir: string): JournalEntry[] {
 }
 
 const sentText = () => JSON.stringify(upstream.requests.map((r) => r.body));
+
+/** Words only true at the time they were written. "Your message is saved" stays true. */
+const PRESENT = /\b(is|are|am|can|cannot|has|have|does|do|stays|now|yet|runs|says|goes)\b/;
 
 describe("review 1, finding 1: nothing from a local-only namespace reaches a cloud seat", () => {
   it("the reviewer's repro: a personal session on a cloud seat never receives personal/health memory", async () => {
@@ -271,11 +275,10 @@ describe("review 1, finding 2: the picker knows which seats are connected", () =
     expect(e.error.code).toBe("rate-limited");
     // Since review 2 the session would move (spec 13 #10); with nothing connected to move to, it says so and suggests nothing.
     expect(e.error.message).not.toMatch(/Qwen \(local\) could take/);
-    expect(e.error.message).toMatch(/No other seat can take this session right now/);
-    expect(e.error.message).toContain("Qwen (local): it is not connected yet.");
+    expect(e.error.message).toMatch(/No other seat could take this session then/);
   });
 
-  it("a session whose seat is no longer connected answers honestly and names only a connected seat that could take over", async () => {
+  it("a session whose seat is no longer connected answers honestly", async () => {
     const { chat, connected } = await setup();
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;
@@ -285,15 +288,11 @@ describe("review 1, finding 2: the picker knows which seats are connected", () =
     const e = events[1];
     if (e?.type !== "error") throw new Error("no error");
     expect(e.error.code).toBe("unavailable");
-    expect(e.error.message).toBe(
-      "This session's seat is Claude API, an API seat on beelink, and this hub has no connection to it, so nothing answered. Your message is saved. This session stays on Claude API. Qwen (local) could take it: start a new session to use it.",
-    );
+    expect(e.error.message).toBe("When this was sent, the hub had no connection to Claude API, an API seat on beelink, so nothing answered. Your message is saved.");
     connected.delete("local-qwen");
     const again = await post(chat, c.value.session.id, "Anyone?");
     const e2 = again.at(-1);
-    expect(e2?.type === "error" && e2.error.message).toBe(
-      "No model seat is connected yet. This session's seat is Claude API, an API seat on beelink, and this hub has no connection to it, so nothing answered. Your message is saved.",
-    );
+    expect(e2?.type === "error" && e2.error.message).toBe("When this was sent, the hub had no connection to Claude API, an API seat on beelink, so nothing answered. Your message is saved.");
     expect(upstream.requests).toEqual([]);
   });
 });
@@ -462,5 +461,63 @@ describe("review 1, findings 2 and 4 in the hub", () => {
     const soulLines = lines.filter((l) => l.includes("SOUL"));
     expect(soulLines).toEqual(["hub: the SOUL file could not be read (ENOENT); replies go without it"]);
     expect(lines.join("\n")).not.toContain("SECRETNAME");
+  });
+});
+
+describe("review 6: why a reply failed reads as true an hour later", () => {
+  const past = (e: ChatEvent | undefined) => {
+    if (e?.type !== "error") throw new Error("no error");
+    expect(e.error.message.replaceAll("Your message is saved", "").replace(/A local-only session never goes to a cloud seat|Nova does not carry a conversation across that change/, "")).not.toMatch(PRESENT);
+  };
+  const started = async (o: SetupOptions = {}) => {
+    const x = await setup(o);
+    const c = await x.chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
+    if (!c.ok) throw c.error;
+    return { ...x, session: c.value.session, send: async () => past((await post(x.chat, c.value.session.id, "Hello?")).at(-1)) };
+  };
+  it("offline", async () => {
+    const x = await started();
+    x.seats.markOffline("claude-api", "its CLI is not signed in");
+    await x.send();
+  });
+  it("not connected", async () => {
+    const x = await started();
+    x.connected.delete("claude-api");
+    await x.send();
+  });
+  it("usage limit, nowhere to move", async () => {
+    const x = await started();
+    x.connected.delete("local-qwen");
+    x.seats.markUsageLimited("claude-api", new Date(Date.now() + 600_000));
+    await x.send();
+  });
+  it("usage limit the provider reported", async () => {
+    const x = await started({ seats: [API_SEAT] });
+    upstream.script({ kind: "rate-limited", retryAfterSeconds: 600 });
+    await x.send();
+  });
+  it("location changed", async () => {
+    const x = await started();
+    const u = await x.store.updateSession(x.session, { seatLocation: "local" }, "session.seat-changed");
+    expect(u.ok).toBe(true);
+    await x.send();
+  });
+  it("local-only", async () => {
+    const x = await started();
+    const u = await x.store.updateSession(x.session, { localOnly: true }, "session.local-only");
+    expect(u.ok).toBe(true);
+    await x.send();
+  });
+  it("the seat is not registered any more", async () => {
+    const x = await started();
+    const u = await x.store.updateSession(x.session, { seatId: "gone" }, "session.seat-changed");
+    expect(u.ok).toBe(true);
+    await x.send();
+  });
+  it("every reason a driven seat gives", () => {
+    const codes = ["cli-missing", "not-signed-in", "cli-failed", "bad-output", "refused", "busy", "stopped", "timeout", "cli-unsupported", "cli-unsafe", "output-too-long"] as const;
+    for (const c of codes) expect(failedWords(c)).not.toMatch(PRESENT);
+    const problems = ["cli-missing", "not-signed-in", "cli-failed", "unsupported-agent", "cli-unsupported", "cli-unsafe", "machine-offline", "not-offered", "agent-mismatch", "machine-ambiguous"] as const;
+    for (const p of problems) expect(problemThen(p)).not.toMatch(PRESENT);
   });
 });

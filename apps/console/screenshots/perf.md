@@ -500,3 +500,14 @@ messages real; the proxy drops the connection):
 - new-session-lost-unsure, new-session-lost-started: Start's answer lost, the
   hub gone; or there, with the session in its list.
 - sign-out-unsent: signing out with a draft in the tab.
+
+## Review 6
+
+All gates re-run the same way: 229 ok, 0 failed. Regenerated, because why a
+message got no answer is now a quiet notice about then, with the seat's state
+now beside it: chat-no-seat, chat-local-only-refused, chat-location-changed,
+chat-usage-limited, chat-unconfirmed-settled; because the notices moved into
+the scroll region: sessions-unreadable, hub-offline-sessions, sign-out-unsent;
+and, with real words from the fake CLI ($FAKE_CLAUDE_REPLY): chat-reply-cut,
+chat-replying-elsewhere, chat-delete-refused, chat-delete-unsure. New:
+chat-failed-ready, a message sent while the seat was busy, the seat free again.
