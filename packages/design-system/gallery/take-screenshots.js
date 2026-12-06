@@ -53,6 +53,22 @@ async (page) => {
     }
   }
 
+  // Review 3: scrolled up while a reply arrives: "Jump to latest" at the conversation's foot.
+  // The gallery's conversation fits a 1440x900 window, so the desktop shot is 1440x600 (it must scroll).
+  for (const [device, width, height] of [["phone", 390, 844], ["desktop600", 1440, 600]]) {
+    await page.setViewportSize({ width, height });
+    for (const theme of themes) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.goto(`${base}?screen=chat&incoming=1`);
+      await page.waitForLoadState("networkidle");
+      await page.locator(".nova-message-list").hover();
+      await page.mouse.wheel(0, -5000);
+      await page.waitForSelector(".nova-jump-latest button");
+      await page.screenshot({ path: `${out}/states/chat-jump-latest-${device}-${theme}.png` });
+      written.push(`states/chat-jump-latest-${device}-${theme}.png`);
+    }
+  }
+
   // Hub offline: a send is queued on this device (the field clears, the note says where it waits).
   for (const [device, width, height] of devices) {
     await page.setViewportSize({ width, height });

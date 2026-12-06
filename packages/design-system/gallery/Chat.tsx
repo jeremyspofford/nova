@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { CircleAlert, CloudOff, Plus, RefreshCw, SquarePen } from "lucide-react";
 import {
@@ -46,6 +47,15 @@ function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: stri
  * `notices` sit after the messages, in the conversation's one scroll region.
  */
 function Conversation({ notices }: { notices?: ReactNode }) {
+  // ?incoming=1: a reply arrives a second after opening, so "Jump to latest"
+  // can be seen (scroll up first). The design review screenshots use it.
+  const incoming = new URLSearchParams(location.search).get("incoming") === "1";
+  const [arrived, setArrived] = useState(false);
+  useEffect(() => {
+    if (!incoming) return;
+    const t = setTimeout(() => setArrived(true), 1000);
+    return () => clearTimeout(t);
+  }, [incoming]);
   return (
     <MessageList notices={notices}>
       <Message from="nova" time="22:22" dateTime="2026-12-05T22:22">
@@ -74,6 +84,11 @@ function Conversation({ notices }: { notices?: ReactNode }) {
       <Message from="nova" time="22:56" dateTime="2026-12-05T22:56">
         <p>Working through the review findings on #3. The repo now has 92 passing tests.</p>
       </Message>
+      {arrived ? (
+        <Message from="nova" time="23:04" dateTime="2026-12-05T23:04">
+          <p>All review findings on #3 are fixed and pushed. CI is green.</p>
+        </Message>
+      ) : null}
     </MessageList>
   );
 }

@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (console, main 4c9f393 merged in)
+Updated: 2026-12-06 (console, review 3 fixed; main 25578e8 merged in)
 
 ## Current milestone
 
@@ -32,6 +32,35 @@ sides kept). Checked live: a seat a paired novad drives (fake Claude Code CLI)
 shows "Ready", its reply streams in and is stored; the picker's new
 not-connected reasons ("its machine beelink is offline", "no paired machine
 named dell offers it") show on Start a session and the seat page.
+
+Main 25578e8 (#23 seat-driving hardening) merged in (8a5d30c; STATE.md conflict
+only, both sides kept).
+
+Review 3 (2026-12-06), all findings fixed (73868a3 onward):
+- B1: a send the hub may have stored stays unsettled per session (App.tsx
+  `useSession`); any refresh the hub answers (the browser's online event
+  starts one) re-fetches the open session and settles it: saved (with its
+  stored reply) and out of the field via the design system's new
+  `settleSend`, or "Not sent", text kept. The same words sent again first ask
+  the hub, then warn "this may already be saved — check first"; Send again
+  sends anyway. `src/test/review3.test.ts` drives the reviewer's exact steps.
+- B2: after a 502, an empty 200 or a cut after owner-message, the reply
+  stored after the owner's message is shown; "no reply stored yet" only when
+  the list shows none (re-checked when the hub answers again); "couldn't
+  tell whether a reply came" when it can't be asked.
+- B3: a new owner message brings MessageList to the bottom and it follows
+  again; scrolled up while content arrives, a "Jump to latest" button.
+  Gate 4 sends from a scrolled-up position: 20/20 (10/20 fail pre-fix).
+- B4: "Not confirmed" copy cut to two lines, details in a conversation
+  notice; on a phone a status line takes the hint's row. Gate 5 adds
+  568x320, status-line/hint checks and long-draft combos: 120/120 (4/120
+  fail pre-fix, the reviewer's case).
+- N5 StatePanel `takeFocus`; N6 BackLink leaves modified clicks; N7
+  aria-busy on the streaming message; N8 Choices ids from useId + index;
+  N9 tokens, "machine not known"; N10 screenshots: local-only refusal,
+  usage-limited reply (novad + fake CLI), refused delete (EACCES), field
+  errors, unconfirmed and settled, hub-offline-send at 568x320; gallery
+  Jump to latest.
 
 Review 2 (2026-12-06), all findings fixed (62475f5..c6c4f5d):
 - B1: "Not sent" only when proven (a 4xx the hub answers before storing:
@@ -86,7 +115,7 @@ Review 1 (2026-12-06), all findings fixed:
 
 ### Next
 
-- Review 1 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
+- Review 3 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
 - Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
 - Streaming text measured live once a provider adapter exists (none yet).
 
@@ -506,8 +535,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Open PRs (stack)
 
-- #1-#7, #13, #16, #18, #22 (4c9f393): MERGED.
-- #8 phase1/console -> main (main 4c9f393 merged in). Console chat UI; review 2 fixed, ready for review 3.
+- #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8): MERGED.
+- #8 phase1/console -> main (main 25578e8 merged in). Console chat UI; review 3 fixed, ready for review 4.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next

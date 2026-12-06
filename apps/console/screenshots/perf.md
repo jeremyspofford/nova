@@ -1,17 +1,22 @@
 # Console gate measurements
 
-Measured 2026-12-06 for PR #8 review 2, with `scripts/check-gates.js` in
+Measured 2026-12-06 for PR #8 review 3, with `scripts/check-gates.js` in
 Chromium 1255 (Playwright), headed under Xvfb, against the real console
 (`npm run dev -w @nova/console`) and a real dev hub (`hub.dev.json`'s seats
 and namespaces, `--dev-auth`, its own data folder), signed in with the hub's
 token. Three sessions on two machines; the open one held 11 messages (two
 with line breaks), enough to overflow the conversation at every size. Every
-message the run sent was deleted again at the end. Main (4c9f393, #22 seat
-driving) is merged in; on this hub no seat is connected, today's normal
-state without a paired machine.
+message the run sent was deleted again at the end. Main (25578e8, #23 seat
+driving hardening) is merged in; on this hub no seat is connected, today's
+normal state without a paired machine.
 
 Review 2 added gate 5 (the composer stays whole with every notice
-combination, B2) and gate 6 (single line breaks show, B3).
+combination, B2) and gate 6 (single line breaks show, B3). Review 3 added
+568x320 (an iPhone SE on its side) to gates 1, 4 and 5; gate 4 sends from a
+scrolled-up position too (B3); gate 5 checks the status line and the hint
+(whole, or the hint hidden because a status line took its row) and adds
+"Not confirmed", the hub's long "Not sent" refusal and both with a 12-line
+draft at its cap (B4).
 
 ## One scroll container per view (gate: at most 1)
 
@@ -52,6 +57,10 @@ ok   667x375 sessions: 1 scrolling [nova-page]
 ok   667x375 chat: 1 scrolling [nova-message-list]
 ok   667x375 seat: 1 scrolling [nova-page]
 ok   667x375 new: 1 scrolling [nova-page]
+ok   568x320 sessions: 1 scrolling [nova-page]
+ok   568x320 chat: 1 scrolling [nova-message-list]
+ok   568x320 seat: 1 scrolling [nova-page]
+ok   568x320 new: 1 scrolling [nova-page]
 ```
 
 Notices now sit inside the conversation's scroll region (after the last
@@ -60,10 +69,10 @@ message), so the chat still has exactly one scroll container.
 ## CLS and INP (gates: CLS <= 0.1, INP <= 200 ms)
 
 ```
-ok   desktop open session (sidebar rows): CLS 0.0000, INP 24ms (3 interactions over 16ms)
-ok   desktop send message: CLS 0.0000, INP 16ms (25 interactions over 16ms)
+ok   desktop open session (sidebar rows): CLS 0.0000, INP 16ms (3 interactions over 16ms)
+ok   desktop send message: CLS 0.0000, INP 16ms (3 interactions over 16ms)
 ok   phone open session (list, back, list): CLS 0.0000, INP 24ms (3 interactions over 16ms)
-ok   phone send message: CLS 0.0000, INP 16ms (5 interactions over 16ms)
+ok   phone send message: CLS 0.0000, INP 16ms (6 interactions over 16ms)
 ```
 
 ### INP on desktop send: headless vs headed (review 2, N1)
@@ -144,16 +153,46 @@ ok   dark 667x375 chat after send: lowest 7.65:1 ("beelink → Claude (subscript
 
 ## The newest message after a send (gate: at the bottom, in view)
 
+From the bottom, and from scrolled up (a mouse wheel scroll to the top first; review 3, B3).
+
 ```
-ok   1440x900: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   1440x600: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   1440x768: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   1440x1200: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   1100x600: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   390x844: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   360x640: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   844x390: 0px from the bottom, last message in view, marked Saved · nothing answered
-ok   667x375: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x900 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x900 from scrolled up (1139px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x600 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x600 from scrolled up (1472px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x768 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x768 from scrolled up (1304px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x1200 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1440x1200 from scrolled up (884px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1100x600 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   1100x600 from scrolled up (1472px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   390x844 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   390x844 from scrolled up (1691px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   360x640 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   360x640 from scrolled up (1963px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   844x390 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   844x390 from scrolled up (1796px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   667x375 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   667x375 from scrolled up (1667px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   568x320 from the bottom: 0px from the bottom, last message in view, marked Saved · nothing answered
+ok   568x320 from scrolled up (1798px above the bottom): 0px from the bottom, last message in view, marked Saved · nothing answered
+```
+
+The same gate on the pre-fix code (8a5d30c) fails every scrolled-up send
+(10/20): the list stayed where the reader had scrolled and the saved message
+was out of view:
+
+```
+FAIL 1440x900 from scrolled up (1139px above the bottom): 1239px from the bottom, last message 1133px under the list, marked Saved · nothing answered
+FAIL 1440x600 from scrolled up (1472px above the bottom): 1572px from the bottom, last message 1433px under the list, marked Saved · nothing answered
+FAIL 1440x768 from scrolled up (1304px above the bottom): 1404px from the bottom, last message 1265px under the list, marked Saved · nothing answered
+FAIL 1440x1200 from scrolled up (884px above the bottom): 984px from the bottom, last message 833px under the list, marked Saved · nothing answered
+FAIL 1100x600 from scrolled up (1472px above the bottom): 1572px from the bottom, last message 1433px under the list, marked Saved · nothing answered
+FAIL 390x844 from scrolled up (1691px above the bottom): 1833px from the bottom, last message 1641px under the list, marked Saved · nothing answered
+FAIL 360x640 from scrolled up (1963px above the bottom): 2105px from the bottom, last message 1913px under the list, marked Saved · nothing answered
+FAIL 844x390 from scrolled up (1796px above the bottom): 1896px from the bottom, last message 1715px under the list, marked Saved · nothing answered
+FAIL 667x375 from scrolled up (1667px above the bottom): 1758px from the bottom, last message 1623px under the list, marked Saved · nothing answered
+FAIL 568x320 from scrolled up (1798px above the bottom): 1897px from the bottom, last message 1728px under the list, marked Saved · nothing answered
 ```
 
 ## The composer stays whole with every notice combination (gate 5, review 2 B2)
@@ -167,81 +206,142 @@ refresh). Simulated with `page.route`: a refused delete (403) and two seat
 moves.
 
 ```
-ok   1440x900 not connected: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x900 not connected + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x900 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x900 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x900 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x900 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x900 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x600 not connected: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x600 not connected + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x600 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x600 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x600 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x600 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x600 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x768 not connected: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x768 not connected + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x768 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x768 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x768 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x768 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x768 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x1200 not connected: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x1200 not connected + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x1200 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x1200 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x1200 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x1200 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1440x1200 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1100x600 not connected: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1100x600 not connected + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1100x600 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1100x600 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1100x600 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1100x600 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   1100x600 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   390x844 not connected: 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   390x844 not connected + delete refused: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   390x844 failure: 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   390x844 failure + delete refused: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   390x844 failure + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   390x844 delete refused + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   390x844 moves x2 + failure + delete refused + offline: 5 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   360x640 not connected: 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   360x640 not connected + delete refused: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   360x640 failure: 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   360x640 failure + delete refused: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   360x640 failure + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   360x640 delete refused + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   360x640 moves x2 + failure + delete refused + offline: 5 notices, field 62px (min 62), not squeezed, inside the window, unobscured
-ok   844x390 not connected: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   844x390 not connected + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   844x390 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   844x390 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   844x390 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   844x390 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   844x390 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured
-ok   667x375 not connected: 1 notices, field 58px (min 58), not squeezed, inside the window, unobscured
-ok   667x375 not connected + delete refused: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured
-ok   667x375 failure: 1 notices, field 58px (min 58), not squeezed, inside the window, unobscured
-ok   667x375 failure + delete refused: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured
-ok   667x375 failure + offline: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured
-ok   667x375 delete refused + offline: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured
-ok   667x375 moves x2 + failure + delete refused + offline: 5 notices, field 58px (min 58), not squeezed, inside the window, unobscured
+ok   1440x900 not connected: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x900 not connected + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x900 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x900 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x900 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x900 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x900 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x900 offline + Not confirmed: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x900 failure + delete refused + offline + Not confirmed: 4 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x900 Not sent (the hub's long refusal): 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x900 long draft + offline + Not confirmed: 2 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x900 long draft + Not sent (the hub's long refusal): 1 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x600 not connected: 1 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x600 not connected + delete refused: 2 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x600 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x600 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x600 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x600 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x600 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x600 offline + Not confirmed: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x600 failure + delete refused + offline + Not confirmed: 4 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x600 Not sent (the hub's long refusal): 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x600 long draft + offline + Not confirmed: 2 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x600 long draft + Not sent (the hub's long refusal): 1 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x768 not connected: 1 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x768 not connected + delete refused: 2 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x768 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x768 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x768 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x768 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x768 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x768 offline + Not confirmed: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x768 failure + delete refused + offline + Not confirmed: 4 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x768 Not sent (the hub's long refusal): 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x768 long draft + offline + Not confirmed: 2 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x768 long draft + Not sent (the hub's long refusal): 1 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x1200 not connected: 1 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x1200 not connected + delete refused: 2 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x1200 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x1200 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x1200 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x1200 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x1200 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1440x1200 offline + Not confirmed: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x1200 failure + delete refused + offline + Not confirmed: 4 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x1200 Not sent (the hub's long refusal): 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x1200 long draft + offline + Not confirmed: 2 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1440x1200 long draft + Not sent (the hub's long refusal): 1 notices, field 218px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1100x600 not connected: 1 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1100x600 not connected + delete refused: 2 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1100x600 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1100x600 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1100x600 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1100x600 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1100x600 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   1100x600 offline + Not confirmed: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1100x600 failure + delete refused + offline + Not confirmed: 4 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1100x600 Not sent (the hub's long refusal): 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1100x600 long draft + offline + Not confirmed: 2 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   1100x600 long draft + Not sent (the hub's long refusal): 1 notices, field 198px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   390x844 not connected: 1 notices, field 218px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   390x844 not connected + delete refused: 2 notices, field 218px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   390x844 failure: 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   390x844 failure + delete refused: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   390x844 failure + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   390x844 delete refused + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   390x844 moves x2 + failure + delete refused + offline: 5 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   390x844 offline + Not confirmed: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   390x844 failure + delete refused + offline + Not confirmed: 4 notices, field 87px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   390x844 Not sent (the hub's long refusal): 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   390x844 long draft + offline + Not confirmed: 2 notices, field 218px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   390x844 long draft + Not sent (the hub's long refusal): 1 notices, field 218px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   360x640 not connected: 1 notices, field 193px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   360x640 not connected + delete refused: 2 notices, field 193px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   360x640 failure: 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   360x640 failure + delete refused: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   360x640 failure + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   360x640 delete refused + offline: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   360x640 moves x2 + failure + delete refused + offline: 5 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   360x640 offline + Not confirmed: 2 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   360x640 failure + delete refused + offline + Not confirmed: 4 notices, field 87px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   360x640 Not sent (the hub's long refusal): 1 notices, field 62px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   360x640 long draft + offline + Not confirmed: 2 notices, field 193px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   360x640 long draft + Not sent (the hub's long refusal): 1 notices, field 193px (min 62), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   844x390 not connected: 1 notices, field 135px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   844x390 not connected + delete refused: 2 notices, field 135px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   844x390 failure: 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   844x390 failure + delete refused: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   844x390 failure + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   844x390 delete refused + offline: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   844x390 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   844x390 offline + Not confirmed: 2 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   844x390 failure + delete refused + offline + Not confirmed: 4 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   844x390 Not sent (the hub's long refusal): 1 notices, field 50px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   844x390 long draft + offline + Not confirmed: 2 notices, field 135px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   844x390 long draft + Not sent (the hub's long refusal): 1 notices, field 135px (min 50), not squeezed, inside the window, unobscured, status line whole, hint whole
+ok   667x375 not connected: 1 notices, field 113px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   667x375 not connected + delete refused: 2 notices, field 113px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   667x375 failure: 1 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   667x375 failure + delete refused: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   667x375 failure + offline: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   667x375 delete refused + offline: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   667x375 moves x2 + failure + delete refused + offline: 5 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   667x375 offline + Not confirmed: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   667x375 failure + delete refused + offline + Not confirmed: 4 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   667x375 Not sent (the hub's long refusal): 1 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   667x375 long draft + offline + Not confirmed: 2 notices, field 113px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   667x375 long draft + Not sent (the hub's long refusal): 1 notices, field 113px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   568x320 not connected: 1 notices, field 97px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   568x320 not connected + delete refused: 2 notices, field 97px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   568x320 failure: 1 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   568x320 failure + delete refused: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   568x320 failure + offline: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   568x320 delete refused + offline: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   568x320 moves x2 + failure + delete refused + offline: 5 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line none, hint whole
+ok   568x320 offline + Not confirmed: 2 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   568x320 failure + delete refused + offline + Not confirmed: 4 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   568x320 Not sent (the hub's long refusal): 1 notices, field 58px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   568x320 long draft + offline + Not confirmed: 2 notices, field 97px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
+ok   568x320 long draft + Not sent (the hub's long refusal): 1 notices, field 97px (min 58), not squeezed, inside the window, unobscured, status line whole, hint hidden
 ```
 
-The same gate against the code before the fix (8f03ac6, notices stacked
-above the conversation, the composer allowed to shrink) fails 5 of 63:
+Review 3 (B4): the same gate on the pre-fix code (8a5d30c) fails 4/120,
+the reviewer's case: a long draft at its cap with a status line under it,
+and the hint pushed under the tab bar (360x640, 568x320). Fixed by a short
+"Not confirmed" line (details in a notice in the conversation) and, on a
+phone, the status line taking the hint's row:
 
 ```
-FAIL 390x844 moves x2 + failure + delete refused + offline: 5 notices, field 62px (min 62), SQUEEZED by 43px, inside the window, unobscured
-FAIL 360x640 failure + delete refused: 2 notices, field 62px (min 62), SQUEEZED by 21px, inside the window, unobscured
-FAIL 360x640 moves x2 + failure + delete refused + offline: 5 notices, field 62px (min 62), SQUEEZED by 92px, OUTSIDE the window, OBSCURED at XXX
-FAIL 844x390 moves x2 + failure + delete refused + offline: 5 notices, field 50px (min 50), SQUEEZED by 56px, OUTSIDE the window, OBSCURED at XXX
-FAIL 667x375 moves x2 + failure + delete refused + offline: 5 notices, field 58px (min 58), SQUEEZED by 74px, OUTSIDE the window, OBSCURED at XXX
+FAIL 360x640 long draft + offline + Not confirmed: 1 notices, field 193px (min 62), not squeezed, inside the window, unobscured, status line whole, hint OBSCURED (WRONG)
+FAIL 360x640 long draft + Not sent (the hub's long refusal): 1 notices, field 193px (min 62), not squeezed, inside the window, unobscured, status line whole, hint OBSCURED (WRONG)
+FAIL 568x320 long draft + offline + Not confirmed: 1 notices, field 97px (min 58), not squeezed, inside the window, unobscured, status line whole, hint OBSCURED (WRONG)
+FAIL 568x320 long draft + Not sent (the hub's long refusal): 1 notices, field 97px (min 58), not squeezed, inside the window, unobscured, status line whole, hint OBSCURED (WRONG)
 ```
+
+(Review 2's pre-fix run, 8f03ac6, failed 5/63 on the notices themselves.)
 
 ## Single line breaks (gate 6, review 2 B3)
 
@@ -314,3 +414,48 @@ them for the owner:
   seat it moved to, and the session and seat lists as the hub would then
   show them. A move needs two connected seats able to take the session;
   novad drives Claude Code seats only so far.
+
+### Review 3 (new and regenerated scenes)
+
+Two dev hubs, each on its own data folder. Hub A: no seat connected; three
+sessions (personal/console on claude-sub, personal/general on local-qwen,
+personal/health on claude-sub), the session files written in the hub's own
+format because no session can be started without a connected seat;
+`personal/health` was made local-only in the hub's config after its session
+existed. Its dev proxy reaches it through a TCP relay that can be cut. Hub
+B: a paired novad named beelink drives claude-sub through the fake Claude
+Code CLI with `FAKE_CLAUDE_NAME=limited` (a message holding
+`[[usage-limit]]` gets Claude Code's plan usage limit; the reset 8 s later
+so the next shot starts clean), served by a second console dev server.
+
+Real hub:
+- chat-local-only-refused: a real send in the personal/health session; the
+  hub stores it and refuses the cloud seat (permission-denied), "Start a new
+  session".
+- chat-usage-limited (hub B): the fake CLI reports the usage limit; the hub
+  marks the seat, finds no other seat for the session (Codex limited, Qwen
+  not connected) and says so; the seat reads "At its usage limit".
+- chat-delete-refused: the session's folder made read-only for the shot, so
+  the hub's own delete fails: "Not deleted: chat store failed: EACCES".
+- new-session-field-errors (hub B): a project the form refuses ("my
+  project!") and a namespace the hub refuses (403, outside what you may
+  reach).
+- hub-offline-send (regenerated; also at 568x320, `se`): the relay cut while
+  the chat was open; the short "Not confirmed" line, the details in a notice.
+- chat-not-sent-refused (regenerated: on a phone the status line now takes
+  the hint's row).
+
+Simulated with `page.route` (the hub and the message it stores are real;
+the connection dropping after the request went out is simulated: the
+response is thrown away and the browser sees a reset, and every other hub
+request is aborted until "the hub is back"):
+- chat-unconfirmed-simulated: "Not confirmed — it may already be saved",
+  the text in the field, the details in the conversation.
+- chat-unconfirmed-settled-simulated: the routes removed and the browser's
+  online event: the console asks again, shows the message as saved ("Saved ·
+  no reply yet"), takes it out of the field ("Saved — the hub had stored it
+  before the connection broke").
+
+Gallery (design system): `states/chat-jump-latest-*` (phone 390x844 and a
+1440x600 desktop, where the gallery's conversation scrolls): scrolled up
+while a reply arrives, "Jump to latest" at the conversation's foot.
