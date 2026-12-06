@@ -4,11 +4,41 @@ Updated: 2026-12-05
 
 ## Current milestone
 
-Phase 0 item 3 (part) — hub skeleton + Service Manager core.
-Branch `phase0/hub-skeleton` (based on `phase0/contracts-scaffolding`),
-worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
+Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
+with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
+(stacked on `phase0/hub-skeleton`), worktree `.worktrees/p1-2-memory`. Built by a
+subagent; committed, not pushed, no PR.
 
-## Done
+### Done in this milestone
+
+- Contracts: `ports/memory.port` 1.0.0, `ports/memory-index.port` 1.0.0 (+ snapshots).
+- Suites: `tests/contract/memory/`, `tests/contract/memory-index/` (rebuild equivalence,
+  delete propagation, namespace isolation).
+- `core/memory/`: file store (Markdown + own frontmatter parser, atomic writes,
+  content-hash change detection, real deletion with tombstones, restored-file hiding),
+  append-only journal, grep index. `core/context/retrieve.ts`.
+- `packages/shared/src/memory-validator.ts` (Ajv) injected by the composition root.
+- Hub: `/api/memory` routes, `memory` config (root, device), memory in `/health`.
+- Live demo done (write, search, hand edit, delete, journal).
+
+### Owner questions from this milestone (conservative reading in code)
+
+1. Journal vs real deletion: memory journal lines carry id + path only, no content.
+   Future conversation journal lines WILL carry content that may later be deleted;
+   append-only and "gone from the store" conflict there. Needs a ruling.
+2. Journal shards are device/agent/project/date, not namespace; one file mixes
+   namespaces (each line carries its namespace). Readers must filter.
+3. A `.md` file outside `<namespace>/<yyyy>/<mm>/<id>.md` (e.g. an Obsidian note) is
+   reported and not served.
+4. A file removed by hand = deletion everywhere, attributed to
+   `{kind: owner, id: file-removed-on-disk}`.
+5. A malformed hand edit drops the record from indexes until fixed (privacy over recall).
+6. A restored file of a deleted record stays hidden + reported, never deleted by Nova.
+7. Principal kind "user" cannot write/delete memory (Actor has no "user" kind).
+8. An update replaces provenance with the latest writer's; history is in the journal.
+9. Namespace denial on /api/memory returns 401 (existing permission-denied mapping); 403 may be better.
+
+## Done (Phase 0)
 
 - Contracts (versions in `contracts/versions.json`):
   - `ports/service-runtime.port` 1.0.0, `ports/event-bus.port` 1.0.0,

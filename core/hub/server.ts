@@ -9,15 +9,27 @@
 //   POST /api/services/:id/rollback    one-click rollback to the previous version
 //   GET  /api/events[?types=a.b,c.*]   server-sent events from the event bus,
 //                                      limited to the caller's namespaces
+//   GET    /api/memory[?namespace=&limit=&offset=]   memory records, newest first (no bodies)
+//   GET    /api/memory/search?q=[&namespace=&limit=] search, with snippets and provenance
+//   POST   /api/memory/scan                          pick up files edited by hand; report broken ones
+//   GET    /api/memory/:id                           one record
+//   POST   /api/memory                               write; body { namespace, body, title?, tags?,
+//                                                    id? (update), source?, observedAt? }
+//   DELETE /api/memory/:id                           real deletion; returns the tombstone
+//
+// Memory is scoped to the signed-in principal's namespaces: a record outside
+// them does not exist for the caller. Provenance is stamped here: the author
+// is the principal, never something the request body claims.
 //
 // Errors are the shared taxonomy's wire form: { "error": { code, message, retryable, details? } }.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { NovaInvalidInputError, type NovaError } from "@nova/contracts/errors/errors";
+import { NovaInvalidInputError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
-import type { HealthStatus, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { Actor, HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
 
 export interface HealthReporter {
   health(): Promise<ServiceHealth>;
@@ -27,6 +39,8 @@ export interface HubServerOptions {
   services: ServiceManagerPort;
   auth: RequestAuthPort;
   bus: EventBusPort;
+  /** Memory; the /api/memory routes exist only when it is given. */
+  memory?: MemoryPort;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
   components: Record<string, HealthReporter>;
   version: string;
@@ -86,7 +100,7 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
     if (size > limit) throw new HttpError(413, new NovaInvalidInputError(`request body is larger than ${limit} bytes`));
     chunks.push(chunk as Buffer);
   }
-  if (size === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected a JSON manifest"));
+  if (size === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
@@ -98,6 +112,15 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
 export function worst(statuses: HealthStatus[]): HealthStatus {
   const rank: Record<HealthStatus, number> = { healthy: 0, unknown: 1, degraded: 2, unhealthy: 3 };
   return statuses.reduce<HealthStatus>((w, s) => (rank[s] > rank[w] ? s : w), "healthy");
+}
+
+/** Who a principal is, as the author or requester of a memory change. */
+function actorOf(p: Principal): Actor {
+  if (p.kind === "user") {
+    // Actor has no "user" kind; attributing a user's change to the owner would be a false provenance.
+    throw new HttpError(401, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
+  }
+  return { kind: p.kind, id: p.id };
 }
 
 export function createHubServer(options: HubServerOptions): Server {
@@ -148,6 +171,74 @@ export function createHubServer(options: HubServerOptions): Server {
     });
   }
 
+  async function memoryRoute(req: IncomingMessage, res: ServerResponse, url: URL, rest: string[], method: string, principal: Principal, memory: MemoryPort): Promise<void> {
+    const scope: MemoryScope = { namespaces: principal.namespaces };
+    const q = url.searchParams;
+    const namespace = q.get("namespace") ?? undefined;
+    const num = (name: string): number | undefined => {
+      const v = q.get(name);
+      if (v === null) return undefined;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 0) throw new HttpError(400, new NovaInvalidInputError(`${name} must be a whole number`));
+      return n;
+    };
+    const limit = num("limit");
+    const id = rest[0];
+    if (rest.length === 0 && method === "GET") {
+      const offset = num("offset");
+      const r = await memory.list(scope, { ...(namespace ? { namespace } : {}), ...(limit !== undefined ? { limit } : {}), ...(offset !== undefined ? { offset } : {}) });
+      return r.ok ? send(res, 200, { records: r.value }) : sendError(res, r.error);
+    }
+    if (rest.length === 1 && id === "search" && method === "GET") {
+      const text = q.get("q") ?? "";
+      if (text.trim() === "") return sendError(res, new NovaInvalidInputError("q is required, e.g. /api/memory/search?q=tailnet"));
+      const r = await memory.search(scope, { text, ...(namespace ? { namespace } : {}), ...(limit !== undefined ? { limit } : {}) });
+      return r.ok ? send(res, 200, { hits: r.value }) : sendError(res, r.error);
+    }
+    if (rest.length === 1 && id === "scan" && method === "POST") {
+      const r = await memory.scan(scope);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    if (rest.length === 0 && method === "POST") {
+      const actor = actorOf(principal);
+      const body = (await readJson(req, maxBody)) as Record<string, unknown>;
+      if (body === null || typeof body !== "object" || Array.isArray(body)) return sendError(res, new NovaInvalidInputError("body must be a JSON object"));
+      const allowed = ["id", "namespace", "body", "title", "tags", "source", "observedAt"];
+      const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
+      if (unknown.length > 0) {
+        return sendError(res, new NovaInvalidInputError("unknown fields (provenance is set by the hub from who is signed in)", unknown.map((k) => ({ path: `/${k}`, message: "is not allowed" }))));
+      }
+      const ns = body["namespace"] as string;
+      const provenance = {
+        source: body["source"] ?? { kind: "owner-edit", ref: "hub-api" },
+        createdAt: new Date().toISOString(),
+        namespace: ns,
+        author: actor,
+        ...(body["observedAt"] !== undefined ? { observedAt: body["observedAt"] } : {}),
+      } as Provenance;
+      const r = await memory.write(scope, {
+        namespace: ns,
+        body: body["body"] as string,
+        provenance,
+        ...(body["id"] !== undefined ? { id: body["id"] as string } : {}),
+        ...(body["title"] !== undefined ? { title: body["title"] as string } : {}),
+        ...(body["tags"] !== undefined ? { tags: body["tags"] as string[] } : {}),
+      });
+      if (r.ok) log(`${principal.id} wrote memory ${r.value.id} in ${r.value.namespace}`);
+      return r.ok ? send(res, body["id"] !== undefined ? 200 : 201, r.value) : sendError(res, r.error);
+    }
+    if (id !== undefined && rest.length === 1 && method === "GET") {
+      const r = await memory.read(scope, id);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    if (id !== undefined && rest.length === 1 && method === "DELETE") {
+      const r = await memory.delete(scope, id, actorOf(principal));
+      if (r.ok) log(`${principal.id} deleted memory ${id}: ${r.value.deletion.state}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://hub.invalid");
     const method = req.method ?? "GET";
@@ -166,6 +257,7 @@ export function createHubServer(options: HubServerOptions): Server {
 
     if (url.pathname === "/health" && method === "GET") return health(res);
     if (parts[0] === "api" && parts[1] === "events" && parts.length === 2 && method === "GET") return events(req, res, url, principal);
+    if (parts[0] === "api" && parts[1] === "memory" && options.memory) return memoryRoute(req, res, url, parts.slice(2), method, principal, options.memory);
     if (parts[0] === "api" && parts[1] === "services") {
       const id = parts[2];
       const action = parts[3];

@@ -9,6 +9,8 @@
 //   service manager  -> services/service-manager (ServiceManager, in-process)
 //   request auth     -> DenyAllRequestAuth, or DevLoopbackRequestAuth with --dev-auth
 //                       (Authentik, #27, will be wired here behind the same port)
+//   memory           -> core/memory FileMemoryStore on config.memory.root, with the
+//                       grep index (vector and Graphiti indexes join the indexes map)
 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -19,6 +21,9 @@ import { DenyAllRequestAuth, DevLoopbackRequestAuth, isLoopback } from "../auth.
 import { InProcessEventBus } from "../event-bus.ts";
 import { validateEvent } from "@nova/shared/event-validator";
 import { createHubServer } from "../server.ts";
+import { FileMemoryStore } from "../../memory/file-store.ts";
+import { GrepIndex } from "../../memory/grep-index.ts";
+import { memoryValidators } from "@nova/shared/memory-validator";
 import type { HubConfig } from "./config.ts";
 
 export interface BuildOptions {
@@ -37,6 +42,7 @@ export interface Hub {
   readonly bus: InProcessEventBus;
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
+  readonly memory: FileMemoryStore;
 }
 
 export async function buildHub(config: HubConfig, options: BuildOptions = {}): Promise<Hub> {
@@ -75,11 +81,22 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log(`event: ${e.type} ${JSON.stringify(e.payload)}`);
   });
 
+  const memory = await FileMemoryStore.open({
+    root: config.memory.root,
+    indexes: { grep: new GrepIndex() },
+    bus,
+    validate: memoryValidators,
+    journal: { device: config.memory.device, agent: "hub", project: "memory", sessionId: `hub-${Date.now().toString(36)}` },
+    log: (l) => log(l),
+  });
+  log(`hub: memory at ${config.memory.root} (${(await memory.health()).message})`);
+
   const server = createHubServer({
     services: manager,
     auth,
     bus,
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth },
+    memory,
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory },
     version: options.version ?? "0.0.0",
     log: (l) => log(`hub: ${l}`),
   });
@@ -89,6 +106,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     bus,
     manager,
     runtime,
+    memory,
     listen: () =>
       new Promise((resolve, reject) => {
         server.once("error", reject);
