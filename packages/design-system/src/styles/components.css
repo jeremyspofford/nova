@@ -357,6 +357,9 @@ html, body {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+/* Focus lands on the list or a message only after a delete (MessageList): a quiet ring inside the edge. */
+.nova-message-list:focus-visible { outline-offset: -2px; }
+.nova-message:focus-visible { outline-offset: 4px; border-radius: var(--nova-radius-sm); }
 .nova-message-column {
   max-width: var(--nova-layout-reading-width);
   margin: 0 auto;

@@ -27,13 +27,30 @@ export interface MessageProps {
  * confirmation. Each button is named after its message ("Delete your message
  * from 14:02") and described by the message's text, so a screen reader's
  * list of buttons says which message each one deletes.
+ *
+ * Keyboard focus follows the question: opening it focuses the confirming
+ * Delete; Keep, or a delete that did not remove the message, returns focus
+ * to the message's Delete. A delete that removed the message leaves focus to
+ * MessageList, which moves it to the next message (or the list).
  */
 function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; whose: string; bodyId: string }) {
   const [step, setStep] = useState<"idle" | "confirm" | "deleting">("idle");
+  const button = useRef<HTMLButtonElement>(null);
+  /** Set by the owner's own action: the button to focus once the step it leads to has rendered. */
+  const focusAfter = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusAfter.current || step === "deleting") return;
+    focusAfter.current = false;
+    button.current?.focus();
+  }, [step]);
+  const go = (next: "idle" | "confirm") => {
+    focusAfter.current = true;
+    setStep(next);
+  };
   if (step === "idle") {
     return (
       <span className="nova-message-actions">
-        <button type="button" className="nova-message-action" aria-label={`Delete ${whose}`} aria-describedby={bodyId} onClick={() => setStep("confirm")}>
+        <button ref={button} type="button" className="nova-message-action" aria-label={`Delete ${whose}`} aria-describedby={bodyId} onClick={() => go("confirm")}>
           Delete
         </button>
       </span>
@@ -43,6 +60,7 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
     <span className="nova-message-actions" data-open="">
       <span className="nova-message-confirm">Delete for good?</span>
       <button
+        ref={button}
         type="button"
         className="nova-message-action"
         data-tone="critical"
@@ -54,13 +72,14 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
           try {
             await onDelete();
           } finally {
-            setStep("idle");
+            // Still here (refused, or kept): focus back on this message's Delete. Gone: nothing renders.
+            go("idle");
           }
         }}
       >
         Delete
       </button>
-      <button type="button" className="nova-message-action" aria-label={`Keep ${whose}`} aria-describedby={bodyId} disabled={step === "deleting"} onClick={() => setStep("idle")}>
+      <button type="button" className="nova-message-action" aria-label={`Keep ${whose}`} aria-describedby={bodyId} disabled={step === "deleting"} onClick={() => go("idle")}>
         Keep
       </button>
     </span>
@@ -70,7 +89,7 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
 export function Message({ from, time, dateTime, children, panel, note, onDelete }: MessageProps) {
   const bodyId = useId();
   return (
-    <article className="nova-message" data-from={from}>
+    <article className="nova-message" data-from={from} tabIndex={-1}>
       <div id={bodyId} className="nova-message-body">
         {children}
       </div>
@@ -117,9 +136,30 @@ const SLIVER_LIMIT = 64;
  * then a taller notice arrived), so "not at the bottom" when the event is
  * read does not mean the reader moved. The rule is the direction: scrollTop
  * went down (and not to the bottom) means the reader scrolled up.
+ *
+ * Focus is never lost to the page: when the message holding focus leaves the
+ * list (it was deleted), focus moves to the message after it, or to the list
+ * itself when it was the last.
  */
 export function MessageList({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
+  /** The message focus was last inside, and the messages in order at the last render. */
+  const focused = useRef<Element | null>(null);
+  const order = useRef<Element[]>([]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const was = focused.current;
+    const before = order.current;
+    order.current = [...el.querySelectorAll(".nova-message")];
+    if (!was || was.isConnected) return;
+    focused.current = null;
+    // Focus went somewhere on purpose: leave it there.
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const next = before.slice(before.indexOf(was) + 1).find((m) => m.isConnected) as HTMLElement | undefined;
+    (next ?? el).focus();
+  });
   const spacer = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
@@ -164,6 +204,10 @@ export function MessageList({ children }: { children: ReactNode }) {
       className="nova-message-list"
       role="log"
       aria-live="polite"
+      tabIndex={-1}
+      onFocus={(e) => {
+        focused.current = (e.target as Element).closest(".nova-message");
+      }}
       onScroll={(e) => {
         const el = e.currentTarget;
         const top = el.scrollTop;
