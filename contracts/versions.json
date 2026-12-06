@@ -4,6 +4,8 @@
   "events/base-events": "1.0.0",
   "events/envelope": "1.0.0",
   "ports/event-bus.port": "1.0.0",
+  "ports/memory-index.port": "1.0.0",
+  "ports/memory.port": "1.0.0",
   "ports/primitives": "1.0.0",
   "ports/request-auth.port": "1.0.0",
   "ports/service-manager.port": "1.0.0",
