@@ -3,8 +3,11 @@
 // outside them does not exist for the caller).
 //
 //   GET    /api/seats[?task=chat&namespace=&machine=&seat=]
-//            every seat with its availability and whether a provider is connected;
-//            with namespace: the picker's choice for that task, with its reason
+//            the seats with their availability and whether something serves them
+//            (connected); the owner sees every seat, any other principal only the
+//            seats usable in its namespaces (a cloud seat is not usable in a
+//            local-only namespace). With namespace: the picker's choice for that
+//            task, with its reason (its considered list cut to the same seats)
 //   GET    /api/sessions                         sessions, newest first
 //   POST   /api/sessions                         body { namespace, project, machine?, seat?, task? }
 //                                                -> 201 { session, pick }
@@ -13,7 +16,9 @@
 //   POST   /api/sessions/:id/messages            body { text }; the owner's message is stored, then
 //                                                the reply streams as server-sent events:
 //                                                  owner-message, seat, context, text*, then reply | error
-//   DELETE /api/sessions/:id/messages/:mid       real deletion of one message
+//   DELETE /api/sessions/:id/messages/:mid       real deletion of one message; the same principals
+//                                                as posting (a "user" principal is 403, like memory
+//                                                DELETE); the journal records who deleted, by id
 //
 // Errors before the stream starts (bad input, unknown session, outside the
 // namespaces) are JSON with an HTTP status, like every hub route. Once the
@@ -26,15 +31,12 @@ import type { Principal } from "@nova/contracts/ports/request-auth.port";
 import type { ChatEvent, ChatService } from "../chat/service.ts";
 import type { ChatStore } from "../chat/store.ts";
 import type { SeatRegistry } from "../seats/registry.ts";
-import type { Seat } from "../seats/seat.ts";
 import { actorOf, readJson, send, sendError } from "./http.ts";
 
 export interface ChatRoutesOptions {
   chat: ChatService;
   store: ChatStore;
   seats: SeatRegistry;
-  /** Whether a provider is connected for the seat. */
-  connected: (seat: Seat) => boolean;
   maxBodyBytes: number;
   log: (line: string) => void;
 }
@@ -53,9 +55,14 @@ function object(body: unknown, allowed: string[]): Record<string, unknown> {
 
 export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, o: ChatRoutesOptions): void {
   const q = url.searchParams;
-  const seats = o.seats.status().map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: o.connected(s.seat) }));
+  // The owner sees every seat; any other principal only those usable in at least one of its namespaces.
+  const visible = (s: { location: string }) => principal.kind === "owner" || principal.namespaces.some((ns) => s.location !== "cloud" || !o.seats.isLocalOnly(ns));
+  const shown = o.seats.status().filter((s) => visible(s.seat));
+  const ids = new Set(shown.map((s) => s.seat.id));
+  const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected }));
+  const defaultSeat = o.seats.defaultSeatId !== undefined && ids.has(o.seats.defaultSeatId) ? o.seats.defaultSeatId : null;
   const namespace = q.get("namespace");
-  if (namespace === null) return send(res, 200, { defaultSeat: o.seats.defaultSeatId ?? null, seats, pick: null, note: "add ?namespace= (and optionally task, machine, seat) to see which seat Nova would pick and why" });
+  if (namespace === null) return send(res, 200, { defaultSeat, seats, pick: null, note: "add ?namespace= (and optionally task, machine, seat) to see which seat Nova would pick and why" });
   if (!NAMESPACE.test(namespace)) return sendError(res, new NovaInvalidInputError("namespace is not a namespace, e.g. personal or client/acme"));
   if (!inScope(namespace, principal.namespaces)) return sendError(res, new NovaPermissionDeniedError(`namespace "${namespace}" is outside what you may reach`, { reason: "namespace", namespace }));
   const machine = q.get("machine");
@@ -67,9 +74,9 @@ export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, 
     ...(override ? { override } : {}),
   });
   send(res, 200, {
-    defaultSeat: o.seats.defaultSeatId ?? null,
+    defaultSeat,
     seats,
-    pick: { seatId: pick.chosen?.id ?? null, reason: pick.reason, considered: pick.considered, ...(pick.override ? { override: pick.override } : {}), localOnly: o.seats.isLocalOnly(namespace) },
+    pick: { seatId: pick.chosen?.id ?? null, reason: pick.reason, considered: pick.considered.filter((c) => ids.has(c.seatId)), ...(pick.override ? { override: pick.override } : {}), localOnly: o.seats.isLocalOnly(namespace) },
   });
 }
 
@@ -125,7 +132,8 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       return;
     }
     if (rest.length === 3 && rest[1] === "messages" && method === "DELETE") {
-      const r = await o.store.deleteMessage(s.value, rest[2]!);
+      const actor = actorOf(principal); // the same principals as posting; a "user" is refused (403) before anything is removed
+      const r = await o.store.deleteMessage(s.value, rest[2]!, actor);
       if (r.ok) o.log(`${principal.id} deleted message ${rest[2]} in session ${id}`);
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }

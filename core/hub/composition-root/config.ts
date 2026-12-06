@@ -26,7 +26,7 @@
 //
 // No LLM provider is configured here yet: the first adapter
 // (adapters/llm-litellm/, Track B) brings its own "llm" setting. Until then
-// every seat is "not connected" and chat says so.
+// every seat is "not connected", the picker picks none, and chat says so.
 //
 // Dev sign-in is deliberately NOT a config setting: it is switched on only by
 // the --dev-auth command-line flag, so a config file can never ship it on.
@@ -35,7 +35,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { HealthPolicy } from "@nova/service-manager/health-policy";
 import { parseSeatsConfig } from "../../seats/config.ts";
-import type { SeatRegistryOptions } from "../../seats/registry.ts";
+import type { SeatsConfig } from "../../seats/config.ts";
 
 export interface HubConfig {
   listen: { host: string; port: number; publicHosts: string[] };
@@ -47,7 +47,7 @@ export interface HubConfig {
   devAuthNamespaces: string[];
   memory: { root: string; device: string };
   chat: { root: string; soulFile?: string; contextBudgetTokens?: number; recentMessages?: number };
-  seats: SeatRegistryOptions;
+  seats: SeatsConfig;
   devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
 }
 

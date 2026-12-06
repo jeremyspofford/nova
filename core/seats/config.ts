@@ -16,13 +16,16 @@
 import { COST_CLASSES, type NamespacePolicy, type Seat } from "./seat.ts";
 import type { SeatRegistryOptions } from "./registry.ts";
 
+/** The seats as configured. Connectivity is not configuration: the composition root adds it from the providers it wires. */
+export type SeatsConfig = Omit<SeatRegistryOptions, "connected">;
+
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
 const SEAT_KEYS = ["id", "label", "kind", "agent", "machine", "account", "models", "capabilities", "costClass", "location", "usageLimitedUntil"];
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x !== "");
 
-export function parseSeatsConfig(seatsRaw: unknown, namespacesRaw: unknown, problems: string[]): SeatRegistryOptions {
+export function parseSeatsConfig(seatsRaw: unknown, namespacesRaw: unknown, problems: string[]): SeatsConfig {
   const o = (seatsRaw ?? {}) as Record<string, unknown>;
   if (typeof o !== "object" || Array.isArray(o)) {
     problems.push("seats must be an object { default?, list }");

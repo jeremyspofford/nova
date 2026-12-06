@@ -36,7 +36,7 @@ export interface JournalOptions {
 }
 
 export type JournalAppend = Pick<JournalEntry, "namespace" | "role" | "kind"> &
-  Partial<Pick<JournalEntry, "ref" | "runId" | "corrects">> & {
+  Partial<Pick<JournalEntry, "ref" | "actor" | "runId" | "corrects">> & {
     /** The session this line belongs to; default the journal's own sessionId. One journal (one shard writer) serves many chat sessions. */
     sessionId?: string;
     /** When it happened, if earlier than now (a line retried after the journal was unavailable). */
@@ -91,6 +91,7 @@ export class Journal {
       role: input.role,
       kind: input.kind,
       ...(input.ref !== undefined ? { ref: input.ref } : {}),
+      ...(input.actor !== undefined ? { actor: input.actor } : {}),
       ...(input.runId !== undefined ? { runId: input.runId } : {}),
       ...(input.corrects !== undefined ? { corrects: input.corrects } : {}),
     };

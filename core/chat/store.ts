@@ -13,8 +13,13 @@
 // line { kind: "message.appended", ref: { kind: "message", id, path } }; no
 // text ever goes in the journal (docs/adr/0001-journal-holds-no-content.md).
 // Deleting a message removes its file and appends "message.deleted" with the
-// id only, so the text is gone from the data root while the journal keeps a
-// content-free trace.
+// message id and who deleted it (actor kind and id), so the text is gone from
+// the data root while the journal keeps a content-free trace.
+//
+// Listing a session's messages skips a file removed while the list was being
+// read (ENOENT: deleted meanwhile). Any other read error fails the whole list
+// with the error's code (NovaUnavailableError): a list with a silent gap in it
+// would look complete, and a reply would be built on it.
 //
 // Every write is atomic: a temp file in .tmp/ is written and fsynced, renamed
 // over the target, then the target's folder is fsynced so the rename itself
@@ -30,12 +35,14 @@ import { NovaInvalidInputError, NovaNotFoundError, NovaUnavailableError, isNovaE
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { LlmUsage } from "@nova/contracts/ports/llm-provider.port";
 import type { Actor, Namespace, Provenance } from "@nova/contracts/schemas/common";
-import type { JournalEntry, JournalRef } from "@nova/contracts/schemas/journal-entry";
+import type { JournalActor, JournalEntry, JournalRef } from "@nova/contracts/schemas/journal-entry";
 import { Journal, type JournalValidator } from "../memory/journal.ts";
 import { parseMessage, serializeMessage } from "./message-file.ts";
 import type { ChatMessageRecord, ChatSession, MessageRole } from "./types.ts";
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** An actor id the journal can hold (JournalActor.id). */
+const ACTOR_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** Longest message text accepted. */
 export const MAX_MESSAGE_CHARS = 200_000;
 
@@ -166,18 +173,30 @@ export class ChatStore {
     const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith(".md") && ID.test(n.slice(0, -3)));
     const out: ChatMessageRecord[] = [];
     for (const n of names) {
-      const text = await readFile(join(dir, n), "utf8").catch(() => undefined);
-      if (text === undefined) continue; // deleted meanwhile
+      let text: string;
+      try {
+        text = await readFile(join(dir, n), "utf8");
+      } catch (e) {
+        if (errorCode(e) === "ENOENT") continue; // deleted meanwhile
+        return err(new NovaUnavailableError(`a message in this session could not be read (${errorCode(e)}); the list is not shown with a gap in it`));
+      }
       const p = parseMessage(text, `sessions/${session.id}/${n}`);
       if (p.ok && p.message.sessionId === session.id && p.message.id === n.slice(0, -3)) out.push(p.message);
     }
     return ok(out.sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1)));
   }
 
-  /** Real deletion: the message's file is removed; the journal records the deletion by id only. */
-  deleteMessage(session: ChatSession, messageId: string): Promise<Result<{ id: string; deleted: true }>> {
+  /**
+   * Real deletion: the message's file is removed; the journal records the
+   * deletion by message id and by who asked (actor kind and id). An actor id
+   * that does not fit the journal (letters, digits, "_", ".", ":", "-", at most
+   * 128) is refused before anything is removed: a deletion is never journalled
+   * without its actor.
+   */
+  deleteMessage(session: ChatSession, messageId: string, by: Actor): Promise<Result<{ id: string; deleted: true }>> {
     return this.#locked(async () => {
       if (!ID.test(messageId)) return err(new NovaNotFoundError("no message with that id in this session"));
+      if (!ACTOR_ID.test(by.id)) return err(new NovaInvalidInputError("who is deleting cannot be recorded: the id does not fit the journal", [{ path: "/actor/id", message: "must be letters, digits, _ . : - (at most 128)" }]));
       const dir = this.#sessionDir(session.id);
       const file = join(dir, `${messageId}.md`);
       const there = await readFile(file, "utf8").then(
@@ -189,7 +208,8 @@ export class ChatStore {
       await this.#syncDir(dir);
       // A temp copy of the message (a write that failed and could not clean up) goes too.
       await this.#sweepTemp(messageKey(session.id, messageId));
-      const j = await this.#journalLine(session, "owner", "message.deleted", { kind: "message", id: messageId });
+      const role = by.kind === "owner" ? "owner" : by.kind === "agent" ? "agent" : "system";
+      const j = await this.#journalLine(session, role, "message.deleted", { kind: "message", id: messageId }, { kind: by.kind, id: by.id });
       if (!j.ok) return j;
       return ok({ id: messageId, deleted: true as const });
     });
@@ -200,7 +220,7 @@ export class ChatStore {
     return this.#journalLine(session, role, kind);
   }
 
-  #journalLine(session: ChatSession, role: MessageRole | "system", kind: string, ref?: JournalRef): Promise<Result<JournalEntry>> {
+  #journalLine(session: ChatSession, role: MessageRole | "system", kind: string, ref?: JournalRef, actor?: JournalActor): Promise<Result<JournalEntry>> {
     const key = `${session.machine}/${session.agent}/${session.project}`;
     let j = this.#journals.get(key);
     if (!j) {
@@ -215,7 +235,7 @@ export class ChatStore {
       });
       this.#journals.set(key, j);
     }
-    return j.append({ namespace: session.namespace, role: role === "owner" ? "owner" : role === "agent" ? "agent" : "system", kind, sessionId: session.id, ...(ref ? { ref } : {}) });
+    return j.append({ namespace: session.namespace, role: role === "owner" ? "owner" : role === "agent" ? "agent" : "system", kind, sessionId: session.id, ...(ref ? { ref } : {}), ...(actor ? { actor } : {}) });
   }
 
   #sessionDir(id: string): string {

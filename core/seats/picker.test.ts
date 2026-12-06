@@ -21,8 +21,9 @@ const API = seat({ id: "claude-api", label: "Claude API", kind: "api", agent: "l
 const QWEN = seat({ id: "local-qwen", label: "Qwen on the Dell", kind: "local", agent: "ollama", machine: "dell", location: "local", costClass: "cheap", capabilities: ["chat"] });
 
 const NOW = new Date("2026-12-06T12:00:00Z");
-const registry = (extra: Partial<ConstructorParameters<typeof SeatRegistry>[0]> = {}) =>
-  new SeatRegistry({ seats: [CLAUDE, CODEX, API, QWEN], defaultSeatId: "claude-sub", namespaces: { "personal/health": { localOnly: true } }, now: () => NOW, ...extra });
+const all = () => true;
+const registry = (extra: { usageLimitedUntil?: Record<string, string>; now?: () => Date; connected?: (s: Seat) => boolean } = {}) =>
+  new SeatRegistry({ seats: [CLAUDE, CODEX, API, QWEN], defaultSeatId: "claude-sub", namespaces: { "personal/health": { localOnly: true } }, now: () => NOW, connected: all, ...extra });
 
 const chat = { kind: "chat" };
 
@@ -55,7 +56,7 @@ describe("seat picker", () => {
   });
 
   it("with no local seat, a local-only namespace gets no seat at all rather than a cloud one", () => {
-    const reg = new SeatRegistry({ seats: [CLAUDE, API], defaultSeatId: "claude-sub", namespaces: { "personal/health": { localOnly: true } } });
+    const reg = new SeatRegistry({ seats: [CLAUDE, API], defaultSeatId: "claude-sub", namespaces: { "personal/health": { localOnly: true } }, connected: all });
     const r = reg.pick({ task: chat, namespace: "personal/health" });
     expect(r.chosen).toBeNull();
     expect(r.reason).toMatch(/^No seat can take this right now\. Claude \(subscription\): personal\/health is set local-only/);
@@ -123,7 +124,7 @@ describe("seat picker", () => {
   });
 
   it("skips a metered seat whose budget cap is used up, only when the gateway reported the budget", () => {
-    const reg = new SeatRegistry({ seats: [API, QWEN], defaultSeatId: "claude-api" });
+    const reg = new SeatRegistry({ seats: [API, QWEN], defaultSeatId: "claude-api", connected: all });
     expect(reg.pick({ task: chat, namespace: "personal" }).chosen?.id).toBe("claude-api");
     const r = reg.pick({ task: chat, namespace: "personal", budget: { classes: { frontier: { spentCents: 3000, limitCents: 3000 } } } });
     expect(r.chosen?.id).toBe("local-qwen");
@@ -133,7 +134,7 @@ describe("seat picker", () => {
   });
 
   it("paces background work but never interactive work", () => {
-    const reg = new SeatRegistry({ seats: [API, QWEN], defaultSeatId: "claude-api" });
+    const reg = new SeatRegistry({ seats: [API, QWEN], defaultSeatId: "claude-api", connected: all });
     const budget = { classes: {}, backgroundToday: { spentCents: 1000, limitCents: 1000 } };
     expect(reg.pick({ task: { kind: "chat", pace: "interactive" }, namespace: "personal", budget }).chosen?.id).toBe("claude-api");
     const bg = reg.pick({ task: { kind: "chat", pace: "background" }, namespace: "personal", budget });
@@ -159,7 +160,7 @@ describe("seat picker", () => {
   });
 
   it("without a Default Seat, takes the first in the owner's order and says there is no default", () => {
-    const reg = new SeatRegistry({ seats: [CODEX, CLAUDE] });
+    const reg = new SeatRegistry({ seats: [CODEX, CLAUDE], connected: all });
     expect(reg.pick({ task: chat, namespace: "personal" }).reason).toBe("Codex (subscription) on dell: You have no Default Seat set. Codex (subscription) is the first seat in your order that can.");
   });
 });
@@ -187,5 +188,15 @@ describe("seat config", () => {
     expect(problems).toContain('seats.default "nope" is not one of the listed seats');
     expect(problems).toContain('namespaces: "Not A NS" is not a namespace');
     expect(problems).toContain("namespaces.Not A NS.localOnly must be true or false");
+  });
+
+  it("a seat that is not connected is a hard block: a connected seat wins over the Default Seat, and none connected is said plainly", () => {
+    const r = registry({ connected: (s) => s.id === "local-qwen" }).pick({ task: chat, namespace: "personal" });
+    expect(r.chosen?.id).toBe("local-qwen");
+    expect(r.reason).toBe("Qwen on the Dell on dell: Your Default Seat Claude (subscription) can't take this: it is not connected yet. Qwen on the Dell is the first seat in your order that can.");
+    expect(r.considered.find((c) => c.seatId === "claude-api")?.reason).toBe("Skipped: it is not connected yet.");
+    const none = registry({ connected: () => false }).pick({ task: chat, namespace: "personal" });
+    expect(none.chosen).toBeNull();
+    expect(none.reason).toMatch(/^No model seat is connected yet, so nothing can answer\. /);
   });
 });

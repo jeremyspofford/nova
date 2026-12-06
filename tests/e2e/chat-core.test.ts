@@ -51,8 +51,9 @@ afterEach(async () => {
 async function setup(options: { providers?: (s: Seat) => LlmProviderPort | undefined; memory?: boolean; soul?: string } = {}) {
   const chatRoot = join(root, "chat");
   const store = await ChatStore.open({ root: chatRoot, validateJournal: validateJournalEntry });
-  const seats = new SeatRegistry({ seats: [API_SEAT, LOCAL_SEAT], defaultSeatId: "claude-api", namespaces: { "personal/health": { localOnly: true } } });
   const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] });
+  const providers = options.providers ?? (() => client);
+  const seats = new SeatRegistry({ seats: [API_SEAT, LOCAL_SEAT], defaultSeatId: "claude-api", namespaces: { "personal/health": { localOnly: true } }, connected: (s) => providers(s) !== undefined });
   // The real validating bus (via the memory suite's recorder): memory events are checked against their schemas.
   const bus = new RecordingBus();
   const memory = options.memory
@@ -63,7 +64,7 @@ async function setup(options: { providers?: (s: Seat) => LlmProviderPort | undef
   const chat = new ChatService({
     store,
     seats,
-    providers: options.providers ?? (() => client),
+    providers,
     ...(memory ? { memory } : {}),
     ...(options.soul !== undefined ? { soul: async () => ({ path: soulPath, text: readFileSync(soulPath, "utf8") }) } : {}),
   });
@@ -192,24 +193,28 @@ describe("chat core", () => {
     if (owner?.type !== "owner-message") throw new Error("no owner message");
     expect(grep(root, "4417-unique-text")).toEqual([join(chatRoot, owner.message.path)]);
 
-    const del = await store.deleteMessage(c.value.session, owner.message.id);
+    const del = await store.deleteMessage(c.value.session, owner.message.id, OWNER);
     expect(del).toEqual(ok({ id: owner.message.id, deleted: true }));
     expect(grep(root, "4417-unique-text")).toEqual([]);
     expect(grep(root, "bank PIN")).toEqual([]);
     const lines = journalLines(chatRoot);
-    expect(lines.at(-1)).toMatchObject({ kind: "message.deleted", ref: { kind: "message", id: owner.message.id } });
+    expect(lines.at(-1)).toMatchObject({ kind: "message.deleted", role: "owner", ref: { kind: "message", id: owner.message.id }, actor: OWNER });
     const after = await store.listMessages(c.value.session);
     expect(after.ok && after.value.map((m) => m.text)).toEqual(["Noted."]);
-    expect((await store.deleteMessage(c.value.session, owner.message.id)).ok).toBe(false);
+    expect((await store.deleteMessage(c.value.session, owner.message.id, OWNER)).ok).toBe(false);
     // Nothing the turn published (through the real validating bus) held the text.
     expect(bus.rejected).toEqual([]);
     expect(JSON.stringify(bus.events)).not.toMatch(/4417|bank PIN|Noted/);
   });
 
   it("with no provider connected, stores the owner's message and answers with an honest error, never a reply", async () => {
-    const { chat, store } = await setup({ providers: () => undefined });
+    // Connected when the session is made; every connection gone by the time the message is posted.
+    let up = true;
+    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] });
+    const { chat, store } = await setup({ providers: () => (up ? client : undefined) });
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;
+    up = false;
     const events = await post(chat, c.value.session.id, "Hello?");
     expect(events.map((e) => e.type)).toEqual(["owner-message", "error"]);
     const e = events[1];
@@ -289,9 +294,12 @@ describe("chat core", () => {
   });
 
   it("sessions survive a restart", async () => {
-    const { chat } = await setup({ providers: () => undefined });
+    let up = true;
+    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] });
+    const { chat } = await setup({ providers: () => (up ? client : undefined) });
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;
+    up = false;
     await post(chat, c.value.session.id, "Remember me.");
     const reopened = await ChatStore.open({ root: join(root, "chat"), validateJournal: validateJournalEntry });
     const s = reopened.getSession(SCOPE, c.value.session.id);

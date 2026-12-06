@@ -18,12 +18,16 @@
 //   chat             -> core/chat ChatStore on config.chat.root + ChatService
 //   LLM providers    -> NONE yet. No LLMProviderPort adapter exists in this build
 //                       (adapters/llm-litellm/ is Track B's); every seat resolves to
-//                       "not connected" and chat answers with an honest error, never
-//                       a made-up reply. The adapter is wired here, from config.
+//                       "not connected", the picker picks none, and chat says so
+//                       honestly, never with a made-up reply. The adapter is wired
+//                       here, from config (BuildOptions.providers hands one in until then).
+//   seat connectivity-> a seat is connected when a provider serves it. A subscription
+//                       seat never is yet: it is driven as an agent (Claude Code, Codex),
+//                       not served through LLMProviderPort, and seat driving has not landed.
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
@@ -40,7 +44,7 @@ import type { HubConfig } from "./config.ts";
 import { readFile } from "node:fs/promises";
 import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import { validateJournalEntry } from "@nova/shared/memory-validator";
-import { ChatService } from "../../chat/service.ts";
+import { ChatService, type ProviderResolver } from "../../chat/service.ts";
 import { ChatStore } from "../../chat/store.ts";
 import { SeatRegistry } from "../../seats/registry.ts";
 import type { Seat } from "../../seats/seat.ts";
@@ -56,6 +60,11 @@ export interface BuildOptions {
    * never goes through `log`.
    */
   onDevToken?: (token: string, file: string) => void;
+  /**
+   * The LLM provider for a seat, until an adapter is wired here from config.
+   * Absent: no seat is connected. Tests hand in the reference client.
+   */
+  providers?: ProviderResolver;
 }
 
 /** Name of the dev sign-in token file inside the data directory. */
@@ -141,11 +150,14 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
   });
   log(`hub: memory at ${config.memory.root} (${(await memory.health()).message})`);
 
-  const seats = new SeatRegistry(config.seats);
-  const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry, log: (l) => log(l) });
   // No provider adapter exists yet; this is where adapters/llm-litellm/ is wired from config.
-  const providers = (_seat: Seat): LlmProviderPort | undefined => undefined;
+  const provided = options.providers ?? ((_seat: Seat): LlmProviderPort | undefined => undefined);
+  // A subscription seat is not served through the provider port (it is driven as an agent), so it is not connected until seat driving lands.
+  const providers = (seat: Seat): LlmProviderPort | undefined => (seat.kind === "subscription" ? undefined : provided(seat));
+  const seats = new SeatRegistry({ ...config.seats, connected: (s) => providers(s) !== undefined });
+  const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry, log: (l) => log(l) });
   const soulFile = config.chat.soulFile;
+  const soulNamespace = soulFile ? namespaceOfFile(config.memory.root, soulFile) : undefined;
   const chat = new ChatService({
     store: chatStore,
     seats,
@@ -153,16 +165,17 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     memory,
     ...(soulFile ? { soul: async () => {
       // Read fresh for each reply, so a hand edit applies at once. A missing or unreadable file is left out (the context report says so), never fatal.
+      // Logged by error code only: an error's message carries the path.
       const text = await readFile(soulFile, "utf8").catch((e: unknown) => {
-        log(`hub: SOUL file ${soulFile} could not be read: ${e instanceof Error ? e.message : String(e)}`);
+        log(`hub: the SOUL file could not be read (${errorCode(e)}); replies go without it`);
         return undefined;
       });
-      return text === undefined ? undefined : { path: soulFile, text };
+      return text === undefined ? undefined : { path: soulFile, text, ...(soulNamespace ? { namespace: soulNamespace } : {}) };
     } } : {}),
     ...(config.chat.contextBudgetTokens !== undefined ? { contextBudgetTokens: config.chat.contextBudgetTokens } : {}),
     ...(config.chat.recentMessages !== undefined ? { recentMessages: config.chat.recentMessages } : {}),
   });
-  const connected = seats.list().filter((s) => providers(s) !== undefined).length;
+  const connected = seats.list().filter((s) => seats.isConnected(s.id)).length;
   log(`hub: chat at ${config.chat.root}; ${seats.list().length} seat(s), default ${seats.defaultSeatId ?? "none"}, ${connected} connected to a model provider`);
 
   const server = createHubServer({
@@ -170,7 +183,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     auth,
     bus,
     memory,
-    chat: { chat, store: chatStore, seats, connected: (s) => providers(s) !== undefined },
+    chat: { chat, store: chatStore, seats },
     devices,
     components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, devices },
     version: options.version ?? "0.0.0",
@@ -213,4 +226,23 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       if (devToken !== undefined) rmSync(tokenFile, { force: true });
     },
   };
+}
+
+/** A thrown error's code (ENOENT, EACCES, ...), or "error": never its message, which can hold a path. */
+function errorCode(e: unknown): string {
+  const code = e !== null && typeof e === "object" ? (e as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(code) ? code : "error";
+}
+
+/**
+ * The memory namespace a file is kept in: its folder relative to the memory
+ * root (e.g. "personal/health", or deeper; local-only is inherited, so the
+ * whole folder path is checked). Undefined for a file outside the memory root
+ * or directly in it.
+ */
+function namespaceOfFile(memoryRoot: string, file: string): string | undefined {
+  const rel = relative(memoryRoot, file);
+  if (rel === "" || rel.startsWith("..") || rel.startsWith(sep)) return undefined;
+  const dirs = rel.split(sep).slice(0, -1);
+  return dirs.length > 0 ? dirs.join("/").toLowerCase() : undefined;
 }

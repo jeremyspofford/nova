@@ -6,6 +6,8 @@
 // Rules, in order:
 // 1. Hard rules a seat must pass to take the work at all:
 //    - a local-only namespace never goes to a cloud seat (#12);
+//    - a seat the hub has no connection to cannot answer ("not connected yet");
+//      Nova never picks a pretend seat;
 //    - a seat that is usage-limited or offline cannot answer now;
 //    - a metered seat whose budget cap is used up cannot be charged
 //      (only when the gateway has reported the budget; caps are enforced by
@@ -27,6 +29,8 @@ export interface PickContext {
   availability: (seatId: string) => SeatAvailability;
   defaultSeatId: string | undefined;
   localOnly: (namespace: Namespace) => boolean;
+  /** Whether something actually serves the seat (a provider is connected). */
+  connected: (seat: Seat) => boolean;
 }
 
 /** "2027-01-01 09:30 UTC" */
@@ -43,6 +47,7 @@ function hardBlock(seat: Seat, req: PickRequest, ctx: PickContext): string | und
   if (seat.location === "cloud" && ctx.localOnly(req.namespace)) {
     return `${req.namespace} is set local-only and ${seat.label} runs in the cloud; a local-only namespace never goes to a cloud seat`;
   }
+  if (!ctx.connected(seat)) return "it is not connected yet";
   const a = ctx.availability(seat.id);
   if (a.state === "usage-limited") return `it hit its usage limit and is free again at ${plainTime(a.until)}`;
   if (a.state === "offline") return `it is offline (${a.reason})`;
@@ -118,7 +123,8 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
   let reason: string;
   if (chosen === null) {
     const skipped = considered.map((c) => `${byId(c.seatId)?.label ?? c.seatId}: ${c.reason.replace(/^Skipped: /, "")}`);
-    reason = `No seat can take this right now. ${skipped.length === 0 ? "No seats are registered." : skipped.join(" ")}`;
+    const lead = ctx.seats.length > 0 && !ctx.seats.some((s) => ctx.connected(s)) ? "No model seat is connected yet, so nothing can answer." : "No seat can take this right now.";
+    reason = `${lead} ${skipped.length === 0 ? "No seats are registered." : skipped.join(" ")}`;
   } else {
     reason = why;
   }

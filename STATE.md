@@ -12,8 +12,13 @@ Status (2026-12-06): main (487ebce: #5, #16, #18) merged in; chat adapted to the
 merged memory API (YAML frontmatter ExtraKeys for message files; namespace refusal
 403); chat store temp files fixed (named by ids, removed on failure, `.tmp/` emptied
 at open, a deleted message's temp copies swept, fsync file + rename + fsync folder,
-codes-only errors/logs). `npm run ci` and `check:contracts-semver origin/main` green.
-Ready for review. #7 adds no event types: `events/base-events` stays at main's 2.0.0;
+codes-only errors/logs). Review 1 fixed (local-only children withheld from cloud
+seats incl. SOUL; picker knows connectivity, subscription seats not connected yet,
+no pretend seat; deletion journals its actor, journal-entry 1.1.0 adds optional
+`actor`; user principal 403 on DELETE; SOUL log codes-only; /api/seats scoped for
+non-owners; listMessages fails on non-ENOENT read errors). Tests in
+`tests/e2e/chat-review1.test.ts`. `npm run ci` (1191 passed, 10 skipped) and
+`check:contracts-semver origin/main` green. Ready for review 2. #7 adds no event types: `events/base-events` stays at main's 2.0.0;
 the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
 
 ### Done in this milestone
@@ -259,7 +264,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
 - #6 phase1/agent-runtime (on #4). Background agent runtime.
-- #7 phase1/chat-core -> main (was on #5; main 487ebce merged in). LLM provider port, seat picker, chat sessions. Ready for review.
+- #7 phase1/chat-core -> main (was on #5; main 487ebce merged in). LLM provider port, seat picker, chat sessions. Review 1 fixed; ready for review 2.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 

@@ -6,9 +6,20 @@
 //   2. the session's seat is checked: still allowed for the namespace
 //      (a local-only namespace never reaches a cloud seat, even if the policy
 //      changed after the session was made), and not usage-limited;
-//   3. the seat's provider is looked up. None connected: the reply is an
-//      honest "no model seat is connected yet" error. Nova never makes up a reply;
-//   4. context is assembled (SOUL + recent window + memory slices);
+//   3. the seat must be connected (the registry knows; a subscription seat is
+//      not served through the provider port, so it is not connected until seat
+//      driving lands) and have a provider. Otherwise the reply is an honest
+//      "no connection" error that names only a connected seat that could take
+//      over. Nova never makes up a reply;
+//   4. context is assembled (SOUL + recent window + memory slices). For a
+//      cloud seat nothing from a local-only namespace goes in (#12): the
+//      session's own namespace is checked in step 2; memory retrieval never
+//      reads a hit in a local-only namespace below it, drops a record that
+//      reads back in one, and no such slice reaches the prompt; a SOUL file
+//      kept in a local-only namespace is left out. The recent window is this
+//      session's own messages, all in the session's namespace, so step 2
+//      covers it. Chat has no attachments yet; when they come, they are
+//      checked by their own namespace here too;
 //   5. the reply streams from the provider; once it has finished, it is
 //      stored like any message, with the seat and usage. A reply that fails
 //      part-way is not stored; the journal notes "message.reply-failed".
@@ -38,8 +49,12 @@ export interface ChatServiceOptions {
   seats: SeatRegistry;
   providers: ProviderResolver;
   memory?: MemoryPort;
-  /** The SOUL/rules text, read fresh for each reply. */
-  soul?: () => Promise<{ path: string; text: string } | undefined>;
+  /**
+   * The SOUL/rules text, read fresh for each reply. `namespace` is set when
+   * the file is kept inside a memory namespace; a local-only one keeps it
+   * from cloud seats.
+   */
+  soul?: () => Promise<{ path: string; text: string; namespace?: Namespace } | undefined>;
   contextBudgetTokens?: number;
   recentMessages?: number;
   now?: () => Date;
@@ -138,13 +153,9 @@ export class ChatService {
       yield await fail(this.#unavailable(session, seat, availability.state === "usage-limited" ? `hit its usage limit and is free again at ${plainTime(availability.until)}` : `is offline (${availability.reason})`, availability.state === "usage-limited" ? availability.until : undefined));
       return;
     }
-    const provider = this.#o.providers(seat);
+    const provider = this.#o.seats.isConnected(seat.id) ? this.#o.providers(seat) : undefined;
     if (!provider) {
-      yield await fail(
-        new NovaUnavailableError(
-          `No model seat is connected yet. This session's seat is ${seat.label}, ${KIND_WORDS[seat.kind]} on ${seat.machine}, and this hub has no connection to it, so nothing answered. Your message is saved.`,
-        ),
-      );
+      yield await fail(this.#notConnected(session, seat));
       return;
     }
     const model = seat.models[0]!;
@@ -157,6 +168,7 @@ export class ChatService {
       message: { id: owner.id, text: owner.text },
       ...(this.#o.memory ? { memory: this.#o.memory } : {}),
       scope: { namespaces: [session.namespace] },
+      ...(seat.location === "cloud" ? { withhold: { admit: (ns: Namespace) => !this.#o.seats.isLocalOnly(ns), namespaces: this.#o.seats.localOnlyWithin(session.namespace) } } : {}),
       ...(this.#o.contextBudgetTokens !== undefined ? { budgetTokens: this.#o.contextBudgetTokens } : {}),
       ...(this.#o.recentMessages !== undefined ? { recentMessages: this.#o.recentMessages } : {}),
     });
@@ -202,7 +214,16 @@ export class ChatService {
     return e;
   }
 
-  /** The seat cannot answer now: say why, and which seat could take the work instead. */
+  /** Nothing serves the session's seat. Says so, and names a connected seat that could take over, if any. */
+  #notConnected(session: ChatSession, seat: Seat): NovaError {
+    const what = `This session's seat is ${seat.label}, ${KIND_WORDS[seat.kind]} on ${seat.machine}, and this hub has no connection to it, so nothing answered. Your message is saved.`;
+    if (!this.#o.seats.list().some((s) => this.#o.seats.isConnected(s.id))) return new NovaUnavailableError(`No model seat is connected yet. ${what}`);
+    const alt = this.#o.seats.pick({ task: { kind: "chat", pace: "interactive" }, namespace: session.namespace });
+    const instead = alt.chosen ? ` ${alt.chosen.label} could take it: start a new session to use it.` : " No other seat can take it right now.";
+    return new NovaUnavailableError(`${what} This session stays on ${seat.label} (sessions are fixed to their seat).${instead}`);
+  }
+
+  /** The seat cannot answer now: say why, and which seat could take the work instead (the picker only names a connected one). */
   #unavailable(session: ChatSession, seat: Seat, why: string, until: string | undefined): NovaError {
     const alt = this.#o.seats.pick({ task: { kind: "chat", pace: "interactive" }, namespace: session.namespace });
     const instead = alt.chosen ? ` ${alt.chosen.label} could take it: start a new session to use it.` : " No other seat can take it right now.";

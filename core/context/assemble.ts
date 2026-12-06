@@ -27,9 +27,22 @@ export interface HistoryMessage {
   text: string;
 }
 
+/**
+ * What must not reach the model: set for a cloud seat, so nothing from a
+ * local-only namespace is sent (#12). A MemoryScope reaches a namespace and
+ * everything below it, so a scope of "personal" reaches "personal/health"
+ * too; this takes those back out.
+ */
+export interface Withhold {
+  /** True when content from the namespace may go to the model. */
+  admit: (namespace: Namespace) => boolean;
+  /** The withheld namespaces inside the scope, named in the report (namespaces only, never what is in them). */
+  namespaces: Namespace[];
+}
+
 export interface AssembleInput {
-  /** The SOUL/rules file, if one is set. */
-  soul?: { path: string; text: string };
+  /** The SOUL/rules file, if one is set. `namespace`: the memory namespace it is kept in, if any. */
+  soul?: { path: string; text: string; namespace?: Namespace };
   /** The conversation so far, oldest first, without the new message. */
   history: HistoryMessage[];
   message: { id: string; text: string };
@@ -37,6 +50,8 @@ export interface AssembleInput {
   memory?: MemoryPort;
   /** The namespaces retrieval may reach (the session's namespace). */
   scope: MemoryScope;
+  /** Content that must not reach the model (a cloud seat and local-only namespaces). */
+  withhold?: Withhold;
   /** Default 8000. */
   budgetTokens?: number;
   /** Most recent messages carried raw. Default 12. */
@@ -91,7 +106,10 @@ export async function assembleContext(input: AssembleInput): Promise<Result<Asse
   if (used > budget) notes.push("The new message alone is over the context budget; it is sent whole anyway.");
 
   let soulText = "";
-  if (input.soul) {
+  const admit = input.withhold?.admit ?? (() => true);
+  if (input.soul && input.soul.namespace !== undefined && !admit(input.soul.namespace)) {
+    notes.push(`SOUL/rules was left out: it is kept in ${input.soul.namespace}, which is local-only, and this seat runs in the cloud.`);
+  } else if (input.soul) {
     const t = estimateTokens(input.soul.text);
     if (used + t <= budget) {
       soulText = input.soul.text;
@@ -107,11 +125,14 @@ export async function assembleContext(input: AssembleInput): Promise<Result<Asse
 
   const slices: RetrievedSlice[] = [];
   if (input.memory) {
-    const r = await retrieve(input.memory, input.scope, input.message.text, { limit: input.sliceLimit ?? 5 });
+    const r = await retrieve(input.memory, input.scope, input.message.text, { limit: input.sliceLimit ?? 5, ...(input.withhold ? { admit } : {}) });
     if (!r.ok) return r;
+    for (const ns of input.withhold?.namespaces ?? []) notes.push(`Memory in ${ns} was left out of this reply: ${ns} is local-only and this seat runs in the cloud.`);
     const cap = Math.floor(budget * (input.sliceShare ?? 0.3));
     let sliceUsed = 0;
     for (const s of r.value) {
+      // Checked again here, by the slice's own namespace: nothing withheld goes into the prompt, whatever retrieval returned.
+      if (!admit(s.namespace)) continue;
       const t = estimateTokens(sliceBlock(s));
       const base = { kind: "slice" as const, id: s.recordId, tokens: t, namespace: s.namespace, path: s.path, score: s.score };
       if (sliceUsed + t <= cap && used + t <= budget) {

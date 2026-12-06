@@ -94,7 +94,7 @@ describe("chat store temp files", () => {
     // A temp copy a failed cleanup left behind (written while this store runs).
     writeFileSync(join(root, ".tmp", `${s.value.id}.${m.value.id}.abcdefabcdef.tmp`), "my bank PIN is 4417");
     writeFileSync(join(root, ".tmp", `${s.value.id}.msg-other.abcdefabcdef.tmp`), "another message");
-    const d = await store.deleteMessage(s.value, m.value.id);
+    const d = await store.deleteMessage(s.value, m.value.id, OWNER);
     expect(d.ok).toBe(true);
     expect(tmpFiles()).toEqual([`${s.value.id}.msg-other.abcdefabcdef.tmp`]);
     expect(existsSync(join(root, m.value.path))).toBe(false);
@@ -108,7 +108,7 @@ describe("chat store temp files", () => {
     if (!m.ok) throw m.error;
     chmodSync(join(root, m.value.path), 0o000);
     try {
-      const d = await store.deleteMessage(s.value, m.value.id);
+      const d = await store.deleteMessage(s.value, m.value.id, OWNER);
       expect(!d.ok && d.error.code).toBe("unavailable");
       expect(!d.ok && d.error.message).not.toContain(root);
     } finally {
