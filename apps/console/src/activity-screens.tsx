@@ -375,7 +375,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
 
   const facts: Fact[] = [
     ...(parked ? [] : words.long ? [{ label: "Why", value: words.long }] : []),
-    ...(words.doing && !parked && !finished ? [{ label: run.status === "running" ? "Doing now" : "Last did", value: sentence(words.doing) }] : []),
+    ...(words.doing && !parked && !finished ? [{ label: run.status === "running" && !frozen ? "Doing now" : "Last did", value: sentence(words.doing) }] : []),
     { label: finished ? "Took" : "Time so far", value: <Elapsed view={v} fetchedAt={state.fetchedAt} frozen={frozen} /> },
     { label: "Spent", value: spend(v) },
     ...(run.machine ? [{ label: "Machine", value: run.machine }] : []),
