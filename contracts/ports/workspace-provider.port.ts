@@ -11,7 +11,11 @@
 // - acquire() is idempotent per runId: asking again for the same run returns
 //   the same lease (a resumed run keeps its files).
 // - Two different runs never get the same path.
-// - release() is idempotent; releasing an unknown ref is Ok.
+// - release() is idempotent; releasing an unknown ref is Ok. The runtime
+//   calls it once the run has finished and its last worker call has ended;
+//   it ends the run's hold on the workspace. It never throws away work the
+//   run left there that nobody took: a provider keeps such changes (a worktree's branch, a sandbox snapshot)
+//   for the owner to accept or discard.
 // - Errors are the shared taxonomy; NovaUnavailableError when the backing
 //   service (git, the sandbox host) cannot be reached.
 //

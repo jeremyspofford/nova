@@ -26,12 +26,18 @@
 //   parent when it finishes.
 // - Hard limits. At most N runs at once per machine, per seat and per
 //   provider (configured); more wait, queued, and say why (RunView.waiting).
-//   A coordinator waiting on its subagents holds no slot and takes one back
-//   before it continues: every awaitSubagent outcome, also for a subagent
-//   that had already finished, is delivered only once the coordinator holds
-//   a slot, so it never works without one. A step it yields while it holds
-//   no slot is applied once it has one back, but the step's spend counts
-//   toward the run's envelope and the day's cap as soon as it is reported.
+//   A coordinator holds no slot while any of its awaitSubagent calls is
+//   pending, so a coordinator waiting on several subagents at once
+//   (Promise.all) never keeps a slot they need. An outcome that leaves other
+//   waits pending is delivered without a slot; the last one only once the
+//   coordinator holds a slot again. A step it yields while it holds no slot
+//   is applied once none of its waits is pending and it has a slot back, but
+//   the step's spend counts toward the run's envelope and the day's cap as
+//   soon as it is reported.
+//   A run's workspace (WorkspaceProviderPort) is released once the run has
+//   finished (succeeded, failed, stopped or stopped at its budget) and its
+//   last call of AgentWorker.run() has ended, also after a crash, and
+//   before retention deletes the run.
 //   A run's
 //   spend past its budget envelope stops it with NovaBudgetExceededError.
 //   Background work is paced: once the day's background spend reaches the

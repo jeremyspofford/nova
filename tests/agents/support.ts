@@ -112,7 +112,11 @@ export function counter(id: string, pacer: Pacer, requires?: WorkerRequirements)
 export class FakeWorkspaces implements WorkspaceProviderPort {
   leases = new Map<string, WorkspaceLease>();
   released: string[] = [];
+  /** Every release() call, also those that failed. */
+  releaseCalls = 0;
   down = false;
+  /** release() fails (the backing service is unreachable). */
+  releaseDown = false;
   async acquire(r: WorkspaceRequest): Promise<Result<WorkspaceLease>> {
     if (this.down) return err(new NovaUnavailableError("workspace host is down"));
     let lease = this.leases.get(r.runId);
@@ -123,6 +127,8 @@ export class FakeWorkspaces implements WorkspaceProviderPort {
     return ok({ ...lease });
   }
   async release(ref: string): Promise<Result<void>> {
+    this.releaseCalls++;
+    if (this.releaseDown) return err(new NovaUnavailableError("workspace host is down"));
     this.released.push(ref);
     for (const [k, v] of this.leases) if (v.ref === ref) this.leases.delete(k);
     return ok(undefined);

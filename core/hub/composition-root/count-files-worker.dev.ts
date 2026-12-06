@@ -53,7 +53,8 @@ export const countFilesWorker: AgentWorker = {
         spentCents: 1,
       };
     }
-    yield { type: "result", summary: `${files.length} files, ${bytes} bytes under ${input.dir}`, output: { files: files.length, bytes } };
+    // No absolute path: the summary is read back over the hub API.
+    yield { type: "result", summary: `${files.length} files, ${bytes} bytes`, output: { files: files.length, bytes } };
   },
 };
 

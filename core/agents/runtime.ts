@@ -16,7 +16,11 @@
 // - A run occupies a slot while it is running and not waiting on subagents.
 //   Slots are counted per machine, per seat and per provider; the pump starts
 //   queued runs oldest first while slots, seats, pacing and live owner work
-//   allow.
+//   allow. A coordinator holds no slot while any of its awaitSubagent calls
+//   is pending (so Promise.all over its subagents never keeps a slot they
+//   need): an outcome that leaves other waits pending is handed over without
+//   a slot; the last one, and any step the run yields, only once it has a
+//   slot back.
 // - A worker is pulled one step at a time. Pausing, preempting, pacing,
 //   parking, migrating and stopping all work the same way: bump the run's
 //   generation, abort its signal, and later call run() again from the last
@@ -27,8 +31,16 @@
 //   abandoned one has really ended (Live.previous), also past abortDrainMs:
 //   one run never has two calls at work. A step a run yields while it holds
 //   no slot (it gave the slot up in awaitSubagent and did not wait) is
-//   applied only once the pump gives the slot back; its spend is charged
-//   and checked against the limits at once.
+//   applied only once none of its waits is pending and the pump gives the
+//   slot back; its spend is charged and checked against the limits at once.
+// - A finished run's workspace is released once its last call of
+//   worker.run() has really ended (Live.previous), and the record says so
+//   (workspaceReleased). A release that fails degrades health and is retried
+//   by the pump; one a crash cut short is done after the next open, and
+//   retention deletes a run only once its workspace is released.
+// - Every run record is checked against the run schema before it is written
+//   (run-files.ts). One that fails is a runtime bug, not a storage fault: the
+//   log gets the code, the run fails with invalid-input, nothing is retried.
 // - Limits apply between steps: a step is applied (and its spend charged)
 //   first, then the run's envelope and the day's cap are checked.
 // - A checkpoint step commits with one write: the new checkpoint file first
@@ -100,7 +112,7 @@ import type { ApprovalTier, Namespace, ServiceHealth } from "@nova/contracts/sch
 import type { Run, RunId, RunOrigin, RunStatus } from "@nova/contracts/schemas/run";
 import { systemClock, type Clock } from "./clock.ts";
 import { PacingLedger, type PacingOptions } from "./pacing.ts";
-import { RunFiles, type CheckpointFile, type RunRecordFile } from "./run-files.ts";
+import { RunFiles, RunRecordInvalidError, type CheckpointFile, type RunRecordFile } from "./run-files.ts";
 
 export interface MachineConfig {
   id: string;
@@ -324,6 +336,22 @@ function toNovaError(e: unknown): NovaError {
   return new NovaUpstreamError("the worker failed", { service: "agent-worker", summary: kind });
 }
 
+/**
+ * Thrown by a write whose record did not fit the run schema, after the run
+ * was failed with invalid-input in its place: the caller stops what it was
+ * doing; there is nothing to write again and the disk is not at fault.
+ */
+class RecordRefused extends Error {}
+
+/** True when the value survives JSON (a checkpoint state must). */
+function isJson(value: unknown): boolean {
+  try {
+    return JSON.stringify(value) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 function dollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
@@ -370,15 +398,23 @@ export class AgentRuntime implements AgentRuntimePort {
   readonly #holds = new Set<Hold>();
   /** Failures caught so far (the pump compares before and after). */
   #failures = 0;
+  /** Runs whose workspace release is in flight. */
+  readonly #releasing = new Set<string>();
+  /** Runs whose last workspace release failed; health stays degraded until it goes through. */
+  readonly #releaseFailed = new Set<string>();
+  /** Runs being failed because a record of theirs did not fit the run schema. */
+  readonly #refusing = new Set<Live>();
   #timer: unknown;
   #closed = false;
+  /** close() has returned: nothing is written any more. */
+  #shut = false;
   #order = 0;
   /** Files that could not be read at open; never overwritten. */
   readonly unreadable: Map<string, string>;
 
   private constructor(options: AgentRuntimeOptions, unreadable: Map<string, string>) {
     if (options.machines.length === 0) throw new Error("agent runtime: at least one machine is required");
-    this.#files = new RunFiles(options.dataDir);
+    this.#files = new RunFiles(options.dataDir, options.validateRun);
     this.#bus = options.bus;
     for (const w of options.workers) {
       if (this.#workers.has(w.id)) throw new Error(`agent runtime: worker "${w.id}" registered twice`);
@@ -478,6 +514,7 @@ export class AgentRuntime implements AgentRuntimePort {
     try {
       return ok(fn());
     } catch (e) {
+      if (e instanceof RecordRefused) return err(new NovaInvalidInputError("the agent runtime could not record this change and failed the run; see its error"));
       this.#dirty.add(live.file.run.id);
       this.#noteFault(`${live.file.run.id}: ${what}`, e);
       return err(this.#unavailable());
@@ -720,6 +757,7 @@ export class AgentRuntime implements AgentRuntimePort {
     for (const live of this.#runs.values()) this.#deactivate(live);
     // Abandoned calls get their bounded time to report what they spent.
     await Promise.allSettled([...this.#drains]);
+    this.#shut = true;
   }
 
   /** Re-runs scheduling and housekeeping now (also runs on a timer). */
@@ -851,6 +889,10 @@ export class AgentRuntime implements AgentRuntimePort {
     try {
       this.#files.save(file);
     } catch (e) {
+      if (e instanceof RunRecordInvalidError) {
+        this.#log(`spawning ${run.id}: its run record does not fit the run schema (${e.code}); refused`);
+        return err(new NovaInvalidInputError("the run does not fit the run schema"));
+      }
       this.#noteFault(`spawning ${run.id}`, e);
       return err(this.#unavailable());
     }
@@ -887,7 +929,7 @@ export class AgentRuntime implements AgentRuntimePort {
     } catch (e) {
       this.#noteFault("housekeeping", e);
     }
-    if (this.#fault === undefined || this.#failures !== before || this.#dirty.size > 0) return;
+    if (this.#fault === undefined || this.#failures !== before || this.#dirty.size > 0 || this.#releaseFailed.size > 0) return;
     if ([...this.#runs.values()].some((l) => this.#orphaned(l))) return;
     try {
       this.#files.probe();
@@ -916,6 +958,7 @@ export class AgentRuntime implements AgentRuntimePort {
       fn();
       return true;
     } catch (e) {
+      if (e instanceof RecordRefused) return false;
       this.#dirty.add(live.file.run.id);
       this.#noteFault(`${live.file.run.id}: ${what}`, e);
       return false;
@@ -957,8 +1000,15 @@ export class AgentRuntime implements AgentRuntimePort {
     }
     for (const live of this.#sorted()) {
       const run = live.file.run;
-      // Retention: finished runs past the window are deleted with their files.
       if (run.finishedAt !== undefined) {
+        // Its workspace goes back once its last call has ended; retention
+        // waits for that.
+        if (live.call !== undefined || live.previous !== undefined) continue;
+        if (live.file.workspace !== undefined && !live.file.workspaceReleased) {
+          this.#releaseWorkspace(live);
+          continue;
+        }
+        // Retention: finished runs past the window are deleted with their files.
         if (now - Date.parse(run.finishedAt) > this.#retainMs) this.#tryRun(live, "deleting it", () => this.#prune(live));
         continue;
       }
@@ -997,27 +1047,30 @@ export class AgentRuntime implements AgentRuntimePort {
       } else if (this.#pacing.overCap()) {
         this.#tryRun(live, "pausing it for the day", () => this.#pace(live));
       } else if (this.#orphaned(live)) {
-        this.#requeueOrphan(live);
+        this.#tryRun(live, "re-queueing it", () => this.#requeueOrphan(live));
       }
     }
-    // Coordinators whose subagents are done, and runs that yielded a step
-    // without a slot, take a slot back before they get anything: a
-    // coordinator racing several waits, or not awaiting one, must not work
-    // without a slot while the others are still pending.
+    // Subagent outcomes, and steps yielded without a slot. A coordinator
+    // holds no slot while any of its waits is pending: with Promise.all over
+    // several subagents, the ones still at work may need the very slot it
+    // held. So an outcome that leaves other waits pending is handed over
+    // without a slot. The last outcome, and a step the run yielded without a
+    // slot, wait until none of its waits is pending and a slot is free: a
+    // coordinator racing its waits gets no step applied without a slot.
     for (const live of this.#sorted()) {
       if (live.file.run.status !== "running") continue;
       const ready = [...live.awaiting].filter(([, w]) => w.ready);
+      const pending = live.awaiting.size - ready.length;
+      if (pending > 0) {
+        this.#handOver(live, ready);
+        continue;
+      }
       if (ready.length === 0 && live.slotWaiter === undefined) continue;
       if (!live.active) {
         if (this.#blockedBySlots(live.file.run.machine, live.file.run.seat) !== undefined) continue;
         live.active = true;
       }
-      for (const [childId, w] of ready) {
-        live.awaiting.delete(childId);
-        const child = this.#runs.get(childId);
-        const done = child === undefined ? undefined : finishedRun(child.file.run);
-        w.resolve(child && done ? ok(this.#outcome(child, done)) : err(new NovaConflictError(`subagent "${childId}" has not finished`)));
-      }
+      this.#handOver(live, ready);
       const step = live.slotWaiter;
       delete live.slotWaiter;
       step?.();
@@ -1039,6 +1092,52 @@ export class AgentRuntime implements AgentRuntimePort {
       delete live.waiting;
       this.#tryRun(live, "starting it", () => this.#start(live, b.place));
     }
+  }
+
+  /** Hands finished subagents' outcomes to the coordinator's pending waits. */
+  #handOver(live: Live, ready: Array<[string, Waiter]>): void {
+    for (const [childId, w] of ready) {
+      live.awaiting.delete(childId);
+      const child = this.#runs.get(childId);
+      const done = child === undefined ? undefined : finishedRun(child.file.run);
+      w.resolve(child && done ? ok(this.#outcome(child, done)) : err(new NovaConflictError(`subagent "${childId}" has not finished`)));
+    }
+  }
+
+  /**
+   * Gives a finished run's workspace back (its last call has ended). At most
+   * one release per run is in flight; one that fails degrades health and the
+   * pump tries again. Once it went through, the record says so. After
+   * close() nothing is written: the next open releases it again (release()
+   * is idempotent).
+   */
+  #releaseWorkspace(live: Live): void {
+    const id = live.file.run.id;
+    const lease = live.file.workspace;
+    const provider = this.#workspaces;
+    // No provider configured any more (configuration drift): kept until there is one.
+    if (!lease || !provider || this.#releasing.has(id) || this.#closed) return;
+    this.#releasing.add(id);
+    void (async () => {
+      let r: Result<void>;
+      try {
+        r = await provider.release(lease.ref);
+      } catch (e) {
+        r = err(e instanceof NovaError ? e : new NovaUpstreamError("the workspace provider failed", { service: "workspace-provider" }));
+      }
+      this.#releasing.delete(id);
+      if (this.#closed || this.#runs.get(id) !== live) return;
+      if (!r.ok) {
+        this.#releaseFailed.add(id);
+        this.#noteFault(`${id}: releasing its workspace`, r.error);
+        return;
+      }
+      this.#releaseFailed.delete(id);
+      live.file.workspaceReleased = true;
+      this.#persist(live);
+      this.#log(`${id}: workspace released`);
+      this.#pump();
+    })();
   }
 
   /**
@@ -1182,12 +1281,20 @@ export class AgentRuntime implements AgentRuntimePort {
    * into the run record. Resolves when the abandoned call has drained.
    */
   async #storageFault(live: Live, gen: number, e: unknown, call: Call, iterator?: AsyncIterator<WorkStep>): Promise<void> {
-    this.#dirty.add(live.file.run.id);
-    this.#noteFault(`${live.file.run.id}: recording a step`, e);
-    if (live.generation !== gen) return;
-    this.#deactivate(live);
-    this.#requeueOrphan(live);
+    // A record that did not fit the schema already failed the run (#save):
+    // nothing to write again, and the disk is not at fault.
+    const refused = e instanceof RecordRefused;
+    if (!refused) {
+      this.#dirty.add(live.file.run.id);
+      this.#noteFault(`${live.file.run.id}: recording a step`, e);
+    }
+    if (live.generation === gen) {
+      this.#deactivate(live);
+      if (!refused) this.#tryRun(live, "re-queueing it", () => this.#requeueOrphan(live));
+    }
     this.#pump();
+    // Whatever became of the run meanwhile, this call is over: it is drained
+    // and ended, so the worker's own call ends (its finally blocks run).
     if (iterator) await this.#drainAbandoned(live, call, iterator, undefined);
   }
 
@@ -1221,14 +1328,21 @@ export class AgentRuntime implements AgentRuntimePort {
       } catch (e) {
         lease = err(e instanceof NovaError ? e : new NovaUpstreamError("the workspace provider failed", { service: "workspace-provider" }));
       }
-      if (stale()) return;
-      if (!lease.ok) {
+      if (lease.ok) {
+        // Recorded also when the run moved on meanwhile: a lease the record
+        // does not name could never be released.
+        live.file.workspace = lease.value;
+        if (stale()) {
+          if (this.#runs.get(live.file.run.id) === live) this.#persist(live);
+          return;
+        }
+        this.#write(live);
+      } else {
+        if (stale()) return;
         this.#finish(live, { status: "failed", error: lease.error });
         this.#pump();
         return;
       }
-      live.file.workspace = lease.value;
-      this.#write(live);
     }
 
     let checkpoint: CheckpointFile | undefined;
@@ -1415,6 +1529,11 @@ export class AgentRuntime implements AgentRuntimePort {
       return;
     }
     if (this.#runs.get(run.id) !== live) return; // deleted by retention
+    if (this.#shut) {
+      // close() has returned: the files are the next runtime's now.
+      this.#log(`${run.id}: late spend from an abandoned worker call arrived after close(); not written (after-close)`);
+      return;
+    }
     // Charged in memory whatever the disk does; a write that fails is retried by the pump.
     this.#addSpend(live, cents);
     this.#persist(live);
@@ -1445,10 +1564,16 @@ export class AgentRuntime implements AgentRuntimePort {
         this.#touch(live);
         break;
       case "progress":
-        run.progress = String(step.note).slice(0, 1024) || run.goal;
+        // Clamped to the schema's 1024: an empty note shows the goal, which may be longer.
+        run.progress = (String(step.note) || run.goal).slice(0, 1024);
         this.#touch(live);
         break;
       case "checkpoint": {
+        // A state that is not JSON (a cycle, a BigInt) is the worker's error, not the disk's.
+        if (!isJson(step.state)) {
+          this.#finish(live, { status: "failed", error: new NovaInvalidInputError("the worker's checkpoint state is not JSON") });
+          break;
+        }
         // The new checkpoint file first (nothing names it yet), then the run
         // record naming it with the step's spend: that one write commits
         // both. Then the older checkpoint goes. See run-files.ts.
@@ -1736,9 +1861,9 @@ export class AgentRuntime implements AgentRuntimePort {
     // a change the record on disk already implies, see #requeueOrphan.)
     let written = true;
     try {
-      this.#files.save(file);
+      this.#save(live, file);
     } catch (e) {
-      if (!unwrittenOk) throw e;
+      if (!unwrittenOk || e instanceof RecordRefused) throw e;
       written = false;
       this.#dirty.add(next.id);
       this.#noteFault(`${next.id}: ${prev.status} -> ${next.status}`, e);
@@ -1776,8 +1901,59 @@ export class AgentRuntime implements AgentRuntimePort {
       live.file.runningMs = (live.file.runningMs ?? 0) + Math.max(0, now - live.runningSince);
       live.runningSince = now;
     }
-    this.#files.save(live.file);
+    this.#save(live, live.file);
     this.#dirty.delete(live.file.run.id);
+  }
+
+  /**
+   * Saves one of the run's records. A record that does not fit the run
+   * schema is a runtime bug: it is never written, the log gets the code,
+   * and the run fails with invalid-input in its place (RecordRefused is
+   * thrown for the caller to stop). Throws the disk's error when the write
+   * fails.
+   */
+  #save(live: Live, file: RunRecordFile): void {
+    try {
+      this.#files.save(file);
+    } catch (e) {
+      if (!(e instanceof RunRecordInvalidError)) throw e;
+      // #failRefused is writing the failed record: let it see the refusal.
+      if (this.#refusing.has(live)) throw e;
+      this.#log(`${file.run.id}: the runtime built a run record that does not fit the run schema (${e.code}); not written, the run fails with invalid-input`);
+      this.#refusing.add(live);
+      try {
+        this.#failRefused(live);
+      } finally {
+        this.#refusing.delete(live);
+      }
+      throw new RecordRefused();
+    }
+  }
+
+  /**
+   * Fails a run whose record did not fit the schema. The failed record is
+   * built from the run as memory has it; when that does not fit either, the
+   * worker's progress note (the one field a worker fills in place) is
+   * dropped. A finished run keeps its state and only loses the note.
+   */
+  #failRefused(live: Live): void {
+    const ending: Ending = { status: "failed", error: new NovaInvalidInputError("the agent runtime built a run record that does not fit the run schema; the run was stopped") };
+    const attempt = (): boolean => {
+      try {
+        if (TERMINAL.has(live.file.run.status)) this.#files.save(live.file);
+        else this.#finish(live, ending);
+        return true;
+      } catch (e) {
+        if (e instanceof RunRecordInvalidError) return false;
+        throw e;
+      }
+    };
+    if (attempt()) return;
+    const run = { ...live.file.run };
+    delete run.progress;
+    live.file = { ...live.file, run };
+    if (attempt()) return;
+    this.#noteFault(`${live.file.run.id}: failing it`, new RunRecordInvalidError("invalid-input"));
   }
 
   /** Writes the run's record; when the write fails it is noted and the pump writes it again. */

@@ -76,16 +76,34 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   is reported. `writeJsonAtomic` fsyncs the directory after the rename.
   `#blocker` no longer mutates the run; the seat/machine are written with
   the start.
+- PR #6 fifth review fixes (2026-12-06): a coordinator holds no slot while
+  any awaitSubagent is pending (Promise.all fan-out no longer deadlocks on
+  one slot, one shared seat, or after a restart mid-fan-out); outcomes that
+  leave other waits pending are handed over slotless, the last one and any
+  slotless step only with a slot back. A finished run's workspace is
+  released once its last call has ended (`workspaceReleased` in the record;
+  failures degrade health and are retried, also after a crash; retention
+  waits for it). Every run record is validated before it is written
+  (`RunFiles` takes `validateRun`); one that fails is a runtime bug: the run
+  fails with invalid-input, the disk is not blamed. `progress` is clamped to
+  1024 (an empty note with a long goal). A non-JSON checkpoint state fails
+  the run with invalid-input. `#storageFault` always drains the call. Late
+  spend after `close()` returned is not written (logged `after-close`). The
+  demo worker's summary has no path. Port docs (comments only):
+  awaitSubagent slot rule, runtime releases workspaces, release() keeps
+  changes nobody took.
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
   `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
   third review: read-only runs/ repros, port Results, live work and budget
   stops under a failing disk, slot holds, handoff seq, slotless steps,
-  running time), `review4.test.ts` (9, fourth review), `run-files.test.ts`
+  running time), `review4.test.ts` (9, fourth review), `review5.test.ts` (11,
+  fifth review), `run-files.test.ts`
   (4, directory fsync), `crash.test.ts` (2:
   a crash after every write, spend exact, no duplicate subagent), API e2e,
-  `tests/contract/agent-runtime/` (runtime port suite, 12 incl. "no run
-  running without a worker, also when writes fail" and "one run never has
-  two calls of run() at work", + 5 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
+  `tests/contract/agent-runtime/` (runtime port suite, 14 incl. "no run
+  running without a worker, also when writes fail", "one run never has
+  two calls of run() at work", "Promise.all fan-out never deadlocks" and
+  "workspaces released once the last call ended", + 8 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
   count-files, counter, paidCalls, fakeSeatWorker + broken workers),
   workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
   (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from
@@ -191,10 +209,10 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
      cascade to subagents.
   8. Seat usage limit with no other eligible seat: parks with a question (per the brief);
      auto-resume after the seat's retry time could replace the question.
-  9. Workspace leases are NOT released when a run finishes (the Runs engine #19 accept/reject
-     step should decide); default max concurrent per machine = 4.
-     Retention (default 30 days after a run finishes) deletes the run file, lease ref included;
-     the Runs engine must release or keep the workspace before then.
+  9. Workspace leases ARE released when a run finishes and its last call has ended (changed
+     in the fifth PR #6 review; retention waits for the release). The workspace port says
+     release() keeps changes nobody took, so the Runs engine #19 accept/reject still decides
+     what happens to them. Default max concurrent per machine = 4.
   12. Handoffs are at-least-once (a handler may see one twice; dedupe by runId + kind). A result
      whose own spend crosses the run's envelope or the daily cap is kept (succeeds); the limit
      applies from the next step.

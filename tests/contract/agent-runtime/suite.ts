@@ -33,7 +33,15 @@
 //   run the runtime says is running has a call of worker.run() at work
 //   (doing a step or waiting on a subagent); port methods answer a failed
 //   write with a Result, health is not healthy while writes fail, and the
-//   runs finish with exact spend once the disk is back.
+//   runs finish with exact spend once the disk is back;
+// - no deadlock on a coordinator's own slot: a coordinator that waits on
+//   several subagents at once (Promise.all) holds no slot while any wait is
+//   pending, so its subagents finish on a one-slot machine, on one shared
+//   seat, and after a restart in the middle of the fan-out;
+// - workspaces are released: once a run has finished (succeeded, failed,
+//   stopped, budget-stopped) and its last call of worker.run() has ended,
+//   never before; a release that fails degrades health and is retried, also
+//   across a restart; retention deletes a run only after its release.
 //
 // Each guarantee is also exported as a check returning its violations, so
 // tests/contract/agent-runtime/broken.test.ts can prove a broken runtime fails.
@@ -44,10 +52,11 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentHandoffPayload } from "@nova/contracts/events/base-events";
 import type { AgentRuntimePort, RunView } from "@nova/contracts/ports/agent-runtime.port";
-import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
+import type { AgentWorker, WorkerRequirements } from "@nova/contracts/ports/agent-worker.port";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { validateEvent } from "@nova/shared/event-validator";
-import { CheckedBus, counter, FakeClock, Pacer, paidCalls, SESSION, settle, spawnReq, worker } from "../../agents/support.ts";
+import { CheckedBus, counter, FakeClock, FakeWorkspaces, Pacer, paidCalls, SESSION, settle, spawnReq, worker } from "../../agents/support.ts";
 
 export interface RuntimeConfig {
   dataDir: string;
@@ -59,6 +68,10 @@ export interface RuntimeConfig {
   dailyBackgroundCents: number;
   /** How long finished runs are kept. */
   retainFinishedMs: number;
+  /** Seats, for workers that need one. */
+  seats?: Array<{ id: string; provider: string; machine: string; maxConcurrent?: number }>;
+  /** Isolation for workers that need a workspace. */
+  workspaces?: WorkspaceProviderPort;
 }
 
 export interface RuntimeSubject {
@@ -141,7 +154,12 @@ function rng(seed: number): () => number {
 
 // ------------------------------------------------------------------ checks
 
-/** Never more working runs than slots, while coordinators race waits over finished and pending subagents. */
+/**
+ * Never more working runs than slots, while coordinators race waits over
+ * finished and pending subagents. A coordinator counts as working from the
+ * step it yields after a wait (applied only once it holds a slot again)
+ * until its next wait.
+ */
 export async function checkSlots(make: MakeRuntime): Promise<string[]> {
   const violations: string[] = [];
   for (const seed of [11, 12, 13, 14]) {
@@ -181,11 +199,15 @@ export async function checkSlots(make: MakeRuntime): Promise<string[]> {
           pick.sort(() => rand() - 0.5);
           working.delete(ctx.run.id);
           await Promise.race(pick.map((k) => ctx.awaitSubagent(k)));
+          // The other waits may still be pending, so it may hold no slot: the
+          // step it yields is applied once it has one, and it works after that.
+          yield { type: "progress", note: `round ${round}` };
           enter(ctx.run.id);
           await pacer.next(ctx.signal);
         }
         working.delete(ctx.run.id);
         for (const k of kids) await ctx.awaitSubagent(k);
+        yield { type: "progress", note: "all in" };
         enter(ctx.run.id);
       } finally {
         working.delete(ctx.run.id);
@@ -673,6 +695,143 @@ export async function checkOneCallPerRun(make: MakeRuntime): Promise<string[]> {
   return [...violations];
 }
 
+/**
+ * A coordinator spawns two subagents and waits on both at once
+ * (Promise.all). Its wait holds no slot, so the subagents get one: on a
+ * one-slot machine, on one seat shared by the coordinator and its
+ * subagents, and after a restart in the middle of the fan-out (one subagent
+ * finished, one still to go).
+ */
+export async function checkFanOut(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const scenarios: Array<{ label: string; extra: Partial<RuntimeConfig>; requires?: WorkerRequirements; restart?: boolean }> = [
+    { label: "on a one-slot machine", extra: { machines: [{ id: "hub", maxConcurrent: 1 }] } },
+    { label: "on one shared seat", extra: { seats: [{ id: "seat-1", provider: "acme", machine: "hub", maxConcurrent: 1 }] }, requires: { seat: {} } },
+    { label: "after a restart in the middle of the fan-out", extra: { machines: [{ id: "hub", maxConcurrent: 1 }] }, restart: true },
+  ];
+  for (const sc of scenarios) {
+    const env = new Env(make);
+    const workers = (pacer: Pacer): AgentWorker[] => [
+      counter("sub", pacer, sc.requires).worker,
+      worker("coord", async function* (ctx) {
+        const a = await ctx.spawnSubagent({ key: "a", worker: "sub", goal: "a", input: { total: 1 }, budget: { limitCents: 10 } });
+        const b = await ctx.spawnSubagent({ key: "b", worker: "sub", goal: "b", input: { total: 2 }, budget: { limitCents: 10 } });
+        if (!a.ok || !b.ok) throw new Error("spawn failed");
+        const outs = await Promise.all([ctx.awaitSubagent(a.value.id), ctx.awaitSubagent(b.value.id)]);
+        yield { type: "result", summary: `${outs.filter((o) => o.ok && o.value.status === "succeeded").length} succeeded` };
+      }, sc.requires),
+    ];
+    let pacer = new Pacer();
+    let s = await env.open(workers(pacer), sc.extra);
+    const run = await s.runtime.spawn(spawnReq("coord", { budget: { limitCents: 100 } }));
+    if (!run.ok) {
+      violations.push(`${sc.label}: spawn failed: ${run.error.code}`);
+      await env.dispose([]);
+      continue;
+    }
+    if (sc.restart) {
+      // Until subagent a has finished; b (two steps) is still at work or queued.
+      for (let i = 0; i < 50; i++) {
+        const done = await s.runtime.list({ statuses: ["succeeded"] });
+        if (done.ok && done.value.length > 0) break;
+        pacer.release(1);
+        await settle(5);
+      }
+      await env.close(s);
+      pacer = new Pacer();
+      s = await env.open(workers(pacer), sc.extra);
+    }
+    const p = pacer;
+    if (!(await untilDone(s.runtime, [run.value.id], () => p.release(1)))) {
+      const all = await s.runtime.list();
+      const doing = all.ok ? all.value.map((v) => `${v.run.goal}: ${v.run.status} (${v.doing})`).join("; ") : "";
+      violations.push(`${sc.label}: a coordinator waiting on two subagents with Promise.all did not finish (${doing})`);
+    } else {
+      const v = await view(s.runtime, run.value.id);
+      if (v?.run.status !== "succeeded" || v.run.summary !== "2 succeeded") violations.push(`${sc.label}: the coordinator ended ${v?.run.status} (${v?.run.summary ?? "no summary"}), not succeeded with both subagents`);
+    }
+    await env.dispose(violations);
+  }
+  return violations;
+}
+
+/**
+ * A finished run's workspace is released once, after its last call of
+ * worker.run() has really ended: for a run that succeeded, failed, was
+ * stopped (its paid call still at work for a while) or was stopped at its
+ * budget. A release that fails degrades health and is retried, also by the
+ * next runtime opened over the same files; retention deletes a run only
+ * after its workspace was released.
+ */
+export async function checkWorkspaceRelease(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  const ws = new FakeWorkspaces();
+  const pacer = new Pacer();
+  const paid = paidCalls("paid", { workspace: true });
+  const failing = worker("failing", async function* () {
+    yield { type: "fail", error: new Error("boom") as never };
+  }, { workspace: true });
+  const workers = () => [counter("count", pacer, { workspace: true }).worker, paid.worker, failing];
+  let s = await env.open(workers(), { workspaces: ws, retainFinishedMs: 2 * DAY });
+  const released = (id: string) => ws.released.filter((r) => r === `ws-${id}`).length;
+  const spawn = async (w: string, extra: Record<string, unknown> = {}) => {
+    const r = await s.runtime.spawn(spawnReq(w, extra));
+    if (!r.ok) throw new Error(`spawn failed: ${r.error.code}`);
+    await settle(5);
+    return r.value.id;
+  };
+  try {
+    const ok = await spawn("count", { input: { total: 1 } });
+    const failed = await spawn("failing");
+    const budget = await spawn("count", { input: { total: 5, centsPerStep: 6 }, budget: { limitCents: 10 } });
+    await untilDone(s.runtime, [ok, failed, budget], () => pacer.release(1));
+    for (const [label, id] of [["succeeded", ok], ["failed", failed], ["stopped at its budget", budget]] as const) {
+      if (released(id) !== 1) violations.push(`a run that ${label} had its workspace released ${released(id)} time(s), not once`);
+    }
+
+    // Stopped with a paid call at work: released only when that call ends.
+    const stopped = await spawn("paid", { budget: { limitCents: 1000 } });
+    await s.runtime.stop(stopped);
+    await new Promise((r) => setTimeout(r, 250)); // real time: past any drain bound the suite configures
+    s.tick();
+    await settle(5);
+    if (released(stopped) !== 0) violations.push("a stopped run's workspace was released while its abandoned call was still at work");
+    paid.finishCall();
+    await settle(10);
+    if (released(stopped) !== 1) violations.push(`a stopped run's workspace was released ${released(stopped)} time(s) once its call ended, not once`);
+
+    // A release that fails: health degraded, retried, and done after a restart.
+    ws.releaseDown = true;
+    const late = await spawn("count", { input: { total: 1 } });
+    await untilDone(s.runtime, [late], () => pacer.release(1));
+    if ((await s.runtime.health()).status === "healthy") violations.push("health() said healthy while a workspace release was failing");
+    const calls = ws.releaseCalls;
+    await env.pass(60_000, 15_000);
+    if (ws.releaseCalls <= calls) violations.push("a workspace release that failed was not retried");
+    await env.close(s);
+    ws.releaseDown = false;
+    s = await env.open(workers(), { workspaces: ws, retainFinishedMs: 2 * DAY });
+    await env.pass(60_000, 15_000);
+    if (released(late) !== 1) violations.push(`a workspace release a restart cut short was done ${released(late)} time(s) after it, not once`);
+    if ((await s.runtime.health()).status !== "healthy") violations.push("health() did not come back once the workspace release went through");
+
+    // Retention: a run whose release keeps failing is not deleted.
+    ws.releaseDown = true;
+    const held = await spawn("count", { input: { total: 1 } });
+    await untilDone(s.runtime, [held], () => pacer.release(1));
+    await env.pass(3 * DAY, 3600_000);
+    if (!(await view(s.runtime, held))) violations.push("retention deleted a run whose workspace was never released");
+    ws.releaseDown = false;
+    await env.pass(2 * 3600_000, 3600_000);
+    if (released(held) !== 1) violations.push("a run past its retention window was not released before it was deleted");
+    if (await view(s.runtime, held)) violations.push("a run past its retention window was not deleted once its workspace was released");
+  } catch (e) {
+    violations.push(String(e));
+  }
+  return env.dispose(violations);
+}
+
 export function agentRuntimeContract(name: string, make: MakeRuntime): void {
   describe(`agent runtime contract: ${name}`, () => {
     it("never more working runs than slots, also when coordinators race their waits", async () => expect(await checkSlots(make)).toEqual([]));
@@ -687,5 +846,7 @@ export function agentRuntimeContract(name: string, make: MakeRuntime): void {
     it("retention", async () => expect(await checkRetention(make)).toEqual([]));
     it("no run is left running without a worker, also when writes fail", async () => expect(await checkNoStrandedRuns(make)).toEqual([]));
     it("one run never has two calls of run() at work", async () => expect(await checkOneCallPerRun(make)).toEqual([]));
+    it("a coordinator waiting on several subagents at once never deadlocks on its own slot", async () => expect(await checkFanOut(make)).toEqual([]));
+    it("a finished run's workspace is released once its last call has ended", async () => expect(await checkWorkspaceRelease(make)).toEqual([]));
   });
 }

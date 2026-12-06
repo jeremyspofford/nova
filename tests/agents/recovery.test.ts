@@ -74,8 +74,11 @@ describe("finding 1: a coordinator never works without a slot", () => {
       const a = must(await ctx.spawnSubagent({ worker: "busy", goal: "a", budget: { limitCents: 1 } }));
       working.delete(ctx.run.id);
       const first = must(await Promise.race([ctx.awaitSubagent(a.id), ctx.awaitSubagent(b.id)]));
-      enter(ctx.run.id);
       winner = first.runId === b.id ? "b" : "a";
+      // a's wait is still pending, so the coordinator holds no slot: the step
+      // it yields is applied (and it goes on working) only once it has one.
+      yield { type: "progress", note: "back" };
+      enter(ctx.run.id);
       try {
         await coordGate.next(ctx.signal);
       } finally {
@@ -90,10 +93,12 @@ describe("finding 1: a coordinator never works without a slot", () => {
     const session = must(await rt.spawn(spawnReq("busy")));
     await settle(200);
     expect(max).toBeLessThanOrEqual(2);
-    // The coordinator took its slot back for b's outcome before the session's
-    // worker arrived; a and the coordinator hold the two slots, so it waits.
+    // b's outcome came back while a's wait was still pending (review 5: a
+    // coordinator holds no slot while any wait is pending), so a and the
+    // session's worker hold the two slots and the coordinator's next step waits.
     expect(winner).toBe("b");
-    expect(must(await rt.get(session.id)).run.status).toBe("queued");
+    expect(must(await rt.get(session.id)).run.status).toBe("running");
+    expect(must(await rt.get(parent.id)).doing).toBe("waiting for a free slot to continue");
     gate.release(10);
     coordGate.release(1);
     await settle(200);
@@ -136,11 +141,14 @@ describe("finding 1: a coordinator never works without a slot", () => {
             if (pick.length === 0) pick.push(kids[0]!);
             working.delete(ctx.run.id);
             await Promise.race(pick.map((k) => ctx.awaitSubagent(k)));
+            // Other waits may be pending: it works only after its next step got a slot.
+            yield { type: "progress", note: `round ${round}` };
             enter(ctx.run.id);
             await pacer.next(ctx.signal);
           }
           working.delete(ctx.run.id);
           for (const k of kids) must(await ctx.awaitSubagent(k));
+          yield { type: "progress", note: "all in" };
           enter(ctx.run.id);
         } finally {
           working.delete(ctx.run.id);

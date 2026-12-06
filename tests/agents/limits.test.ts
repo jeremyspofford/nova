@@ -252,7 +252,7 @@ describe("the step that crosses a limit is kept; the limit applies to the next s
 });
 
 describe("a coordinator never works without its slot", () => {
-  it("racing two awaitSubagent calls: the first outcome waits until the coordinator has its slot back", async () => {
+  it("racing two awaitSubagent calls: the step after the first outcome waits until no wait is pending and the coordinator has a slot back", async () => {
     h = harness();
     const pacer = new Pacer();
     const coord = worker("coord", async function* (ctx) {
@@ -272,9 +272,12 @@ describe("a coordinator never works without its slot", () => {
     expect(other.status).toBe("queued");
     pacer.release(1); // a finishes (first in line for a token)
     await settle();
-    expect((await view(rt, parent.id)).run.progress).toBe("first back: a");
-    // The coordinator took a's slot back to work; the other run still waits.
-    expect((await view(rt, other.id)).run.status).toBe("queued");
+    // a's outcome is handed over while b's wait is pending, without a slot
+    // (review 5), so the other run takes a's slot; the coordinator's step
+    // waits until b is back and a slot is free.
+    expect((await view(rt, parent.id)).doing).toBe("waiting for a free slot to continue");
+    expect((await view(rt, parent.id)).run.progress).toBeUndefined();
+    expect((await view(rt, other.id)).run.status).toBe("running");
     pacer.release(20);
     await settle(60);
     expect((await view(rt, parent.id)).run.summary).toBe("both back, b succeeded");

@@ -3,11 +3,13 @@
 // would, and the matching check must say so.
 
 import { describe, expect, it } from "vitest";
-import { ok } from "@nova/contracts/errors/result";
+import { NovaConflictError } from "@nova/contracts/errors/errors";
+import { err, ok } from "@nova/contracts/errors/result";
 import type { AgentRuntimePort, HandoffHandler } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
+import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { openCoreRuntime } from "./core-runtime.ts";
-import { checkDailyCapLateSpend, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, type MakeRuntime } from "./suite.ts";
+import { checkDailyCapLateSpend, checkFanOut, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, checkWorkspaceRelease, type MakeRuntime } from "./suite.ts";
 
 /** Wraps every worker's run(); the runtime underneath is the real one. */
 function withWorkers(wrap: (w: AgentWorker, rt: () => AgentRuntimePort) => AgentWorker): MakeRuntime {
@@ -32,23 +34,82 @@ describe("the agent runtime contract suite fails broken runtimes", () => {
     expect(v).toContainEqual(expect.stringMatching(/a new run is running, not queued/));
   });
 
-  it("a runtime that hands over a finished subagent's outcome without taking the slot back (the second review repro)", async () => {
+  it("a runtime that goes on pulling a slotless coordinator's work without giving it a slot back", async () => {
+    // The progress step a coordinator yields after a wait is swallowed: the
+    // runtime never sees it, so the coordinator goes on working without
+    // waiting for its slot.
+    const make = withWorkers((w) => ({
+      ...w,
+      run: (ctx: WorkContext) => (async function* (): AsyncGenerator<WorkStep> {
+        for await (const step of w.run(ctx)) if (step.type !== "progress") yield step;
+      })(),
+    }));
+    expect(await checkSlots(make)).toContainEqual(expect.stringMatching(/runs worked at once on a machine with 2 slots/));
+  });
+
+  it("a runtime that keeps a coordinator's slot while it waits on its subagents (the fifth review's deadlock)", async () => {
+    // awaitSubagent polls the run instead of waiting through the runtime, so
+    // the runtime never learns the coordinator is waiting and keeps its slot.
     const make = withWorkers((w, rt) => ({
       ...w,
       run: (ctx: WorkContext) =>
         w.run({
           ...ctx,
-          spawnSubagent: ctx.spawnSubagent,
           awaitSubagent: async (id: string) => {
-            const v = await rt().get(id);
-            if (v.ok && ["succeeded", "failed", "cancelled"].includes(v.value.run.status)) {
-              return ok({ runId: id, status: v.value.run.status as "succeeded", spentCents: v.value.spentCents });
+            for (;;) {
+              const v = await rt().get(id);
+              if (!v.ok) return v;
+              if (["succeeded", "failed", "cancelled"].includes(v.value.run.status)) return ok({ runId: id, status: v.value.run.status as "succeeded", spentCents: v.value.spentCents });
+              if (ctx.signal.aborted) return err(new NovaConflictError("no longer running"));
+              await new Promise((r) => setTimeout(r, 1));
             }
-            return ctx.awaitSubagent(id);
           },
         }),
     }));
-    expect(await checkSlots(make)).toContainEqual(expect.stringMatching(/runs worked at once on a machine with 2 slots/));
+    const v = await checkFanOut(make);
+    expect(v).toContainEqual(expect.stringMatching(/on a one-slot machine: a coordinator waiting on two subagents with Promise.all did not finish/));
+    expect(v).toContainEqual(expect.stringMatching(/on one shared seat: a coordinator waiting on two subagents with Promise.all did not finish/));
+  });
+
+  it("a runtime that never releases a finished run's workspace", async () => {
+    const make: MakeRuntime = async (c) => {
+      const inner = c.workspaces;
+      const workspaces: WorkspaceProviderPort | undefined = inner && {
+        acquire: (r) => inner.acquire(r),
+        release: async () => ok(undefined),
+        health: () => inner.health(),
+      };
+      const rt = await openCoreRuntime({ ...c, ...(workspaces ? { workspaces } : {}) });
+      return { runtime: rt, tick: () => rt.tick(), close: () => rt.close() };
+    };
+    const v = await checkWorkspaceRelease(make);
+    expect(v).toContainEqual(expect.stringMatching(/a run that succeeded had its workspace released 0 time\(s\), not once/));
+  });
+
+  it("a runtime that releases a stopped run's workspace while its abandoned call is still at work", async () => {
+    // Stopping a run releases its workspace at once, before the call ends.
+    const make: MakeRuntime = async (c) => {
+      const rt = await openCoreRuntime(c);
+      const port: AgentRuntimePort = {
+        spawn: (r) => rt.spawn(r),
+        get: (id) => rt.get(id),
+        list: (f) => rt.list(f),
+        pause: (id) => rt.pause(id),
+        resume: (id) => rt.resume(id),
+        stop: async (id) => {
+          const r = await rt.stop(id);
+          if (r.ok) await c.workspaces?.release(`ws-${id}`);
+          return r;
+        },
+        answer: (id, a) => rt.answer(id, a),
+        beginInteractive: (s) => rt.beginInteractive(s),
+        health: () => rt.health(),
+        onHandoff: (to, namespaces, handler) => rt.onHandoff(to, namespaces, handler),
+      };
+      return { runtime: port, tick: () => rt.tick(), close: () => rt.close() };
+    };
+    const v = await checkWorkspaceRelease(make);
+    expect(v).toContainEqual(expect.stringMatching(/released while its abandoned call was still at work/));
   });
 
   it("a runtime that marks a handoff taken even when the handler threw", async () => {

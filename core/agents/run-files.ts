@@ -48,6 +48,13 @@ export interface RunRecordFile {
   /** A subagent's idempotency key (SubagentRequest.key), unique per coordinator. */
   spawnKey?: string;
   workspace?: WorkspaceLease;
+  /**
+   * The workspace was given back (WorkspaceProviderPort.release went
+   * through). A finished run with a workspace and no such mark still holds
+   * it: the runtime releases it, also after a crash, before retention
+   * deletes the run.
+   */
+  workspaceReleased?: true;
   /** The worker's structured output, for a run that succeeded with one. Its summary and any error live on the run itself. */
   output?: JsonValue;
   /** What this run itself spent on the pacing day `day` (not its subagents' share). */
@@ -114,13 +121,29 @@ export function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
+/**
+ * A run record the runtime built does not fit the run schema. That is a bug
+ * in the runtime, never a storage fault: the record is not written (it
+ * would be unreadable at the next open). Carries the validator's code only.
+ */
+export class RunRecordInvalidError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(`a run record does not fit the run schema (${code})`);
+    this.code = code;
+  }
+}
+
 export class RunFiles {
   readonly dir: string;
   readonly #runs: string;
   readonly #checkpoints: string;
+  readonly #validateRun: ((input: unknown) => Result<Run>) | undefined;
 
-  constructor(dir: string) {
+  /** With validateRun, every run record is checked before it is written (save throws RunRecordInvalidError). */
+  constructor(dir: string, validateRun?: (input: unknown) => Result<Run>) {
     this.dir = dir;
+    this.#validateRun = validateRun;
     this.#runs = join(dir, "runs");
     this.#checkpoints = join(dir, "checkpoints");
     mkdirSync(this.#runs, { recursive: true });
@@ -167,7 +190,12 @@ export class RunFiles {
     return { records, unreadable };
   }
 
+  /** Writes a run record. Throws RunRecordInvalidError (writing nothing) when its run fails the validator. */
   save(record: RunRecordFile): void {
+    if (this.#validateRun) {
+      const v = this.#validateRun(record.run);
+      if (!v.ok) throw new RunRecordInvalidError(v.error.code);
+    }
     writeJsonAtomic(join(this.#runs, `${this.#check(record.run.id)}.json`), record);
   }
 
