@@ -1,5 +1,4 @@
 import type { BaseEvent } from "../events/base-events.ts";
-import type { EventEnvelope } from "../events/envelope.ts";
 import type { Namespace, Result, ServiceHealth } from "./primitives.ts";
 export interface EventFilter {
     /** Namespaces the subscriber may access. Required: no namespaces means no events. */
@@ -11,19 +10,22 @@ export interface EventFilter {
     types?: string[];
 }
 /**
- * What publish() takes and handlers receive: a contract event with its own
- * closed payload (BaseEvent, built as e.g. `AgentSpawnedEvent` so an extra
- * payload field fails the type check), or an envelope of a type that is not a
- * base event. Either way publish() validates it against the schemas.
+ * What a handler receives: a core event with its own closed payload. Narrow
+ * on `type` to read the payload.
  */
-export type BusEvent = BaseEvent | EventEnvelope;
-export type EventHandler = (event: BusEvent) => void | Promise<void>;
+export type EventHandler = (event: BaseEvent) => void | Promise<void>;
 export interface Subscription {
     /** Stops delivery. Events already handed to the handler still finish. Idempotent. */
     unsubscribe(): void;
 }
 export interface EventBusPort {
-    publish(event: BusEvent): Promise<Result<void>>;
+    /**
+     * Validates the event against its type's schema and accepts it for delivery.
+     * Takes BaseEvent, never a raw EventEnvelope; build it as its own type (e.g.
+     * `AgentSpawnedEvent`) so an extra payload field fails the type check. The
+     * schema check at runtime is the enforcement.
+     */
+    publish(event: BaseEvent): Promise<Result<void>>;
     /** Registers a handler. NovaInvalidInputError for a malformed filter (e.g. a bad namespace or type pattern). */
     subscribe(filter: EventFilter, handler: EventHandler): Result<Subscription>;
     health(): Promise<ServiceHealth>;

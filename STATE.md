@@ -5,8 +5,15 @@ Updated: 2026-12-06
 ## Current milestone
 
 Phase 0 item 3 (part) — hub skeleton + Service Manager core.
-Branch `phase0/hub-skeleton` (based on `phase0/contracts-scaffolding`),
-worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
+Branch `phase0/hub-skeleton` (PR #4, now targeting main; main merged in),
+worktree `.worktrees/p0-3-hub`.
+
+## Merged to main
+
+- #1 phase0/foundation — merge commit c3af8ac.
+- #2 phase0/contracts-scaffolding — merge commit ed5d79e. Includes ADR 0001
+  "Unknown event types fail closed" (`contracts/events/known.ts`), closed
+  per-code error details, content-free event payloads.
 
 ## Done
 
@@ -17,7 +24,14 @@ worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
     (optional `run.process`: command, args, cwd, env)
 - Contract suites: `tests/contract/service-runtime/`, `tests/contract/event-bus/`, `tests/contract/request-auth/` (vendor-neutral, harness `requestAuthContract`; proven on a reference fake; issue #9 for Track B).
 - `adapters/runtime-process/`: child-process runtime, manifest.yaml, README; passes its suite.
-- `core/hub/event-bus.ts`: in-process bus; passes its suite.
+- `core/hub/event-bus.ts`: in-process bus; passes its suite. Fails closed
+  (ADR 0001): `packages/shared/src/event-validator.ts` looks each event's
+  schema up with `eventSchemaRef()` and refuses a type with none (never the
+  envelope alone); `createEventValidator().register(type, schema)` adds an
+  extension type by `$id`, refusing core/duplicate types and open payloads.
+  The port's `publish()` takes `BaseEvent` only (no raw `EventEnvelope`).
+- `service.health-changed` payload: `{serviceId, previous, current: HealthStatus,
+  missingCapabilities?}` (no health message in events).
 - `services/service-manager/`: registry on plain JSON files, install / update
   (stage -> health gate -> promote, else auto rollback) / one-click rollback,
   restart recovery, designed health polling, `service.health-changed` events.
@@ -35,10 +49,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Open PRs (stack)
 
-- #1 phase0/foundation -> main. Codex findings fixed + replied.
-- #2 phase0/contracts-scaffolding (on #1). Codex findings fixed + replied; ADR 0001 (journal holds no text, owner 2026-12-06).
-- #3 phase0/design-system (on #1). Graphite; Codex findings fixed + replied.
-- #4 phase0/hub-skeleton (on #2). Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B.
+- #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
+- #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
 - #5 phase1/memory-files (on #4). Memory as files, journal, grep retrieval.
 - #6 phase1/agent-runtime (on #4). Background agent runtime.
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
@@ -47,7 +59,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Next
 
-1. Merge #1 -> #2 -> #3 under the new gate, then #4-#8 in stack order: after each merge, merge main into the next branch and retarget its PR to main.
+1. Merge #3 and #4 under the spec-19 gate (CI green + clean fresh-context reviewer), then #5-#8 in stack order: after each merge, merge main into the next branch and retarget its PR to main.
 2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik.
 3. Remaining Phase 1: novad + agent-seat seam (subscription seats are CLI agents driven on their machine, #10/#13b; needs Go); restore-proof flow + recovery page (restic adapter is Track B).
 

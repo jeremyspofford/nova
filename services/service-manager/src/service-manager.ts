@@ -30,7 +30,7 @@ import type { ServiceHealthChangedEvent } from "@nova/contracts/events/base-even
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { ServiceManagerPort, UpdateOutcome } from "@nova/contracts/ports/service-manager.port";
 import type { InstanceRef, ServiceRuntimePort } from "@nova/contracts/ports/service-runtime.port";
-import type { HealthStatus, ServiceHealth } from "@nova/contracts/schemas/common";
+import { commonSchema, type CapabilityId, type HealthStatus, type ServiceHealth } from "@nova/contracts/schemas/common";
 import type { ServiceManifest } from "@nova/contracts/schemas/service-manifest";
 import type { ServiceChange, ServiceRecord, ServiceVersion } from "@nova/contracts/schemas/service-record";
 import { validateServiceManifest } from "@nova/shared/manifest-validator";
@@ -57,6 +57,21 @@ interface Poller {
 }
 
 const MAX_TEXT = 1024;
+const CAPABILITY_ID = new RegExp(commonSchema.$defs.CapabilityId.pattern);
+const MAX_CAPABILITIES = 64;
+
+/**
+ * The capability ids a health event may carry: well-formed, unique, at most 64.
+ * A check result comes from the service, so anything that is not an id is dropped
+ * rather than failing the event (ADR 0001: identifiers only, never text).
+ */
+function missingCapabilitiesOf(health: ServiceHealth): CapabilityId[] {
+  const ids = (health.missingCapabilities ?? []).filter(
+    (c) => typeof c === "string" && c.length <= commonSchema.$defs.CapabilityId.maxLength && CAPABILITY_ID.test(c),
+  );
+  return [...new Set(ids)].slice(0, MAX_CAPABILITIES);
+}
+
 const clip = (s: string): string => (s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT - 1)}…` : s);
 const now = (): string => new Date().toISOString();
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -448,6 +463,7 @@ export class ServiceManager implements ServiceManagerPort {
 
   async #publishHealth(serviceId: string, previous: HealthStatus, current: ServiceHealth): Promise<void> {
     this.#lastPublished.set(serviceId, current.status);
+    const missing = missingCapabilitiesOf(current);
     const event: ServiceHealthChangedEvent = {
       specVersion: 1,
       id: randomUUID(),
@@ -455,7 +471,8 @@ export class ServiceManager implements ServiceManagerPort {
       time: now(),
       namespace: this.#namespace,
       source: { kind: "service", id: "service-manager" },
-      payload: { serviceId, previous, current },
+      // Statuses only: the check's message is free text and never goes into an event.
+      payload: { serviceId, previous, current: current.status, ...(missing.length > 0 ? { missingCapabilities: missing } : {}) },
     };
     const r = await this.#bus.publish(event);
     if (!r.ok) this.#log(`could not publish health event for ${serviceId}: ${r.error.message}`);
