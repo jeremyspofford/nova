@@ -18,7 +18,7 @@ import type { HubClient, HubProblem } from "../api.ts";
 import { applyChatEvent, emptyConversation } from "../conversation.ts";
 import { ChatView } from "../screens.tsx";
 import { sendMessage } from "../send.ts";
-import type { ChatStreamEvent } from "../wire.ts";
+import type { ChatMessage, ChatStreamEvent } from "../wire.ts";
 import { LOCATION_CHANGED, MOVED, NO_SEAT, ownerMessage, seats, session } from "./fixtures.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,8 +37,10 @@ afterEach(() => {
 });
 
 type Reply = { refuse: HubProblem } | { events: ChatStreamEvent[]; cutBeforeEnd?: boolean };
+/** What GET messages answers after a cut: the list, or a refusal (the hub went down). */
+type AfterCut = ChatMessage[] | HubProblem;
 
-function fakeClient(reply: Reply): HubClient {
+function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
   const notUsed = () => Promise.reject(new Error("not used"));
   return {
     health: notUsed,
@@ -47,7 +49,10 @@ function fakeClient(reply: Reply): HubClient {
     sessions: notUsed,
     session: notUsed,
     createSession: notUsed,
-    messages: notUsed,
+    async messages() {
+      if (!Array.isArray(afterCut)) throw new HubRequestError(afterCut);
+      return afterCut;
+    },
     deleteMessage: notUsed,
     async send() {
       if ("refuse" in reply) throw new HubRequestError(reply.refuse);
@@ -61,7 +66,7 @@ function fakeClient(reply: Reply): HubClient {
 
 let seq = 0;
 function Harness({ client }: { client: HubClient }) {
-  const [conv, setConv] = useState(emptyConversation());
+  const [conv, setConv] = useState(emptyConversation([earlier]));
   return createElement(ChatView, {
     session: { ...session, id: `s-draft-${seq}` },
     seat: seats[0],
@@ -71,7 +76,7 @@ function Harness({ client }: { client: HubClient }) {
     loadProblem: null,
     hubOffline: false,
     actionProblem: null,
-    onSend: (text: string) => sendMessage(client, "s-1", text, { onEvent: (e) => setConv((c) => applyChatEvent(c, e)), onLive: () => {}, onProblem: () => {}, afterSend: () => {} }),
+    onSend: (text: string) => sendMessage(client, "s-1", text, { onEvent: (e) => setConv((c) => applyChatEvent(c, e)), onLive: () => {}, onProblem: () => {}, afterSend: () => {}, knownIds: () => conv.messages.map((m) => m.id) }),
     onDelete: async () => {},
     onBack: () => {},
     onNew: () => {},
@@ -82,15 +87,18 @@ function Harness({ client }: { client: HubClient }) {
 }
 
 const TEXT = "What changed on the hub today?";
-async function sendThrough(reply: Reply) {
+/** Already in the conversation before the send: the same words, sent earlier. Not the message a cut send stored. */
+const earlier: ChatMessage = { ...ownerMessage, id: "m-earlier", text: TEXT, createdAt: "2026-12-06T05:10:00.000Z" };
+async function sendThrough(reply: Reply, afterCut: AfterCut = []) {
   seq++;
-  act(() => root.render(createElement(Harness, { client: fakeClient(reply) })));
+  act(() => root.render(createElement(Harness, { client: fakeClient(reply, afterCut) })));
   const field = host.querySelector("textarea")!;
   act(() => {
     field.value = TEXT;
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click());
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
   await act(async () => new Promise((r) => setTimeout(r, 0)));
   return { field: host.querySelector("textarea")!.value, feedback: host.querySelector(".nova-composer-feedback")?.textContent ?? null, page: host.textContent ?? "" };
 }
@@ -143,5 +151,37 @@ describe("stored, then no reply: the text is the saved message, and the failure 
   it("a seat move is said with the hub's reason", async () => {
     const r = await sendThrough({ events: [stored, { type: "seat-changed", move: { seatHidden: false, from: "claude-sub", to: "local-qwen", reason: MOVED } }, fail("unavailable", NO_SEAT)] });
     expect(r.page).toContain(MOVED);
+  });
+});
+
+describe("the stream cut before owner-message: the hub is asked whether it stored the message (review 1, 4)", () => {
+  const cut: Reply = { events: [], cutBeforeEnd: true };
+  const storedNow: ChatMessage = { ...ownerMessage, id: "m-new", text: TEXT, createdAt: "2026-12-06T05:29:00.000Z" };
+  it("stored: shown as the saved message, nothing answered; no resend asked for", async () => {
+    const r = await sendThrough(cut, [earlier, storedNow]);
+    expect(r.feedback).toBeNull();
+    expect(r.field).toBe("");
+    expect(r.page).toContain("Saved · nothing answered");
+    expect(r.page).toContain("Your message is saved");
+    expect(host.querySelectorAll(".nova-message").length).toBe(2);
+  });
+  it("not stored (only the earlier one with the same words): not sent, the text kept", async () => {
+    const r = await sendThrough(cut, [earlier]);
+    expect(r.field).toBe(TEXT);
+    expect(r.feedback).toContain("Not sent");
+    expect(r.page).not.toContain("Saved · nothing answered");
+  });
+  it("the hub can't be asked: says it may have been saved, the text kept, and no blind resend", async () => {
+    const r = await sendThrough(cut, { kind: "offline" });
+    expect(r.field).toBe(TEXT);
+    expect(r.feedback).toContain("may have been saved");
+    expect(r.feedback).not.toContain("send it again once");
+  });
+});
+
+describe("a 401 refusal is marked, so signing in again can take the line away (review 1, 5)", () => {
+  it("the result names the cause", async () => {
+    const r = await sendMessage(fakeClient({ refuse: { kind: "signed-out", message: "Sign-in required." } }), "s-1", TEXT, { onEvent: () => {}, onLive: () => {}, onProblem: () => {}, afterSend: () => {} });
+    expect(r).toMatchObject({ cause: "signed-out" });
   });
 });

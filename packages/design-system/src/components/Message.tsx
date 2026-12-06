@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 export interface MessageProps {
@@ -22,13 +22,18 @@ export interface MessageProps {
   onDelete?: () => unknown;
 }
 
-/** The footer's delete control: a quiet text button, then an in-place confirmation. */
-function DeleteControl({ onDelete }: { onDelete: () => unknown }) {
+/**
+ * The footer's delete control: a quiet text button, then an in-place
+ * confirmation. Each button is named after its message ("Delete your message
+ * from 14:02") and described by the message's text, so a screen reader's
+ * list of buttons says which message each one deletes.
+ */
+function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; whose: string; bodyId: string }) {
   const [step, setStep] = useState<"idle" | "confirm" | "deleting">("idle");
   if (step === "idle") {
     return (
       <span className="nova-message-actions">
-        <button type="button" className="nova-message-action" onClick={() => setStep("confirm")}>
+        <button type="button" className="nova-message-action" aria-label={`Delete ${whose}`} aria-describedby={bodyId} onClick={() => setStep("confirm")}>
           Delete
         </button>
       </span>
@@ -41,6 +46,8 @@ function DeleteControl({ onDelete }: { onDelete: () => unknown }) {
         type="button"
         className="nova-message-action"
         data-tone="critical"
+        aria-label={`Delete ${whose} for good`}
+        aria-describedby={bodyId}
         disabled={step === "deleting"}
         onClick={async () => {
           setStep("deleting");
@@ -53,7 +60,7 @@ function DeleteControl({ onDelete }: { onDelete: () => unknown }) {
       >
         Delete
       </button>
-      <button type="button" className="nova-message-action" disabled={step === "deleting"} onClick={() => setStep("idle")}>
+      <button type="button" className="nova-message-action" aria-label={`Keep ${whose}`} aria-describedby={bodyId} disabled={step === "deleting"} onClick={() => setStep("idle")}>
         Keep
       </button>
     </span>
@@ -61,9 +68,12 @@ function DeleteControl({ onDelete }: { onDelete: () => unknown }) {
 }
 
 export function Message({ from, time, dateTime, children, panel, note, onDelete }: MessageProps) {
+  const bodyId = useId();
   return (
     <article className="nova-message" data-from={from}>
-      <div className="nova-message-body">{children}</div>
+      <div id={bodyId} className="nova-message-body">
+        {children}
+      </div>
       {panel ? (
         <figure className="nova-message-panel">
           <figcaption>{panel.label}</figcaption>
@@ -73,7 +83,7 @@ export function Message({ from, time, dateTime, children, panel, note, onDelete 
       <footer className="nova-message-time">
         <time dateTime={dateTime}>{time}</time>
         {note ? <span className="nova-message-note">{note}</span> : null}
-        {onDelete ? <DeleteControl onDelete={onDelete} /> : null}
+        {onDelete ? <DeleteControl onDelete={onDelete} whose={`${from === "owner" ? "your" : "Nova's"} message from ${time}`} bodyId={bodyId} /> : null}
       </footer>
     </article>
   );
@@ -97,21 +107,32 @@ const SLIVER_LIMIT = 64;
  * of view, so the top edge falls in the gap between two messages.
  *
  * While the reader is at the bottom, the list stays at the bottom as the
- * conversation grows (a new message, a reply streaming in), so the newest
- * text is always in view and nothing above it moves. Scrolled up to read,
- * the list leaves the position alone.
+ * conversation grows (a new message, a reply streaming in) and as the list
+ * itself resizes (a notice above it changes, the phone keyboard opens), so
+ * the newest text is always in view and nothing above it moves. Scrolled up
+ * to read, the list leaves the position alone.
+ *
+ * Only the reader scrolling up stops the following, never the layout: a
+ * scroll event can be delivered after the next layout change (the list grew,
+ * then a taller notice arrived), so "not at the bottom" when the event is
+ * read does not mean the reader moved. The rule is the direction: scrollTop
+ * went down (and not to the bottom) means the reader scrolled up.
  */
 export function MessageList({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const spacer = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  /** scrollTop after the last scroll event or follow: a lower one later means the reader scrolled up. */
+  const lastTop = useRef(0);
   useEffect(() => {
     const el = ref.current;
     const col = column.current;
     if (!el || !col || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (atBottom.current) el.scrollTop = el.scrollHeight;
+      if (!atBottom.current) return;
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
     });
     ro.observe(col);
     ro.observe(el);
@@ -135,6 +156,7 @@ export function MessageList({ children }: { children: ReactNode }) {
       }
       break;
     }
+    lastTop.current = el.scrollTop;
   }, []);
   return (
     <div
@@ -144,7 +166,10 @@ export function MessageList({ children }: { children: ReactNode }) {
       aria-live="polite"
       onScroll={(e) => {
         const el = e.currentTarget;
-        atBottom.current = isAtBottom(el.scrollTop, el.clientHeight, el.scrollHeight);
+        const top = el.scrollTop;
+        if (isAtBottom(top, el.clientHeight, el.scrollHeight)) atBottom.current = true;
+        else if (top < lastTop.current - 1) atBottom.current = false;
+        lastTop.current = top;
       }}
     >
       <div ref={column} className="nova-message-column">

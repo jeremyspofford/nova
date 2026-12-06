@@ -3,10 +3,14 @@
 // screenshots, through review.
 export { AppShell } from "./components/AppShell.tsx";
 export type { AppShellProps, Destination } from "./components/AppShell.tsx";
+export { BackLink } from "./components/BackLink.tsx";
+export type { BackLinkProps } from "./components/BackLink.tsx";
 export { Button } from "./components/Button.tsx";
 export type { ButtonProps, ButtonVariant } from "./components/Button.tsx";
 export { Composer } from "./components/Composer.tsx";
-export { afterAccepted, trySend } from "./components/Composer.tsx";
+export { afterAccepted, clearNotSent, trySend } from "./components/Composer.tsx";
+export { Choices } from "./components/Choices.tsx";
+export type { ChoiceOption, ChoicesProps } from "./components/Choices.tsx";
 export type { ComposerProps, SendHandler, SendOutcome, SendResult } from "./components/Composer.tsx";
 export { Facts } from "./components/Facts.tsx";
 export type { Fact } from "./components/Facts.tsx";

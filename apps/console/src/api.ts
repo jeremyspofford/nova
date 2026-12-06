@@ -48,11 +48,12 @@ export interface HubClient {
    * token it refuses, offline when it does not answer.
    */
   checkToken(token: string): Promise<void>;
-  seats(query?: { namespace: string }): Promise<SeatsResponse>;
+  /** With `namespace`, the seat Nova would pick and why; with `seat` too, whether the hub takes that seat (an owner override). */
+  seats(query?: { namespace: string; seat?: string }): Promise<SeatsResponse>;
   /** The sessions this device may see, and how many session files the hub could not read. */
   sessions(): Promise<SessionsList>;
   session(id: string): Promise<Session>;
-  createSession(input: { namespace: string; project: string }): Promise<{ session: Session; pick: Pick }>;
+  createSession(input: { namespace: string; project: string; seat?: string }): Promise<{ session: Session; pick: Pick }>;
   messages(sessionId: string): Promise<ChatMessage[]>;
   /**
    * Sends the owner's message. Resolves once the hub has accepted it (status
@@ -125,7 +126,7 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     async checkToken(token) {
       await call("/health", undefined, token);
     },
-    seats: (q) => json<SeatsResponse>(q ? `/api/seats?task=chat&namespace=${enc(q.namespace)}` : "/api/seats"),
+    seats: (q) => json<SeatsResponse>(q ? `/api/seats?task=chat&namespace=${enc(q.namespace)}${q.seat ? `&seat=${enc(q.seat)}` : ""}` : "/api/seats"),
     async sessions() {
       const r = await json<Partial<SessionsList>>("/api/sessions");
       const unreadable = typeof r.unreadable === "number" && r.unreadable > 0 ? r.unreadable : 0;
@@ -149,7 +150,8 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
   };
 }
 
-const CUT_OFF: WireError = {
+/** The stream's last word when it broke after the owner's message was stored. */
+export const CUT_OFF: WireError = {
   code: "unavailable",
   message: "The connection to the hub closed before the reply finished. Your message is saved; no reply was stored.",
   retryable: true,

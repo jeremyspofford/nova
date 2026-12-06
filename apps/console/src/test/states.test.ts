@@ -248,7 +248,7 @@ describe("Seat page", () => {
 });
 
 describe("New session", () => {
-  const base: ComponentProps<typeof NewSessionView> = { namespace: "personal", project: "", onNamespace: noop, onProject: noop, pick: null, seats, problem: null, submitting: false, onSubmit: noop, onBack: noop };
+  const base: ComponentProps<typeof NewSessionView> = { namespace: "personal", project: "", onNamespace: noop, onProject: noop, pick: null, seats, seatChoice: "", onSeatChoice: noop, seatPick: null, problem: null, submitting: false, onSubmit: noop, onBack: noop };
   it("shows the picker's seat and reason before starting", () => {
     const t = text(render(NewSessionView, { ...base, pick: { seatId: "claude-sub", reason: "It is the default seat.", considered: [] } }));
     expect(t).toContain("Claude (subscription) on beelink");

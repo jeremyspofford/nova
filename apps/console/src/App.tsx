@@ -3,7 +3,7 @@
 // design-system components.
 
 import { MessageSquare } from "lucide-react";
-import { AppShell, SessionList, StatusText } from "@nova/design-system";
+import { AppShell, clearNotSent, SessionList, StatusText } from "@nova/design-system";
 import type { Destination, SendResult, Status } from "@nova/design-system";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HubClient, HubProblem } from "./api.ts";
@@ -13,7 +13,7 @@ import type { TokenStore } from "./auth.ts";
 import { applyChatEvent, emptyConversation, removeMessage } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
 import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
-import { sendMessage } from "./send.ts";
+import { sendMessage, SIGNED_OUT } from "./send.ts";
 import type { ActionProblem } from "./screens.tsx";
 import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups } from "./view.ts";
 import type { Health, Pick, Seat, Session } from "./wire.ts";
@@ -104,6 +104,8 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
   const [actionProblem, setActionProblem] = useState<ActionProblem | null>(null);
   const current = useRef<string | null>(null);
   current.current = id;
+  const shown = useRef<readonly string[]>([]);
+  shown.current = conv.messages.map((m) => m.id);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -142,6 +144,7 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
         onLive: (live) => onLive(live ? id : null),
         onProblem,
         afterSend,
+        knownIds: () => shown.current,
       });
     },
     [client, id, onLive, afterSend, onProblem],
@@ -173,6 +176,9 @@ function useNewSession(client: HubClient, active: boolean, suggested: string) {
   const [project, setProject] = useState("");
   const [touched, setTouched] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
+  // The owner's seat override: "" lets Nova pick. The hub's answer for it comes from its own query.
+  const [seatChoice, setSeatChoice] = useState("");
+  const [seatPick, setSeatPick] = useState<Pick | null>(null);
   const [problem, setProblem] = useState<HubProblem | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -208,6 +214,26 @@ function useNewSession(client: HubClient, active: boolean, suggested: string) {
     };
   }, [client, active, namespace]);
 
+  // A seat chosen: ask the hub whether it takes that seat here (seat=), and why not if it doesn't.
+  useEffect(() => {
+    if (!active) return;
+    setSeatPick(null);
+    if (seatChoice === "" || !NAMESPACE.test(namespace)) return;
+    let stale = false;
+    const t = setTimeout(async () => {
+      try {
+        const r = await client.seats({ namespace, seat: seatChoice });
+        if (!stale) setSeatPick(r.pick);
+      } catch (e) {
+        if (!stale) setProblem(problemOf(e));
+      }
+    }, 200);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [client, active, namespace, seatChoice]);
+
   const validate = () => {
     const errors: FieldErrors = {};
     if (!NAMESPACE.test(namespace)) errors.namespace = "Use lower-case words separated by / , e.g. personal or client/acme.";
@@ -221,9 +247,10 @@ function useNewSession(client: HubClient, active: boolean, suggested: string) {
     setSubmitting(true);
     setProblem(null);
     try {
-      const r = await client.createSession({ namespace, project });
+      const r = await client.createSession({ namespace, project, ...(seatChoice ? { seat: seatChoice } : {}) });
       setTouched(false);
       setProject("");
+      setSeatChoice("");
       return r.session;
     } catch (e) {
       const p = problemOf(e);
@@ -250,6 +277,9 @@ function useNewSession(client: HubClient, active: boolean, suggested: string) {
       setFieldErrors((f) => ({ ...f, project: undefined }));
     },
     pick,
+    seatChoice,
+    setSeatChoice,
+    seatPick,
     problem,
     fieldErrors,
     submitting,
@@ -275,6 +305,8 @@ function useSignIn(client: HubClient, tokens: TokenStore) {
     try {
       await client.checkToken(token);
       tokens.set(token);
+      // A "Not sent — … Sign in again" line is over now; the text stays in its field.
+      clearNotSent(SIGNED_OUT);
       setDraft("");
       setReason(undefined);
       setSignedIn(true);
@@ -390,6 +422,9 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         projectError={create.fieldErrors.project}
         pick={create.pick}
         seats={hub.seats}
+        seatChoice={create.seatChoice}
+        onSeatChoice={create.setSeatChoice}
+        seatPick={create.seatPick}
         problem={create.problem ?? (offline ? hub.problem : null)}
         submitting={create.submitting}
         noSeatConnected={noSeatConnected}

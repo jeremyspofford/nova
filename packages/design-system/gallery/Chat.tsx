@@ -1,5 +1,6 @@
-import { ChevronLeft, CircleAlert, CloudOff, Plus, RefreshCw, SquarePen } from "lucide-react";
+import { CircleAlert, CloudOff, Plus, RefreshCw, SquarePen } from "lucide-react";
 import {
+  BackLink,
   Button,
   Composer,
   Header,
@@ -30,18 +31,7 @@ function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: stri
   const s = sessionGroups.flatMap((g) => g.sessions.map((x) => ({ ...x, machine: g.machine }))).find((x) => x.id === sessionId);
   return (
     <Header
-      back={
-        <a
-          href="?screen=sessions"
-          onClick={(e) => {
-            e.preventDefault();
-            onBack();
-          }}
-        >
-          <ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
-          Sessions
-        </a>
-      }
+      back={<BackLink href="?screen=sessions" label="Sessions" onClick={onBack} />}
       mark={<Orb state={orb} />}
       title={s?.title ?? "Session"}
       meta={s ? `${s.machine} → ${s.agent} → ${s.project} · ${s.namespace}` : undefined}

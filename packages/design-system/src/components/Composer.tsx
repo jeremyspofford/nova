@@ -10,8 +10,10 @@ import { StatusText } from "./StatusText.tsx";
  * - { queued }: accepted, will send later; `queued` is the note shown under
  *   the field ("Queued on this device until the hub is back").
  * - { notSent }: refused; `notSent` is the reason, shown as "Not sent — <reason>".
+ *   `cause` names why ("signed-out"), so the app can take the line away with
+ *   clearNotSent(cause) once that is over (the owner signed in again).
  */
-export type SendResult = "sent" | { queued: string } | { notSent: string };
+export type SendResult = "sent" | { queued: string } | { notSent: string; cause?: string };
 
 /** Sends a draft. Throwing (or rejecting) counts as not sent, with the error's message as the reason. */
 export type SendHandler = (text: string) => SendResult | Promise<SendResult>;
@@ -19,7 +21,7 @@ export type SendHandler = (text: string) => SendResult | Promise<SendResult>;
 export type SendOutcome =
   | { status: "sent" }
   | { status: "queued"; note: string }
-  | { status: "not-sent"; reason: string };
+  | { status: "not-sent"; reason: string; cause?: string };
 
 /**
  * Calls the handler and says what happened. Returns null when there is
@@ -31,7 +33,7 @@ export async function trySend(text: string, onSend: SendHandler | undefined): Pr
     const r = await onSend(text);
     if (r === "sent") return { status: "sent" };
     if (typeof r === "object" && r !== null && "queued" in r) return { status: "queued", note: r.queued };
-    if (typeof r === "object" && r !== null && "notSent" in r) return { status: "not-sent", reason: r.notSent };
+    if (typeof r === "object" && r !== null && "notSent" in r) return { status: "not-sent", reason: r.notSent, ...(r.cause !== undefined ? { cause: r.cause } : {}) };
     return { status: "not-sent", reason: "the send handler gave no answer" };
   } catch (e) {
     const reason = e instanceof Error && e.message ? e.message : "something went wrong";
@@ -101,9 +103,14 @@ export interface ComposerProps {
    */
   value?: string;
   onDraftChange?: (draft: string) => void;
+  /**
+   * Offers Dictate next to Send. Without it there is no Dictate button: a
+   * button that does nothing is never shown.
+   */
+  onDictate?: () => void;
 }
 
-type Feedback = { tone: "queued" | "not-sent"; text: string } | null;
+type Feedback = { tone: "queued" | "not-sent"; text: string; cause?: string } | null;
 type Pending = { text: string; rewritten: boolean };
 
 /** The mounted Composer showing a draft. */
@@ -226,6 +233,23 @@ function removeSent(slot: DraftSlot, p: Pending): void {
   }
 }
 
+/**
+ * Takes away every "Not sent" line whose send was refused with this `cause`
+ * (see SendResult), shown or not: the reason no longer holds (the owner
+ * signed in again). The text stays in its field. Only keyed drafts outlive
+ * their Composer; a shown unkeyed one is cleared too.
+ */
+export function clearNotSent(cause: string): void {
+  for (const slot of [...slots.values(), ...unkeyed]) {
+    if (slot.feedback?.tone !== "not-sent" || slot.feedback.cause !== cause) continue;
+    slot.feedback = null;
+    slot.owner?.rerender();
+  }
+}
+
+/** Unkeyed slots while their Composer is mounted (keyed ones are in `slots`). */
+const unkeyed = new Set<DraftSlot>();
+
 /** The message field. Keyed by `draftKey`, so changing the key shows that key's draft. */
 export function Composer(props: ComposerProps) {
   return <ComposerField key={props.draftKey ?? ""} {...props} />;
@@ -240,6 +264,7 @@ function ComposerField({
   draftKey,
   value,
   onDraftChange,
+  onDictate,
 }: ComposerProps) {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const slotRef = useRef<DraftSlot | null>(null);
@@ -273,6 +298,7 @@ function ComposerField({
     const owner: Owner = { field, composing: false, deferred: null, rerender };
     ownerRef.current = owner;
     slot.owner = owner;
+    if (slot.key === undefined) unkeyed.add(slot);
     // beforeinput is native only (React does not expose inputType): it sees an
     // edit that replaces the sent text in one go, e.g. select all + paste.
     const onBeforeInput = (e: Event) => {
@@ -301,6 +327,7 @@ function ComposerField({
       field.removeEventListener("beforeinput", onBeforeInput);
       field.removeEventListener("compositionstart", onCompositionStart);
       field.removeEventListener("compositionend", onCompositionEnd);
+      unkeyed.delete(slot);
       if (slot.owner !== owner) return;
       slot.text = field.value;
       slot.owner = null;
@@ -340,7 +367,7 @@ function ComposerField({
     const outcome = await trySend(text, onSend);
     if (!outcome || outcome.status === "not-sent") {
       slot.pending = null;
-      slot.feedback = outcome ? { tone: "not-sent", text: `Not sent — ${outcome.reason}` } : null;
+      slot.feedback = outcome ? { tone: "not-sent", text: `Not sent — ${outcome.reason}`, ...(outcome.cause !== undefined ? { cause: outcome.cause } : {}) } : null;
       slot.owner?.rerender();
       return;
     }
@@ -379,7 +406,7 @@ function ComposerField({
           onInput={onInput}
         />
         <div className="nova-composer-actions">
-          <Button variant="quiet" icon={Mic} label="Dictate" disabled={disabled} />
+          {onDictate ? <Button variant="quiet" icon={Mic} label="Dictate" disabled={disabled} onClick={onDictate} /> : null}
           <Button variant="primary" icon={ArrowUp} label="Send" type="submit" disabled={!canSend} />
         </div>
       </div>
