@@ -74,11 +74,20 @@ Restore runs with the hub stopped, on the hub machine:
 ```sh
 npm run hub:restore -- --config <hub config> --list          # the snapshots
 npm run hub:restore -- --config <hub config> [--snapshot <id>]   # asks you to type "restore"
+npm run hub:restore -- --config <hub config> --accept-unverified # new machine: go on although the newest snapshot cannot be fully checked
+npm run hub:restore -- --config <hub config> --recover       # after an interrupted restore: put every folder back
+npm run hub:restore -- --config <hub config> --clear-lock    # remove a data lock whose holder is not running
+npm run hub:restore -- --config <hub config> --remove-replaced   # remove the folders restores replaced (type "remove")
 ```
 
-It checks the snapshot against its own file list, keeps anything deleted after that
-snapshot deleted, puts each folder back atomically, keeps the folders it replaced as
-`<folder>.replaced-<time>`, and leaves the snapshot's hub config in `<stateDir>/restored/`.
+The hub and a restore share one lock (`<stateDir>/data.lock`): the hub does not start
+while a restore runs or after one was interrupted (run `--recover`), and a restore does
+not run while the hub does. A restore refuses a snapshot holding a symbolic link, checks
+it against its own file list, keeps anything deleted (or unpaired) after that snapshot
+deleted, in the data and in later backups, puts each folder back with journaled renames,
+keeps the folders it replaced as `<folder>.replaced-<time>` (deletion does not reach them:
+`/health` says they are there until `--remove-replaced`), and leaves the snapshot's hub
+config and SOUL file in `<stateDir>/restored/`.
 
 ### Device routes (novad)
 

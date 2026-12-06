@@ -38,10 +38,13 @@ One snapshot holds every source; a restore lays it out as `<source>/...`.
 | `agents` | `<dataDir>/agents` | run records, checkpoints, the pacing ledger |
 | `devices` | `<dataDir>/devices` | paired devices (public keys, `lastAccepted`) and the hub's own key pair (`hub-identity.json`, 0600) |
 | `services` | `<dataDir>/services` | installed services' records |
-| `meta` | made per backup | `manifest.json` (every file's path, size, mode, sha256) and the hub config file |
+| `meta` | made per backup | `manifest.json` (every file's path, size, mode, sha256), the hub config file, the SOUL file (`chat.soulFile`) when it lives outside the backed-up folders, and `unstable.json` (the earlier snapshots' lists of files that changed while they were taken) |
 
 Not backed up: `<dataDir>/logs`, `<dataDir>/dev-auth-token` (a new one is made at every
-start), temp folders.
+start), temp folders, the backup state folder and the repository key (keep a copy of the
+key somewhere safe: without it no backup can be read). A restore says so in its report.
+The hub config and SOUL file come back into `<stateDir>/restored/`, beside the running
+ones, never over them.
 
 **Secrets.** Nova holds no passwords (the vault does). What is sensitive in the data (the
 hub's private key, any service env values in service records, the owner's content) is
@@ -71,7 +74,9 @@ status file, because a remote's location can carry a credential.
 Every backup takes the manifest twice: before the snapshot (it goes into the snapshot's
 `meta`) and after. Files that differ between the two changed while the backup ran (a
 journal line appended); the hub keeps their sha256-of-path (never the path) in
-`<stateDir>/snapshots/<id>.json`.
+`<stateDir>/snapshots/<id>.json`, and each later snapshot carries those lists in its
+`meta/unstable.json`, so a machine that lost the state folder can still check every
+snapshot but the newest fully.
 
 The restore-proof (scheduled, or `POST /api/backup/proof`) restores the newest snapshot into
 `<stateDir>/proof-scratch/`, checks every file against the manifest it carries (bytes by
@@ -82,38 +87,88 @@ restore-proof failed: 3 file(s) did not come back as they were"). A damaged repo
 caught here (the contract makes the engine refuse to restore damaged data as good).
 
 `/health` `backup` is `degraded` when: no engine is installed, no backup yet, the last
-backup failed, the last backup is older than 26 hours, or the last restore-proof failed.
+backup failed, the last backup is older than 26 hours, the backed-up folders hold a
+symbolic link (a restore refuses a snapshot holding one), the last restore-proof failed,
+or no restore-proof has passed for two proof intervals (48 hours; `proofStaleAt` in the
+status file). Its message also names, while healthy, the snapshots made since the last
+passed proof ("2 newer snapshot(s) not proven yet") and the folders a restore replaced that
+are still kept, with their age (see D4).
+
+An engine's error never reaches a log, the API or the status file in the engine's own
+words (they can name the repository, whose location can hold a credential): the hub
+answers a fixed message for the error's code (`engineError` in `core/backup/service.ts`).
 
 ## How restore works
 
-`npm run hub:restore -- --config <hub config> [--snapshot <id>] [--list]`, on the hub
-machine, with the hub stopped.
+`npm run hub:restore -- --config <hub config> [--snapshot <id>] [--list] [--accept-unverified]`,
+on the hub machine, with the hub stopped. Also: `--recover` (after an interrupted restore),
+`--clear-lock` (a lock whose holder is not running), `--remove-replaced` (D4).
 
-1. **The hub is stopped.** The hub holds `<stateDir>/hub.lock` (its pid) while it runs; a
-   restore refuses while that process lives ("The hub is running. Stop it first.").
-   There is no restore route in the hub API.
+1. **One lock.** `<stateDir>/data.lock` (`core/backup/lock.ts`) has one holder: the hub,
+   from before it opens any store until it closes, or a restore, for all of it. It is taken
+   with an exclusive create (the full lock file is hard-linked into place, so two takers
+   can never both win), and names its holder: pid, start time, boot id. A restore refuses
+   while the hub holds it ("The hub is running. Stop it first."); the hub refuses to start
+   while a restore holds it. A holder is provably dead when the machine restarted since
+   (another boot id), no process has its pid, or that pid is another program now (another
+   start time). A dead hub's lock is taken over, and the log says so; a dead restore's
+   lock means a restore was interrupted (step 6). A live holder's lock is never taken
+   over; if the owner knows better, `--clear-lock` removes a lock whose holder is dead and
+   says who holds it otherwise. There is no restore route in the hub API.
 2. **Typed word.** The command says what it will replace and from when, and goes on only
    when the owner types `restore` (spec 10, top approval tier). Being signed in to the hub
    machine's shell is the owner's authority, as for `novad pair`; no new auth.
 3. **Staged and checked.** The snapshot (default: newest) is restored into a staging folder
-   in the state folder and checked against its manifest. Any mismatch refuses the restore.
-   (Exception, said out loud in the report: on a machine whose state folder no longer
-   knows that snapshot's unstable files, mismatches are counted and the restore goes on.)
-4. **Deletion wins (ADR 0001).** Deletions newer than the snapshot are carried in before
-   anything goes live. Newer knowledge = the folder being replaced, if it is still there,
-   plus the newest snapshot's deletion records. Memory: newer tombstones are copied into the
-   restored `.tombstones/`, so the store keeps those memories hidden and reports them
-   (its existing rule for a file that comes back). Chat: messages the newer journal records
-   as `message.deleted` are left out. The report says how many: "1 memory in that backup
-   was deleted later; it stays hidden." A deletion made after the last backup on a machine
-   whose disk is then lost is gone with that disk; D3 narrows that window to a minute.
-5. **Atomic per source.** Each source goes live by itself with a rename (on another file
-   system it is copied next to its place first, then renamed). A folder being replaced is
-   kept beside it as `<folder>.replaced-<time>` (D4). If a rename fails, the sources already
-   swapped are put back.
-6. **Config.** The snapshot's hub config is saved to `<stateDir>/restored/` for the owner to
-   compare; the running config is never overwritten.
-7. **Devices keep their keys.** The hub's key pair and the paired devices come back as they
+   in the state folder. It goes no further when it holds a symbolic link, a hard link or a
+   special file: a snapshot is data from outside, and a link could carry a later write out
+   of the data folder (the port also makes the engine refuse a snapshot entry with `..` or
+   under a link). Then every file is checked against the manifest inside the snapshot,
+   skipping the files that changed while it was taken: known from the state folder, or from
+   a later snapshot's `meta/unstable.json`. Any mismatch, or no manifest, refuses the
+   restore. On a new machine that lost the state folder and restores the newest snapshot,
+   which nothing later describes, the owner can pass `--accept-unverified` to go on anyway;
+   the report and the status file say how many files differ.
+4. **Deletion wins (ADR 0001), and stays won.** Deletions newer than the snapshot are
+   carried in before anything goes live, by each store's carrier. Newer knowledge = the
+   folder being replaced, if it is still there, plus the newest snapshot's deletion
+   records.
+   - Memory (`core/memory/restore-deletions.ts`): newer tombstones go into the restored
+     `.tombstones/` (an owner's or agent's deletion also replaces a weaker removed-on-disk
+     or unfinished one there). A deletion the owner or an agent asked for goes in as
+     unfinished, with every path the restored tree knew for the record, and the memory
+     store is opened on the restored tree to finish it with its own rules: the record's
+     file wherever it sits, copies (`<id>.*.md`), conflict copies, a linked file renamed
+     and broken by hand. The deleted content is not in the data folder after the restore,
+     nor in any later backup. The deletion's journal lines (ids only) are carried into the
+     restored journal.
+   - Chat (`core/chat/restore-deletions.ts`): the messages newer journals record as
+     `message.deleted` are left out, and those journal lines are carried into the restored
+     journal, so the next backup still knows the deletion and a later restore of the same
+     old snapshot drops them again.
+   - Devices (`core/devices/restore-deletions.ts`): a machine the restored registry holds
+     that the newer registry of the same hub (same hub key) no longer holds was unpaired
+     since; it stays unpaired. A newer registry of another hub (a fresh one) is ignored.
+   - Agents: no carrier. A finished run is removed only by retention, which removes a
+     restored run again at the runtime's next housekeeping once it is past the window.
+   - The report says how many: "1 memory(ies) in that backup were deleted later; they stay
+     deleted." A deletion made after the last backup on a machine whose disk is then lost
+     is gone with that disk; D3 narrows that window to a minute.
+   A second `DELETE` of a memory whose files came back some other way (a sync tool, a copy
+   put back by hand) removes them for real; they are never served meanwhile.
+5. **Two renames per source, journaled.** Each source goes live by itself: the staged copy
+   is moved (on another file system, copied) next to its place, then the live folder is
+   renamed to `<folder>.replaced-<time>` (D4), then the staged copy to the live name. Each
+   step is written to `<stateDir>/restore-in-progress.json` (fsynced) before it is done.
+   If a step fails, every folder already moved is put back.
+6. **A crash mid-restore.** The journal of steps stays. The hub does not start while it is
+   there ("a restore was interrupted ... npm run hub:restore -- --recover"). `--recover`
+   puts back every folder the restore had moved (or, when every folder was already in
+   place, finishes it), removes its staging and `.<folder>.restoring-*` leftovers, and
+   records the outcome. Leftovers of a crash are also removed by the next restore or hub
+   start once it holds the lock.
+7. **Config and SOUL.** The snapshot's hub config and SOUL file are saved to
+   `<stateDir>/restored/` for the owner to compare; the running ones are never overwritten.
+8. **Devices keep their keys.** The hub's key pair and the paired devices come back as they
    were (0600 kept), so every novad still trusts the hub it pinned and is still known.
    After the restart the existing `predates-restart` rule refuses requests stamped before
    it. Pairings in progress were never stored, so they are simply gone.
@@ -124,9 +179,11 @@ Served by **novad on the hub machine** (`GET /recovery` on novad's local status 
 loopback by default, or its tailnet address), so it is there when the hub process is down
 or its data is gone. It reads `<stateDir>/backup-status.json` (schema
 `schemas/backup-status`), which the hub writes after every backup, proof and restore, and
-shows: whether the hub answers, the last backup and its age, the last restore-proof, the
-snapshot count, the next scheduled runs, the last restore, and the exact steps to start a
-restore. Ids, times, counts and codes only, the same exposure as novad's `/health`. It is
+shows: whether the hub answers, the last backup and its age, the last restore-proof (and
+whether it is overdue: `proofStaleAt`), the snapshots not proven yet, the snapshot count,
+the next scheduled runs, the last restore, a restore in progress or interrupted
+(`restoreInProgress`), the folders a restore replaced that are still kept, and the exact
+steps to start a restore. Ids, times, counts and codes only, the same exposure as novad's `/health`. It is
 read-only: starting a restore stays at the hub machine's shell (D5). No new auth: it is
 reachable on loopback or the tailnet only, like the rest of novad's local port. It is plain
 semantic HTML with the design system's tokens inlined (it must not depend on the console or
@@ -138,7 +195,9 @@ wipe-and-restore proof).
 - `contracts/ports/backup.port.ts` 1.0.0 (new): `init`, `backup`, `snapshots`, `restore`
   (with `sources`/`paths` subsets), `verify`, `forget` (optional capability
   `backup.forget`), `health`. Guarantees in the file; suite `tests/contract/backup/`
-  (12 cases) + 12 broken variants. Additive: no ADR needed.
+  (14 cases, among them "never shows the repository's location" and "refuses a malicious
+  snapshot": its fixture plants raw snapshots) + 14 broken variants. Additive: no ADR
+  needed.
 - `contracts/schemas/backup-status.schema.json` 1.0.0 (new): the status file novad reads.
 - Reference engine: `tests/contract/backup/reference-repo.ts` (test only, AES-256-GCM,
   content-addressed). The restic adapter is Track B's: cross-tool issue #25.
@@ -171,6 +230,9 @@ Each has a default in the code that is one config line to change.
   (`memory.replaced-2026-12-06T...`) until you remove it, so a restore you regret can be
   undone by hand. *Example:* you restore last Tuesday by mistake; today's data is still on
   disk next to it. The alternative is to remove it at once (no clutter, no undo).
+  *Catch:* deleting a memory or a message does not reach a kept folder, so `/health`, the
+  status file and the recovery page say the folders are there and how old they are, and
+  `npm run hub:restore -- --remove-replaced` removes them (after you type `remove`).
 - **D5. May a restore be started from the recovery page?** Default: no; the page shows the
   command, and the restore runs from the hub machine's shell after you type `restore`.
   *Example:* from your phone over the tailnet you can see "last backup 03:00, proof passed"

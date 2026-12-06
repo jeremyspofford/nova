@@ -16,7 +16,8 @@
 // the schema refuses one, and the validator runs before every append.
 
 import { randomBytes } from "node:crypto";
-import { appendFile, mkdir, open, readFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { appendFile, lstat, mkdir, open, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { NovaError } from "@nova/contracts/errors/errors";
@@ -138,4 +139,107 @@ async function endsMidLine(file: string): Promise<boolean> {
   } finally {
     await fh.close();
   }
+}
+
+// ---- carrying lines into an older journal (a restore) -------------------
+
+/** A file's bytes, never through a symbolic link; undefined when it is not a regular file. */
+async function readNoFollow(file: string): Promise<string | undefined> {
+  let fh;
+  try {
+    fh = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ELOOP") return undefined;
+    throw e;
+  }
+  try {
+    if (!(await fh.stat()).isFile()) return undefined;
+    return await fh.readFile("utf8");
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Every .jsonl file under <root>/.journal: lstat only, links skipped. */
+async function journalFiles(root: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    let names: string[];
+    try {
+      const st = await lstat(dir);
+      if (!st.isDirectory()) return;
+      names = await readdir(dir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw e;
+    }
+    for (const n of names.sort()) {
+      const p = join(dir, n);
+      const st = await lstat(p);
+      if (st.isDirectory()) await walk(p);
+      else if (st.isFile() && n.endsWith(".jsonl")) out.push(p);
+    }
+  };
+  await walk(join(root, ".journal"));
+  return out;
+}
+
+/** Every whole, parsable entry of a root's journal (lines are objects; nothing else is assumed). */
+export async function readJournalEntries(root: string): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  for (const f of await journalFiles(root)) {
+    const text = await readNoFollow(f);
+    if (text === undefined) continue;
+    for (const line of text.split("\n")) {
+      if (line.trim() === "") continue;
+      try {
+        const v: unknown = JSON.parse(line);
+        if (v !== null && typeof v === "object" && !Array.isArray(v)) out.push(v as Record<string, unknown>);
+      } catch {
+        // a torn line
+      }
+    }
+  }
+  return out;
+}
+
+const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Carries journal lines from a newer journal into an older one (a restore
+ * of an older snapshot): each entry `want` accepts whose id the older
+ * journal does not hold is appended to its own shard's file there, as it
+ * was (same id, time, shard, kind, ref: still no content, ADR 0001), with
+ * seq renumbered to that file's next one so seq stays gap-free. Each line
+ * is checked by the journal validator before it is written. Answers how
+ * many lines were carried.
+ */
+export async function carryJournalLines(newerRoot: string, olderRoot: string, want: (entry: JournalEntry) => boolean, validate: JournalValidator): Promise<number> {
+  const have = new Set((await readJournalEntries(olderRoot)).map((e) => e["id"]).filter((x): x is string => typeof x === "string"));
+  const newer = (await readJournalEntries(newerRoot)) as unknown as JournalEntry[];
+  let carried = 0;
+  for (const entry of newer.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))) {
+    if (typeof entry.id !== "string" || have.has(entry.id)) continue;
+    const shard = entry.shard as JournalShard | undefined;
+    if (!shard || ![shard.device, shard.agent, shard.project].every((x) => typeof x === "string" && SEGMENT.test(x) && x !== ".." && x !== ".") || typeof shard.date !== "string" || !DATE.test(shard.date)) continue;
+    if (!want(entry)) continue;
+    const file = join(olderRoot, ".journal", shard.device, shard.agent, shard.project, `${shard.date}.jsonl`);
+    await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
+    const existing = (await readNoFollow(file)) ?? "";
+    const seq = existing.split("\n").filter(isEntryLine).length;
+    const valid = validate({ ...entry, seq });
+    if (!valid.ok) continue;
+    const prefix = existing !== "" && !existing.endsWith("\n") ? "\n" : "";
+    const fh = await open(file, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600);
+    try {
+      await fh.writeFile(`${prefix}${JSON.stringify(valid.value)}\n`, "utf8");
+    } finally {
+      await fh.close();
+    }
+    have.add(entry.id);
+    carried++;
+  }
+  return carried;
 }

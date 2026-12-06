@@ -9,13 +9,17 @@
 //                           hub-config.json); rebuilt for every backup.
 //   proof-scratch/          the restore-proof's scratch restore; removed after each proof
 //                           and at start.
-//   restore-*/              a restore's staging; removed after it.
-//   restored/               the hub config a restore brought back, for the owner to compare.
-//   hub.lock                { pid }: the hub is running; a restore refuses while it is.
+//   restore-*/              a restore's staging; removed after it (and, left by a crash,
+//                           by the next restore or hub start once it holds the lock).
+//   restore-in-progress.json  a restore's journal of steps while it swaps folders (restore.ts):
+//                           a crash leaves it, the hub refuses to start while it is there, and
+//                           npm run hub:restore -- --recover puts back what was moved. 0600.
+//   restored/               the hub config and SOUL file a restore brought back, to compare.
+//   data.lock               who holds the data: the hub or a restore (lock.ts). 0600.
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { BackupStatus } from "@nova/contracts/schemas/backup-status";
 import type { Result } from "@nova/contracts/errors/result";
 import type { NovaInvalidInputError } from "@nova/contracts/errors/errors";
@@ -23,7 +27,7 @@ import type { NovaInvalidInputError } from "@nova/contracts/errors/errors";
 export type StatusValidator = (input: unknown) => Result<BackupStatus, NovaInvalidInputError>;
 
 export const STATUS_FILE = "backup-status.json";
-export const LOCK_FILE = "hub.lock";
+export const MARKER_FILE = "restore-in-progress.json";
 
 export function ensureStateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -60,33 +64,35 @@ export function writeStatus(stateDir: string, status: BackupStatus, validate: St
   writePrivate(join(stateDir, STATUS_FILE), `${JSON.stringify(v.value, null, 2)}\n`);
 }
 
-/** Whether a process holds the hub lock (the hub is running). */
-export function hubRunning(stateDir: string): boolean {
-  let pid: unknown;
+/** Writes a file atomically and durably (fsynced, and its folder too), 0600. */
+export function writeDurable(file: string, text: string): void {
+  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    pid = (JSON.parse(readFileSync(join(stateDir, LOCK_FILE), "utf8")) as { pid?: unknown }).pid;
-  } catch {
-    return false;
-  }
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+    syncDir(dirname(file));
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
+    rmSync(tmp, { force: true });
+    throw e;
   }
 }
 
-export function takeHubLock(stateDir: string): void {
-  ensureStateDir(stateDir);
-  writePrivate(join(stateDir, LOCK_FILE), `${JSON.stringify({ pid: process.pid })}\n`);
-}
-
-export function releaseHubLock(stateDir: string): void {
+/** fsyncs a folder so a rename in it survives a crash (best effort where folders cannot be opened). */
+export function syncDir(dir: string): void {
   try {
-    const held = (JSON.parse(readFileSync(join(stateDir, LOCK_FILE), "utf8")) as { pid?: unknown }).pid;
-    if (held === process.pid) rmSync(join(stateDir, LOCK_FILE), { force: true });
+    const fd = openSync(dir, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
   } catch {
-    // no lock
+    // Not every system lets a folder be opened for fsync.
   }
 }

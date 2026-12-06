@@ -63,6 +63,8 @@ export interface ReferenceRepoOptions {
   repository: string;
   /** A file holding the key (one line). Never the key itself. */
   passwordFile: string;
+  /** BROKEN ON PURPOSE (broken-variants.test.ts only): restore entries as they are, through links and "..". */
+  unsafeRestore?: boolean;
 }
 
 export class ReferenceBackupRepo implements BackupPort {
@@ -172,13 +174,31 @@ export class ReferenceBackupRepo implements BackupPort {
         return true;
       };
       const chosen = snap.entries.filter(wanted);
+      // A snapshot is data from outside: every entry must stay inside the target, and none may
+      // lie under a link (a restored link would carry the next write out of the target).
+      if (!this.#o.unsafeRestore) {
+        const links = new Set(snap.entries.filter((e) => e.type === "link").map((e) => e.path));
+        for (const e of chosen) {
+          const abs = resolve(target, ...e.path.split("/"));
+          if (e.path.split("/").some((p) => p === ".." || p === "." || p === "") || !(abs === target || abs.startsWith(target + sep))) {
+            throw new Integrity("a snapshot entry points outside the target");
+          }
+          const seg = e.path.split("/");
+          for (let i = 1; i < seg.length; i++) if (links.has(seg.slice(0, i).join("/"))) throw new Integrity("a snapshot entry lies under a link");
+        }
+      }
       let files = 0;
       let bytes = 0;
       const dirs: Entry[] = [];
       for (const e of chosen) {
-        const abs = resolve(target, ...e.path.split("/"));
-        if (e.path.split("/").some((p) => p === ".." || p === "." || p === "") || !(abs === target || abs.startsWith(target + sep))) {
-          throw new Integrity("a snapshot entry points outside the target");
+        const abs = this.#o.unsafeRestore ? join(target, e.path) : resolve(target, ...e.path.split("/"));
+        if (!this.#o.unsafeRestore) {
+          // Belt and braces: no folder on the way may be a link, whatever the list said.
+          const seg = e.path.split("/");
+          for (let i = 1; i < seg.length; i++) {
+            const st = lstatSync(join(target, ...seg.slice(0, i)), { throwIfNoEntry: false });
+            if (st?.isSymbolicLink()) throw new Integrity("a snapshot entry lies under a link");
+          }
         }
         if (e.type === "dir") {
           mkdirSync(abs, { recursive: true, mode: 0o700 });
@@ -189,16 +209,47 @@ export class ReferenceBackupRepo implements BackupPort {
         } else {
           mkdirSync(dirname(abs), { recursive: true, mode: 0o700 });
           const data = this.#readObject(keys, e.object!);
-          writeFileSync(abs, data, { mode: 0o600 });
+          writeFileSync(abs, data, { mode: 0o600, flag: this.#o.unsafeRestore ? "w" : "wx" });
           chmodSync(abs, e.mode);
           files++;
           bytes += data.length;
         }
       }
       // Folder modes last, deepest first, so a read-only folder does not stop its own contents.
-      for (const d of dirs.sort((a, b) => b.path.length - a.path.length)) chmodSync(resolve(target, ...d.path.split("/")), d.mode);
+      for (const d of dirs.sort((a, b) => b.path.length - a.path.length)) {
+        const abs = resolve(target, ...d.path.split("/"));
+        if (abs === target || abs.startsWith(target + sep)) chmodSync(abs, d.mode);
+      }
       return { snapshotId: snap.id, files, bytes };
     });
+  }
+
+  /** Test harness only (BackupFixture.plantSnapshot): a snapshot holding exactly these entries, unchecked. */
+  async plantSnapshot(entries: { path: string; type: "dir" | "file" | "link"; data?: string; target?: string }[]): Promise<string> {
+    const r = await this.#guard(() => {
+      const keys = this.#keys();
+      const out: Entry[] = entries.map((e) => {
+        if (e.type !== "file") return { path: e.path, type: e.type, mode: 0o700, ...(e.target !== undefined ? { target: e.target } : {}) };
+        const data = Buffer.from(e.data ?? "");
+        const id = createHmac("sha256", keys.mac).update(data).digest("hex");
+        const file = join(this.#o.repository, "objects", id);
+        if (!existsSync(file)) writeAtomic(file, encrypt(keys.enc, data));
+        return { path: e.path, type: "file", mode: 0o600, object: id, size: data.length };
+      });
+      const existing = this.#readSnapshots(keys);
+      const snap: SnapshotFile = {
+        id: randomBytes(16).toString("hex"),
+        time: new Date().toISOString(),
+        sources: [...new Set(entries.map((e) => e.path.split("/")[0]!).filter((x) => IDENT.test(x)))],
+        tags: [],
+        seq: existing.reduce((m, x) => Math.max(m, x.seq), 0) + 1,
+        entries: out,
+      };
+      writeAtomic(join(this.#o.repository, "snapshots", `${snap.id}.snap`), encrypt(keys.enc, Buffer.from(JSON.stringify(snap))));
+      return snap.id;
+    });
+    if (!r.ok) throw r.error;
+    return r.value;
   }
 
   async verify(): Promise<Result<VerifyReport>> {
@@ -370,7 +421,9 @@ function info(s: SnapshotFile): BackupSnapshot {
 }
 
 /** A fresh reference repository in a temp folder, its key in a 0600 file: the suite's fixture shape. */
-export async function referenceFixture(): Promise<{ port: ReferenceBackupRepo; repoDir: string; key: string; keyFile: string; withKey(key: string): ReferenceBackupRepo }> {
+export async function referenceFixture(
+  options: { unsafeRestore?: boolean } = {},
+): Promise<{ port: ReferenceBackupRepo; repoDir: string; key: string; keyFile: string; withKey(key: string): ReferenceBackupRepo; plantSnapshot(entries: Parameters<ReferenceBackupRepo["plantSnapshot"]>[0]): Promise<string> }> {
   const base = mkdtempSync(join(tmpdir(), "nova-backup-ref-"));
   const repoDir = join(base, "repo");
   const key = randomBytes(18).toString("base64url");
@@ -381,11 +434,13 @@ export async function referenceFixture(): Promise<{ port: ReferenceBackupRepo; r
     return f;
   };
   const keyFile = keyFileFor(key);
+  const port = new ReferenceBackupRepo({ repository: repoDir, passwordFile: keyFile, ...(options.unsafeRestore ? { unsafeRestore: true } : {}) });
   return {
-    port: new ReferenceBackupRepo({ repository: repoDir, passwordFile: keyFile }),
+    port,
     repoDir,
     key,
     keyFile,
-    withKey: (other) => new ReferenceBackupRepo({ repository: repoDir, passwordFile: keyFileFor(other) }),
+    withKey: (other) => new ReferenceBackupRepo({ repository: repoDir, passwordFile: keyFileFor(other), ...(options.unsafeRestore ? { unsafeRestore: true } : {}) }),
+    plantSnapshot: (entries) => port.plantSnapshot(entries),
   };
 }

@@ -8,6 +8,9 @@
 //              withKey: (other) => new ResticBackup({ repository: repoDir, passwordFile: fileHolding(other) }) };
 //   });
 //
+// The fixture also plants raw snapshots (plantSnapshot) so the suite can
+// prove a malicious one is refused.
+//
 // The fixture hands over the repository folder (the suite reads every byte
 // of it to prove nothing is stored in plain text, and damages one file to
 // prove damage is caught) and the key (to prove it never leaks). Each
@@ -15,7 +18,7 @@
 // broken-variants.test.ts can prove a bad engine fails.
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -29,6 +32,22 @@ export interface BackupFixture {
   key: string;
   /** The same repository opened with another key. */
   withKey(key: string): BackupPort;
+  /**
+   * Puts a snapshot holding exactly these entries into the repository, as a
+   * damaged or malicious repository could hold it (paths are taken as they
+   * are: "..", absolute, a file under a link). Answers its id. The engine's
+   * own test harness does this however its format allows (restic: write the
+   * snapshot and tree objects with the repository key).
+   */
+  plantSnapshot(entries: PlantedEntry[]): Promise<string>;
+}
+
+/** One entry of a planted snapshot: "<source>/<relative path>" as stored, not checked. */
+export interface PlantedEntry {
+  path: string;
+  type: "dir" | "file" | "link";
+  data?: string;
+  target?: string;
 }
 
 export type MakeBackup = () => Promise<BackupFixture>;
@@ -254,6 +273,70 @@ export async function checkKeyNeverLeaks(make: MakeBackup): Promise<string[]> {
   return v;
 }
 
+/**
+ * The repository's location never appears in an answer, an error or health:
+ * a remote location can hold a credential (user:password@host), and a local
+ * one is a path the owner typed.
+ */
+export async function checkLocationNeverLeaks(make: MakeBackup): Promise<string[]> {
+  const f = await make();
+  const root = scratch("location");
+  const { dir } = makeSource(root);
+  const snap = await backedUp(f, [{ name: "data", path: dir }]);
+  const seen: string[] = [];
+  const keep = (x: unknown) => seen.push(JSON.stringify(x, (_k, val: unknown) => (val instanceof Error ? { ...val, message: val.message } : val)));
+  keep(await f.port.health());
+  keep(await f.port.snapshots());
+  keep(await f.port.restore({ snapshotId: "no-such-snapshot", target: join(root, "nothing") }));
+  keep(await f.port.restore({ snapshotId: snap.id, target: join(root, "ok") }));
+  keep(await f.withKey(`wrong-${randomBytes(8).toString("hex")}`).snapshots());
+  // The repository gone (a disk not mounted): the errors still do not say where it was.
+  const moved = `${f.repoDir}-moved`;
+  renameSync(f.repoDir, moved);
+  try {
+    keep(await f.port.snapshots());
+    keep(await f.port.backup({ sources: [{ name: "data", path: dir }] }));
+    keep(await f.port.restore({ snapshotId: snap.id, target: join(root, "gone") }));
+    keep(await f.port.health());
+  } finally {
+    renameSync(moved, f.repoDir);
+  }
+  return seen.some((s) => s.includes(f.repoDir)) ? ["the repository's location appears in an answer, an error or health"] : [];
+}
+
+/**
+ * A malicious or damaged snapshot never makes restore() write outside its
+ * target: an entry with a "..", "." or empty segment or an absolute path,
+ * or an entry under a link, makes restore() fail and nothing is written
+ * outside the target (nor through the link).
+ */
+export async function checkMaliciousSnapshotRefused(make: MakeBackup): Promise<string[]> {
+  const f = await make();
+  const init = await f.port.init();
+  if (!init.ok) return [`init failed: ${init.error.code}`];
+  const root = scratch("malicious");
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  const v: string[] = [];
+  const cases: [string, PlantedEntry[]][] = [
+    ["a file under a link", [{ path: "data", type: "dir" }, { path: "data/evil", type: "link", target: outside }, { path: "data/evil/planted.txt", type: "file", data: "through the link" }]],
+    ["a folder under a link", [{ path: "data", type: "dir" }, { path: "data/evil", type: "link", target: outside }, { path: "data/evil/sub", type: "dir" }]],
+    ["a path with ..", [{ path: "data", type: "dir" }, { path: "data/../../outside/escaped.txt", type: "file", data: "escaped" }]],
+    ["an absolute path", [{ path: "data", type: "dir" }, { path: `${outside}/absolute.txt`, type: "file", data: "absolute" }]],
+  ];
+  for (const [what, entries] of cases) {
+    const id = await f.plantSnapshot(entries);
+    const target = join(root, `t-${++n}`);
+    const r = await f.port.restore({ snapshotId: id, target });
+    if (r.ok) v.push(`a snapshot holding ${what} was restored, not refused`);
+    if (readdirSync(outside).length > 0) {
+      v.push(`a snapshot holding ${what} wrote outside the target`);
+      for (const x of readdirSync(outside)) rmSync(join(outside, x), { recursive: true, force: true });
+    }
+  }
+  return v;
+}
+
 /** Damage to the repository is never restored as good data, and verify() reports it. */
 export async function checkIntegrity(make: MakeBackup): Promise<string[]> {
   const f = await make();
@@ -385,5 +468,7 @@ export function backupContract(name: string, make: MakeBackup): void {
     it("lists snapshots oldest first, with ids and no paths", async () => expect(await checkSnapshots(make)).toEqual([]));
     it("forget keeps the newest snapshot (or is not supported)", async () => expect(await checkForget(make)).toEqual([]));
     it("reports health", async () => expect(await checkHealth(make)).toEqual([]));
+    it("never shows the repository's location", async () => expect(await checkLocationNeverLeaks(make)).toEqual([]));
+    it("refuses a malicious snapshot (a link, .., an absolute path) without writing outside the target", async () => expect(await checkMaliciousSnapshotRefused(make)).toEqual([]));
   });
 }

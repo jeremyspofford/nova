@@ -2,8 +2,12 @@
 // adapter, restic in production). Design: docs/plans/phase1-backup-restore.md.
 //
 // - backupNow(): the manifest (pass 1), the snapshot of every source plus
-//   "meta" (manifest + hub config), the manifest again (pass 2: what changed
-//   while the backup ran is "unstable" for this snapshot), retention.
+//   "meta" (manifest, hub config, the SOUL file when it lives outside memory,
+//   and the unstable lists of the earlier snapshots), the manifest again
+//   (pass 2: what changed while the backup ran is "unstable" for this
+//   snapshot), retention. The unstable lists ride in the next snapshot's meta
+//   so a restore on a new machine (no state folder) can still check every
+//   snapshot but the newest fully.
 // - proofNow(): the restore-proof. The newest snapshot is restored into a
 //   scratch folder in the state folder and every file is checked against the
 //   manifest it carries (sha256, size, mode; links by target). Unstable files
@@ -11,17 +15,23 @@
 // - A schedule: a nightly backup at backupAt and a restore-proof at proofAt
 //   (wall-clock times in timeZone), and, when afterDeleteMs is set, a backup
 //   that long after a deletion, so the deletion is in the newest snapshot.
-// - health(): the "backup" component of /health, in plain words.
+// - health(): the "backup" component of /health, in plain words: a backup
+//   older than a day, a failed backup or proof, no proof passed for two proof
+//   intervals (48 hours), snapshots made since the last passed proof, links in
+//   the backed-up folders (a restore refuses them), and folders a restore
+//   replaced that are still kept (deletion does not reach them).
 // - The status file (state.ts) after every backup and proof, for /health,
 //   GET /api/backup and novad's recovery page.
 //
 // One operation at a time: a second backup or proof while one runs is
 // NovaConflictError. Logs and errors carry codes and counts only, never a
-// path (paths can be names the owner typed) or the engine's key.
+// path (paths can be names the owner typed), the repository's location or the
+// engine's key. An engine's error is never passed on as the engine worded it:
+// engineError() answers a fixed message for its code.
 
-import { mkdirSync, rmSync, copyFileSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { NovaConflictError, NovaUnavailableError } from "@nova/contracts/errors/errors";
+import { NovaConflictError, NovaNotFoundError, NovaPermissionDeniedError, NovaUnavailableError, NovaUpstreamError, NovaNotSupportedError, NovaInvalidInputError, type NovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupSnapshot, BackupSource, RetentionPolicy } from "@nova/contracts/ports/backup.port";
 import type { BackupRun, BackupSchedule, BackupStatus, ProofRun } from "@nova/contracts/schemas/backup-status";
@@ -29,12 +39,44 @@ import type { ServiceHealth } from "@nova/contracts/schemas/common";
 import { buildManifest, checkTree, pathKey, unstablePaths, type Manifest } from "./manifest.ts";
 import { nextDailyAt } from "./schedule.ts";
 import { ensureStateDir, readStatus, writePrivate, writeStatus, type StatusValidator } from "./state.ts";
+import { findReplacedFolders } from "./folders.ts";
 
 /** The name of the snapshot source that carries the manifest and the hub config. Never a data source's name. */
 export const META_SOURCE = "meta";
 
 /** A backup older than this makes the backup component degraded. */
 export const STALE_AFTER_MS = 26 * 3600_000;
+
+/** No restore-proof passed for this long (two daily proof intervals): health is degraded. */
+export const PROOF_STALE_AFTER_MS = 48 * 3600_000;
+
+/** Meta files a snapshot carries besides the manifest. */
+export const META_FILES = { manifest: "manifest.json", hubConfig: "hub-config.json", soul: "soul.md", unstable: "unstable.json" } as const;
+
+/**
+ * An engine's error as Nova passes it on: the same code, a fixed message.
+ * The engine's own words can hold the repository's location (a remote's can
+ * hold a credential) or a path, so they never reach a log, the API or the
+ * status file.
+ */
+export function engineError(e: NovaError): NovaError {
+  switch (e.code) {
+    case "permission-denied":
+      return new NovaPermissionDeniedError("the backup key does not open the backup repository", { reason: "permission" });
+    case "not-found":
+      return new NovaNotFoundError("no snapshot with that id");
+    case "conflict":
+      return new NovaConflictError("the backup engine refused: something is in the way (conflict)");
+    case "upstream-error":
+      return new NovaUpstreamError("the backup repository's data is damaged or was changed", { service: "backup", summary: "integrity" });
+    case "not-supported":
+      return new NovaNotSupportedError("the backup engine cannot do that", "backup");
+    case "invalid-input":
+      return new NovaInvalidInputError("the backup engine refused the request (invalid-input)");
+    default:
+      return new NovaUnavailableError(`the backup repository cannot be reached (${e.code})`);
+  }
+}
 
 export interface BackupServiceOptions {
   /** The engine. Absent: backups are set up but no engine is installed; nothing is backed up and health says so. */
@@ -48,6 +90,8 @@ export interface BackupServiceOptions {
   afterDeleteMs?: number;
   /** The hub config file, copied into each snapshot's meta. */
   hubConfigFile?: string;
+  /** The SOUL file when it lives outside every backed-up folder, copied into each snapshot's meta. */
+  soulFile?: string;
   validateStatus: StatusValidator;
   log?: (line: string) => void;
   now?: () => Date;
@@ -117,7 +161,8 @@ export class BackupService {
 
   async snapshots(): Promise<Result<BackupSnapshot[]>> {
     if (!this.#o.engine) return err(new NovaUnavailableError("no backup engine is installed"));
-    return this.#o.engine.snapshots();
+    const r = await this.#o.engine.snapshots();
+    return r.ok ? r : err(engineError(r.error));
   }
 
   /** A deletion landed: back up after afterDeleteMs (one backup for a burst of deletions). */
@@ -158,18 +203,23 @@ export class BackupService {
       mkdirSync(meta, { recursive: true, mode: 0o700 });
       const manifest: Manifest = { version: 1, createdAt: startedAt, sources: sources.map((s) => s.name), entries: before };
       writePrivate(join(meta, "manifest.json"), JSON.stringify(manifest));
-      if (this.#o.hubConfigFile) {
+      for (const [file, name, what] of [
+        [this.#o.hubConfigFile, META_FILES.hubConfig, "the hub config"],
+        [this.#o.soulFile, META_FILES.soul, "the SOUL file"],
+      ] as const) {
+        if (!file) continue;
         try {
-          copyFileSync(this.#o.hubConfigFile, join(meta, "hub-config.json"));
+          copyFileSync(file, join(meta, name));
         } catch (e) {
-          this.#log(`backup: the hub config could not be copied into the snapshot (${codeOf(e)})`);
+          this.#log(`backup: ${what} could not be copied into the snapshot (${codeOf(e)})`);
         }
       }
+      writePrivate(join(meta, META_FILES.unstable), JSON.stringify(this.#knownUnstable()));
       const snap = await engine.backup({ sources: [...sources, { name: META_SOURCE, path: meta }], tags: [trigger] });
       if (!snap.ok) {
         this.#log(`backup: failed (${snap.error.code})`);
         done({ outcome: "failed", code: snap.error.code });
-        return err(snap.error);
+        return err(engineError(snap.error));
       }
       const after = await buildManifest(sources);
       const unstable = unstablePaths(before, after);
@@ -185,6 +235,8 @@ export class BackupService {
       }
       await this.#refreshSnapshots();
       const files = before.filter((e) => e.type === "file");
+      const links = before.filter((e) => e.type === "link").length;
+      if (links > 0) this.#log(`backup: ${links} symbolic link(s) in the backed-up folders; a restore refuses a snapshot that holds one`);
       this.#log(`backup: snapshot ${snap.value.id} (${trigger}): ${files.length} files, ${unstable.length} changed while it ran${removed ? `, ${removed} old snapshot(s) removed` : ""}`);
       return ok(
         done({
@@ -193,6 +245,7 @@ export class BackupService {
           files: files.length,
           bytes: files.reduce((n, e) => n + (e.size ?? 0), 0),
           changedDuringBackup: unstable.length,
+          ...(links > 0 ? { links } : {}),
           ...(this.#o.retention ? { removedSnapshots: removed } : {}),
         }),
       );
@@ -228,10 +281,14 @@ export class BackupService {
       rmSync(scratch, { recursive: true, force: true });
       const r = await engine.restore({ snapshotId: latest.id, target: scratch });
       if (!r.ok) return ok(done({ outcome: "failed", code: r.error.code, snapshotId: latest.id }));
-      const verdict = await verifyRestored(scratch, this.#o.stateDir, latest.id);
+      const verdict = await verifyRestored(scratch, knownUnstable(this.#o.stateDir, latest.id, [scratch]));
       if (!verdict.ok) return ok(done({ outcome: "failed", code: verdict.code, snapshotId: latest.id }));
       const c = verdict.check;
       const passed = c.mismatched === 0 && c.missing === 0;
+      if (passed) {
+        this.#status.provenSnapshot = { id: latest.id, time: latest.time, provenAt: this.#now().toISOString() };
+        await this.#refreshSnapshots();
+      }
       return ok(
         done({
           outcome: passed ? "passed" : "failed",
@@ -253,21 +310,37 @@ export class BackupService {
 
   async health(): Promise<ServiceHealth> {
     const checkedAt = this.#now().toISOString();
+    this.#refreshReplaced();
     const s = this.#status;
-    const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message });
+    const notes: string[] = [];
+    const unproven = s.unprovenSnapshots ?? 0;
+    if (unproven > 0 && s.provenSnapshot) notes.push(`${unproven} newer snapshot(s) not proven yet (the next restore-proof checks the newest)`);
+    const replaced = s.replacedFolders ?? [];
+    if (replaced.length > 0) {
+      notes.push(
+        `${replaced.length} folder(s) replaced by a restore are kept (the oldest since ${replaced[0]!.since.slice(0, 10)}); deleting a memory or a message does not reach them: npm run hub:restore -- --remove-replaced removes them`,
+      );
+    }
+    const withNotes = (m: string) => [m, ...notes].join("; ");
+    const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message: withNotes(message) });
     if (s.engine === "missing") return degraded("backups are set up but no backup engine is installed, so nothing is being backed up");
     const last = s.lastBackup;
     if (!last) return degraded("no backup has been made yet");
     if (last.outcome === "failed") return degraded(`the last backup failed (${last.code ?? "error"})`);
     const age = this.#now().getTime() - Date.parse(last.finishedAt);
     if (age > STALE_AFTER_MS) return degraded(`the last backup is ${Math.round(age / 3600_000)} hours old`);
+    if (last.links) return degraded(`${last.links} symbolic link(s) in the backed-up folders: a restore refuses a snapshot that holds one; replace them with the files they point at`);
     const proof = s.lastProof;
     if (proof?.outcome === "failed") {
       const what = proof.code === "mismatch" ? `${(proof.mismatched ?? 0) + (proof.missing ?? 0)} file(s) did not come back as they were` : `it could not run (${proof.code ?? "error"})`;
       return degraded(`the last restore-proof failed: ${what}`);
     }
-    if (!proof) return { status: "healthy", checkedAt, message: "backed up; the first restore-proof has not run yet" };
-    return { status: "healthy", checkedAt };
+    if (s.proofStaleAt && this.#now().getTime() > Date.parse(s.proofStaleAt)) {
+      const since = s.provenSnapshot ? Math.round((this.#now().getTime() - Date.parse(s.provenSnapshot.provenAt)) / 3600_000) : undefined;
+      return degraded(since !== undefined ? `no restore-proof has passed for ${since} hours` : "no restore-proof has passed since the first backup, two days ago or more");
+    }
+    if (!proof) return { status: "healthy", checkedAt, message: withNotes("backed up; the first restore-proof has not run yet") };
+    return notes.length > 0 ? { status: "healthy", checkedAt, message: notes.join("; ") } : { status: "healthy", checkedAt };
   }
 
   // --- internals
@@ -279,6 +352,43 @@ export class BackupService {
     const latest = list.value.at(-1);
     if (latest) this.#status.latestSnapshot = { id: latest.id, time: latest.time };
     else delete this.#status.latestSnapshot;
+    // Snapshots made after the one the last passed proof checked have never been proven.
+    const proven = this.#status.provenSnapshot;
+    const provenAt = proven ? list.value.findIndex((x) => x.id === proven.id) : -1;
+    this.#status.unprovenSnapshots = provenAt >= 0 ? list.value.length - 1 - provenAt : proven ? list.value.filter((x) => x.time > proven.time).length : list.value.length;
+    // A proof is due within two proof intervals of the last one that passed (or of the first snapshot).
+    const base = proven?.provenAt ?? list.value[0]?.time;
+    if (base) this.#status.proofStaleAt = new Date(Date.parse(base) + PROOF_STALE_AFTER_MS).toISOString();
+    else delete this.#status.proofStaleAt;
+  }
+
+  /** The replaced folders a restore left beside the sources (no paths: the source and since when). */
+  #refreshReplaced(): void {
+    const found = findReplacedFolders(this.#o.sources());
+    if (found.length > 0) this.#status.replacedFolders = found.map((f) => ({ source: f.source, since: f.since }));
+    else delete this.#status.replacedFolders;
+  }
+
+  /** The unstable lists the state folder knows, by snapshot id (they ride in the next snapshot's meta). */
+  #knownUnstable(): Record<string, string[]> {
+    const dir = join(this.#o.stateDir, "snapshots");
+    const out: Record<string, string[]> = {};
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return out;
+    }
+    for (const n of names) {
+      if (!/^[A-Za-z0-9-]{1,64}\.json$/.test(n)) continue;
+      try {
+        const u = (JSON.parse(readFileSync(join(dir, n), "utf8")) as { unstable?: unknown }).unstable;
+        if (Array.isArray(u)) out[n.slice(0, -5)] = u.filter((x): x is string => typeof x === "string" && /^[0-9a-f]{64}$/.test(x));
+      } catch {
+        // an unreadable list is not knowledge
+      }
+    }
+    return out;
   }
 
   #schedule(): void {
@@ -307,6 +417,7 @@ export class BackupService {
 
   #save(): void {
     this.#status.updatedAt = this.#now().toISOString();
+    this.#refreshReplaced();
     try {
       writeStatus(this.#o.stateDir, this.#status, this.#o.validateStatus);
     } catch (e) {
@@ -316,28 +427,46 @@ export class BackupService {
 }
 
 /**
+ * The unstable list of a snapshot (pathKeys of the files that changed while
+ * it was taken), from the state folder, else from the meta/unstable.json of
+ * restored trees (a later snapshot carries the lists of the earlier ones).
+ * Undefined when nothing knows it (the newest snapshot on a new machine).
+ */
+export function knownUnstable(stateDir: string, snapshotId: string, restoredRoots: readonly string[] = []): Set<string> | undefined {
+  const keys = (u: unknown) => new Set(Array.isArray(u) ? u.filter((x): x is string => typeof x === "string") : []);
+  try {
+    const u = JSON.parse(readFileSync(join(stateDir, "snapshots", `${snapshotId}.json`), "utf8")) as { unstable?: unknown };
+    if (Array.isArray(u.unstable)) return keys(u.unstable);
+  } catch {
+    // not known here (another machine, a wiped state folder)
+  }
+  for (const root of restoredRoots) {
+    try {
+      const all = JSON.parse(readFileSync(join(root, META_SOURCE, META_FILES.unstable), "utf8")) as Record<string, unknown>;
+      if (Object.hasOwn(all, snapshotId) && Array.isArray(all[snapshotId])) return keys(all[snapshotId]);
+    } catch {
+      // that snapshot carries no lists
+    }
+  }
+  return undefined;
+}
+
+/**
  * Checks a tree restored from a snapshot (<root>/<source>/..., with
  * <root>/meta/manifest.json) against the manifest it carries, skipping the
- * snapshot's unstable files (when the state folder knows them).
+ * snapshot's unstable files when they are known (`unstable`); when they are
+ * not, every file is checked.
  */
 export async function verifyRestored(
   root: string,
-  stateDir: string,
-  snapshotId: string,
+  unstable: ReadonlySet<string> | undefined,
 ): Promise<{ ok: true; check: Awaited<ReturnType<typeof checkTree>>; manifest: Manifest } | { ok: false; code: string }> {
   let manifest: Manifest;
   try {
-    manifest = JSON.parse(readFileSync(join(root, META_SOURCE, "manifest.json"), "utf8")) as Manifest;
+    manifest = JSON.parse(readFileSync(join(root, META_SOURCE, META_FILES.manifest), "utf8")) as Manifest;
     if (manifest.version !== 1 || !Array.isArray(manifest.entries)) return { ok: false, code: "manifest-invalid" };
   } catch {
     return { ok: false, code: "manifest-missing" };
   }
-  let skip = new Set<string>();
-  try {
-    const u = JSON.parse(readFileSync(join(stateDir, "snapshots", `${snapshotId}.json`), "utf8")) as { unstable?: unknown };
-    if (Array.isArray(u.unstable)) skip = new Set(u.unstable.filter((x): x is string => typeof x === "string"));
-  } catch {
-    // Not known here (another machine, a wiped state folder): every file is checked.
-  }
-  return { ok: true, check: await checkTree(root, manifest.entries, skip), manifest };
+  return { ok: true, check: await checkTree(root, manifest.entries, unstable ?? new Set()), manifest };
 }

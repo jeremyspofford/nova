@@ -2,7 +2,8 @@
 // files, the backup settings' checks, the status file's schema, the
 // after-delete backup and one-operation-at-a-time.
 
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -10,10 +11,14 @@ import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/backup/manifest";
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
-import { hubRunning, releaseHubLock, takeHubLock } from "@nova/core/backup/state";
+import { acquireDataLock, clearDataLock, currentBootId, inspectDataLock } from "@nova/core/backup/lock";
+import { checkStagedTree } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { referenceFixture } from "../contract/backup/reference-repo.ts";
+import { err } from "@nova/contracts/errors/result";
+import { NovaUnavailableError } from "@nova/contracts/errors/errors";
+import type { BackupPort } from "@nova/contracts/ports/backup.port";
 
 let work: string;
 beforeEach(() => {
@@ -121,16 +126,73 @@ describe("backup settings", () => {
   });
 });
 
-describe("the hub lock", () => {
-  it("names a live process while held; released by its holder only", () => {
-    const dir = join(work, "state");
-    expect(hubRunning(dir)).toBe(false);
-    takeHubLock(dir);
-    expect(hubRunning(dir)).toBe(true);
-    releaseHubLock(dir);
-    expect(hubRunning(dir)).toBe(false);
-    writeFileSync(join(dir, "hub.lock"), JSON.stringify({ pid: 2 ** 22 + 12345 })); // no such process
-    expect(hubRunning(dir)).toBe(false);
+describe("the data lock (one holder: the hub or a restore)", () => {
+  const dir = () => join(work, "state");
+
+  it("is taken with exclusive create: a second taker is refused while the first holds it; released by its holder only", () => {
+    const a = acquireDataLock(dir(), "hub");
+    expect(a.ok).toBe(true);
+    const b = acquireDataLock(dir(), "restore");
+    expect(b).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(!b.ok && b.error.message).toMatch(/the hub is running/);
+    if (a.ok) a.value.release();
+    if (a.ok) a.value.release(); // twice is fine
+    const c = acquireDataLock(dir(), "restore");
+    expect(c.ok).toBe(true);
+    // Another holder's lock is not released by an old handle.
+    if (a.ok) a.value.release();
+    expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringMatching(/a restore is running/) } });
+    if (c.ok) c.value.release();
+  });
+
+  it("a lock whose hub is provably dead (another boot, or no such process) is taken over and said so", () => {
+    const logs: string[] = [];
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t1", startedAt: new Date().toISOString(), bootId: "another-boot" }));
+    const a = acquireDataLock(dir(), "hub", (l) => logs.push(l));
+    expect(a.ok).toBe(true);
+    expect(logs.join("\n")).toMatch(/left by a hub .* not running .*machine restarted/);
+    if (a.ok) a.value.release();
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: 2 ** 22 + 12345, token: "t2", startedAt: new Date().toISOString() }));
+    const b = acquireDataLock(dir(), "restore", (l) => logs.push(l));
+    expect(b.ok).toBe(true);
+    if (b.ok) b.value.release();
+  });
+
+  it("a lock left by a dead restore stops the hub and names the way out; a live holder is never taken over", () => {
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token: "t3", startedAt: new Date().toISOString() }));
+    expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringMatching(/npm run hub:restore -- --recover/) } });
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t4", startedAt: new Date().toISOString(), bootId: currentBootId() }));
+    const r = acquireDataLock(dir(), "restore");
+    expect(r).toMatchObject({ ok: false, error: { message: expect.stringMatching(/--clear-lock/) } });
+    expect(inspectDataLock(dir())).toMatchObject({ kind: "held", alive: "yes" });
+  });
+
+  it("clearDataLock removes a lock whose holder is dead, never a live one", () => {
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t5", startedAt: new Date().toISOString(), bootId: currentBootId() }));
+    expect(clearDataLock(dir())).toMatchObject({ ok: false });
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: 2 ** 22 + 12345, token: "t6", startedAt: new Date().toISOString() }));
+    expect(clearDataLock(dir())).toMatchObject({ ok: true });
+    expect(inspectDataLock(dir())).toEqual({ kind: "free" });
+  });
+});
+
+describe("the staged tree check", () => {
+  it("refuses a symbolic link, a hard link and a special file; a plain tree passes", async () => {
+    const t = join(work, "staged");
+    mkdirSync(join(t, "memory", "a"), { recursive: true });
+    writeFileSync(join(t, "memory", "a", "x.md"), "x");
+    expect(await checkStagedTree(t)).toEqual({ ok: true });
+    symlinkSync("/etc", join(t, "memory", "a", "l"));
+    expect(await checkStagedTree(t)).toMatchObject({ ok: false, problem: "symbolic link" });
+    rmSync(join(t, "memory", "a", "l"));
+    linkSync(join(t, "memory", "a", "x.md"), join(t, "memory", "a", "y.md"));
+    expect(await checkStagedTree(t)).toMatchObject({ ok: false, problem: "hard link" });
+    rmSync(join(t, "memory", "a", "y.md"));
+    execFileSync("mkfifo", [join(t, "memory", "fifo")]);
+    expect(await checkStagedTree(t)).toMatchObject({ ok: false, problem: "special file" });
   });
 });
 
@@ -182,6 +244,68 @@ describe("BackupService", () => {
     expect(text).not.toContain(work);
     expect(parsed.ok && parsed.value).toMatchObject({ engine: "ready", snapshots: 1, lastProof: { outcome: "passed", checkedFiles: 1 } });
     expect(parsed.ok && Date.parse(parsed.value.nextBackupAt!)).toBeGreaterThan(Date.now());
+    s.close();
+  });
+
+  it("health flags a stale restore-proof and the snapshots made since the last proof passed", async () => {
+    let now = new Date("2026-12-06T12:00:00Z");
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "a.md"), "a");
+    const s = new BackupService({
+      engine: f.port,
+      sources: () => [{ name: "memory", path: src }],
+      stateDir: join(work, "state"),
+      schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" },
+      validateStatus: validateBackupStatus,
+      now: () => now,
+    });
+    await s.start();
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(await s.proofNow()).toMatchObject({ ok: true, value: { outcome: "passed" } });
+    expect(await s.health()).toMatchObject({ status: "healthy" });
+    now = new Date("2026-12-07T01:00:00Z");
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect((await s.backupNow("after-delete")).ok).toBe(true);
+    expect(s.status()).toMatchObject({ unprovenSnapshots: 2, provenSnapshot: { provenAt: "2026-12-06T12:00:00.000Z" } });
+    expect(await s.health()).toMatchObject({ status: "healthy", message: expect.stringContaining("2 newer snapshot(s) not proven yet") });
+    now = new Date("2026-12-08T13:00:00Z"); // 49 hours after the last passed proof
+    expect((await s.backupNow("scheduled")).ok).toBe(true);
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("no restore-proof has passed for 49 hours") });
+    expect(Date.parse(s.status().proofStaleAt!)).toBe(Date.parse("2026-12-08T12:00:00Z"));
+    s.close();
+  });
+
+  it("health and the status file report replaced folders, with their age, and say deletion does not reach them", async () => {
+    const { s } = await service();
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect((await s.proofNow()).ok).toBe(true);
+    mkdirSync(join(work, "memory.replaced-2026-12-01T10-00-00-000Z"));
+    const h = await s.health();
+    expect(h.message).toMatch(/1 folder\(s\) replaced by a restore are kept \(the oldest since 2026-12-01\); deleting a memory or a message does not reach them: npm run hub:restore -- --remove-replaced/);
+    expect(s.status().replacedFolders).toEqual([{ source: "memory", since: "2026-12-01T10:00:00.000Z" }]);
+    s.close();
+  });
+
+  it("a symbolic link in a backed-up folder is counted and makes health degraded (a restore refuses it)", async () => {
+    const { s } = await service();
+    symlinkSync("/etc", join(work, "memory", "l"));
+    expect(await s.backupNow("manual")).toMatchObject({ ok: true, value: { links: 1 } });
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("1 symbolic link(s)") });
+    s.close();
+  });
+
+  it("an engine's error reaches the API as a fixed message and its code, never the engine's words", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src, { recursive: true });
+    const leaky = { ...f.port, init: () => f.port.init(), snapshots: () => f.port.snapshots(), backup: async () => err(new NovaUnavailableError(`cannot reach sftp://user:pw@host${f.repoDir}`)) } as unknown as BackupPort;
+    const s = new BackupService({ engine: leaky, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus });
+    await s.start();
+    const r = await s.backupNow("manual");
+    expect(r).toMatchObject({ ok: false, error: { code: "unavailable", message: "the backup repository cannot be reached (unavailable)" } });
+    expect(JSON.stringify(!r.ok && r.error.toWire())).not.toContain("pw@");
     s.close();
   });
 

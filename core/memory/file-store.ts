@@ -460,7 +460,14 @@ export class FileMemoryStore implements MemoryPort {
       if (namespaces.size > 1) return err(ambiguous(id, [...namespaces]));
       if (entry) return this.#requestDeletion(entry.id, entry.namespace, requestedBy);
       const tomb = asked[0];
-      if (tomb) return ok(tomb.deletion.state === "deleting" ? await this.#propagate(tomb) : tomb);
+      if (tomb?.deletion.state === "deleting") return ok(await this.#propagate(tomb));
+      if (tomb) {
+        // A finished deletion whose files came back (an old backup, a sync tool, a copy put back by hand):
+        // they stay hidden, and a delete asked for again removes them for real.
+        const back = await this.#locate(tomb.id, [""], { copies: true, namespace: tomb.namespace }).catch(() => null);
+        if (back && back.files.length > 0) return this.#requestDeletion(tomb.id, tomb.namespace, requestedBy);
+        return ok(tomb);
+      }
       // Removed only because its file vanished: this deletion is asked for, so it is real: it removes the
       // copies a vanished-file deletion leaves the owner.
       const vanished = [...this.#tombstones.values()].filter((t) => t.id === id && reach(t.namespace) && removedOnDisk(t));

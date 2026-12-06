@@ -1,4 +1,8 @@
-// Restores the hub's data from a backup:  npm run hub:restore -- --config <file> [--snapshot <id>] [--list]
+// Restores the hub's data from a backup:
+//   npm run hub:restore -- --config <file> [--snapshot <id>] [--list] [--accept-unverified]
+//   npm run hub:restore -- --config <file> --recover          put back what an interrupted restore moved
+//   npm run hub:restore -- --config <file> --clear-lock       remove a data lock whose holder is not running
+//   npm run hub:restore -- --config <file> --remove-replaced  remove the folders restores replaced
 //
 // Run it on the hub machine with the hub stopped. See restore-command.ts and
 // docs/plans/phase1-backup-restore.md.
@@ -13,6 +17,10 @@ const { values } = parseArgs({
     config: { type: "string", default: join(import.meta.dirname, "hub.dev.json") },
     snapshot: { type: "string" },
     list: { type: "boolean", default: false },
+    "accept-unverified": { type: "boolean", default: false },
+    recover: { type: "boolean", default: false },
+    "clear-lock": { type: "boolean", default: false },
+    "remove-replaced": { type: "boolean", default: false },
   },
 });
 
@@ -20,6 +28,10 @@ const code = await restoreCommand({
   config: loadHubConfig(values.config),
   ...(values.snapshot ? { snapshotId: values.snapshot } : {}),
   list: values.list,
+  acceptUnverified: values["accept-unverified"],
+  recover: values.recover,
+  clearLock: values["clear-lock"],
+  removeReplaced: values["remove-replaced"],
   input: process.stdin,
   output: process.stdout,
 });

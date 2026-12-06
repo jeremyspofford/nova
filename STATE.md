@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore)
+Updated: 2026-12-06 (backup/restore, review 1 fixes)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
@@ -29,6 +29,23 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
   stay deleted; journals intact; device heartbeat accepted with the same hub key; older
   snapshot: tombstones win). Unit tests `tests/backup/backup-core.test.ts`.
 - Cross-tool issue #25: restic adapter for Track B.
+
+### Done (review 1 of #26)
+
+- B1: carriers carry the deletion journal lines into the restored journal (chat
+  message.deleted; memory delete-requested/deleted/removed-on-disk), seq renumbered per
+  shard; devices carrier drops machines unpaired since (same hub key only). E2 ported.
+- B2: memory carrier reopens carried owner/agent deletions as "deleting" with the staged
+  .links/.deleting paths and opens the store on the staged tree to finish them (its own
+  rules); a second DELETE of a finished deletion whose files came back removes them.
+- B3: `core/backup/lock.ts` data.lock (link-based exclusive create, pid + procStart +
+  bootId); hub takes it before any store opens, restore holds it throughout; dead hub
+  lock taken over, dead restore lock -> `--recover`; `--clear-lock`.
+- NB: staged tree check (links/hardlinks/specials), restore-in-progress.json journal +
+  rollback + `--recover`, leftovers cleaned, `--accept-unverified`, unstable lists ride in
+  meta/unstable.json, SOUL file in meta, newer owner tombstone replaces weaker, health:
+  proofStaleAt/unprovenSnapshots/replacedFolders/links, engineError fixed messages,
+  `--remove-replaced`, port + suite: location rule, malicious snapshot (plantSnapshot).
 
 ### Next
 

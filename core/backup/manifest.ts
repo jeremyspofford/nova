@@ -110,6 +110,11 @@ export async function checkTree(root: string, entries: readonly ManifestEntry[],
       continue;
     }
     if (e.type === "file") r.checked++;
+    // The manifest comes from the snapshot: a path that would leave the restored tree is a mismatch, never looked at.
+    if (typeof e.path !== "string" || e.path.split("/").some((p) => p === "" || p === "." || p === "..")) {
+      r.mismatched++;
+      continue;
+    }
     const abs = join(root, ...e.path.split("/"));
     let st;
     try {

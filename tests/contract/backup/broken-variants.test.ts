@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ok } from "@nova/contracts/errors/result";
 import type { BackupPort } from "@nova/contracts/ports/backup.port";
+import { err } from "@nova/contracts/errors/result";
+import { NovaUnavailableError } from "@nova/contracts/errors/errors";
 import { referenceFixture } from "./reference-repo.ts";
 import {
   checkEncryptedAtRest,
@@ -16,6 +18,8 @@ import {
   checkIntegrity,
   checkKeyNeverLeaks,
   checkLinksNotFollowed,
+  checkLocationNeverLeaks,
+  checkMaliciousSnapshotRefused,
   checkRoundTrip,
   checkSnapshots,
   checkSubset,
@@ -44,7 +48,7 @@ function broken(over: (real: BackupPort, f: BackupFixture) => Partial<BackupPort
         health: o.health ?? (() => p.health()),
       };
     };
-    return { port: wrap(real), repoDir: f.repoDir, key: f.key, withKey: (k) => wrap(f.withKey(k)) };
+    return { port: wrap(real), repoDir: f.repoDir, key: f.key, withKey: (k) => wrap(f.withKey(k)), plantSnapshot: (e) => f.plantSnapshot(e) };
   };
 }
 
@@ -165,5 +169,25 @@ describe("the backup contract suite fails bad engines", () => {
       },
     }));
     expect(await checkEncryptedAtRest(make)).toContain("the repository holds backed-up content or a file name in plain text");
+  });
+
+  it("an engine whose errors name its repository", async () => {
+    const make = broken((p, f) => ({
+      snapshots: async () => {
+        const x = await p.snapshots();
+        return x.ok ? x : err(new NovaUnavailableError(`cannot open the repository at ${f.repoDir}`));
+      },
+    }));
+    expect(await checkLocationNeverLeaks(make)).toContain("the repository's location appears in an answer, an error or health");
+  });
+
+  it("an engine that restores a link and then writes through it, and takes .. at its word", async () => {
+    const make: MakeBackup = async () => {
+      const f = await referenceFixture({ unsafeRestore: true });
+      return f;
+    };
+    const v = await checkMaliciousSnapshotRefused(make);
+    expect(v).toContain("a snapshot holding a file under a link wrote outside the target");
+    expect(v).toContain("a snapshot holding a path with .. was restored, not refused");
   });
 });

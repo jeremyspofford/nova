@@ -9,18 +9,26 @@
 //   devices   <dataDir>/devices    paired devices (public keys, lastAccepted) and the hub's own
 //                                  key pair (hub-identity.json, 0600): devices keep their keys
 //   services  <dataDir>/services   installed services' records
-//   meta      (made per backup)    the manifest and the hub config file
-// Not backed up: <dataDir>/logs, <dataDir>/dev-auth-token (made fresh at each start), temp files.
+//   meta      (made per backup)    the manifest, the hub config file, the SOUL file (chat.soulFile)
+//                                  when it lives outside the backed-up folders, and the earlier
+//                                  snapshots' lists of files that changed while they were taken
+// Not backed up: <dataDir>/logs, <dataDir>/dev-auth-token (made fresh at each start), temp files,
+// the backup state folder, the repository key. The hub config and SOUL file come back beside the
+// running ones (<stateDir>/restored/), never over them.
 // Secrets: Nova keeps no passwords (the vault does, spec 13 #4). The hub key
 // and any service env values in records are in the snapshot, which the engine
 // encrypts; the repository key is in passwordFile, read only by the engine.
 
 import { lstatSync, realpathSync } from "node:fs";
+import { ok } from "@nova/contracts/errors/result";
+import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import { memoryValidators, validateJournalEntry } from "@nova/shared/memory-validator";
 import { join, relative, isAbsolute } from "node:path";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
 import type { DeletionCarrier } from "../../backup/restore.ts";
-import { CHAT_DELETION_PATHS, carryChatDeletions } from "../../chat/restore-deletions.ts";
-import { MEMORY_DELETION_PATHS, carryMemoryDeletions } from "../../memory/restore-deletions.ts";
+import { makeChatCarrier } from "../../chat/restore-deletions.ts";
+import { deviceCarrier } from "../../devices/restore-deletions.ts";
+import { makeMemoryCarrier } from "../../memory/restore-deletions.ts";
 import type { BackupConfig, HubConfig } from "./config.ts";
 
 /** Builds the backup engine for a config, or undefined when none is installed. */
@@ -43,10 +51,34 @@ export function hubBackupSources(config: HubConfig): BackupSource[] {
   ];
 }
 
-export const hubDeletionCarriers: Record<string, DeletionCarrier> = {
-  memory: { paths: MEMORY_DELETION_PATHS, carry: carryMemoryDeletions },
-  chat: { paths: CHAT_DELETION_PATHS, carry: carryChatDeletions },
+/** Nothing listens while a restore runs; the memory store it opens on the staged tree needs somewhere to announce. */
+const quietBus: EventBusPort = {
+  publish: async () => ok(undefined),
+  subscribe: () => ok({ unsubscribe() {} }),
+  health: async () => ({ status: "healthy", checkedAt: new Date().toISOString() }),
 };
+
+/**
+ * The deletion carriers a restore runs, by source. Agents keep no deletions
+ * of their own: a finished run is removed only by retention, which removes
+ * a restored run again at the runtime's next housekeeping once it is past
+ * the retention window. Services: an uninstalled service's record coming
+ * back is the installed state of that snapshot, not personal data.
+ */
+export function hubDeletionCarriers(config: HubConfig): Record<string, DeletionCarrier> {
+  return {
+    memory: makeMemoryCarrier({ validate: memoryValidators, device: config.memory.device, bus: quietBus }),
+    chat: makeChatCarrier({ validateJournal: validateJournalEntry }),
+    devices: deviceCarrier,
+  };
+}
+
+/** chat.soulFile when it lives outside every backed-up folder (it then rides in each snapshot's meta). */
+export function soulOutsideBackup(config: HubConfig): string | undefined {
+  const soul = config.chat.soulFile;
+  if (!soul) return undefined;
+  return hubBackupSources(config).some((s) => inside(real(soul), real(s.path)) || inside(soul, s.path)) ? undefined : soul;
+}
 
 const inside = (child: string, parent: string) => {
   const r = relative(parent, child);
