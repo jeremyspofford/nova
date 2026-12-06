@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore, review 2 fixes)
+Updated: 2026-12-06 (backup/restore, review 6 fixes)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
@@ -8,8 +8,8 @@ Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
 Backup/restore (Phase 1 item 5): restic is the engine (Track B), Nova builds the
 restore-proof flow and the recovery page; wipe-and-restore proven by test. Branch
-`phase1/backup-restore` (from main 25578e8), worktree `.worktrees/p1-8-backup-restore`.
-Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
+`phase1/backup-restore` (from main 25578e8), worktree `.worktrees/p1-8a-backup`.
+Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
 
 ### Done (PR 1 of 2: contracts, core flow, reference engine, the proof)
 
@@ -84,11 +84,56 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
   unconditionally and name `put back` and `--accept-unread-newer`. Screenshots: 9 states
   (new: restored-unread), full page.
 
+### Done (review 3 of #26)
+
+- B1: a memory removed by hand comes back with a backup that holds it (D6): removed-on-disk
+  tombstones are not carried, a delete() still always wins, and the report counts both truly.
+- N1 devices.json made when the snapshot has none. N2 `--recover` asks ("clear") when the lock
+  cannot be checked; a live lock or takeover is never cleared. N3 Ctrl-C before the first move
+  leaves nothing; a dead restore's lock without a journal of steps is taken over. N4 pending
+  note counts deletions. N5 limit documented, report words. N6 unreadable file kept on put
+  back, `meta/` cleaned at start, close waits for a backup (20 s), dangling link and mount
+  point refused early.
+
+### Done (review 4 of #26)
+
+- B1: read-only folders in the data: `removeTree` (folders.ts) everywhere a tree Nova made is
+  removed; staged trees opened while worked on, modes set last (`openFolders`, `placeTree`);
+  cleanup never throws; plain text left behind is in health and the status (`leftovers`).
+- B2: an unreadable memory tombstone is carried by its file name (memory stays hidden,
+  `unreadableDeletions`); any other unreadable deletion record in a newer snapshot or the live
+  folders refuses the restore (`newer-unread`) unless `--accept-unread-newer` (`unreadFolders`).
+- N1 takeover by election (`data.lock.takeover-<hash>`). N2 `--recover` sets an unreadable
+  journal of steps aside (typed "clear"). N3 put-back that fails half way undoes itself or says
+  where the file is. N4 wording + `returnedMemories` in the status.
+
+### Done (review 5 of #26)
+
+- B1: nothing is removed through a mount, a bind mount of the same disk included (`removeTree`
+  reads the mount list before it changes anything and again before it removes; no list: only
+  trees that never left the state folder). A restore refuses a folder with a mount inside it.
+- An emptied chat journal counts as unread. A memory whose tombstone is gone but whose delete
+  request is in the journal stays hidden. A rerun of `--recover` says what an earlier run did.
+  Temp files left in the state folder are swept. `--accept-unread-newer` lists what it waives
+  and asks for `accept`. A missing source folder fails the backup (`source-missing`).
+- Left for the coordinator to file: no override for a known-unstable mismatch; hub start waits
+  on the engine.
+
+### Done (review 6 of #26)
+
+- B1: a backup repository that is gone, cannot be opened, is another one or lost its newest
+  backups is degraded (`status.repository`), never made anew, never backed up to; it is used again by
+  itself once it is back. `--use-repository` starts over. Port: `open()`, only `init()` creates. The health table
+  is in the design note.
+- A carried deletion removes only paths the restored tree knew (N1). A memory un-hidden later
+  stays visible (N2). The restore counts the runs that carry on before it asks (N4). A data folder
+  that cannot be looked into is an error in plain words (N5).
+
 ### Next
 
 - Review and merge #26, then PR 2.
 - Wire the restic adapter when #25 lands; re-run the e2e on it.
-- Owner decision items D1-D5 (design note).
+- Owner decision items D1-D6 (design note).
 
 ## Previous milestone: seat driving hardening (#23 MERGED 25578e8)
 

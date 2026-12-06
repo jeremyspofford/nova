@@ -12,15 +12,18 @@
 // suite; the real engine (restic, adapters/backup-restic/) is Track B's and
 // must pass the same suite.
 
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NovaUnavailableError } from "@nova/contracts/errors/errors";
 import { err } from "@nova/contracts/errors/result";
 import type { DeviceRequest } from "@nova/contracts/ports/device-registry.port";
 import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
+import { lockIdentity, takeoverFile } from "@nova/core/backup/lock";
 import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
 import { parseHubConfig, type HubConfig } from "@nova/core/hub/composition-root/config";
 import { restoreCommand } from "@nova/core/hub/composition-root/restore-command";
@@ -30,6 +33,10 @@ import { readTree } from "../contract/backup/suite.ts";
 import { newTestDevice, report, signedRequest, type TestDevice } from "../contract/device-registry/suite.ts";
 import { ReferenceOpenAiClient } from "../contract/llm-provider/reference-client.ts";
 import { ScriptedUpstream, UPSTREAM_KEY } from "../contract/llm-provider/scripted-upstream.ts";
+
+// Some of these start a hub a dozen times; on CI one took 4.6 s of vitest's 5 s. A test that times out
+// keeps running and spoils the next one's folders.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 let work: string;
 let dataDir: string;
@@ -70,6 +77,7 @@ afterEach(async () => {
   await hub?.close();
   hub = undefined;
   await upstream.close();
+  execFileSync("chmod", ["-R", "u+rwX", work]); // tests make read-only folders
   rmSync(work, { recursive: true, force: true });
 });
 
@@ -752,7 +760,7 @@ describe("review 2 (B1): deletions from EVERY newer snapshot, and the live folde
     const status = JSON.parse(readFileSync(join(stateDir, "backup-status.json"), "utf8")) as { lastRestore: { outcome: string; code: string } };
     expect(status.lastRestore).toMatchObject({ outcome: "failed", code: "newer-unread" });
 
-    const forced = await runCommand(["restore"], { snapshotId: s1.snapshotId, engine: () => broken, acceptUnreadNewer: true });
+    const forced = await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, engine: () => broken, acceptUnreadNewer: true });
     expect(forced.code, forced.out).toBe(0);
     expect(forced.out).toContain("1 newer backup(s) could not be read");
     expect(forced.out).toContain("may have come back");
@@ -983,5 +991,904 @@ describe("review 2 (non-blocking)", () => {
     const yes = await runCommand(["clear"], { clearLock: true });
     expect(yes.code, yes.out).toBe(0);
     expect(existsSync(join(stateDir, "data.lock"))).toBe(false);
+  });
+});
+
+// ---- review 3 of #26 ---------------------------------------------------------
+
+const wipe = () => {
+  rmSync(dataDir, { recursive: true, force: true });
+  rmSync(stateDir, { recursive: true, force: true });
+};
+const memoryFile = (marker: string) => grep(join(dataDir, "memory", "personal"), marker)[0]!;
+const scan = async () => expect((await postJson("/api/memory/scan", {})).status).toBe(200);
+const lastRestore = () => (JSON.parse(readFileSync(join(stateDir, "backup-status.json"), "utf8")) as { lastRestore: Record<string, unknown> }).lastRestore;
+
+const CAME_BACK = /(\d+) memory file\(s\) that had been removed by hand/;
+const cameBack = (out: string) => Number(CAME_BACK.exec(out)?.[1] ?? 0);
+
+describe("review 3 (B1, D6): a memory whose file was removed by hand comes back with a backup that holds it", () => {
+  /** S1 holds the memory, S2 knows its file was removed by hand. The hub is stopped. */
+  async function removedByHand(marker: string) {
+    await startHub();
+    const m = await writeMemory(`by hand ${marker}`, "x");
+    const s1 = await snap();
+    const file = memoryFile(marker);
+    const bytes = readFileSync(file);
+    rmSync(file);
+    await scan();
+    expect((await api(`/api/memory/${m}`)).status).toBe(404);
+    const s2 = await snap();
+    await stopHub();
+    return { m, s1, s2, file, bytes };
+  }
+
+  it("R3a: it is served, the report says it came back and how to make it final, and nothing is said to stay deleted", async () => {
+    const t = await removedByHand("3a3a");
+    const r = await runRestore("restore", t.s1.snapshotId);
+    expect(r.code, r.out).toBe(0);
+    expect(cameBack(r.out)).toBe(1);
+    expect(r.out).toContain("delete it in Nova");
+    expect(r.out).not.toContain(t.m);
+    expect(r.out).not.toContain("stay deleted");
+    expect(lastRestore()).toMatchObject({ hiddenMemories: 0, returnedMemories: 1 });
+    await startHub();
+    const got = await api(`/api/memory/${t.m}`);
+    expect(got.status).toBe(200);
+    expect(await got.text()).toContain("3a3a");
+    expect(existsSync(join(dataDir, "memory", ".tombstones", `${t.m}@personal.json`))).toBe(false);
+  });
+
+  it("it stays through hub starts, scans and later restores: older, newer, older again", async () => {
+    config = { ...config, backup: { ...config.backup!, keep: { last: 50 } } };
+    const { m, s1, s2 } = await removedByHand("3b3b");
+    let s3: string | undefined;
+    for (const [which, wiped] of [["s1", false], ["s3", false], ["s1", false], ["s2", false], ["s1", true], ["s3", true]] as const) {
+      if (wiped) wipe();
+      const r = await runRestore("restore", which === "s1" ? s1.snapshotId : which === "s2" ? s2.snapshotId : s3!);
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).not.toContain("stay deleted");
+      const want = which === "s2" ? 404 : 200; // S2 was taken while the file was absent
+      for (let i = 0; i < 2; i++) {
+        await startHub();
+        await scan();
+        expect((await api(`/api/memory/${m}`)).status, which).toBe(want);
+        const n = await snap();
+        if (which === "s1") s3 ??= n.snapshotId;
+        await stopHub();
+      }
+    }
+  });
+
+  it("the report counts only what the restore brought back: not a memory put back before, nor one that already came back", async () => {
+    const t = await removedByHand("3c3c");
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(1);
+    await startHub();
+    await snap();
+    await stopHub();
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(0); // it was already back
+    wipe();
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(0); // the newest backup has it
+    await startHub();
+    rmSync(memoryFile("3c3c"));
+    await scan();
+    expect((await api(`/api/memory/${t.m}`)).status).toBe(404);
+    writeFileSync(t.file, t.bytes);
+    await scan();
+    await stopHub();
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(0); // put back by hand
+    await startHub();
+    expect((await api(`/api/memory/${t.m}`)).status).toBe(200);
+  });
+
+  for (const how of ["deleted while its file is gone", "put back, then deleted", "put back, removed again, then deleted", "brought back by a restore, then deleted"] as const) {
+    it(`a delete() always wins: removed by hand, ${how}`, async () => {
+      const t = await removedByHand("3d3d");
+      if (how.startsWith("brought back")) expect((await runRestore("restore", t.s1.snapshotId)).code).toBe(0);
+      await startHub();
+      if (how.startsWith("put back")) {
+        writeFileSync(t.file, t.bytes);
+        await scan();
+        expect((await api(`/api/memory/${t.m}`)).status).toBe(200);
+        await snap();
+      }
+      if (how.includes("removed again")) {
+        rmSync(t.file);
+        await scan();
+        await snap();
+      }
+      expect((await api(`/api/memory/${t.m}`, { method: "DELETE" })).status).toBe(200);
+      const s4 = await snap();
+      await stopHub();
+      for (const [s, wiped] of [[t.s1, true], [t.s2, false], [t.s1, false], [s4, true], [t.s1, true]] as const) {
+        if (wiped) wipe();
+        const r = await runRestore("restore", s.snapshotId);
+        expect(r.code, r.out).toBe(0);
+        expect(cameBack(r.out)).toBe(0);
+        expect(lastRestore()["hiddenMemories"]).toBe(s === t.s1 ? 1 : 0);
+        expect(r.out.includes("1 memory(ies) in that backup were deleted later; they stay deleted.")).toBe(s === t.s1);
+        await startHub();
+        await scan();
+        expect((await api(`/api/memory/${t.m}`)).status).toBe(404);
+        expect(grep(join(dataDir, "memory"), "by hand 3d3d")).toEqual([]);
+        await stopHub();
+      }
+    });
+  }
+
+  it("restoring a backup from before the memory existed records no removal of it", async () => {
+    await startHub();
+    await writeMemory("other", "o");
+    const s0 = await snap();
+    const m = await writeMemory("later 3e3e", "x");
+    const s1 = await snap();
+    const file = memoryFile("3e3e");
+    const bytes = readFileSync(file);
+    rmSync(file);
+    await scan();
+    await snap();
+    writeFileSync(file, bytes);
+    await scan();
+    await stopHub();
+    expect((await runRestore("restore", s0.snapshotId)).code).toBe(0);
+    await startHub();
+    expect(grep(join(dataDir, "memory"), m)).toEqual([]);
+    await snap();
+    await stopHub();
+    const r = await runRestore("restore", s1.snapshotId);
+    expect(r.code, r.out).toBe(0);
+    await startHub();
+    expect((await api(`/api/memory/${m}`)).status).toBe(200);
+  });
+});
+
+describe("review 3 (N1): an unpairing survives a restore of a backup that has no device list yet", () => {
+  it("S0 before any pairing, S1 paired, unpaired: restoring S0 then S1 does not let the machine back in", async () => {
+    await startHub();
+    const s0 = await snap();
+    expect(existsSync(join(dataDir, "devices", "devices.json"))).toBe(false);
+    const dev = newTestDevice();
+    const id = await pairDevice(dev);
+    const s1 = await snap();
+    expect((await api(`/api/devices/${id}/unpair`, { method: "POST" })).status).toBe(200);
+    await stopHub();
+    expect((await runRestore("restore", s0.snapshotId)).code).toBe(0);
+    for (const n of readdirSync(dataDir)) if (n.includes(".replaced-")) rmSync(join(dataDir, n), { recursive: true });
+    await startHub();
+    await snap();
+    await stopHub();
+    const r = await runRestore("restore", s1.snapshotId);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("1 paired machine(s) in that backup were unpaired later");
+    await startHub();
+    expect(await sendSigned(signedRequest(dev, `device:${id}`, "POST", "/api/device/heartbeat", report()))).toBe(401);
+  });
+});
+
+describe("review 3 (N2): an interrupted restore whose lock cannot be checked has a way out", () => {
+  const locks: [string, string][] = [
+    ["of another container", JSON.stringify({ holder: "restore", pid: 7, token: "t", startedAt: "2026-12-06T00:00:00Z", hostname: "oldcontainer", bootId: "x" })],
+    ["that does not say who holds it", "garbage"],
+  ];
+  const plant = (lock: string) => {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "data.lock"), lock);
+    writeFileSync(join(stateDir, "restore-in-progress.json"), JSON.stringify({ version: 1, steps: [], work: join(stateDir, "restore-aa"), committed: false, snapshotId: "a" }));
+  };
+  for (const [what, lock] of locks) {
+    it(`a lock ${what}: --clear-lock names --recover, which asks and then recovers; anything else typed changes nothing`, async () => {
+      plant(lock);
+      const cl = await runCommand(["clear"], { clearLock: true });
+      expect(cl.code).toBe(1);
+      expect(cl.out).toContain("--recover");
+      const no = await runCommand([""], { recover: true });
+      expect(no.code).toBe(1);
+      expect(no.out).not.toContain("--clear-lock");
+      expect(readFileSync(join(stateDir, "data.lock"), "utf8")).toBe(lock);
+      expect(existsSync(join(stateDir, "restore-in-progress.json"))).toBe(true);
+      const yes = await runCommand(["clear"], { recover: true });
+      expect(yes.code, yes.out).toBe(0);
+      expect(existsSync(join(stateDir, "data.lock"))).toBe(false);
+      expect(existsSync(join(stateDir, "restore-in-progress.json"))).toBe(false);
+      await startHub();
+    });
+  }
+
+  it("a takeover that died in another container does not block --recover either", async () => {
+    const here = { token: "t", startedAt: "2026-12-06T00:00:00Z", ...lockIdentity() };
+    plant(JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, ...here }));
+    writeFileSync(takeoverFile(stateDir, "t"), JSON.stringify({ holder: "restore", pid: 7, token: "g", hostname: "oldcontainer" }));
+    expect((await runCommand([""], { recover: true })).code).toBe(1);
+    const yes = await runCommand(["clear"], { recover: true });
+    expect(yes.code, yes.out).toBe(0);
+    expect(readdirSync(stateDir).filter((n) => n.startsWith("data.lock"))).toEqual([]);
+  });
+
+  it("a lock known to be live is never cleared by --recover, nor one that changed hands while it asked", async () => {
+    await startHub();
+    const lock = readFileSync(join(stateDir, "data.lock"), "utf8");
+    expect((await runCommand(["clear"], { recover: true })).code).toBe(1);
+    expect(readFileSync(join(stateDir, "data.lock"), "utf8")).toBe(lock);
+    await stopHub();
+
+    plant(locks[0]![1]);
+    const other = JSON.stringify({ ...JSON.parse(locks[0]![1]), token: "someone-else" });
+    const output = new PassThrough();
+    const input = new PassThrough();
+    let asked = false;
+    output.on("data", (c: Buffer) => {
+      if (asked || !c.toString().includes('"clear"')) return;
+      asked = true;
+      writeFileSync(join(stateDir, "data.lock"), other);
+      input.end("clear\n");
+    });
+    expect(await restoreCommand({ config, engine: () => engine, input, output, recover: true })).toBe(1);
+    expect(asked).toBe(true);
+    expect(readFileSync(join(stateDir, "data.lock"), "utf8")).toBe(other);
+  });
+});
+
+describe("review 3 (N3): Ctrl-C", () => {
+  /** Runs the restore command in a real process; answers its exit once `at` was printed and the signal sent. */
+  async function interruptedAt(at: string | undefined, o: { mode?: string; type?: string[]; signal?: NodeJS.Signals } = {}): Promise<{ out: string; code: number | null; signal: string | null }> {
+    writeFileSync(join(work, "child.json"), JSON.stringify(config));
+    const child = spawn(process.execPath, [join(import.meta.dirname, "../fixtures/restore-child.ts"), join(work, "child.json"), o.mode ?? "restore"], { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    let sent = false;
+    for (const s of [child.stdout, child.stderr]) {
+      s.on("data", (c: Buffer) => {
+        out += c.toString();
+        if (!sent && at !== undefined && out.includes(at)) {
+          sent = true;
+          child.kill(o.signal ?? "SIGINT");
+        }
+      });
+    }
+    for (const t of o.type ?? []) child.stdin.write(`${t}\n`);
+    const [code, signal] = (await once(child, "close")) as [number | null, string | null];
+    return { out, code, signal };
+  }
+  const left = () => readdirSync(stateDir).filter((n) => n.startsWith("data.lock") || n.startsWith("restore-"));
+
+  async function oneBackup() {
+    await startHub();
+    await writeMemory("kept 3e3e-kept", "x");
+    const s = await snap();
+    await stopHub();
+    return s;
+  }
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    it(`${signal} at the "restore" prompt: nothing left behind, the hub starts`, async () => {
+      await oneBackup();
+      const before = dataTree();
+      const r = await interruptedAt('Type the word "restore"', { signal });
+      expect(r.out).toContain("Nothing was changed");
+      expect(r.code).not.toBe(0);
+      expect(left()).toEqual([]);
+      expect(dataTree()).toEqual(before);
+      await startHub();
+    });
+  }
+
+  it("at the --remove-replaced prompt: nothing left behind, nothing removed, the hub starts", async () => {
+    const s = await oneBackup();
+    expect((await runRestore("restore", s.snapshotId)).code).toBe(0);
+    const before = readdirSync(dataDir);
+    const r = await interruptedAt('Type the word "remove"', { mode: "remove-replaced" });
+    expect(r.out).toContain("Nothing was changed");
+    expect(left()).toEqual([]);
+    expect(readdirSync(dataDir)).toEqual(before);
+    await startHub();
+  });
+
+  it("while the backup is being read, after the typed word: nothing moved yet, nothing left behind", async () => {
+    await oneBackup();
+    const r = await interruptedAt("ENGINE-RESTORING", { mode: "slow-engine", type: ["restore"] });
+    expect(r.out).toContain("Nothing was changed");
+    expect(left()).toEqual([]);
+    expect(JSON.parse(readFileSync(join(stateDir, "backup-status.json"), "utf8"))).not.toHaveProperty("restoreInProgress");
+    await startHub();
+  });
+
+  it("once folders are moving: the hub refuses to start until --recover puts them back", async () => {
+    await oneBackup();
+    const before = dataTree();
+    const r = await interruptedAt(undefined, { mode: "signal-in-swap", type: ["restore"] });
+    expect(r.signal, r.out).toBe("SIGINT");
+    expect(existsSync(join(stateDir, "restore-in-progress.json"))).toBe(true);
+    await expect(startHub()).rejects.toThrow(/--recover/);
+    hub = undefined;
+    expect((await runCommand([], { recover: true })).code).toBe(0);
+    expect(dataTree()).toEqual(before);
+    await startHub();
+  });
+
+  it("at the put-back prompt the data is already in place: it says so and the hub starts", async () => {
+    await oneBackup();
+    writeFileSync(join(work, "hub.json"), '{"changed":1}\n');
+    const r = await interruptedAt('Type "put back"', { type: ["restore"] });
+    expect(r.out).toContain("The data was restored");
+    expect(left()).toEqual([]);
+    expect(readFileSync(join(work, "hub.json"), "utf8")).toBe('{"changed":1}\n');
+    await startHub();
+  });
+});
+
+describe("review 3 (N6): what a restore cannot replace, and a clean close", () => {
+  it("a source folder that is a link pointing nowhere refuses before anything is asked or moved", async () => {
+    await startHub();
+    await writeMemory("x", "x");
+    await snap();
+    await stopHub();
+    rmSync(join(dataDir, "memory"), { recursive: true });
+    symlinkSync(join(work, "unplugged"), join(dataDir, "memory"));
+    const r = await runRestore("restore");
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("the memory folder is a symbolic link that points nowhere");
+    expect(r.out).not.toContain("Type the word");
+    expect(readdirSync(dataDir).filter((n) => n.includes(".replaced-") || n.includes(".restoring-"))).toEqual([]);
+    expect(lstatSync(join(dataDir, "memory")).isSymbolicLink()).toBe(true);
+  });
+
+  it("the hub's close waits for a running backup before it lets go of the data lock", async () => {
+    await startHub();
+    await stopHub();
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const inside = new Promise<void>((r) => (entered = r));
+    const slow = wrapped({
+      backup: async (req, real) => {
+        entered();
+        await gate;
+        return real(req);
+      },
+    });
+    hub = await buildHub(config, { devAuth: true, version: "0.1.0-test", log: () => {}, backupEngine: () => slow });
+    const run = hub.backup!.backupNow("manual");
+    await inside;
+    const closing = hub.close();
+    hub = undefined;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(existsSync(join(stateDir, "data.lock"))).toBe(true);
+    release();
+    await closing;
+    expect((await run).ok).toBe(true);
+    expect(existsSync(join(stateDir, "data.lock"))).toBe(false);
+    expect(existsSync(join(stateDir, "meta"))).toBe(false);
+  });
+});
+
+// ---- review 4 of #26 ---------------------------------------------------------
+
+describe("review 4 (B1): read-only folders inside the data", () => {
+  /** A memory moved into personal/archive, which is then made read-only. */
+  async function archived(marker: string): Promise<{ id: string; archive: string }> {
+    const id = await writeMemory(`archived ${marker}`, "x");
+    const archive = join(dataDir, "memory", "personal", "archive");
+    mkdirSync(archive);
+    renameSync(memoryFile(marker), join(archive, `${id}.md`));
+    await scan();
+    chmodSync(archive, 0o555);
+    return { id, archive };
+  }
+  const mode = (p: string) => statSync(p).mode & 0o777;
+
+  it("the restore-proof cleans up after itself, and backups go on", async () => {
+    await startHub();
+    await archived("4a4a");
+    await snap();
+    const proof = await postJson("/api/backup/proof", {});
+    expect(proof.status).toBe(200);
+    expect(await proof.json()).toMatchObject({ outcome: "passed" });
+    expect(existsSync(join(stateDir, "proof-scratch"))).toBe(false);
+    expect((await snap()).outcome).toBe("ok");
+    await stopHub();
+    await startHub();
+  });
+
+  it("a hub that crashed in a proof starts again and removes the plain text left behind", async () => {
+    const left = join(stateDir, "proof-scratch", "memory");
+    mkdirSync(left, { recursive: true });
+    writeFileSync(join(left, "x.md"), "plain");
+    chmodSync(left, 0o555);
+    await startHub();
+    expect(existsSync(join(stateDir, "proof-scratch"))).toBe(false);
+  });
+
+  it("a restore puts read-only folders back with their modes, a folder that is itself a source too, and removes a deleted memory from inside one", async () => {
+    await startHub();
+    const a = await archived("4b4b");
+    chmodSync(join(dataDir, "services"), 0o555);
+    const s1 = await snap();
+    chmodSync(a.archive, 0o755);
+    expect((await api(`/api/memory/${a.id}`, { method: "DELETE" })).status).toBe(200);
+    await stopHub();
+    const r = await runRestore("restore", s1.snapshotId);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("1 memory(ies) in that backup were deleted later; they stay deleted.");
+    expect(grep(join(dataDir, "memory"), "4b4b")).toEqual([]);
+    expect(mode(a.archive)).toBe(0o555);
+    expect(mode(join(dataDir, "services"))).toBe(0o555);
+    expect(readdirSync(stateDir).filter((n) => n.startsWith("restore-"))).toEqual([]);
+    await startHub();
+    await stopHub();
+    chmodSync(a.archive, 0o755);
+  });
+
+  it("hard links in a read-only folder become copies, and the folder keeps its mode", async () => {
+    await startHub();
+    const a = await archived("4c4c");
+    await snap();
+    const linking = wrapped({
+      restore: async (req, real) => {
+        const r = await real(req);
+        const dir = join(req.target, "memory", "personal", "archive");
+        if (existsSync(dir)) {
+          chmodSync(dir, 0o755);
+          linkSync(join(dir, `${a.id}.md`), join(work, `outside-${Math.random()}`));
+          chmodSync(dir, 0o555);
+        }
+        return r;
+      },
+    });
+    await stopHub();
+    const r = await runCommand(["restore"], { engine: () => linking });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("1 hard-linked file(s)");
+    expect(mode(a.archive)).toBe(0o555);
+  });
+
+  it("--recover and --remove-replaced work, and nothing behind a link is touched", async () => {
+    const outside = join(work, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "mine.txt"), "mine");
+    chmodSync(outside, 0o555);
+    await startHub();
+    const a = await archived("4d4d");
+    await snap();
+    chmodSync(a.archive, 0o755);
+    symlinkSync(outside, join(a.archive, "link"));
+    chmodSync(a.archive, 0o555);
+    await stopHub();
+    const before = dataTree();
+    const { restoreFromBackup } = await import("@nova/core/backup/restore");
+    const { hubBackupSources, hubDeletionCarriers } = await import("@nova/core/hub/composition-root/backup");
+    const { validateBackupStatus } = await import("@nova/shared/backup-status-validator");
+    const crashed = await restoreFromBackup({
+      engine,
+      sources: hubBackupSources(config),
+      stateDir,
+      carriers: hubDeletionCarriers(config),
+      validateStatus: validateBackupStatus,
+      schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" },
+      crashAt: (step, source) => step === "done" && source === "memory",
+    });
+    expect(!crashed.ok && crashed.error.message).toBe("simulated crash");
+    const lockFile = join(stateDir, "data.lock");
+    writeFileSync(lockFile, JSON.stringify({ ...JSON.parse(readFileSync(lockFile, "utf8")), bootId: "another-boot" }));
+    const rec = await runCommand([], { recover: true });
+    expect(rec.code, rec.out).toBe(0);
+    expect(dataTree()).toEqual(before);
+    expect(readdirSync(dataDir).filter((n) => /\.(restoring|replaced)-/.test(n))).toEqual([]);
+
+    expect((await runRestore("restore")).code).toBe(0);
+    const rr = await runCommand(["remove"], { removeReplaced: true });
+    expect(rr.code, rr.out).toBe(0);
+    expect(readdirSync(dataDir).filter((n) => n.includes(".replaced-"))).toEqual([]);
+    expect(readFileSync(join(outside, "mine.txt"), "utf8")).toBe("mine");
+    expect(mode(outside)).toBe(0o555);
+  });
+});
+
+describe("review 4 (B2): a deletion record that cannot be read", () => {
+  async function badTombstone(marker: string) {
+    await startHub();
+    const m = await writeMemory(`deleted ${marker}`, "x");
+    const s1 = await snap();
+    expect((await api(`/api/memory/${m}`, { method: "DELETE" })).status).toBe(200);
+    await stopHub();
+    writeFileSync(join(dataDir, "memory", ".tombstones", `${m}@personal.json`), "");
+    return { m, s1 };
+  }
+
+  for (const how of ["in a newer backup, the disk wiped", "in the folder there now"]) {
+    it(`a memory's, ${how}: the memory stays hidden, also after the next backup, and the report says why`, async () => {
+      const t = await badTombstone("5a5a");
+      if (how.includes("wiped")) {
+        await startHub();
+        expect((await api(`/api/memory/${t.m}`)).status).toBe(404);
+        await snap();
+        await stopHub();
+        rmSync(dataDir, { recursive: true, force: true });
+      }
+      const r = await runRestore("restore", t.s1.snapshotId);
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).toContain("1 memory(ies) in that backup have a deletion record that is gone or cannot be read; they stay hidden");
+      expect(r.out).not.toContain("stay deleted");
+      expect(lastRestore()).toMatchObject({ unreadableDeletions: 1 });
+      await startHub();
+      expect((await api(`/api/memory/${t.m}`)).status).toBe(404);
+      await snap();
+      await stopHub();
+      rmSync(dataDir, { recursive: true, force: true });
+      expect((await runRestore("restore", t.s1.snapshotId)).code).toBe(0);
+      await startHub();
+      expect((await api(`/api/memory/${t.m}`)).status).toBe(404);
+    });
+  }
+
+  /** Runs the restore: refused with the source and the flag named, nothing changed; then, accepted, it says what it could not read. */
+  async function refusedThenAccepted(snapshotId: string, source: string) {
+    const before = dataTree();
+    const no = await runCommand(["restore"], { snapshotId });
+    expect(no.code, no.out).toBe(1);
+    expect(no.out).toContain(`the ${source} folder there now`);
+    expect(no.out).toContain("--accept-unread-newer");
+    expect(lastRestore()).toMatchObject({ outcome: "failed", code: "newer-unread" });
+    expect(dataTree()).toEqual(before);
+    const yes = await runCommand(["restore", "accept"], { snapshotId, acceptUnreadNewer: true });
+    expect(yes.code, yes.out).toBe(0);
+    expect(yes.out).toContain(`The deletion records in the ${source} folder that was there could not all be read`);
+    expect(yes.out).toContain("may have come back");
+    expect(yes.out).not.toContain("and from the folders that were there");
+    expect(yes.out).not.toContain("Deletions were read from the folders that were there");
+    expect(lastRestore()).toMatchObject({ outcome: "ok", code: "newer-unread", unreadFolders: [source] });
+  }
+
+  it("devices.json emptied after an unpairing: refused, never claimed to be carried over", async () => {
+    await startHub();
+    const id = await pairDevice(newTestDevice());
+    const s1 = await snap();
+    expect((await api(`/api/devices/${id}/unpair`, { method: "POST" })).status).toBe(200);
+    await stopHub();
+    writeFileSync(join(dataDir, "devices", "devices.json"), "");
+    await refusedThenAccepted(s1.snapshotId, "devices");
+  });
+
+  it("devices.json that a newer backup holds damaged: that backup counts as not read", async () => {
+    await startHub();
+    await pairDevice(newTestDevice());
+    const s1 = await snap();
+    const file = join(dataDir, "devices", "devices.json");
+    const good = readFileSync(file);
+    writeFileSync(file, "{");
+    await snap();
+    writeFileSync(file, good);
+    await stopHub();
+    rmSync(dataDir, { recursive: true, force: true });
+    const no = await runCommand(["restore"], { snapshotId: s1.snapshotId });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain("1 newer backup(s) could not be read (devices.json)");
+    expect((await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
+  });
+
+  it("a chat journal line that could be a deletion, or a journal that cannot be opened: refused; a torn line of another kind is not", async () => {
+    await startHub();
+    const { session } = await json<{ session: { id: string } }>(postJson("/api/sessions", { namespace: "personal", project: "general" }));
+    await chatTurn(session.id, "hello", "hi");
+    const s1 = await snap();
+    await stopHub();
+    const journal = join(dataDir, "chat", ".journal");
+    const shard = (readdirSync(journal, { recursive: true }) as string[]).find((n) => n.endsWith(".jsonl"))!;
+    const good = readFileSync(join(journal, shard));
+    appendFileSync(join(journal, shard), '{"id":"j-1","seq":9,"role":"owner","kind":"message.appended","ref":{"ki');
+    expect((await runRestore("restore", s1.snapshotId)).code).toBe(0);
+    writeFileSync(join(journal, shard), Buffer.concat([good, Buffer.from('{"id":"j-2","seq":9,"ro')]));
+    await refusedThenAccepted(s1.snapshotId, "chat");
+    chmodSync(join(dataDir, "chat", ".journal"), 0o000);
+    const no = await runCommand(["restore"], { snapshotId: s1.snapshotId });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain("the chat folder there now");
+    expect((await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
+  });
+
+  it("a .tombstones folder that cannot be listed: refused; one that is not there is not", async () => {
+    await startHub();
+    await writeMemory("x 5d5d", "x");
+    const s1 = await snap();
+    await stopHub();
+    rmSync(join(dataDir, "memory", ".tombstones"), { recursive: true, force: true });
+    expect((await runRestore("restore", s1.snapshotId)).code).toBe(0);
+    mkdirSync(join(dataDir, "memory", ".tombstones"), { recursive: true });
+    chmodSync(join(dataDir, "memory", ".tombstones"), 0o000);
+    const no = await runCommand(["restore"], { snapshotId: s1.snapshotId });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain("the memory folder there now");
+    expect((await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
+  });
+});
+
+describe("review 4 (N2): a journal of steps that cannot be read has a way out", () => {
+  it("--recover shows the folders and lets go only when each is in place and the owner types clear", async () => {
+    await startHub();
+    await writeMemory("only copy 6a6a", "x");
+    await stopHub();
+    const marker = join(stateDir, "restore-in-progress.json");
+    writeFileSync(marker, "{ torn");
+    const kept = join(dataDir, "memory.replaced-2026-12-06T10-00-00-000Z");
+    renameSync(join(dataDir, "memory"), kept);
+    // The memory folder is not in place: the only copy is beside it, so nothing is let go of.
+    const no = await runCommand(["clear"], { recover: true });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain(kept);
+    expect(existsSync(marker)).toBe(true);
+    renameSync(kept, join(dataDir, "memory"));
+    expect((await runCommand([""], { recover: true })).code).toBe(1);
+    expect(existsSync(marker)).toBe(true);
+    const yes = await runCommand(["clear"], { recover: true });
+    expect(yes.code, yes.out).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    await startHub();
+    expect(grep(join(dataDir, "memory"), "6a6a").length).toBeGreaterThan(0);
+  });
+});
+
+// ---- review 5 of #26 ---------------------------------------------------------
+
+const probe = spawnSync("unshare", ["-Urm", "sh", "-c", 'd=$(mktemp -d) && mount --bind "$d" "$d"; s=$?; umount "$d" 2>/dev/null; rmdir "$d"; exit $s'], { encoding: "utf8" });
+const noMounts = probe.status === 0 ? "" : ` [skipped where user namespaces cannot mount: ${(probe.stderr || String(probe.error)).trim().split("\n")[0]}]`;
+if (noMounts) console.warn(`backup-restore.test.ts: the real bind mount tests did not run${noMounts}`); // the default reporter names no skipped test
+
+describe(`review 5 (B1): real bind mounts${noMounts}`, () => {
+  /** Runs the restore command with `from` bind-mounted on `on`, in a user and mount namespace of its own. */
+  function withMount(from: string, on: string, mode: string, typed: string[]): { out: string; code: number | null } {
+    writeFileSync(join(work, "child.json"), JSON.stringify(config));
+    const child = join(import.meta.dirname, "../fixtures/restore-child.ts");
+    const r = spawnSync("unshare", ["-Urm", "sh", "-c", 'mount --bind "$1" "$2" && shift 2 && exec "$@"', "sh", from, on, process.execPath, child, join(work, "child.json"), mode], { input: typed.map((t) => `${t}\n`).join(""), encoding: "utf8" });
+    return { out: r.stdout + r.stderr, code: r.status };
+  }
+  async function backedUp() {
+    await startHub();
+    await writeMemory("kept 5b5b", "x");
+    const s = await snap();
+    await stopHub();
+    const mine = join(work, "my notes");
+    mkdirSync(join(mine, "sub"), { recursive: true });
+    writeFileSync(join(mine, "precious.txt"), "precious");
+    chmodSync(join(mine, "sub"), 0o555);
+    const safe = () => {
+      expect(readFileSync(join(mine, "precious.txt"), "utf8")).toBe("precious");
+      expect(statSync(join(mine, "sub")).mode & 0o777).toBe(0o555);
+    };
+    return { s, mine, safe };
+  }
+
+  it.skipIf(noMounts !== "")("a restore refuses a data folder with a folder mounted inside it, before it asks, and moves nothing", async () => {
+    const { mine, safe } = await backedUp();
+    const on = join(dataDir, "memory", "personal", "notes here");
+    mkdirSync(on);
+    const r = withMount(mine, on, "restore", ["restore"]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`the memory folder has something mounted inside it (${on})`);
+    expect(r.out).not.toContain("Type the word");
+    expect(readdirSync(dataDir).filter((n) => /\.(restoring|replaced)-/.test(n))).toEqual([]);
+    safe();
+    rmSync(on, { recursive: true });
+    expect((await runRestore("restore")).code).toBe(0);
+  });
+
+  it.skipIf(noMounts !== "")("--remove-replaced leaves a folder that has one inside it (made before this check), says so, and removes the others", async () => {
+    const { mine, safe } = await backedUp();
+    expect((await runRestore("restore")).code).toBe(0);
+    const memory = join(dataDir, readdirSync(dataDir).find((n) => n.startsWith("memory.replaced-"))!);
+    const on = join(memory, "personal", "notes here");
+    mkdirSync(on);
+    const r = withMount(mine, on, "remove-replaced", ["remove"]);
+    safe();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`mounted inside it (${on})`);
+    expect(r.out).not.toContain("part of it may be gone");
+    expect(readdirSync(dataDir).filter((n) => n.includes(".replaced-"))).toEqual([memory.slice(dataDir.length + 1)]);
+    expect(grep(memory, "5b5b")).toHaveLength(1);
+    expect((await runCommand(["remove"], { removeReplaced: true })).code).toBe(0);
+    expect(existsSync(memory)).toBe(false);
+  });
+
+  it.skipIf(noMounts !== "")("the leftovers of a crash are not removed through one either", async () => {
+    const { mine, safe } = await backedUp();
+    for (const on of [join(dataDir, ".memory.restoring-2026-12-06T10-00-00-000Z", "notes"), join(stateDir, "restore-0011", "staging")]) {
+      mkdirSync(on, { recursive: true });
+      const r = withMount(mine, on, "recover", []);
+      expect(r.out).toContain("could not be removed");
+      safe();
+    }
+  });
+});
+
+describe("review 5: a chat journal emptied, and what --accept-unread-newer waives", () => {
+  it("1, 4: refused; the flag lists exactly what cannot be read and goes on only when the owner types accept", async () => {
+    await startHub();
+    const { session } = await json<{ session: { id: string } }>(postJson("/api/sessions", { namespace: "personal", project: "general" }));
+    await chatTurn(session.id, "secret 1j1j", "hi");
+    const s1 = await snap();
+    const secret = (await messagesOf(session.id)).find((m) => m.text.includes("1j1j"))!;
+    expect((await api(`/api/sessions/${session.id}/messages/${secret.id}`, { method: "DELETE" })).status).toBe(200);
+    const journal = join(dataDir, "chat", ".journal");
+    for (const n of readdirSync(journal, { recursive: true }) as string[]) if (n.endsWith(".jsonl")) writeFileSync(join(journal, n), "");
+    const s2 = await snap();
+    await stopHub();
+    expect((await runRestore("restore", s1.snapshotId)).out).toContain("deletion records in the chat folder there now cannot be read (.journal)");
+
+    const before = dataTree();
+    const no = await runCommand(["restore", "yes"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain(`(${s2.snapshotId}): chat/.journal`);
+    expect(no.out).toContain("the chat folder there now: .journal");
+    expect(no.out).not.toMatch(/(memory|devices) folder there now:/);
+    expect(dataTree()).toEqual(before);
+    expect(readdirSync(stateDir).filter((n) => n.startsWith("restore-"))).toEqual([]);
+    const yes = await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true });
+    expect(yes.code, yes.out).toBe(0);
+    // With nothing to waive, nothing is asked.
+    const again = await runCommand(["restore"], { acceptUnreadNewer: true });
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).not.toContain('"accept"');
+  });
+
+  it("4: a line torn by a crash keeps its kind unless it is torn near its start", async () => {
+    await startHub();
+    const { session } = await json<{ session: { id: string } }>(postJson("/api/sessions", { namespace: "personal", project: "general" }));
+    await chatTurn(session.id, "hello", "hi");
+    const s1 = await snap();
+    await stopHub();
+    const journal = join(dataDir, "chat", ".journal");
+    const shard = join(journal, (readdirSync(journal, { recursive: true }) as string[]).find((n) => n.endsWith(".jsonl"))!);
+    const good = readFileSync(shard, "utf8");
+    appendFileSync(shard, good.split("\n")[0]!.slice(0, 80));
+    const r = await runRestore("restore", s1.snapshotId);
+    expect(r.code, r.out).toBe(0);
+  });
+});
+
+// ---- review 6 of #26 ---------------------------------------------------------
+
+describe("review 6 (B1): the backup repository is gone, on a real hub", () => {
+  type Health = { status: string; components: Record<string, { status: string; message?: string }> };
+  const backupHealth = async () => (await json<Health>(api("/health"))).components["backup"]!;
+  type Api = { status: { snapshots: number; repository: { state: string } }; health: { status: string; message?: string }; snapshots: unknown[] };
+  const fileStatus = () => (JSON.parse(readFileSync(join(stateDir, "backup-status.json"), "utf8")) as Api["status"]);
+
+  async function history() {
+    await startHub();
+    await writeMemory("kept 6a6a", "x");
+    await snap();
+    const s = await snap();
+    expect(await json(postJson("/api/backup/proof", {}))).toMatchObject({ outcome: "passed" });
+    await stopHub();
+    renameSync(repoDir, `${repoDir}-away`);
+    return s;
+  }
+
+  it("no new one is made; /health, the API and the status file say so; it works again once the disk is back", async () => {
+    await history();
+    await startHub();
+    const a = await json<Api>(api("/api/backup"));
+    const h = await backupHealth();
+    expect(h).toMatchObject({ status: "degraded", message: expect.stringContaining("is the backup disk connected?") });
+    expect(a).toMatchObject({ status: { repository: { state: "missing" } }, health: { status: "degraded", message: h.message }, snapshots: [] });
+    expect(fileStatus().repository.state).toBe("missing");
+    const run = await postJson("/api/backup/run", {});
+    expect(run.status).toBe(503);
+    expect(await postJson("/api/backup/proof", {}).then((r) => r.json())).toMatchObject({ outcome: "failed", code: "repository-missing" });
+    expect(`${JSON.stringify([a, h])}${await run.text()}`).not.toContain(repoDir);
+    expect(existsSync(repoDir)).toBe(false);
+    await stopHub();
+    for (const o of [{ list: true }, {}]) {
+      const r = await runCommand(["restore"], o);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("backup disk connected");
+    }
+    expect(existsSync(repoDir)).toBe(false);
+    await startHub();
+    renameSync(`${repoDir}-away`, repoDir);
+    expect(await json<Api>(api("/api/backup"))).toMatchObject({ status: { repository: { state: "ready" }, snapshots: 2 } });
+    expect((await snap()).outcome).toBe("ok");
+    expect(fileStatus()).toMatchObject({ repository: { state: "ready" }, snapshots: 3 });
+  });
+
+  it("--use-repository starts over only after the typed word; then nothing looks backed up until it is", async () => {
+    await history();
+    await startHub();
+    const running = await runCommand(["new"], { useRepository: true });
+    expect(running.out).toContain("The hub is running");
+    await stopHub();
+    const no = await runCommand([""], { useRepository: true });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain("is the backup disk connected?");
+    expect(existsSync(repoDir)).toBe(false);
+    const yes = await runCommand(["new"], { useRepository: true });
+    expect(yes.code, yes.out).toBe(0);
+    expect(existsSync(repoDir)).toBe(true);
+    await startHub();
+    expect(await backupHealth()).toMatchObject({ status: "degraded", message: expect.stringContaining("no backup has been made yet") });
+    expect((await snap()).outcome).toBe("ok");
+    expect((await backupHealth()).status).toBe("healthy");
+    await stopHub();
+    // The old disk is back: another repository than the one in use now. It can be taken up again.
+    rmSync(repoDir, { recursive: true });
+    renameSync(`${repoDir}-away`, repoDir);
+    const back = await runCommand(["use"], { useRepository: true });
+    expect(back.code, back.out).toBe(0);
+    expect(back.out).toContain("holds 2 backup(s)");
+    await startHub();
+    expect(await json<Api>(api("/api/backup"))).toMatchObject({ status: { repository: { state: "ready" }, snapshots: 2 } });
+    await stopHub();
+    const same = await runCommand([], { useRepository: true });
+    expect(same.code).toBe(0);
+    expect(same.out).toContain("already");
+  });
+
+  it("a restore from a repository that lost its newest backups says so before it asks", async () => {
+    await startHub();
+    await writeMemory("kept 6b6b", "x");
+    await snap();
+    const s2 = await snap();
+    await stopHub();
+    rmSync(join(repoDir, "snapshots", `${s2.snapshotId}.snap`));
+    const r = await runCommand([""], {});
+    expect(r.out).toMatch(/no longer holds the newest backups[\s\S]*Type the word "restore"/);
+  });
+
+  it("a hub restored on a wiped machine remembers the repository: gone later, no new one is made", async () => {
+    await startHub();
+    await writeMemory("kept 6c6c", "x");
+    await snap();
+    await stopHub();
+    wipeAll();
+    expect((await runRestore("restore")).code).toBe(0);
+    renameSync(repoDir, `${repoDir}-away`);
+    await startHub();
+    expect((await backupHealth()).status).toBe("degraded");
+    expect(existsSync(repoDir)).toBe(false);
+  });
+  const wipeAll = () => [dataDir, stateDir].forEach((d) => rmSync(d, { recursive: true, force: true }));
+});
+
+describe("review 6: what a restore says and survives", () => {
+  it("N4: the runs that carry on are counted before the owner confirms", async () => {
+    await startHub();
+    await writeMemory("x", "x");
+    await stopHub();
+    const runs = join(dataDir, "agents", "runs");
+    mkdirSync(runs, { recursive: true });
+    const put = (id: string, status: string, pauseReason?: string) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ format: 1, run: { id, status, ...(pauseReason ? { pauseReason } : {}) } }));
+    put("r1", "running");
+    put("r2", "queued");
+    put("r3", "paused", "preempted");
+    put("r4", "paused", "paced");
+    put("r5", "paused", "owner");
+    put("r6", "parked");
+    put("r7", "succeeded");
+    expect((await engine.backup({ sources: ["memory", "chat", "agents", "devices", "services"].map((name) => ({ name, path: name === "memory" ? config.memory.root : name === "chat" ? config.chat.root : join(dataDir, name) })) })).ok).toBe(true);
+    const r = await runCommand([""], {});
+    expect(r.out).toMatch(/4 background run\(s\) that were not finished in that backup carry on[\s\S]*Type the word "restore"/);
+    expect(readdirSync(stateDir).filter((n) => n.startsWith("restore-"))).toEqual([]);
+    const broken = wrapped({ restore: async (req, real) => (req.paths ? err(new NovaUnavailableError("x")) : real(req)) });
+    expect((await runCommand([""], { engine: () => broken })).out).toMatch(/could not be counted[\s\S]*Type the word "restore"/);
+  });
+
+  it("N5: a data folder that cannot be looked into is an error in plain words, not a stack trace", async () => {
+    await startHub();
+    await writeMemory("x", "x");
+    const s = await snap();
+    await stopHub();
+    // Looked into fine until the deletions are carried.
+    const locked = wrapped({
+      restore: async (req, real) => {
+        const r = await real(req);
+        if (!req.paths) chmodSync(dataDir, 0o600);
+        return r;
+      },
+    });
+    try {
+      const r = await runCommand(["restore", "accept"], { snapshotId: s.snapshotId, engine: () => locked, acceptUnreadNewer: true });
+      expect(r.code).toBe(1);
+      expect(r.out).toMatch(/Restore failed \(unavailable\).*eacces/);
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+    expect(existsSync(join(stateDir, "restore-in-progress.json"))).toBe(false);
   });
 });

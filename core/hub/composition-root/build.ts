@@ -143,8 +143,9 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       lock.release();
       throw new Error("the hub does not start: a restore was interrupted; put it back first: npm run hub:restore -- --recover");
     }
-    const left = removeStagingLeftovers(config.backup.stateDir) + removeRestoringLeftovers(hubBackupSources(config));
-    if (left > 0) log(`backup: removed ${left} leftover(s) of an earlier restore`);
+    const [a, b] = [removeStagingLeftovers(config.backup.stateDir), removeRestoringLeftovers(hubBackupSources(config))];
+    if (a.removed + b.removed > 0) log(`backup: removed ${a.removed + b.removed} leftover(s) of an earlier restore`);
+    if (a.left + b.left > 0) log(`backup: ${a.left + b.left} leftover(s) of an earlier restore hold plain text and could not be removed (see health)`);
   }
   try {
     return await buildHubLocked(config, options, log, lock);
@@ -354,6 +355,8 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
+      // No request can ask for one any more; a running backup gets its time while the rest shuts down.
+      const backupDone = backup?.close() ?? Promise.resolve(true);
       await agents.close();
       // Changes in progress finish (an update's health gate is cut short) before
       // the runtime stops everything, so no process starts after close().
@@ -361,8 +364,12 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
       await manager.close();
       await runtime.close();
       if (devToken !== undefined) rmSync(tokenFile, { force: true });
-      backup?.close();
-      lock?.release();
+      if (await backupDone) lock?.release();
+      else {
+        // Still reading the data: the lock stays until it ends, or until this process does (a dead hub's lock is taken over).
+        log("backup: still running after the wait; the data lock is kept until it ends");
+        void backup!.idle().then(() => lock?.release());
+      }
     },
   };
 }

@@ -28,8 +28,8 @@
 //   snapshot twice gives the same tree.
 // - A `paths` entry or a `sources` name the snapshot does not hold restores
 //   nothing for it and is not an error (Ok, with what the others restored).
-//   A restore reads the deletion records (tombstones, journals,
-//   devices.json: ids and times, no content) of EVERY snapshot newer than
+//   A restore reads the deletion records (tombstones, journals, which
+//   files are whose, devices.json: ids, times and file names, no content) of EVERY snapshot newer than
 //   the one it puts back with `paths`, and a newer snapshot can be another
 //   hub's, or older than a folder, so the same paths are asked of all.
 // - On an Err, what restore() left in the target is not to be used (the
@@ -56,6 +56,13 @@
 // - A repository whose data was changed or damaged never restores wrong
 //   bytes as if they were right: restore() of an affected snapshot fails
 //   (NovaUpstreamError, summary "integrity"), and verify() reports it.
+//
+// A repository that is not there
+// - Only init() creates one. Every other call fails and leaves nothing behind
+//   (open(): NovaNotFoundError): a backup disk that is not mounted must never
+//   turn into a new, empty repository under its mount point. Core calls init()
+//   only until the first backup was made, or when the owner starts over
+//   (core/backup/repository.ts).
 //
 // Snapshots
 // - backup() always makes a new snapshot, also when nothing changed, and
@@ -87,7 +94,7 @@ import type { Result, ServiceHealth, Timestamp } from "./primitives.ts";
 export interface BackupSource {
   /** Identifier (lower-case letters, digits, single hyphens), e.g. "memory". The folder's place in a restore. */
   name: string;
-  /** Absolute path of the folder. */
+  /** Absolute path of the folder. The caller makes sure it is there: core never asks for a backup with a source folder missing (it fails that backup itself, code source-missing). */
   path: string;
   /** Paths relative to the folder (files or folders, "/"-separated) left out, with everything under them. */
   exclude?: string[];
@@ -146,8 +153,18 @@ export interface VerifyReport {
 }
 
 export interface BackupPort {
-  /** Creates the repository when it does not exist; checks the key opens it. Idempotent. */
+  /** Creates the repository when it does not exist; checks the key opens it. Idempotent. The only call that ever creates one. */
   init(): Promise<Result<{ created: boolean }>>;
+  /**
+   * Checks that the repository is there and the key opens it; changes
+   * nothing. Answers the repository's own id, made with it: the same for as
+   * long as it exists (a copy of it has it too), another for any other
+   * repository; letters, digits, "-", at most 64 (restic: the "id" of
+   * `restic cat config`). No repository there (restic exit code 10; a disk not
+   * mounted looks the same) is NovaNotFoundError, a wrong key (exit code 12)
+   * NovaPermissionDeniedError, one that cannot be reached NovaUnavailableError.
+   */
+  open(): Promise<Result<{ repositoryId: string }>>;
   backup(request: BackupRequest): Promise<Result<BackupSnapshot>>;
   /** Every snapshot, oldest first. */
   snapshots(): Promise<Result<BackupSnapshot[]>>;

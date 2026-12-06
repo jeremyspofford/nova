@@ -21,6 +21,7 @@ import {
   checkLinksNotFollowed,
   checkLocationNeverLeaks,
   checkMaliciousSnapshotRefused,
+  checkOnlyInitCreates,
   checkRoundTrip,
   checkSnapshots,
   checkSubset,
@@ -41,6 +42,7 @@ function broken(over: (real: BackupPort, f: BackupFixture) => Partial<BackupPort
       const o = over(p, f);
       return {
         init: o.init ?? (() => p.init()),
+        open: o.open ?? (() => p.open()),
         backup: o.backup ?? ((r) => p.backup(r)),
         snapshots: o.snapshots ?? (() => p.snapshots()),
         restore: o.restore ?? ((r) => p.restore(r)),
@@ -63,6 +65,20 @@ function walkFiles(dir: string, fn: (p: string) => void): void {
 }
 
 describe("the backup contract suite fails bad engines", () => {
+  it("an engine that makes a missing repository when asked to open it, or to back up to it", async () => {
+    const opens = broken((p) => ({ open: async () => (await p.init(), p.open()) }));
+    expect((await checkOnlyInitCreates(opens)).join()).toContain("open() created a repository");
+    const backsUp = broken((p) => ({ backup: async (r) => (await p.init(), p.backup(r)) }));
+    expect((await checkOnlyInitCreates(backsUp)).join()).toContain("backup() created a repository");
+  });
+
+  it("an engine whose every repository has the same id, or that calls a missing one unavailable", async () => {
+    const same = broken((p) => ({ open: async () => { const o = await p.open(); return o.ok ? ok({ repositoryId: "repository" }) : o; } }));
+    expect((await checkOnlyInitCreates(same)).join()).toContain("has the same id");
+    const vague = broken((p) => ({ open: async () => { const o = await p.open(); return o.ok ? o : err(new NovaUnavailableError("gone")); } }));
+    expect((await checkOnlyInitCreates(vague)).join()).toContain("not not-found");
+  });
+
   it("an engine that loses file modes", async () => {
     const make = broken((p) => ({
       restore: async (r) => {

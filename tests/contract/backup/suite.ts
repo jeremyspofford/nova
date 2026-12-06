@@ -431,6 +431,66 @@ export async function checkInit(make: MakeBackup): Promise<string[]> {
   return v;
 }
 
+/**
+ * Only init() creates a repository: with none there, every other call fails
+ * and leaves none (a backup disk that is not mounted must not turn into a new,
+ * empty repository), and open() tells "none there" (not-found) from a wrong
+ * key. open()'s id is the repository's own: the same every time, another for
+ * another repository at the same place.
+ */
+export async function checkOnlyInitCreates(make: MakeBackup): Promise<string[]> {
+  const f = await make();
+  const root = scratch("only-init");
+  const { dir } = makeSource(root);
+  const v: string[] = [];
+  let n = 0;
+  const allFail = async (when: string, snapshotId: string) => {
+    const calls: [string, () => Promise<boolean>][] = [
+      ["open", async () => (await f.port.open()).ok],
+      ["snapshots", async () => (await f.port.snapshots()).ok],
+      ["backup", async () => (await f.port.backup({ sources: [{ name: "data", path: dir }] })).ok],
+      ["restore", async () => (await f.port.restore({ snapshotId, target: join(root, `t-${++n}`) })).ok],
+      ["verify", async () => (await f.port.verify()).ok],
+      ["forget", async () => (await f.port.forget({ last: 1 })).ok],
+      ["health", async () => (await f.port.health()).status === "healthy"],
+    ];
+    for (const [name, call] of calls) {
+      if (await call()) v.push(`${name}() with no repository (${when}) did not fail`);
+      const after = await f.port.open();
+      if (after.ok) {
+        v.push(`${name}() created a repository (${when})`);
+        return;
+      }
+      if (after.error.code !== "not-found") v.push(`open() with no repository (${when}) answered ${after.error.code}, not not-found`);
+    }
+  };
+  await allFail("before init", "none");
+  const snap = await backedUp(f, [{ name: "data", path: dir }]);
+  const id = async () => {
+    const o = await f.port.open();
+    return o.ok ? o.value.repositoryId : undefined;
+  };
+  const first = await id();
+  if (first === undefined) return [...v, "open() failed on a repository that is there"];
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(first)) v.push("the repository id is not letters, digits and hyphens, at most 64");
+  if ((await id()) !== first) v.push("the repository id changed");
+  const wrong = await f.withKey(`wrong-${randomBytes(8).toString("hex")}`).open();
+  if (wrong.ok || wrong.error.code !== "permission-denied") v.push("open() with a wrong key did not answer permission-denied");
+  const moved = `${f.repoDir}-moved`;
+  renameSync(f.repoDir, moved);
+  await allFail("it is gone", snap.id);
+  rmSync(f.repoDir, { recursive: true, force: true });
+  const again = await f.port.init();
+  if (!again.ok || !again.value.created) v.push("init() did not create a repository where there is none");
+  if ((await id()) === first) v.push("another repository at the same place has the same id");
+  rmSync(f.repoDir, { recursive: true, force: true });
+  renameSync(moved, f.repoDir);
+  if ((await id()) !== first) v.push("the first repository, back in its place, has another id");
+  const list = await f.port.snapshots();
+  if (!list.ok || list.value.length !== 1) v.push("the first repository, back in its place, does not hold its snapshot");
+  return v;
+}
+
 /** forget() keeps what the policy says and always the newest; or says it cannot. */
 export async function checkForget(make: MakeBackup): Promise<string[]> {
   const f = await make();
@@ -484,6 +544,7 @@ function grepTreeRestored(dir: string, needle: string): boolean {
 export function backupContract(name: string, make: MakeBackup): void {
   describe(`backup contract: ${name}`, () => {
     afterAll(removeScratch);
+    it("only init creates a repository; open tells none from a wrong key, and one repository from another", async () => expect(await checkOnlyInitCreates(make)).toEqual([]));
     it("init is idempotent", async () => expect(await checkInit(make)).toEqual([]));
     it("restores every file byte for byte, with modes, folders and links, as <target>/<source>", async () => expect(await checkRoundTrip(make)).toEqual([]));
     it("never follows a link", async () => expect(await checkLinksNotFollowed(make)).toEqual([]));

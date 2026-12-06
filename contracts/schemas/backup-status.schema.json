@@ -18,6 +18,7 @@
     "nextProofAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
     "snapshots": { "description": "How many snapshots the repository holds, as last listed.", "type": "integer", "minimum": 0 },
     "latestSnapshot": { "$ref": "#/$defs/SnapshotRef" },
+    "repository": { "$ref": "#/$defs/RepositoryStatus" },
     "lastBackup": { "$ref": "#/$defs/BackupRun" },
     "lastProof": { "$ref": "#/$defs/ProofRun" },
     "lastRestore": { "$ref": "#/$defs/RestoreRun" },
@@ -29,6 +30,12 @@
       "type": "array",
       "maxItems": 1000,
       "items": { "$ref": "#/$defs/ReplacedFolder" }
+    },
+    "leftovers": {
+      "description": "Plain-text copies of the data Nova made for a while and could not remove (health is degraded until they are gone): proof-scratch, meta, restore-staging (restore-*) in the backup state folder; restoring-copy beside a data folder. Never a path.",
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "common.schema.json#/$defs/Identifier" }
     },
     "restoreInProgress": { "$ref": "#/$defs/RestoreInProgress" }
   },
@@ -66,6 +73,24 @@
       "properties": {
         "id": { "$ref": "#/$defs/SnapshotId" },
         "time": { "$ref": "common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "RepositoryState": {
+      "title": "RepositoryState",
+      "description": "ready: it can be used. Any other: nothing is being backed up, and health is degraded. missing: none is there (a backup disk that is not connected?); Nova makes no new one once it has backed up. unreachable: it cannot be reached or listed. wrong-key: the key does not open it. damaged: its data is damaged. changed: another repository is in its place. older: it no longer holds the newest backups (emptied, or an older copy).",
+      "type": "string",
+      "enum": ["ready", "missing", "unreachable", "wrong-key", "damaged", "changed", "older"]
+    },
+    "RepositoryStatus": {
+      "title": "RepositoryStatus",
+      "description": "The backup repository as last looked at (at hub start, before every backup and restore-proof, and every few minutes). Never its location.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "checkedAt"],
+      "properties": {
+        "state": { "$ref": "#/$defs/RepositoryState" },
+        "checkedAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "createdAt": { "description": "When Nova made it, new and empty.", "$ref": "common.schema.json#/$defs/Timestamp" }
       }
     },
     "BackupRun": {
@@ -110,7 +135,7 @@
     },
     "RestoreRun": {
       "title": "RestoreRun",
-      "description": "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: refused because a newer snapshot could not be read.",
+      "description": "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: deletion records newer than the snapshot (in a newer snapshot or the folders being replaced) could not all be read; failed: refused for it, ok: restored anyway.",
       "type": "object",
       "additionalProperties": false,
       "required": ["at", "outcome"],
@@ -122,6 +147,9 @@
         "hiddenMemories": { "type": "integer", "minimum": 0 },
         "droppedMessages": { "type": "integer", "minimum": 0 },
         "removedDevices": { "type": "integer", "minimum": 0 },
+        "returnedMemories": { "description": "Memories Nova had seen removed by hand (or by a sync tool) since the snapshot that came back with it. A file removed while the hub was stopped is not counted.", "type": "integer", "minimum": 0 },
+        "unreadableDeletions": { "description": "Memories the snapshot holds whose deletion record cannot be read: they came back hidden, and stay hidden.", "type": "integer", "minimum": 0 },
+        "unreadFolders": { "description": "Sources whose folder, the one being replaced, held deletion records that could not all be read (only with --accept-unread-newer). Deletions recorded only there may have come back.", "type": "array", "maxItems": 16, "items": { "$ref": "common.schema.json#/$defs/Identifier" } },
         "unverified": { "type": "integer", "minimum": 0 },
         "newerSnapshots": { "description": "Snapshots newer than the one restored, whose deletion records were looked for.", "type": "integer", "minimum": 0 },
         "unreadNewerSnapshots": { "description": "Of those, the ones that could not be read (only with --accept-unread-newer).", "type": "integer", "minimum": 0 },

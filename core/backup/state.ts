@@ -3,10 +3,12 @@
 //   backup-status.json      BackupStatus (contracts/schemas/backup-status): ids, times,
 //                           counts, codes. Read by novad's recovery page, so it is
 //                           there when the hub is down. 0600.
+//   repository.json         which repository the backups go to (repository.ts): its id and its
+//                           newest snapshot's. 0600.
 //   snapshots/<id>.json     { unstable: [sha256 of path] }: files that changed while
 //                           that snapshot was taken (never the paths). 0600.
 //   meta/                   staging for the snapshot's "meta" source (manifest.json,
-//                           hub-config.json); rebuilt for every backup.
+//                           hub-config.json); removed after each backup and at hub start.
 //   proof-scratch/          the restore-proof's scratch restore; removed after each proof
 //                           and at start.
 //   restore-*/              a restore's staging; removed after it (and, left by a crash,
@@ -14,8 +16,10 @@
 //   restore-in-progress.json  a restore's journal of steps while it swaps folders (restore.ts):
 //                           a crash leaves it, the hub refuses to start while it is there, and
 //                           npm run hub:restore -- --recover puts back what was moved. 0600.
+//   restore-in-progress.json.unreadable-<time>  one that could not be read, set aside by the owner (--recover).
 //   restored/               the hub config and SOUL file a restore brought back, to compare.
 //   data.lock               who holds the data: the hub or a restore (lock.ts). 0600.
+//   data.lock.takeover-*    who may replace a dead holder's lock; gone once it is replaced.
 
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";

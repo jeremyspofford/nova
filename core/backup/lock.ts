@@ -29,26 +29,46 @@
 // A lock whose holder is provably dead:
 // - left by a hub (it crashed, or the power went): taken over, and said so.
 //   The stores recover from a crash on their own.
-// - left by a restore: a restore was interrupted. The hub refuses to start
-//   and names the way out, `npm run hub:restore -- --recover`, which puts
-//   back what the restore had moved (restore.ts) and then lets go of it.
+// - left by a restore that had begun to move folders (its journal of steps,
+//   restore-in-progress.json, is there): a restore was interrupted. The hub
+//   refuses to start and names the way out, `npm run hub:restore --
+//   --recover`, which puts back what the restore had moved (restore.ts) and
+//   then lets go of it.
+// - left by a restore that had not (no journal of steps: it is written
+//   before the first folder moves): nothing to put back, so it is taken over
+//   like a hub's.
 // A lock whose holder cannot be proven dead is never taken over. When the
 // owner knows better (a system without /proc whose pid was reused), `npm run
 // hub:restore -- --clear-lock` removes a lock whose holder is dead, and says
-// who holds it when it is not.
+// who holds it when it is not. After an interrupted restore --recover asks
+// the same question itself. Neither ever removes a lock, or a takeover in
+// progress, whose process is known to run.
 //
-// A takeover is itself exclusive (data.lock.takeover, taken the same way),
-// so two processes that both find a dead lock cannot both take it.
+// Who may replace (or clear) a lock is elected, so two processes that both
+// find a dead one cannot both take it. The lock's token T names one election,
+// data.lock.takeover-<hash of T>, won by the process that creates it
+// exclusively. A winner that died before it was done is followed by the winner
+// of the election its own token names, and so on: no file is ever removed to
+// make room for another taker (removing by name could remove a live taker's).
+// The winner then looks again, and acts only when data.lock still holds T.
+// T never comes back, so once it is gone every file of its election is
+// removed, and a process that wins it late changes nothing.
 
-import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { NovaConflictError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
+import { MARKER_FILE } from "./state.ts";
 
 export const LOCK_FILE = "data.lock";
-const TAKEOVER_FILE = "data.lock.takeover";
+const TAKEOVER_PREFIX = `${LOCK_FILE}.takeover-`;
+/** What stands for the token of a lock (or a takeover) that does not say who holds it. */
+const NO_TOKEN = "unreadable";
+
+/** The file whose creator may replace the lock with this token (undefined: a lock that does not say who holds it). */
+export const takeoverFile = (stateDir: string, token: string = NO_TOKEN) => join(stateDir, `${TAKEOVER_PREFIX}${createHash("sha256").update(token).digest("hex").slice(0, 32)}`);
 
 export type LockHolder = "hub" | "restore";
 
@@ -211,21 +231,30 @@ export function inspectDataLock(stateDir: string): LockState {
   return inspectFile(join(stateDir, LOCK_FILE));
 }
 
-/** Creates `file` holding `text`, failing with EEXIST when it exists. Never leaves it half written. */
-function createExclusive(file: string, text: string): void {
+/** Writes `text` to a temp file and hands it to `place`, so the file itself is never seen half written. */
+function viaTemp(file: string, text: string, place: (tmp: string) => void): void {
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  const fd = openSync(tmp, "wx", 0o600);
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    linkSync(tmp, file);
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    place(tmp);
   } finally {
     rmSync(tmp, { force: true });
   }
+}
+
+/** Creates `file` holding `text`, failing with EEXIST when it exists. */
+const createExclusive = (file: string, text: string) => viaTemp(file, text, (tmp) => linkSync(tmp, file));
+
+/** This process, as a lock or a takeover names it. */
+function newInfo(holder: LockHolder): LockInfo {
+  const procStart = procStartOf(process.pid);
+  return { holder, pid: process.pid, token: randomBytes(12).toString("hex"), startedAt: new Date().toISOString(), ...lockIdentity(), ...(procStart !== undefined ? { procStart } : {}) };
 }
 
 const describeHolder = (info: LockInfo) => `${info.holder === "hub" ? "a hub" : "a restore"} (process ${info.pid}, since ${info.startedAt || "an unknown time"})`;
@@ -251,22 +280,15 @@ const interruptedError = (why: string) =>
 
 /**
  * Takes the lock for `holder`. Refused (NovaConflictError, in plain words)
- * while another holder is alive, while a dead restore holds it (unless
- * `holder` is a restore recovering it: `recovering`), or when the lock file
+ * while another holder is alive, while a dead restore that had begun to move
+ * folders holds it (unless `holder` is a restore recovering it:
+ * `recovering`), or when the lock file
  * cannot be read.
  */
 export function acquireDataLock(stateDir: string, holder: LockHolder, log: (line: string) => void = () => {}, options: { recovering?: boolean } = {}): Result<DataLock> {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const file = join(stateDir, LOCK_FILE);
-  const procStart = procStartOf(process.pid);
-  const info: LockInfo = {
-    holder,
-    pid: process.pid,
-    token: randomBytes(12).toString("hex"),
-    startedAt: new Date().toISOString(),
-    ...lockIdentity(),
-    ...(procStart !== undefined ? { procStart } : {}),
-  };
+  const info = newInfo(holder);
   const text = `${JSON.stringify(info)}\n`;
   const handle: DataLock = {
     info,
@@ -278,6 +300,7 @@ export function acquireDataLock(stateDir: string, holder: LockHolder, log: (line
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       createExclusive(file, text);
+      sweepTakeovers(stateDir);
       return ok(handle);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") return err(new NovaConflictError(`the data lock cannot be taken (${(e as NodeJS.ErrnoException).code ?? "error"})`));
@@ -287,43 +310,98 @@ export function acquireDataLock(stateDir: string, holder: LockHolder, log: (line
     if (state.kind === "unreadable") return err(new NovaConflictError("the data lock is there but does not say who holds it; if no hub or restore is running, npm run hub:restore -- --clear-lock removes it"));
     if (state.alive === "yes") return err(heldError(state.info, holder));
     if (state.alive === "unknown") return err(unknownError(state.info));
-    if (state.info.holder === "restore" && !options.recovering) return err(interruptedError(state.why ?? "its process is gone"));
+    if (state.info.holder === "restore" && !options.recovering && lstatSync(join(stateDir, MARKER_FILE), { throwIfNoEntry: false }) !== undefined) return err(interruptedError(state.why ?? "its process is gone"));
     // Provably dead: take it over, one taker at a time.
     const taken = takeOver(stateDir, state.info, text);
     if (!taken.ok) return taken;
+    if (!taken.value) continue; // changed hands meanwhile: look again
+    sweepTakeovers(stateDir);
     log(`backup: the data lock left by ${describeHolder(state.info)} was taken over: it is not running (${state.why ?? "gone"})`);
     return ok(handle);
   }
   return err(new NovaConflictError("the data lock keeps changing hands; try again"));
 }
 
-/** Replaces a dead holder's lock with ours, under the takeover lock. */
-function takeOver(stateDir: string, dead: LockInfo, text: string): Result<void> {
-  const file = join(stateDir, LOCK_FILE);
-  const guard = join(stateDir, TAKEOVER_FILE);
-  const guardText = `${JSON.stringify({ holder: "restore", pid: process.pid, token: randomBytes(12).toString("hex"), startedAt: new Date().toISOString(), ...lockIdentity(), ...(procStartOf(process.pid) !== undefined ? { procStart: procStartOf(process.pid) } : {}) })}\n`;
-  try {
-    createExclusive(guard, guardText);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") return err(new NovaConflictError("the data lock cannot be taken over"));
-    // A takeover in progress, or one that died half way: clear it only when its taker is dead.
-    const g = inspectFile(guard);
-    if (g.kind === "held" && g.alive === "dead") {
-      rmSync(guard, { force: true });
-      return takeOver(stateDir, dead, text);
+/**
+ * The election of who may replace or clear the lock with `token`. Won: `end`
+ * lets go of it (`gone`: that lock is not there any more, so its whole
+ * election is removed). Lost: `by` is who is at it, known to run, or (unless
+ * `confirmed`) not provably dead.
+ */
+function electTaker(stateDir: string, token: string | undefined, confirmed = false): { won: true; end(gone: boolean): void } | { won: false; by: LockState } {
+  const text = `${JSON.stringify(newInfo("restore"))}\n`;
+  const dead: string[] = [];
+  let over = token;
+  let by: LockState = { kind: "unreadable" };
+  for (let i = 0; i < 1000; i++) {
+    const file = takeoverFile(stateDir, over);
+    try {
+      createExclusive(file, text);
+      return {
+        won: true,
+        end: (gone) => {
+          for (const f of gone ? [...dead, file] : [file]) rmSync(f, { force: true });
+        },
+      };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }
-    return err(new NovaConflictError("another process is taking the data lock over; try again"));
+    by = inspectFile(file);
+    if (by.kind === "free") continue; // it let go meanwhile: try again
+    if (by.kind === "held" ? by.alive !== "dead" && !(confirmed && by.alive === "unknown") : !confirmed) return { won: false, by };
+    dead.push(file);
+    over = by.kind === "held" ? by.info.token : `${NO_TOKEN} ${over ?? ""}`;
   }
+  return { won: false, by };
+}
+
+/** A temp file of the state folder's own files (state.ts, viaTemp); a lock's, or any other. */
+const TEMP_FILE = /^(?:(data\.lock)|restore-in-progress\.json|backup-status\.json|after-delete-pending|repository\.json)(?:\.takeover-[0-9a-f]+)?\.[0-9a-f]{12}\.tmp$/;
+/** A process taking the lock writes its temp file and links it at once; one this old was left by a crash. */
+const OLD_TEMP_MS = 10 * 60_000;
+
+/**
+ * Removes what takeovers of earlier locks left, and temp files a crash or a
+ * full disk left (only the lock's holder writes the others; a lock's own may
+ * be one a process is making now, unless it is old). Only for the lock's holder: no election but its own lock's matters any more. */
+function sweepTakeovers(stateDir: string): void {
   try {
+    for (const n of readdirSync(stateDir)) {
+      const file = join(stateDir, n);
+      const temp = TEMP_FILE.exec(n);
+      if (n.startsWith(TAKEOVER_PREFIX)) rmSync(file, { force: true });
+      else if (temp) {
+        const st = lstatSync(file, { throwIfNoEntry: false });
+        if (st?.isFile() && (!temp[1] || Date.now() - st.mtimeMs > OLD_TEMP_MS)) rmSync(file, { force: true });
+      }
+    }
+  } catch {
+    // Only litter.
+  }
+}
+
+/** Replaces a dead holder's lock with ours. Answers false when the lock changed hands meanwhile. */
+function takeOver(stateDir: string, dead: LockInfo, text: string): Result<boolean> {
+  const file = join(stateDir, LOCK_FILE);
+  let gone = false;
+  let end = (_gone: boolean) => {};
+  try {
+    const e = electTaker(stateDir, dead.token);
+    if (!e.won) {
+      const stuck = e.by.kind !== "held" || e.by.alive !== "yes";
+      return err(new NovaConflictError(`another process is taking the data lock over; try again${stuck ? ". If no hub or restore is running on this data anywhere, npm run hub:restore -- --clear-lock removes the lock" : ""}`));
+    }
+    end = e.end;
     const now = inspectFile(file);
-    if (now.kind === "held" && now.info.token !== dead.token) return err(heldError(now.info, "restore"));
-    if (now.kind === "held") unlinkSync(file);
-    createExclusive(file, text);
-    return ok(undefined);
+    gone = !(now.kind === "held" && now.info.token === dead.token);
+    if (gone) return ok(false);
+    viaTemp(file, text, (tmp) => renameSync(tmp, file));
+    gone = true;
+    return ok(true);
   } catch {
     return err(new NovaConflictError("the data lock cannot be taken over"));
   } finally {
-    rmSync(guard, { force: true });
+    end(gone);
   }
 }
 
@@ -337,38 +415,45 @@ export function describeUnreadableLock(stateDir: string): { bytes: number; modif
   }
 }
 
+const sameLock = (a: LockState, b: LockState) => a.kind === b.kind && (a.kind !== "held" || (b.kind === "held" && a.info.token === b.info.token));
+
 /**
  * Removes a lock whose holder is provably dead (npm run hub:restore --
- * --clear-lock), under the takeover guard so no taker races it; refuses a
+ * --clear-lock), once elected (electTaker) so no taker races it; refuses a
  * live one. A holder that cannot be checked from here (another container or
  * machine), or a lock that does not say who holds it, is removed only with
- * `confirmed` (the owner typed it, having seen what is known).
+ * `confirmed` (the owner typed it, having seen what is known: `seen`, the
+ * state the first call answered; a lock that is another one by then is left
+ * alone). The same goes for a takeover that was left half way (`takeover`).
  */
-export function clearDataLock(stateDir: string, options: { confirmed?: boolean } = {}): Result<{ cleared: LockInfo | undefined; needsConfirmation?: false } | { cleared: undefined; needsConfirmation: true; state: LockState }> {
+export function clearDataLock(
+  stateDir: string,
+  options: { confirmed?: boolean; seen?: LockState } = {},
+): Result<{ cleared: LockInfo | undefined; needsConfirmation?: false } | { cleared: undefined; needsConfirmation: true; state: LockState; takeover?: true }> {
   const file = join(stateDir, LOCK_FILE);
   const state = inspectFile(file);
+  if (options.seen !== undefined && state.kind !== "free" && !sameLock(options.seen, state)) return err(new NovaConflictError("the data lock changed hands while you were asked; look again"));
   if (state.kind === "free") return ok({ cleared: undefined });
   if (state.kind === "held" && state.alive === "yes") return err(new NovaConflictError(`${describeHolder(state.info)} holds the data lock and is running; stop it first`));
   if ((state.kind === "unreadable" || state.alive === "unknown") && !options.confirmed) return ok({ cleared: undefined, needsConfirmation: true, state });
-  const guard = join(stateDir, TAKEOVER_FILE);
-  const guardText = `${JSON.stringify({ holder: "restore", pid: process.pid, token: randomBytes(12).toString("hex"), startedAt: new Date().toISOString(), ...lockIdentity() })}\n`;
+  let e: ReturnType<typeof electTaker>;
   try {
-    createExclusive(guard, guardText);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") return err(new NovaConflictError("the data lock cannot be cleared"));
-    const g = inspectFile(guard);
-    if (!(g.kind === "held" && g.alive === "dead") && !options.confirmed) return err(new NovaConflictError("another process is taking the data lock over; try again"));
-    rmSync(guard, { force: true });
-    return clearDataLock(stateDir, options);
+    e = electTaker(stateDir, state.kind === "held" ? state.info.token : undefined, options.confirmed);
+  } catch {
+    return err(new NovaConflictError("the data lock cannot be cleared"));
   }
+  if (!e.won) {
+    if (options.confirmed || (e.by.kind === "held" && e.by.alive === "yes")) return err(new NovaConflictError("another process is taking the data lock over; try again"));
+    return ok({ cleared: undefined, needsConfirmation: true, state, takeover: true });
+  }
+  let gone = false;
   try {
     // Only the lock that was looked at: one that changed hands meanwhile is left alone.
-    const now = inspectFile(file);
-    const sameLock = now.kind === state.kind && (now.kind !== "held" || (state.kind === "held" && now.info.token === state.info.token));
-    if (!sameLock) return err(new NovaConflictError("the data lock changed hands while it was being cleared; look again"));
+    if (!sameLock(state, inspectFile(file))) return err(new NovaConflictError("the data lock changed hands while it was being cleared; look again"));
     rmSync(file, { force: true });
+    gone = true;
     return ok({ cleared: state.kind === "held" ? state.info : undefined });
   } finally {
-    rmSync(guard, { force: true });
+    e.end(gone);
   }
 }

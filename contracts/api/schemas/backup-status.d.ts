@@ -13,6 +13,15 @@ export interface SnapshotRef {
     id: SnapshotId;
     time: Timestamp;
 }
+/** ready: it can be used. Any other: nothing is being backed up, and health is degraded. missing: none is there (a backup disk that is not connected?); Nova makes no new one once it has backed up. unreachable: it cannot be reached or listed. wrong-key: the key does not open it. damaged: its data is damaged. changed: another repository is in its place. older: it no longer holds the newest backups (emptied, or an older copy). */
+export type RepositoryState = "ready" | "missing" | "unreachable" | "wrong-key" | "damaged" | "changed" | "older";
+/** The backup repository as last looked at (at hub start, before every backup and restore-proof, and every few minutes). Never its location. */
+export interface RepositoryStatus {
+    state: RepositoryState;
+    checkedAt: Timestamp;
+    /** When Nova made it, new and empty. */
+    createdAt?: Timestamp;
+}
 /** The last backup. ok: snapshotId holds it. failed: code says why (an error code from contracts/errors, or a Nova code such as engine-missing). */
 export interface BackupRun {
     startedAt: Timestamp;
@@ -49,7 +58,7 @@ export interface ProofRun {
 }
 /** What became of a file a snapshot carries beside the data (the hub config, the SOUL file). put-back: put where the hub config says it goes, the file that was there kept beside it (.replaced-<time>), after the owner typed "put back". kept: saved in the backup state folder (restored/) for the owner to compare and put back by hand. same: the file in place already holds the same bytes. */
 export type RestoredFile = "put-back" | "kept" | "same";
-/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: refused because a newer snapshot could not be read. */
+/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: deletion records newer than the snapshot (in a newer snapshot or the folders being replaced) could not all be read; failed: refused for it, ok: restored anyway. */
 export interface RestoreRun {
     at: Timestamp;
     outcome: "ok" | "failed";
@@ -58,6 +67,12 @@ export interface RestoreRun {
     hiddenMemories?: number;
     droppedMessages?: number;
     removedDevices?: number;
+    /** Memories Nova had seen removed by hand (or by a sync tool) since the snapshot that came back with it. A file removed while the hub was stopped is not counted. */
+    returnedMemories?: number;
+    /** Memories the snapshot holds whose deletion record cannot be read: they came back hidden, and stay hidden. */
+    unreadableDeletions?: number;
+    /** Sources whose folder, the one being replaced, held deletion records that could not all be read (only with --accept-unread-newer). Deletions recorded only there may have come back. */
+    unreadFolders?: Identifier[];
     unverified?: number;
     /** Snapshots newer than the one restored, whose deletion records were looked for. */
     newerSnapshots?: number;
@@ -94,6 +109,7 @@ export interface BackupStatus {
     /** How many snapshots the repository holds, as last listed. */
     snapshots: number;
     latestSnapshot?: SnapshotRef;
+    repository?: RepositoryStatus;
     lastBackup?: BackupRun;
     lastProof?: ProofRun;
     lastRestore?: RestoreRun;
@@ -104,6 +120,8 @@ export interface BackupStatus {
     proofStaleAt?: Timestamp;
     /** Folders a restore replaced, kept beside their place (<folder>.replaced-<time>). Deleting a memory or a message does not reach them; npm run hub:restore -- --remove-replaced removes them. Source names and times only, never a path. */
     replacedFolders?: ReplacedFolder[];
+    /** Plain-text copies of the data Nova made for a while and could not remove (health is degraded until they are gone): proof-scratch, meta, restore-staging (restore-*) in the backup state folder; restoring-copy beside a data folder. Never a path. */
+    leftovers?: Identifier[];
     restoreInProgress?: RestoreInProgress;
 }
 /** The JSON Schema (draft 2020-12) these types are generated from. */
@@ -141,6 +159,9 @@ export declare const backupStatusSchema: {
         readonly latestSnapshot: {
             readonly $ref: "#/$defs/SnapshotRef";
         };
+        readonly repository: {
+            readonly $ref: "#/$defs/RepositoryStatus";
+        };
         readonly lastBackup: {
             readonly $ref: "#/$defs/BackupRun";
         };
@@ -168,6 +189,14 @@ export declare const backupStatusSchema: {
             readonly maxItems: 1000;
             readonly items: {
                 readonly $ref: "#/$defs/ReplacedFolder";
+            };
+        };
+        readonly leftovers: {
+            readonly description: "Plain-text copies of the data Nova made for a while and could not remove (health is degraded until they are gone): proof-scratch, meta, restore-staging (restore-*) in the backup state folder; restoring-copy beside a data folder. Never a path.";
+            readonly type: "array";
+            readonly maxItems: 16;
+            readonly items: {
+                readonly $ref: "common.schema.json#/$defs/Identifier";
             };
         };
         readonly restoreInProgress: {
@@ -220,6 +249,31 @@ export declare const backupStatusSchema: {
                     readonly $ref: "#/$defs/SnapshotId";
                 };
                 readonly time: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+            };
+        };
+        readonly RepositoryState: {
+            readonly title: "RepositoryState";
+            readonly description: "ready: it can be used. Any other: nothing is being backed up, and health is degraded. missing: none is there (a backup disk that is not connected?); Nova makes no new one once it has backed up. unreachable: it cannot be reached or listed. wrong-key: the key does not open it. damaged: its data is damaged. changed: another repository is in its place. older: it no longer holds the newest backups (emptied, or an older copy).";
+            readonly type: "string";
+            readonly enum: readonly ["ready", "missing", "unreachable", "wrong-key", "damaged", "changed", "older"];
+        };
+        readonly RepositoryStatus: {
+            readonly title: "RepositoryStatus";
+            readonly description: "The backup repository as last looked at (at hub start, before every backup and restore-proof, and every few minutes). Never its location.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["state", "checkedAt"];
+            readonly properties: {
+                readonly state: {
+                    readonly $ref: "#/$defs/RepositoryState";
+                };
+                readonly checkedAt: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+                readonly createdAt: {
+                    readonly description: "When Nova made it, new and empty.";
                     readonly $ref: "common.schema.json#/$defs/Timestamp";
                 };
             };
@@ -330,7 +384,7 @@ export declare const backupStatusSchema: {
         };
         readonly RestoreRun: {
             readonly title: "RestoreRun";
-            readonly description: "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: refused because a newer snapshot could not be read.";
+            readonly description: "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: deletion records newer than the snapshot (in a newer snapshot or the folders being replaced) could not all be read; failed: refused for it, ok: restored anyway.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["at", "outcome"];
@@ -359,6 +413,24 @@ export declare const backupStatusSchema: {
                 readonly removedDevices: {
                     readonly type: "integer";
                     readonly minimum: 0;
+                };
+                readonly returnedMemories: {
+                    readonly description: "Memories Nova had seen removed by hand (or by a sync tool) since the snapshot that came back with it. A file removed while the hub was stopped is not counted.";
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+                readonly unreadableDeletions: {
+                    readonly description: "Memories the snapshot holds whose deletion record cannot be read: they came back hidden, and stay hidden.";
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+                readonly unreadFolders: {
+                    readonly description: "Sources whose folder, the one being replaced, held deletion records that could not all be read (only with --accept-unread-newer). Deletions recorded only there may have come back.";
+                    readonly type: "array";
+                    readonly maxItems: 16;
+                    readonly items: {
+                        readonly $ref: "common.schema.json#/$defs/Identifier";
+                    };
                 };
                 readonly unverified: {
                     readonly type: "integer";

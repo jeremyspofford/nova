@@ -1,6 +1,6 @@
 // Backup routes (docs/plans/phase1-backup-restore.md), the signed-in owner only:
 //
-//   GET  /api/backup          { status: BackupStatus, snapshots: [{ id, time, sources, tags, files, bytes }] }
+//   GET  /api/backup          { status: BackupStatus, health: { status, message? } as /health says it, snapshots: [{ id, time, sources, tags, files, bytes }] }
 //   POST /api/backup/run      back up now: 201 BackupRun; 409 while a backup or proof runs
 //   POST /api/backup/proof    run the restore-proof now: 200 ProofRun (passed or failed); 409 while busy
 //
@@ -26,7 +26,7 @@ export async function backupRoute(
   if (principal.kind !== "owner") throw new HttpError(403, new NovaPermissionDeniedError("only the owner can see or run backups", { reason: "permission" }));
   if (rest.length === 0 && method === "GET") {
     const list = await backup.snapshots();
-    send(res, 200, { status: backup.status(), snapshots: list.ok ? list.value : [] });
+    send(res, 200, { status: backup.status(), health: await backup.health(), snapshots: list.ok ? list.value : [] });
     return true;
   }
   if (rest.length === 1 && rest[0] === "run" && method === "POST") {

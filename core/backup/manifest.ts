@@ -51,7 +51,7 @@ export interface Manifest {
   entries: ManifestEntry[];
 }
 
-/** Every entry of the sources, links not followed, excludes left out. A source folder that does not exist is skipped. */
+/** Every entry of the sources, links not followed, excludes left out. What is removed meanwhile is skipped (a source folder that was not there to begin with fails the backup: service.ts). */
 export async function buildManifest(sources: readonly BackupSource[]): Promise<ManifestEntry[]> {
   const out: ManifestEntry[] = [];
   for (const s of sources) {
