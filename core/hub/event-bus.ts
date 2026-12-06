@@ -7,11 +7,13 @@ import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { EventEnvelope } from "@nova/contracts/events/envelope";
 import type { EventBusPort, EventFilter, EventHandler, Subscription } from "@nova/contracts/ports/event-bus.port";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
-import { validateEvent } from "@nova/shared/event-validator";
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
 const TYPE = /^[a-z]+(-[a-z]+)*(\.[a-z]+(-[a-z]+)*)+$/;
 const FAMILY = /^[a-z]+(-[a-z]+)*\.\*$/;
+
+/** Checks an event against the envelope schema before it is delivered. */
+export type EventValidator = (event: unknown) => Result<unknown>;
 
 /** Logs a handler failure. Never given the event payload, only ids. */
 export type HandlerErrorReporter = (info: { eventId: string; eventType: string; error: unknown }) => void;
@@ -36,16 +38,21 @@ export function typeMatches(type: string, patterns: readonly string[] | undefine
 export class InProcessEventBus implements EventBusPort {
   readonly #subscribers = new Set<Subscriber>();
   readonly #onHandlerError: HandlerErrorReporter;
+  readonly #validate: EventValidator;
 
-  constructor(options: { onHandlerError?: HandlerErrorReporter } = {}) {
+  // The validator is injected by the composition root (core imports contracts
+  // only, so the schema validator in packages/shared is wired in, not imported).
+  // It is required: there is no way to build a bus that skips validation.
+  constructor(options: { validate: EventValidator; onHandlerError?: HandlerErrorReporter }) {
+    this.#validate = options.validate;
     this.#onHandlerError =
       options.onHandlerError ??
       ((i) => console.error(`event bus: handler for ${i.eventType} (${i.eventId}) failed: ${String(i.error)}`));
   }
 
   async publish(event: EventEnvelope): Promise<Result<void>> {
-    const valid = validateEvent(event);
-    if (!valid.ok) return valid;
+    const valid = this.#validate(event);
+    if (!valid.ok) return err(valid.error);
     // Each subscriber gets its own frozen copy, so one handler cannot change what another sees.
     for (const sub of this.#subscribers) {
       if (!namespaceMatches(event.namespace, sub.filter.namespaces) || !typeMatches(event.type, sub.filter.types)) continue;

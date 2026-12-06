@@ -1,7 +1,7 @@
 // Contract suite for contracts/ports/event-bus.port.ts. Every event-bus
 // implementation runs these identical cases:
 //
-//   eventBusContract("in-process", () => new InProcessEventBus());
+//   eventBusContract("in-process", () => new InProcessEventBus({ validate: validateEvent }));
 
 import { describe, expect, it } from "vitest";
 import type { EventEnvelope } from "@nova/contracts/events/envelope";

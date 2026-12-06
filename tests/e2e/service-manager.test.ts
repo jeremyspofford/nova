@@ -1,3 +1,4 @@
+import { validateEvent } from "@nova/shared/event-validator";
 // The Service Manager against the real process runtime, real child processes
 // (the fixture HTTP service), real files on disk and the hub's event bus.
 
@@ -39,7 +40,7 @@ const open: Harness[] = [];
 
 async function start(dir = dataDir): Promise<Harness> {
   const runtime = new ProcessRuntime({ stopGraceMs: 2000 });
-  const bus = new InProcessEventBus();
+  const bus = new InProcessEventBus({ validate: validateEvent });
   const events: ServiceHealthChangedPayload[] = [];
   bus.subscribe({ namespaces: ["system"], types: ["service.health-changed"] }, (e) => {
     events.push(e.payload as unknown as ServiceHealthChangedPayload);

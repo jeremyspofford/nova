@@ -17,6 +17,7 @@ import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
 import { DenyAllRequestAuth, DevLoopbackRequestAuth, isLoopback } from "../auth.ts";
 import { InProcessEventBus } from "../event-bus.ts";
+import { validateEvent } from "@nova/shared/event-validator";
 import { createHubServer } from "../server.ts";
 import type { HubConfig } from "./config.ts";
 
@@ -52,6 +53,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
   }
 
   const bus = new InProcessEventBus({
+    validate: validateEvent,
     onHandlerError: (i) => log(`hub: event handler for ${i.eventType} failed: ${String(i.error)}`),
   });
   const runtime = new ProcessRuntime({
