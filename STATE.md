@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-05
+Updated: 2026-12-06
 
 ## Current milestone
 
@@ -16,7 +16,11 @@ Branch `phase0/foundation`, worktree `.worktrees/p0-1-foundation`.
 - Contract drift + semver checks (`infra/ci/contract-api.ts`, `contract-semver.ts`), unit-tested; drift failure proven end to end.
 - CI workflow `.github/workflows/ci.yml`.
 
-## Open PRs (stack; all waiting on Codex)
+## Operating model (owner, 2026-12-06; docs/spec/19-operating-model-fix.md)
+
+Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structure doc, diff only) finds nothing blocking + screenshots for design PRs. Merge commits, not squash. Never ask the owner to relay to Codex: file a `cross-tool` issue. Never pause. Report only merges, audit-blocker issues, decision items.
+
+## Open PRs (stack)
 
 - #1 phase0/foundation -> main. Codex findings fixed + replied.
 - #2 phase0/contracts-scaffolding (on #1). Codex findings fixed + replied; ADR 0001 (journal holds no text, owner 2026-12-06).
@@ -30,12 +34,11 @@ Branch `phase0/foundation`, worktree `.worktrees/p0-1-foundation`.
 
 ## Next
 
-1. Codex re-review, bottom of the stack first; owner asked to prompt Codex (2026-12-06). Pausing new stacked work until merges start.
-2. After merges: retarget each PR to main in order.
+1. Merge #1 -> #2 -> #3 under the new gate, then #4-#8 in stack order: after each merge, merge main into the next branch and retarget its PR to main.
 3. Remaining Phase 1: novad + agent-seat seam (subscription seats are CLI agents driven on their machine, #10/#13b; needs Go); restore-proof flow + recovery page (restic adapter is Track B).
 
 ## Blockers / owner items
 
 - Decision items raised 2026-12-05: approval-tier rulebook location, unsigned packages policy, where skill permissions live, deletion tombstone; variant pick for #3.
-- Docker (2026-12-05 23:2x): Docker Desktop engine is up for Ubuntu-26.04 but its distro setup did not finish: no /var/run/docker.sock link, no /usr/bin/docker link, proxy sockets root-only. Owner asked to run `wsl --shutdown` to re-run the integration. CLI is at /mnt/wsl/docker-desktop/cli-tools/usr/bin/docker.
+- Docker: working since 2026-12-06 (docker 29.6.1, Compose v5.3.0).
 - Go not installed — needed for novad (Phase 1 item 1).
