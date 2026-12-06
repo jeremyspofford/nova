@@ -140,12 +140,13 @@ describe("hub chat API", () => {
     expect(codex.pick.seatId).toBe("claude-sub");
     expect(codex.pick.reason).toBe("You asked for Codex (subscription), but it hit its usage limit and is free again at 2027-01-01 00:00 UTC. Using Claude (subscription) instead. Claude (subscription) on beelink: it is your Default Seat and it is free to take this.");
 
-    expect((await api("/api/seats?namespace=client")).status).toBe(401);
+    // Signed in, not allowed: a namespace outside the principal's is 403 (main's rule since #5).
+    expect((await api("/api/seats?namespace=client")).status).toBe(403);
   });
 
   it("is scoped to the principal's namespaces and checks its input", async () => {
     await startHub();
-    expect((await postJson("/api/sessions", { namespace: "client/acme", project: "acme" })).status).toBe(401);
+    expect((await postJson("/api/sessions", { namespace: "client/acme", project: "acme" })).status).toBe(403);
     const bad = await postJson("/api/sessions", { namespace: "personal", project: "Not An Id", extra: 1 });
     expect(bad.status).toBe(400);
     expect((await api("/api/sessions/s-nope/messages")).status).toBe(404);
