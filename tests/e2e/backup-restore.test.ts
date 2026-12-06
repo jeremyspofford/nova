@@ -1629,6 +1629,7 @@ describe("review 4 (N2): a journal of steps that cannot be read has a way out", 
 
 const probe = spawnSync("unshare", ["-Urm", "sh", "-c", 'd=$(mktemp -d) && mount --bind "$d" "$d"; s=$?; umount "$d" 2>/dev/null; rmdir "$d"; exit $s'], { encoding: "utf8" });
 const noMounts = probe.status === 0 ? "" : ` [skipped where user namespaces cannot mount: ${(probe.stderr || String(probe.error)).trim().split("\n")[0]}]`;
+if (noMounts) console.warn(`backup-restore.test.ts: the real bind mount tests did not run${noMounts}`); // the default reporter names no skipped test
 
 describe(`review 5 (B1): real bind mounts${noMounts}`, () => {
   /** Runs the restore command with `from` bind-mounted on `on`, in a user and mount namespace of its own. */
