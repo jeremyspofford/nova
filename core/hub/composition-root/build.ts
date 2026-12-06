@@ -7,13 +7,15 @@
 //   service runtime  -> adapters/runtime-process (ProcessRuntime)
 //   event bus        -> core/hub/event-bus (InProcessEventBus)
 //   service manager  -> services/service-manager (ServiceManager, in-process)
-//   request auth     -> DenyAllRequestAuth, or DevLoopbackRequestAuth with --dev-auth
+//   request auth     -> DenyAllRequestAuth, or DevTokenRequestAuth with --dev-auth
+//                       (a random token per start, in <dataDir>/dev-auth-token, 0600)
 //                       (Authentik, #27, will be wired here behind the same port)
 //   agent runtime    -> core/agents (AgentRuntime), data in <dataDir>/agents, with the
 //                       workers and workspace provider given to buildHub (none yet in
 //                       production: LLM seat workers and a worktree provider arrive as
 //                       adapters; tools/dev/agents-demo.ts registers a demo worker)
 
+import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
@@ -21,7 +23,7 @@ import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
-import { DenyAllRequestAuth, DevLoopbackRequestAuth, isLoopback } from "../auth.ts";
+import { DenyAllRequestAuth, DevTokenRequestAuth, isLoopback } from "../auth.ts";
 import { InProcessEventBus } from "../event-bus.ts";
 import { validateEvent } from "@nova/shared/event-validator";
 import { validateRun } from "@nova/shared/run-validator";
@@ -38,7 +40,16 @@ export interface BuildOptions {
   workers?: AgentWorker[];
   /** Isolation for workers that require a workspace; without one they are refused. */
   workspaces?: WorkspaceProviderPort;
+  /**
+   * Called once with the dev sign-in token and the file it was written to,
+   * so the caller can show it to the person who started the hub. The token
+   * never goes through `log`.
+   */
+  onDevToken?: (token: string, file: string) => void;
 }
+
+/** Name of the dev sign-in token file inside the data directory. */
+export const DEV_TOKEN_FILE = "dev-auth-token";
 
 export interface Hub {
   /** Starts listening; resolves with the address. */
@@ -50,19 +61,29 @@ export interface Hub {
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
   readonly agents: AgentRuntime;
+  /** The dev sign-in token, when --dev-auth is on. */
+  readonly devToken?: string;
 }
 
 export async function buildHub(config: HubConfig, options: BuildOptions = {}): Promise<Hub> {
   const log = options.log ?? ((l: string) => console.log(l));
 
-  let auth: RequestAuthPort = new DenyAllRequestAuth();
+  const authLog = (l: string) => log(`hub: auth: ${l}`);
+  let auth: RequestAuthPort = new DenyAllRequestAuth({ log: authLog });
+  let devToken: string | undefined;
+  const tokenFile = join(config.dataDir, DEV_TOKEN_FILE);
   if (options.devAuth) {
     const host = config.listen.host;
     if (!isLoopback(host) && host !== "localhost") {
       throw new Error(`--dev-auth needs the hub to listen on a loopback address, not "${host}"`);
     }
-    auth = new DevLoopbackRequestAuth({ namespaces: config.devAuthNamespaces });
-    log("hub: DEV SIGN-IN IS ON: every request from this machine is treated as the owner. Never use this outside development.");
+    devToken = DevTokenRequestAuth.newToken();
+    mkdirSync(config.dataDir, { recursive: true });
+    writeFileSync(tokenFile, `${devToken}\n`, { mode: 0o600 });
+    chmodSync(tokenFile, 0o600); // the mode above applies only when the file is new
+    auth = new DevTokenRequestAuth({ grants: [{ token: devToken, id: "dev-owner", namespaces: config.devAuthNamespaces }], log: authLog });
+    log(`hub: DEV SIGN-IN IS ON: requests from this machine carrying the dev token are the owner (token file: ${tokenFile}). Never use this outside development.`);
+    options.onDevToken?.(devToken, tokenFile);
   }
 
   const bus = new InProcessEventBus({
@@ -112,6 +133,8 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     agents,
     components: { "service-manager": manager, runtime, "event-bus": bus, auth, agents },
     version: options.version ?? "0.0.0",
+    publicHosts: config.listen.publicHosts,
+    allowedOrigins: config.allowedOrigins,
     log: (l) => log(`hub: ${l}`),
   });
 
@@ -121,6 +144,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     manager,
     runtime,
     agents,
+    ...(devToken !== undefined ? { devToken } : {}),
     listen: () =>
       new Promise((resolve, reject) => {
         server.once("error", reject);
@@ -138,8 +162,11 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
       await agents.close();
-      manager.close();
+      // Changes in progress finish (an update's health gate is cut short) before
+      // the runtime stops everything, so no process starts after close().
+      await manager.close();
       await runtime.close();
+      if (devToken !== undefined) rmSync(tokenFile, { force: true });
     },
   };
 }

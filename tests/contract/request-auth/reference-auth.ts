@@ -5,10 +5,12 @@
 // - ReferenceIdp issues HMAC-signed bearer tokens and publishes its signing
 //   key; it can be taken offline, as a stopped or unreachable IdP would be.
 // - ReferenceRequestAuth reads "Authorization: Bearer <token>", fetches the
-//   key from the IdP on every request (no cache, so "unreachable" is
-//   observable), verifies signature and expiry, and maps the token's claims to
-//   a principal. Every failure is translated to a Nova error with a fixed
-//   message: no token text, claim or header ever reaches an error.
+//   key from the IdP, verifies signature and expiry, and maps the token's
+//   claims to a principal. Every failure is translated to a Nova error with a
+//   fixed message: no token text, claim or header ever reaches an error or a
+//   log line. Without `keyCacheMs` it fetches the key on every request
+//   (fails closed the moment the IdP is gone); with it, it keeps the last key
+//   for that long (cached keys: keeps working, reports degraded).
 //
 // Token: base64url(JSON claims) "." base64url(HMAC-SHA256(claims part)).
 
@@ -82,32 +84,56 @@ function parseClaims(body: string): Claims | undefined {
 
 export class ReferenceRequestAuth implements RequestAuthPort {
   readonly #idp: ReferenceIdp;
+  readonly #cacheMs: number;
+  readonly #log: (line: string) => void;
+  #cached: { key: Buffer; at: number } | undefined;
 
-  constructor(options: { idp: ReferenceIdp }) {
+  constructor(options: { idp: ReferenceIdp; keyCacheMs?: number; log?: (line: string) => void }) {
     this.#idp = options.idp;
+    this.#cacheMs = options.keyCacheMs ?? 0;
+    this.#log = options.log ?? (() => {});
+  }
+
+  /** Test hook: the cache window ends now. */
+  expireKeyCache(): void {
+    this.#cached = undefined;
+  }
+
+  async #key(): Promise<{ key: Buffer; fresh: boolean } | undefined> {
+    try {
+      const key = await this.#idp.signingKey();
+      if (this.#cacheMs > 0) this.#cached = { key, at: Date.now() };
+      return { key, fresh: true };
+    } catch {
+      if (this.#cached && Date.now() - this.#cached.at < this.#cacheMs) return { key: this.#cached.key, fresh: false };
+      return undefined;
+    }
   }
 
   async authenticate(request: AuthRequest): Promise<Result<Principal>> {
+    const refuse = (why: string) => {
+      this.#log(`reference auth: refused ${request.method} ${request.path}: ${why}`);
+      return deny();
+    };
     const header = request.headers["authorization"];
     // Absent, empty, or sent twice: no single credential to judge.
-    if (typeof header !== "string") return deny();
+    if (typeof header !== "string") return refuse("no single authorization header");
     const match = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(header);
-    if (!match || header.length > MAX_TOKEN) return deny();
+    if (!match || header.length > MAX_TOKEN) return refuse("not a bearer token");
     const [, body = "", signature = ""] = match;
 
-    let key: Buffer;
-    try {
-      key = await this.#idp.signingKey();
-    } catch {
+    const key = await this.#key();
+    if (!key) {
+      this.#log("reference auth: identity provider unreachable");
       return err(new NovaUnavailableError("the identity provider cannot be reached, so sign-in cannot be checked"));
     }
 
-    const expected = Buffer.from(sign(key, body));
+    const expected = Buffer.from(sign(key.key, body));
     const given = Buffer.from(signature);
-    if (expected.length !== given.length || !timingSafeEqual(expected, given)) return deny();
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) return refuse("bad signature");
 
     const claims = parseClaims(body);
-    if (!claims || claims.exp <= Date.now()) return deny();
+    if (!claims || claims.exp <= Date.now()) return refuse("bad or expired claims");
     return ok({ id: claims.sub, kind: claims.kind, via: "reference", namespaces: [...claims.ns] });
   }
 
@@ -117,6 +143,9 @@ export class ReferenceRequestAuth implements RequestAuthPort {
       await this.#idp.signingKey();
       return { status: "healthy", checkedAt };
     } catch {
+      if (this.#cached && Date.now() - this.#cached.at < this.#cacheMs) {
+        return { status: "degraded", checkedAt, message: "the identity provider cannot be reached; using its cached key" };
+      }
       return { status: "unhealthy", checkedAt, message: "the identity provider cannot be reached" };
     }
   }

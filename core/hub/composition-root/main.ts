@@ -1,8 +1,10 @@
 // Starts the hub:  npm run hub [-- --config <file>] [-- --dev-auth]
 //
 //   --config <file>  hub config (JSON); default core/hub/composition-root/hub.dev.json
-//   --dev-auth       DEVELOPMENT ONLY: treat requests from this machine as the owner.
-//                    Without it the hub denies every request (no SSO yet, #27).
+//   --dev-auth       DEVELOPMENT ONLY: the hub makes a random sign-in token, prints it
+//                    once and writes it to <dataDir>/dev-auth-token (0600). Requests
+//                    from this machine with "Authorization: Bearer <token>" are the
+//                    owner. Without it the hub denies every request (no SSO yet, #27).
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,9 +23,20 @@ const version = (JSON.parse(readFileSync(join(import.meta.dirname, "../../packag
 const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
 
 const config = loadHubConfig(values.config);
-const hub = await buildHub(config, { devAuth: values["dev-auth"], version, log });
+const hub = await buildHub(config, {
+  devAuth: values["dev-auth"],
+  version,
+  log,
+  onDevToken: (token, file) => {
+    // Printed once, straight to the terminal, never through the log.
+    process.stdout.write(
+      `\n  DEV sign-in token (also in ${file}):\n\n    ${token}\n\n` +
+        `  curl -H "Authorization: Bearer $(cat ${file})" http://${config.listen.host}:${config.listen.port}/health\n\n`,
+    );
+  },
+});
 await hub.listen();
-log(`hub ${version} listening on ${hub.url()} (data: ${config.dataDir}; sign-in: ${values["dev-auth"] ? "DEV loopback" : "deny all"})`);
+log(`hub ${version} listening on ${hub.url()} (data: ${config.dataDir}; sign-in: ${values["dev-auth"] ? "DEV token" : "deny all"})`);
 
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
