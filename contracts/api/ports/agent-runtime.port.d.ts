@@ -26,6 +26,7 @@ export interface SpawnRequest {
     namespace?: Namespace;
     /** Default: the spawner's tier. */
     approvalTier?: ApprovalTier;
+    /** maxDurationSeconds: running time only (not queued, paused or parked). */
     budget: {
         limitCents: number;
         maxDurationSeconds?: number;

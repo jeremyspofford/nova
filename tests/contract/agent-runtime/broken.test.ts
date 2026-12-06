@@ -7,7 +7,7 @@ import { ok } from "@nova/contracts/errors/result";
 import type { AgentRuntimePort, HandoffHandler } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
 import { openCoreRuntime } from "./core-runtime.ts";
-import { checkDailyCapLateSpend, checkHandoffs, checkSlots, type MakeRuntime } from "./suite.ts";
+import { checkDailyCapLateSpend, checkHandoffs, checkNoStrandedRuns, checkSlots, type MakeRuntime } from "./suite.ts";
 
 /** Wraps every worker's run(); the runtime underneath is the real one. */
 function withWorkers(wrap: (w: AgentWorker, rt: () => AgentRuntimePort) => AgentWorker): MakeRuntime {
@@ -76,5 +76,29 @@ describe("the agent runtime contract suite fails broken runtimes", () => {
       return { runtime: port, tick: () => rt.tick(), close: () => rt.close() };
     };
     expect(await checkHandoffs(make)).toContainEqual(expect.stringMatching(/was not delivered again on the live subscription/));
+  });
+
+  it("a runtime that loses a worker call and leaves its run running (the third review's stranded run)", async () => {
+    // After its first step the call is dropped: the worker underneath is
+    // ended, while the runtime keeps waiting on a step that never comes.
+    const make = withWorkers((w) => ({
+      ...w,
+      run: (ctx: WorkContext) => {
+        const inner = w.run(ctx)[Symbol.asyncIterator]();
+        let pulled = 0;
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              async next(): Promise<IteratorResult<WorkStep>> {
+                if (pulled++ < 1) return inner.next();
+                await inner.return?.();
+                return new Promise<IteratorResult<WorkStep>>(() => {});
+              },
+            };
+          },
+        };
+      },
+    }));
+    expect(await checkNoStrandedRuns(make)).toContainEqual(expect.stringMatching(/is running with no worker call at work and no subagent wait/));
   });
 });

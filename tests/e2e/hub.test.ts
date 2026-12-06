@@ -1,7 +1,7 @@
 // The hub as wired by its composition root: HTTP API, default-deny auth,
 // dev sign-in, Service Manager with the process runtime, events over SSE.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -445,6 +445,26 @@ describe("hub API: background agents", () => {
     expect(list.agents).toHaveLength(0);
     expect((await api(`/api/agents/${r.value.id}`)).status).toBe(404);
     expect((await postJson(`/api/agents/${r.value.id}/stop`, {})).status).toBe(404);
+  });
+
+  // Root ignores directory permissions: the write cannot be made to fail this way.
+  it.skipIf(process.getuid?.() === 0)("answers 503 unavailable when the run files cannot be written, and nothing changes", async () => {
+    await startWithAgents();
+    const r = await spawn();
+    if (!r.ok) throw r.error;
+    const runs = join(dataDir, "agents", "runs");
+    chmodSync(runs, 0o500);
+    try {
+      const stop = await postJson(`/api/agents/${r.value.id}/stop`, {});
+      expect(stop.status).toBe(503);
+      const body = (await stop.json()) as { error: { code: string; message: string } };
+      expect(body.error.code).toBe("unavailable");
+      expect(body.error.message).not.toContain(dataDir);
+      expect(((await (await api(`/api/agents/${r.value.id}`)).json()) as { run: { status: string } }).run.status).toBe("running");
+    } finally {
+      chmodSync(runs, 0o700);
+    }
+    expect((await postJson(`/api/agents/${r.value.id}/stop`, {})).status).toBe(200);
   });
 
   it("reports the agent runtime in /health", async () => {

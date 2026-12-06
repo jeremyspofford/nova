@@ -24,12 +24,18 @@
 //   threw (on the live subscription), and after a restart;
 // - checkpoint / resume over the same files, spend neither lost nor doubled;
 // - interactive work preempts and refuses unknown machines;
-// - retention deletes finished runs past the window.
+// - retention deletes finished runs past the window;
+// - no run is left running without a worker: after every pump, also while
+//   the data directory is read-only and after it is writable again, every
+//   run the runtime says is running has a call of worker.run() at work
+//   (doing a step or waiting on a subagent); port methods answer a failed
+//   write with a Result, health is not healthy while writes fail, and the
+//   runs finish with exact spend once the disk is back.
 //
 // Each guarantee is also exported as a check returning its violations, so
 // tests/contract/agent-runtime/broken.test.ts can prove a broken runtime fails.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -470,6 +476,124 @@ export async function checkRetention(make: MakeRuntime): Promise<string[]> {
   return env.dispose(violations);
 }
 
+/** Every directory under (and including) dir. */
+function directories(dir: string): string[] {
+  return [dir, ...readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(e.parentPath, e.name))];
+}
+
+/**
+ * No run is running without a worker call at work or a subagent wait, after
+ * any pump: while the data directory cannot be written, and after it can be
+ * again. A call of worker.run() counts as at work from its first pull until
+ * its iterable ends (a coordinator inside awaitSubagent is still in its call).
+ */
+export async function checkNoStrandedRuns(make: MakeRuntime): Promise<string[]> {
+  // Root ignores directory permissions: the disk cannot be made to fail this way.
+  if (process.getuid?.() === 0) return [];
+  const violations = new Set<string>();
+  const env = new Env(make);
+  const calls = new Map<string, number>();
+  const enter = (id: string) => calls.set(id, (calls.get(id) ?? 0) + 1);
+  const leave = (id: string) => calls.set(id, (calls.get(id) ?? 1) - 1);
+  const pacer = new Pacer();
+  /** Cents each run's worker reported (each pulled step's spend), redone steps included. */
+  const reported = new Map<string, number>();
+  const count = worker("count", async function* (ctx) {
+    enter(ctx.run.id);
+    try {
+      const total = (ctx.input as { total: number }).total;
+      let done = ((ctx.checkpoint ?? { done: 0 }) as { done: number }).done;
+      while (done < total) {
+        await pacer.next(ctx.signal);
+        done++;
+        reported.set(ctx.run.id, (reported.get(ctx.run.id) ?? 0) + 1);
+        yield { type: "checkpoint", state: { done }, spentCents: 1 };
+      }
+      yield { type: "result", summary: "counted" };
+    } finally {
+      leave(ctx.run.id);
+    }
+  });
+  const coord = worker("coord", async function* (ctx) {
+    enter(ctx.run.id);
+    try {
+      const kid = await ctx.spawnSubagent({ key: "kid", worker: "count", goal: "kid", input: { total: 2 }, budget: { limitCents: 10 } });
+      if (!kid.ok) throw kid.error;
+      const out = await ctx.awaitSubagent(kid.value.id);
+      if (!out.ok) throw out.error;
+      yield { type: "result", summary: "coordinated", spentCents: 1 };
+    } finally {
+      leave(ctx.run.id);
+    }
+  });
+  const dirs = () => directories(env.dir);
+  const setWritable = (yes: boolean) => {
+    for (const d of dirs()) chmodSync(d, yes ? 0o700 : 0o500);
+  };
+  const s = await env.open([count, coord]);
+  const inspect = async (when: string) => {
+    await settle(5);
+    const all = await s.runtime.list();
+    if (!all.ok) {
+      violations.add(`list() failed ${when} (${all.error.code})`);
+      return;
+    }
+    for (const v of all.value) {
+      if (v.run.status === "running" && !((calls.get(v.run.id) ?? 0) > 0)) violations.add(`${when}: a run (${v.run.goal}) is running with no worker call at work and no subagent wait`);
+    }
+  };
+  const pump = async (when: string, rounds: number) => {
+    for (let i = 0; i < rounds; i++) {
+      env.clock.advance(15_000);
+      s.tick();
+      await inspect(when);
+    }
+  };
+  const done: string[] = [];
+  try {
+    const a = await s.runtime.spawn(spawnReq("count", { goal: "a", input: { total: 3 } }));
+    const b = await s.runtime.spawn(spawnReq("count", { goal: "b", input: { total: 3 } }));
+    const c = await s.runtime.spawn(spawnReq("coord", { goal: "c" }));
+    if (!a.ok || !b.ok || !c.ok) return env.dispose(["spawn failed"]);
+    done.push(a.value.id, b.value.id, c.value.id);
+    pacer.release(1);
+    await inspect("before the disk failed");
+
+    setWritable(false);
+    pacer.release(3); // steps whose records cannot be written
+    await inspect("with the disk read-only, after steps");
+    for (const [what, call] of [["stop", () => s.runtime.stop(b.value.id)], ["pause", () => s.runtime.pause(a.value.id)]] as const) {
+      try {
+        const r = await call();
+        if (r.ok && r.value.status === "running") violations.add(`${what}() with the disk read-only answered ok but left the run running`);
+      } catch {
+        violations.add(`${what}() threw with the disk read-only instead of returning a Result`);
+      }
+    }
+    await pump("with the disk read-only, after a pump", 4);
+    if ((await s.runtime.health()).status === "healthy") violations.add("health() said healthy while the runtime could not write");
+
+    setWritable(true);
+    await pump("after the disk came back", 4);
+    // Whatever the owner pause did, let the run go on.
+    const va = await view(s.runtime, a.value.id);
+    if (va?.run.status === "paused") await s.runtime.resume(a.value.id);
+    if (!(await untilDone(s.runtime, done, () => pacer.release(5)))) violations.add("the runs did not finish after the disk came back");
+    await inspect("after the runs finished");
+    for (const id of [a.value.id, b.value.id]) {
+      const v = await view(s.runtime, id);
+      if (v?.run.status !== "succeeded" && v?.run.status !== "cancelled") violations.add(`run ${v?.run.goal} ended ${v?.run.status}, not succeeded or cancelled`);
+      // Every cent reported is charged once: a step redone after a failed write was paid for twice.
+      if (v?.spentCents !== reported.get(id)) violations.add(`run ${v?.run.goal} shows ${v?.spentCents} spent; its worker reported ${reported.get(id)}`);
+    }
+    await pump("at the end", 1);
+    if ((await s.runtime.health()).status !== "healthy") violations.add("health() did not come back to healthy once the disk could be written and every run was recovered");
+  } finally {
+    setWritable(true);
+  }
+  return env.dispose([...violations]);
+}
+
 export function agentRuntimeContract(name: string, make: MakeRuntime): void {
   describe(`agent runtime contract: ${name}`, () => {
     it("never more working runs than slots, also when coordinators race their waits", async () => expect(await checkSlots(make)).toEqual([]));
@@ -482,5 +606,6 @@ export function agentRuntimeContract(name: string, make: MakeRuntime): void {
     it("checkpoint and resume over the same files", async () => expect(await checkResume(make)).toEqual([]));
     it("interactive work preempts", async () => expect(await checkInteractive(make)).toEqual([]));
     it("retention", async () => expect(await checkRetention(make)).toEqual([]));
+    it("no run is left running without a worker, also when writes fail", async () => expect(await checkNoStrandedRuns(make)).toEqual([]));
   });
 }

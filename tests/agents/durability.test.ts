@@ -75,15 +75,21 @@ describe("handoffs are delivered at least once", () => {
 
   it("a run that finishes while the runtime opens is handed over to a handler that subscribes after open()", async () => {
     h = harness();
-    const rt1 = await open(h, { workers: [counter("count", new Pacer()).worker] });
+    const pacer = new Pacer();
+    // No housekeeping tick in this runtime's life: the time cap is first checked at the next open.
+    const rt1 = await open(h, { workers: [counter("count", pacer).worker], tickMs: 3600_000 });
     const run = must(await rt1.spawn(spawnReq("count", { budget: { limitCents: 10, maxDurationSeconds: 60 } })));
+    await settle();
+    h.clock.advance(61_000); // running for 61 s ...
+    pacer.release(1); // ... and a step records that
+    await settle();
     await rt1.close();
-    h.clock.advance(120_000);
+    h.clock.advance(120_000); // the hub is down: that time does not count, the 61 s do
     const rt2 = await open(h, { workers: [counter("count", new Pacer()).worker] });
     expect(must(await rt2.get(run.id)).run.status).toBe("failed"); // timed out during open()
     const got = collect(rt2);
     await settle();
-    expect(got).toEqual([{ runId: run.id, to: SESSION, kind: "finished", status: "failed", spentCents: 0, error: { code: "timeout", retryable: true } }]);
+    expect(got).toEqual([{ runId: run.id, to: SESSION, kind: "finished", status: "failed", spentCents: 1, error: { code: "timeout", retryable: true } }]);
   });
 
   it("a handler that throws has not taken the handoff: it comes again on the next subscription", async () => {

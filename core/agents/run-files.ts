@@ -63,6 +63,12 @@ export interface RunRecordFile {
    * an onHandoff handler has taken it. One not taken is handed over again.
    */
   handoff?: { seq: number; kind: "parked" | "finished"; taken: boolean };
+  /**
+   * Time spent in status "running", in ms, up to the last write (for
+   * budget.maxDurationSeconds). Time queued, paused or parked never counts;
+   * nor does time the hub was down.
+   */
+  runningMs?: number;
 }
 
 export interface CheckpointFile {
@@ -142,6 +148,13 @@ export class RunFiles {
 
   save(record: RunRecordFile): void {
     writeJsonAtomic(join(this.#runs, `${this.#check(record.run.id)}.json`), record);
+  }
+
+  /** Throws when a run record could not be written now (the directory is read-only, full or gone). */
+  probe(): void {
+    const path = join(this.#runs, ".probe");
+    writeJsonAtomic(path, { probe: true });
+    rmSync(path, { force: true });
   }
 
   #checkpointPath(runId: string, seq: number): string {

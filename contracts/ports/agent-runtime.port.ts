@@ -36,7 +36,14 @@
 //   runs pause until the next day. Limits apply between steps: the step that
 //   crosses one is kept (its checkpoint saved, its result delivered). Every
 //   cent a worker reports is charged, also spend it reports after its run was
-//   paused, preempted, paced, moved or stopped.
+//   paused, preempted, paced, moved or stopped. A call abandoned while it
+//   held a slot keeps that slot until it has ended (or a bounded drain time
+//   has passed), so a run paused and resumed at once never has two calls of
+//   run() at work on one slot.
+// - budget.maxDurationSeconds counts only time the run spends running
+//   (including waiting on its subagents); time queued, paused or parked, and
+//   time the hub is down, does not count. A run past it fails with
+//   NovaTimeoutError.
 // - Interactive work always wins and is never paced: beginInteractive() never
 //   fails for budget or limits (only for a machine or seat that is not
 //   configured), and background runs on that machine or seat pause
@@ -54,6 +61,16 @@
 //   it); it never silently starts over. Configuration drift (a run's machine
 //   or seat no longer configured, its worker no longer registered) never
 //   stops the runtime from opening: the run waits, with a code saying why.
+// - A disk that will not take a write never strands a run. Every method
+//   answers it with a Result (NovaUnavailableError, never a throw, never a
+//   path or the system's message) and changes nothing: a run stays in the
+//   state its files say. A run whose step could not be recorded is queued to
+//   resume from its last committed checkpoint, so no run is ever "running"
+//   without a worker at work or a subagent wait; every cent its worker
+//   reported stays charged (a step redone after such a failure was paid for
+//   twice and is charged twice). health() is degraded, with the error code,
+//   until every such run is written and recovered and the disk takes writes
+//   again.
 // - Visible and killable. list() returns every run with what it is doing, how
 //   long it has existed and what it has spent; pause/resume/stop act on any run.
 //   A finished run is kept for a configured retention window, then deleted
@@ -90,6 +107,7 @@ export interface SpawnRequest {
   namespace?: Namespace;
   /** Default: the spawner's tier. */
   approvalTier?: ApprovalTier;
+  /** maxDurationSeconds: running time only (not queued, paused or parked). */
   budget: { limitCents: number; maxDurationSeconds?: number };
   /** Machine to run on. Default: the runtime's default machine, or the chosen seat's machine. */
   machine?: string;

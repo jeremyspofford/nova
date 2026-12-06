@@ -49,11 +49,26 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   (workspace acquire throwing, a write failing) go to health, never unhandled;
   an unreadable checkpoint parks the run; pruned coordinators leave the child
   index; the demo logs no run text.
+- PR #6 third review fixes (2026-12-06): a failed disk write never strands a
+  run: state changes are written before the worker is touched (a failed one
+  changes nothing), every port method returns `unavailable` instead of
+  throwing (HTTP 503), a step that could not be recorded abandons its call
+  and queues the run from its last committed checkpoint, the pump rewrites
+  unwritten records and redoes cut-short stops/pauses/preemptions, and
+  health stays degraded (with the code) until all of that went through and
+  the disk takes a probe write. An abandoned call keeps its slot (a hold)
+  until it has drained (at most `abortDrainMs`). Handoffs are marked taken
+  by sequence number. A coordinator's step without a slot waits for the
+  slot. `maxDurationSeconds` counts running time only (`runningMs`). A
+  runtime write error is never recorded as the worker failing.
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
-  `durability.test.ts` (9), `recovery.test.ts` (16), `crash.test.ts` (2:
+  `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
+  third review: read-only runs/ repros, port Results, live work and budget
+  stops under a failing disk, slot holds, handoff seq, slotless steps,
+  running time), `crash.test.ts` (2:
   a crash after every write, spend exact, no duplicate subagent), API e2e,
-  `tests/contract/agent-runtime/` (runtime port suite, 10, + 3 broken
-  runtimes), `tests/contract/agent-worker/` (worker port suite on
+  `tests/contract/agent-runtime/` (runtime port suite, 11 incl. "no run
+  running without a worker, also when writes fail", + 4 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
   count-files, counter, paidCalls, fakeSeatWorker + broken workers),
   workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
   (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from
@@ -162,5 +177,5 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
   12. Handoffs are at-least-once (a handler may see one twice; dedupe by runId + kind). A result
      whose own spend crosses the run's envelope or the daily cap is kept (succeeds); the limit
      applies from the next step.
-  10. Wall-clock cap (maxDurationSeconds) counts from run creation, including paused/parked time.
+  10. maxDurationSeconds counts running time only (not queued, paused, parked, or hub down); changed in the third PR #6 review.
   11. No limit on concurrent idle-loop runs (spec says "the" idle loop; not enforced).

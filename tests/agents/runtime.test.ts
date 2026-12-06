@@ -329,6 +329,8 @@ describe("preemption: live owner work pauses background runs on that machine or 
     const lease = must(rt.beginInteractive({ seat: "claude-a" }));
     expect(must(await rt.get(run.id)).run.pauseReason).toBe("preempted");
     lease.end();
+    // The seat takes one run: the preempted call keeps it until it has ended.
+    await settle();
     expect(await status(rt, run.id)).toBe("running");
   });
 });
