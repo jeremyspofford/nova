@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nova.invalid/contracts/events/base-events.schema.json",
   "title": "BaseEvent",
-  "description": "The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
+  "description": "The first events the hub needs: service health status, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
   "oneOf": [
     { "$ref": "#/$defs/ServiceHealthChangedEvent" },
     { "$ref": "#/$defs/AgentSpawnedEvent" },
@@ -13,13 +13,21 @@
   "$defs": {
     "ServiceHealthChangedPayload": {
       "title": "ServiceHealthChangedPayload",
+      "description": "A service's health status changed. Statuses and capability ids only: no health message (free text that can quote a failing request); read it from the service's health() when needed.",
       "type": "object",
       "additionalProperties": false,
       "required": ["serviceId", "previous", "current"],
       "properties": {
         "serviceId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" },
         "previous": { "$ref": "../schemas/common.schema.json#/$defs/HealthStatus" },
-        "current": { "$ref": "../schemas/common.schema.json#/$defs/ServiceHealth" }
+        "current": { "$ref": "../schemas/common.schema.json#/$defs/HealthStatus" },
+        "missingCapabilities": {
+          "description": "Optional capabilities unavailable now, so core can degrade gracefully.",
+          "type": "array",
+          "items": { "$ref": "../schemas/common.schema.json#/$defs/CapabilityId" },
+          "maxItems": 64,
+          "uniqueItems": true
+        }
       }
     },
     "AgentSpawnedPayload": {
@@ -35,7 +43,11 @@
         "approvalTier": { "$ref": "../schemas/common.schema.json#/$defs/ApprovalTier" },
         "budget": { "$ref": "../schemas/common.schema.json#/$defs/BudgetEnvelope" },
         "machine": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]+$" }
-      }
+      },
+      "oneOf": [
+        { "description": "A subagent names the coordinator run it reports to (as in the run record).", "required": ["parentRunId"], "properties": { "kind": { "const": "subagent" } } },
+        { "properties": { "kind": { "enum": ["worker", "scheduled", "idle"] } } }
+      ]
     },
     "AgentFinishedPayload": {
       "title": "AgentFinishedPayload",

@@ -1,18 +1,18 @@
-import type { Namespace, Timestamp } from "../schemas/common.ts";
+import type { EventType, Namespace, Timestamp } from "../schemas/common.ts";
 /** Who emitted the event. */
 export interface EventSource {
     kind: "core" | "service" | "adapter" | "agent" | "device";
     /** An identifier such as 'agents', 'search-searxng' or 'claude@dell', never text. */
     id: string;
 }
-/** Every event on the hub's event bus (rule 5: services talk only through port calls or contract events). The type names a family and an event, e.g. 'agent.spawned', 'memory.deleted', 'service.health-changed'. */
+/** The base every event on the hub's event bus composes (rule 5: services talk only through port calls or contract events). Not publishable on its own: its payload is open, so the bus validates each event against its type's own schema (a core type in BaseEvent, or an extension type registered from a manifest's events) and refuses a type that has none (ADR 0001). Publishers take BaseEvent, not EventEnvelope. */
 export interface EventEnvelope {
     /** Envelope format version. */
     specVersion: 1;
     /** Unique per event; consumers de-duplicate on it. An identifier, never text. */
     id: string;
-    /** '<family>.<event>', lower-case, hyphens inside words. */
-    type: string;
+    /** Names the event's schema. A type with no registered schema is refused, never envelope-checked only. */
+    type: EventType;
     time: Timestamp;
     /** Namespace the event belongs to. Subscribers only receive events from namespaces they may access. */
     namespace: Namespace;
@@ -22,7 +22,7 @@ export interface EventEnvelope {
     correlationId?: string;
     /** Id of the event that caused this one. */
     causationId?: string;
-    /** Event-specific body; its shape is fixed by the event type, which replaces this open object with its own closed payload (ADR 0001: identifiers, never content). */
+    /** Event-specific body. Open here only because this is the base: each event type replaces it with its own closed payload (ADR 0001: identifiers, never content). */
     payload: Record<string, unknown>;
 }
 /** The JSON Schema (draft 2020-12) these types are generated from. */
@@ -30,7 +30,7 @@ export declare const envelopeSchema: {
     readonly $schema: "https://json-schema.org/draft/2020-12/schema";
     readonly $id: "https://nova.invalid/contracts/events/envelope.schema.json";
     readonly title: "EventEnvelope";
-    readonly description: "Every event on the hub's event bus (rule 5: services talk only through port calls or contract events). The type names a family and an event, e.g. 'agent.spawned', 'memory.deleted', 'service.health-changed'.";
+    readonly description: "The base every event on the hub's event bus composes (rule 5: services talk only through port calls or contract events). Not publishable on its own: its payload is open, so the bus validates each event against its type's own schema (a core type in BaseEvent, or an extension type registered from a manifest's events) and refuses a type that has none (ADR 0001). Publishers take BaseEvent, not EventEnvelope.";
     readonly type: "object";
     readonly additionalProperties: false;
     readonly required: readonly ["specVersion", "id", "type", "time", "namespace", "source", "payload"];
@@ -47,9 +47,8 @@ export declare const envelopeSchema: {
             readonly pattern: "^[A-Za-z0-9_-]+$";
         };
         readonly type: {
-            readonly description: "'<family>.<event>', lower-case, hyphens inside words.";
-            readonly type: "string";
-            readonly pattern: "^[a-z]+(-[a-z]+)*(\\.[a-z]+(-[a-z]+)*)+$";
+            readonly description: "Names the event's schema. A type with no registered schema is refused, never envelope-checked only.";
+            readonly $ref: "../schemas/common.schema.json#/$defs/EventType";
         };
         readonly time: {
             readonly $ref: "../schemas/common.schema.json#/$defs/Timestamp";
@@ -93,7 +92,7 @@ export declare const envelopeSchema: {
             readonly pattern: "^[A-Za-z0-9_-]+$";
         };
         readonly payload: {
-            readonly description: "Event-specific body; its shape is fixed by the event type, which replaces this open object with its own closed payload (ADR 0001: identifiers, never content).";
+            readonly description: "Event-specific body. Open here only because this is the base: each event type replaces it with its own closed payload (ADR 0001: identifiers, never content).";
             readonly type: "object";
         };
     };

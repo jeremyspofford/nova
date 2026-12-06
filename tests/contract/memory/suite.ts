@@ -11,7 +11,8 @@
 // disk is checked by its own tests (e.g. tests/e2e/memory-store.test.ts).
 
 import { describe, expect, it } from "vitest";
-import type { BusEvent, EventBusPort, EventFilter, EventHandler } from "@nova/contracts/ports/event-bus.port";
+import type { BaseEvent } from "@nova/contracts/events/base-events";
+import type { EventBusPort, EventFilter, EventHandler } from "@nova/contracts/ports/event-bus.port";
 import { InProcessEventBus } from "@nova/core/hub/event-bus";
 import { validateEvent } from "@nova/shared/event-validator";
 import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
@@ -19,11 +20,11 @@ import { provenance } from "../../fixtures/memory/records.ts";
 
 /** The real validating bus, recording what it accepted and what it refused. */
 export class RecordingBus implements EventBusPort {
-  readonly events: BusEvent[] = [];
+  readonly events: BaseEvent[] = [];
   readonly rejected: { type: string; message: string }[] = [];
   readonly #bus = new InProcessEventBus({ validate: validateEvent });
 
-  async publish(event: BusEvent) {
+  async publish(event: BaseEvent) {
     const r = await this.#bus.publish(event);
     if (r.ok) this.events.push(structuredClone(event));
     else this.rejected.push({ type: event.type, message: `${r.error.message} ${JSON.stringify(r.error.details)}` });

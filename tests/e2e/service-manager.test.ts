@@ -43,7 +43,7 @@ async function start(dir = dataDir): Promise<Harness> {
   const bus = new InProcessEventBus({ validate: validateEvent });
   const events: ServiceHealthChangedPayload[] = [];
   bus.subscribe({ namespaces: ["system"], types: ["service.health-changed"] }, (e) => {
-    events.push(e.payload as unknown as ServiceHealthChangedPayload);
+    if (e.type === "service.health-changed") events.push(e.payload);
   });
   const logs: string[] = [];
   const manager = await ServiceManager.open({ dataDir: dir, runtime, bus, policy: POLICY, log: (l) => logs.push(l) });
@@ -98,8 +98,8 @@ describe("Service Manager", () => {
     const h = await start();
     const r = await h.manager.install(fx.service({ id: "demo", version: "1.0.0" }));
     expect(r.ok && r.value).toMatchObject({ serviceId: "demo", state: "running", active: { version: "1.0.0", status: "active" } });
-    await waitFor("healthy event", () => h.events.find((e) => e.current.status === "healthy"));
-    expect(h.events[0]).toMatchObject({ serviceId: "demo", previous: "unknown", current: { status: "healthy" } });
+    await waitFor("healthy event", () => h.events.find((e) => e.current === "healthy"));
+    expect(h.events[0]).toMatchObject({ serviceId: "demo", previous: "unknown", current: "healthy" });
     expect(fileOf(h.dataDir, "demo")).toMatchObject({ serviceId: "demo", state: "running", lastChange: { action: "install", outcome: "succeeded" } });
     const list = await h.manager.list();
     expect(list.ok && list.value.map((s) => s.serviceId)).toEqual(["demo"]);
@@ -131,11 +131,13 @@ describe("Service Manager", () => {
     await healthIs(h, "flip", "healthy");
     const url = await baseUrl(h, "flip");
     await post(url, "/unhealthy");
-    await waitFor("unhealthy event", () => h.events.find((e) => e.current.status === "unhealthy"));
+    await waitFor("unhealthy event", () => h.events.find((e) => e.current === "unhealthy"));
     await post(url, "/healthy");
-    await waitFor("second healthy event", () => h.events.filter((e) => e.current.status === "healthy").length === 2);
-    expect(h.events.map((e) => `${e.previous}->${e.current.status}`)).toEqual(["unknown->healthy", "healthy->unhealthy", "unhealthy->healthy"]);
-    expect(h.events[1]?.current.message).toContain("503");
+    await waitFor("second healthy event", () => h.events.filter((e) => e.current === "healthy").length === 2);
+    expect(h.events.map((e) => `${e.previous}->${e.current}`)).toEqual(["unknown->healthy", "healthy->unhealthy", "unhealthy->healthy"]);
+    // The check's message stays in the service record; the event carries statuses only (ADR 0001).
+    expect(h.events.every((e) => !("message" in e) && typeof e.current === "string")).toBe(true);
+    expect(h.logs.some((l) => l.startsWith("flip is unhealthy (") && l.includes("503"))).toBe(true);
   });
 
   it("publishes unhealthy when the process dies", async () => {
@@ -143,8 +145,9 @@ describe("Service Manager", () => {
     await h.manager.install(fx.service({ id: "crash", version: "1.0.0" }));
     await healthIs(h, "crash", "healthy");
     await post(await baseUrl(h, "crash"), "/exit");
-    const e = await waitFor("unhealthy event", () => h.events.find((x) => x.current.status === "unhealthy"));
-    expect(e.current.message).toMatch(/exited|refused|request failed/);
+    const e = await waitFor("unhealthy event", () => h.events.find((x) => x.current === "unhealthy"));
+    expect(Object.keys(e).sort()).toEqual(["current", "previous", "serviceId"]);
+    expect(h.logs.some((l) => /crash is unhealthy \((.*)(exited|refused|request failed)/.test(l))).toBe(true);
   });
 
   it("update: stages, health-checks and promotes a healthy new version", async () => {
