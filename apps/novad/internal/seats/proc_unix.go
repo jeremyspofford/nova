@@ -9,8 +9,13 @@ import (
 )
 
 // setGroup puts the CLI in its own process group, so stopping a turn also
-// stops whatever the CLI started (a shell command, a subagent).
-func setGroup(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+// stops whatever the CLI started (a shell command, a subagent); on Linux the
+// CLI also dies with novad (dieWithNovad).
+func setGroup(cmd *exec.Cmd) {
+	a := &syscall.SysProcAttr{Setpgid: true}
+	dieWithNovad(a)
+	cmd.SysProcAttr = a
+}
 
 func interrupt(cmd *exec.Cmd) {
 	if cmd.Process != nil {

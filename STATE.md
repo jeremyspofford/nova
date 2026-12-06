@@ -116,6 +116,53 @@ Review 1 (2026-12-06), all findings fixed:
    nothing answered"); keeping it in the field too would invite a duplicate.
    Every refusal before storing keeps the text in the field.
 
+## Merged milestone: seat driving hardening (#23 MERGED 25578e8)
+
+Seat driving hardening (review 2 of #22, follow-up PR). Branch
+`phase1/seat-driving-hardening` (from main 4c9f393, which has #22), worktree
+`.worktrees/p1-7-seat-hardening`. Design note updated in place
+(`docs/plans/phase1-seat-driving.md`: D2, D3, D4, sources).
+
+### Done
+
+1. Reads outside the project: pinned `--settings` adds
+   `permissions.blockReadsOutsideWorkingDirectories:true` (needs 2.1.257);
+   seats.json refuses project folders that are `/`, a top-level folder,
+   `$HOME` or an ancestor (as written and after links). Residual, documented:
+   `additionalDirectories` in the user's own settings still count as working
+   directories (lists merge; `--settings` cannot remove them).
+2. `--no-session-persistence` pinned; floor raised to 2.1.323 (that release
+   removes long tool results of such a run from disk). D2 updated.
+3. Relay: a usage-limit mark is accepted only from a device whose paired name
+   is the seat's machine, with no other online device of that name; online
+   or not does not matter.
+4. Relay: a gap on the first event ends `turn()` at once.
+5. novad: a turn stops counting as busy (and as running) once its terminal
+   event is emitted; the CLI is stopped and its group killed in the background.
+6. novad: output closed but CLI alive -> after `OutputGrace` (5 s) the group is
+   killed and the turn ends `cli-failed` (no new code: a new enum value would be
+   a breaking contract change).
+7. novad: `privateFile` walks every hop of a link chain (folder of each hop
+   checked; > 40 hops refused).
+8. novad: not-signed-in lasts until `claude auth status` exits 0 (probed every
+   60 s from Offers, never with a prompt).
+9. Hub config: `kind: subscription` + `location: local` refused (D3).
+10. Relay: dead stop branch in `events()` removed.
+11. novad: `Pdeathsig: SIGKILL` on Linux; macOS/BSD/Windows fallbacks documented
+    (proc_unix_nolinux.go, proc_other.go).
+12. novad: `refused()` and the 404 long back-off need `HubError.Signed`; unsigned
+    errors retry with back-off. Elsewhere in novad only `IsUnknownDevice` acts on
+    a refusal, and it already requires `Signed`.
+
+Tests: `apps/novad/internal/seats/review2_test.go`, two cases in
+`apps/novad/internal/agent/seats_test.go`, `tests/seats/relay-review2.test.ts`.
+
+### Next
+
+- PR review; owner's manual check with the real CLI (PR body).
+- Then: Codex and Gemini drivers, runtime seat client (#20 item 3), herdr host (D1).
+
+
 ## Merged milestone: seat driving (#22 MERGED 4c9f393)
 
 Phase 1 item 3, part B — seat driving: subscription seats (Claude Code CLI
@@ -276,6 +323,8 @@ review fixes) follows "Merged to main".
   sessions; `/api/seats`, `/api/sessions`).
 - #22 phase1/seat-driving — 4c9f393 (subscription seats driven through
   novad into chat; `ports/seat-driver.port`, `schemas/seat-drive`).
+- #23 phase1/seat-driving-hardening — 25578e8 (review 2 of #22: reads
+  outside the project blocked, usage-limit marks from the bound machine only).
 
 ### #5 memory files: done
 
