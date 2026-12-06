@@ -91,11 +91,7 @@
       "additionalProperties": false,
       "required": ["name", "optional", "supported"],
       "properties": {
-        "name": {
-          "description": "'<port>.<capability>', e.g. 'search.extract'.",
-          "type": "string",
-          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*$"
-        },
+        "name": { "$ref": "common.schema.json#/$defs/CapabilityId" },
         "optional": { "description": "Whether the port marks this capability optional.", "type": "boolean" },
         "supported": { "type": "boolean" },
         "note": { "description": "Known gap, in plain words.", "type": "string", "maxLength": 512 }

@@ -47,7 +47,16 @@
 //
 // Also rejected, because they would silently mean something else: structural
 // keywords next to "$ref", a "type" its "enum"/"const" values do not match,
-// and a "required" key missing from "properties".
+// a "required" key missing from "properties", an allOf member with no "type"
+// or "$ref" (it could only add rules the type would drop), object keywords
+// without "type": "object" and "items" without "type": "array" (the schema
+// would accept every other type, the TS type would be `unknown`), a plain
+// oneOf/anyOf whose members can overlap (checkDisjoint), and allOf over a
+// closed base that adds or requires a property the base does not declare, or
+// "additionalProperties": false next to allOf (both reject every value).
+//
+// A closed empty object generates `Record<string, never>`: TS's `{}` accepts
+// every non-nullish value.
 //
 // Arrays: "maxItems": 0 generates the empty tuple `[]`; "minItems" >= 1
 // generates a non-empty tuple `[T, ...T[]]`.
@@ -202,6 +211,12 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
     }
   }
   checkTypeMatchesValues(ctx, s, path);
+  // Without "type", JSON Schema applies these only to values of that type and
+  // lets every other value through, so the generated type would be `unknown`.
+  for (const k of ["properties", "required", "additionalProperties"]) {
+    if (k in s && s["type"] !== "object") fail(ctx, `at ${path}: "${k}" needs "type": "object" next to it (without it the schema accepts any non-object, and the type would be unknown)`);
+  }
+  if ("items" in s && s["type"] !== "array") fail(ctx, `at ${path}: "items" needs "type": "array" next to it (without it the schema accepts any non-array, and the type would be unknown)`);
   const parts: string[] = [];
 
   if (hasUnionGroups(s)) return discriminatedUnion(ctx, s, path, indent);
@@ -219,6 +234,7 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
     parts.push(s["enum"].map(literal).join(" | "));
   } else if (Array.isArray(s["oneOf"]) || Array.isArray(s["anyOf"])) {
     const alts = (s["oneOf"] ?? s["anyOf"]) as Schema[];
+    checkDisjoint(ctx, alts, path);
     checkClosedUnion(ctx, alts, path);
     parts.push(alts.map((a, i) => paren(typeOf(ctx, a, `${path}/oneOf/${i}`, false, indent))).join(" | "));
   } else if ("type" in s) {
@@ -227,15 +243,27 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
 
   if (Array.isArray(s["allOf"])) {
     const own = isObj(s["properties"]) ? s["properties"] : {};
+    // additionalProperties does not see into allOf: next to it, `false`
+    // rejects every property the composed schemas declare.
+    if (s["additionalProperties"] === false) {
+      fail(ctx, `at ${path}: "additionalProperties": false next to "allOf" rejects every property the allOf members declare (close the base instead)`);
+    }
     const composed = (s["allOf"] as Schema[])
       .map((a, i) => {
         const where = `${path}/allOf/${i}`;
+        // A member with no type or $ref only adds rules (required, const, ...)
+        // the generated type could not show, so it is refused, not dropped.
+        if (isObj(a)) checkKeywords(ctx, a, where);
+        if (isObj(a) && !("type" in a) && !("$ref" in a)) {
+          fail(ctx, `at ${where}: an allOf member needs "type" or "$ref" (a member that only adds rules would be missing from the type; put the rule on the schema itself or in a discriminated union)`);
+        }
+        if (isObj(a) && typeof a["$ref"] === "string") checkClosedBase(ctx, a["$ref"], s, where);
         const t = typeOf(ctx, a, where, false, indent);
         const replaced = isObj(a) && typeof a["$ref"] === "string" ? replacedKeys(ctx, a["$ref"], own, where) : [];
         // Omit<...> is one type even though its key list holds "|": never parenthesised.
         return replaced.length > 0 ? { t: `Omit<${t}, ${replaced.map((k) => JSON.stringify(k)).join(" | ")}>`, atom: true } : { t, atom: false };
       })
-      // A member that only constrains (e.g. an if/then rule) adds no type.
+      // `true` adds nothing.
       .filter(({ t }) => t !== "unknown");
     const all = [...composed, ...parts.map((t) => ({ t, atom: false }))];
     if (all.length === 0) return "unknown";
@@ -300,7 +328,8 @@ function objectType(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: st
     if (lines.length === 0) return `Record<string, ${t}>`;
     lines.push(`${inner}[key: string]: ${t};`);
   }
-  if (lines.length === 0) return "{}";
+  // `{}` in TS accepts any non-nullish value; a closed empty object accepts only {}.
+  if (lines.length === 0) return ap === false ? "Record<string, never>" : "{}";
   return `{\n${lines.join("\n")}\n${indent}}`;
 }
 
@@ -389,6 +418,68 @@ function replacedKeys(ctx: Ctx, ref: string, own: { [k: string]: Json }, where: 
     out.push(key);
   }
   return out;
+}
+
+/**
+ * An allOf $ref to a closed base (additionalProperties: false): the base
+ * rejects any property it does not declare, so the composing schema may only
+ * redeclare (narrow) the base's properties and require ones it declares.
+ * Anything else makes a schema that rejects every value its type accepts.
+ */
+function checkClosedBase(ctx: Ctx, ref: string, s: { [k: string]: Json }, where: string): void {
+  const { schema: base } = deref(ctx, { $ref: ref }, ctx.file, where);
+  if (!isObj(base) || base["additionalProperties"] !== false) return;
+  const baseProps = isObj(base["properties"]) ? base["properties"] : {};
+  for (const key of Object.keys(isObj(s["properties"]) ? s["properties"] : {})) {
+    if (!(key in baseProps)) fail(ctx, `at ${where}: "${key}" is not a property of the closed allOf base, which rejects it (declare it in the base)`);
+  }
+  for (const key of Array.isArray(s["required"]) ? s["required"].map(String) : []) {
+    if (!(key in baseProps)) fail(ctx, `at ${where}: required "${key}" is not a property of the closed allOf base, so nothing could satisfy it`);
+  }
+}
+
+/** The const/enum values a schema is limited to, if it is. */
+const valuesOf = (s: { [k: string]: Json }): Json[] | undefined => ("const" in s ? [s["const"]!] : Array.isArray(s["enum"]) ? s["enum"] : undefined);
+
+/**
+ * True when no value can match both schemas: they admit different JSON
+ * types, their const/enum values do not meet, or they are objects told apart
+ * by a required property (excludes()). Anything else counts as overlapping.
+ */
+function disjoint(ctx: Ctx, a: Json, b: Json, where: string): boolean {
+  const A = deref(ctx, a, ctx.file, where);
+  const B = deref(ctx, b, ctx.file, where);
+  if (A.schema === false || B.schema === false) return true;
+  if (!isObj(A.schema) || !isObj(B.schema)) return false;
+  const loose = (t: string | undefined): string | undefined => (t === "integer" ? "number" : t);
+  const ta = loose(singleType(ctx, A.schema, A.file, where));
+  const tb = loose(singleType(ctx, B.schema, B.file, where));
+  if (ta !== undefined && tb !== undefined && ta !== tb) return true;
+  const va = valuesOf(A.schema);
+  const vb = valuesOf(B.schema);
+  if (va && vb && !va.some((x) => vb.some((y) => sameJson(x, y)))) return true;
+  // excludes() resolves "#..." refs against the file being generated, so it
+  // only judges members that live in that file.
+  if (ta === "object" && tb === "object" && A.file === ctx.file && B.file === ctx.file && isObj(A.schema["properties"]) && isObj(B.schema["properties"])) {
+    const req = (o: { [k: string]: Json }): Set<string> => new Set(Array.isArray(o["required"]) ? o["required"].map(String) : []);
+    return excludes(ctx, A.schema["properties"], req(A.schema), B.schema["properties"], req(B.schema));
+  }
+  return false;
+}
+
+/**
+ * The members of a plain oneOf/anyOf must exclude each other. A TS union
+ * accepts a value that matches two members; oneOf rejects it. (anyOf would
+ * accept it, but one rule for both keeps a union readable as a choice.)
+ */
+function checkDisjoint(ctx: Ctx, alts: Schema[], path: string): void {
+  for (let i = 0; i < alts.length; i++) {
+    for (let j = i + 1; j < alts.length; j++) {
+      if (!disjoint(ctx, alts[i] as Json, alts[j] as Json, `${path}/oneOf/${i}`)) {
+        fail(ctx, `at ${path}: union members ${i} and ${j} can overlap (give them different types or values, or a required property with different const values)`);
+      }
+    }
+  }
 }
 
 /** A closed object: properties, "additionalProperties": false, and no union of its own. */

@@ -59,6 +59,24 @@ event's closed one. A redeclared property must narrow the base one.
 conditional, so the schema would reject values its type accepts. Write the
 rule as a union instead.
 
+The generator also throws, rather than generate a type that says something
+else than the schema, on:
+
+- an `allOf` member with no `type` or `$ref` (a member that only adds
+  `required` or a `const` would be missing from the type);
+- `properties` / `required` / `additionalProperties` without `"type":
+  "object"`, or `items` without `"type": "array"` (the schema would accept any
+  other type, the type would be `unknown`);
+- a plain `oneOf` / `anyOf` whose members can overlap: members must differ in
+  JSON type, in their `const`/`enum` values, or (objects in the same file) on
+  a required property's values / one requiring what the other forbids;
+- `allOf` over a closed base (`additionalProperties: false`) that adds a
+  property or requires one the base does not declare, and
+  `additionalProperties: false` next to `allOf` (both reject every value).
+
+A closed empty object generates `Record<string, never>` (`{}` would accept
+any non-nullish value).
+
 Manifests are validated at runtime by `packages/shared/src/manifest-validator.ts`
 (it needs Ajv, so it cannot live here).
 
@@ -82,7 +100,12 @@ and the type of each (`ERROR_DETAIL_RULES` / `ERROR_DETAIL_KEYS` in
 { service, status, summary }`, `unavailable` -> nothing). Every other key is
 dropped, whatever it holds, when an error is built, when it is serialised
 (`toWire()`) and when one is received (`fromWire()`); the constructors take
-no free-form details at all. Adding a key is a contract change.
+no free-form details at all. The wire schema says the same: a `oneOf` on
+`code` allows each code only its own keys (a test keeps it in step with
+`ERROR_DETAIL_RULES`), so another language's error is rejected the same way.
+Identifier fields (`namespace`, `capability`, `cause.service`) must match the
+schema's `Namespace` / `CapabilityId` / `Identifier` pattern, or they are
+dropped. Adding a key is a contract change.
 
 Why an allow-list: pattern redaction can never recognise every credential,
 and it cannot recognise the owner's text at all, so it is not what keeps
@@ -91,9 +114,10 @@ details clean. It is still applied on top: allowed strings go through
 `issues[].path`, `upstream.service`, `capability`) are read back from the
 cleaned details. Messages are free text and only pattern-redacted
 (`redactSecrets`: PEM/PGP keys, auth headers, `name=value` secrets including
-JSON-escaped ones, PINs, multi-word passwords, well-known token prefixes,
-Telegram bot tokens, webhook URLs, URL passwords); every pattern is
-linear-time. `fromWire()` never throws on malformed input and maps an
+JSON-escaped ones, PINs, multi-word passwords after `:` or `=`, a secret word
+followed by an opaque-looking value (`the token is 9f8e7d6c`), well-known token
+prefixes, Telegram bot tokens, webhook URLs, URL passwords including ones with
+`/` or `@`); every pattern is linear-time. `fromWire()` never throws on malformed input and maps an
 unknown code to `NovaUpstreamError` with no details. Adapters must never put
 credentials or content in an error message.
 

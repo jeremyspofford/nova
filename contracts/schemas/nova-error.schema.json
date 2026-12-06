@@ -5,17 +5,264 @@
   "description": "The shared error taxonomy on the wire: what every port returns instead of a raw vendor error, in a form any language can read. TypeScript classes for each code live in contracts/errors/.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["code", "message", "retryable"],
+  "required": [
+    "code",
+    "message",
+    "retryable"
+  ],
   "properties": {
-    "code": { "$ref": "#/$defs/NovaErrorCode" },
-    "message": { "description": "Plain words. Never contains secrets or raw vendor payloads.", "type": "string", "maxLength": 2048 },
-    "retryable": { "type": "boolean" },
+    "code": {
+      "$ref": "#/$defs/NovaErrorCode"
+    },
+    "message": {
+      "description": "Plain words. Never contains secrets or raw vendor payloads.",
+      "type": "string",
+      "maxLength": 2048
+    },
+    "retryable": {
+      "type": "boolean"
+    },
     "details": {
-      "description": "Code-specific fields (e.g. retryAfterMs for rate-limited). Plain JSON values only; never secrets.",
+      "description": "Code-specific fields. They fail closed: each code allows only its own keys (the oneOf below, kept in step with ERROR_DETAIL_RULES in contracts/errors/errors.ts by a test), each of a fixed type, and identifiers have their schema shape. Never free-form JSON, never secrets.",
       "type": "object",
-      "additionalProperties": true
+      "additionalProperties": false,
+      "properties": {
+        "timeoutMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "namespace",
+            "approval-tier",
+            "permission"
+          ]
+        },
+        "namespace": {
+          "$ref": "common.schema.json#/$defs/Namespace"
+        },
+        "requiredTier": {
+          "$ref": "common.schema.json#/$defs/ApprovalTier"
+        },
+        "heldTier": {
+          "$ref": "common.schema.json#/$defs/ApprovalTier"
+        },
+        "limitCents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "spentCents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "issues": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "JSON pointer into the input, \"\" for the whole input.",
+                "type": "string",
+                "maxLength": 256
+              },
+              "message": {
+                "type": "string",
+                "maxLength": 512
+              }
+            }
+          }
+        },
+        "retryAfterMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cause": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "service"
+          ],
+          "properties": {
+            "service": {
+              "$ref": "common.schema.json#/$defs/Identifier"
+            },
+            "status": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "summary": {
+              "type": "string",
+              "maxLength": 512
+            }
+          }
+        },
+        "capability": {
+          "$ref": "common.schema.json#/$defs/CapabilityId"
+        }
+      }
     }
   },
+  "oneOf": [
+    {
+      "properties": {
+        "code": {
+          "const": "timeout"
+        },
+        "details": {
+          "properties": {
+            "reason": false,
+            "namespace": false,
+            "requiredTier": false,
+            "heldTier": false,
+            "limitCents": false,
+            "spentCents": false,
+            "issues": false,
+            "retryAfterMs": false,
+            "cause": false,
+            "capability": false
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "permission-denied"
+        },
+        "details": {
+          "properties": {
+            "timeoutMs": false,
+            "limitCents": false,
+            "spentCents": false,
+            "issues": false,
+            "retryAfterMs": false,
+            "cause": false,
+            "capability": false
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "budget-exceeded"
+        },
+        "details": {
+          "properties": {
+            "timeoutMs": false,
+            "reason": false,
+            "namespace": false,
+            "requiredTier": false,
+            "heldTier": false,
+            "issues": false,
+            "retryAfterMs": false,
+            "cause": false,
+            "capability": false
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "invalid-input"
+        },
+        "details": {
+          "properties": {
+            "timeoutMs": false,
+            "reason": false,
+            "namespace": false,
+            "requiredTier": false,
+            "heldTier": false,
+            "limitCents": false,
+            "spentCents": false,
+            "retryAfterMs": false,
+            "cause": false,
+            "capability": false
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "rate-limited"
+        },
+        "details": {
+          "properties": {
+            "timeoutMs": false,
+            "reason": false,
+            "namespace": false,
+            "requiredTier": false,
+            "heldTier": false,
+            "limitCents": false,
+            "spentCents": false,
+            "issues": false,
+            "cause": false,
+            "capability": false
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "upstream-error"
+        },
+        "details": {
+          "properties": {
+            "timeoutMs": false,
+            "reason": false,
+            "namespace": false,
+            "requiredTier": false,
+            "heldTier": false,
+            "limitCents": false,
+            "spentCents": false,
+            "issues": false,
+            "retryAfterMs": false,
+            "capability": false
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
+          "const": "not-supported"
+        },
+        "details": {
+          "properties": {
+            "timeoutMs": false,
+            "reason": false,
+            "namespace": false,
+            "requiredTier": false,
+            "heldTier": false,
+            "limitCents": false,
+            "spentCents": false,
+            "issues": false,
+            "retryAfterMs": false,
+            "cause": false
+          }
+        }
+      }
+    },
+    {
+      "description": "Codes with no details.",
+      "properties": {
+        "code": {
+          "enum": [
+            "unavailable",
+            "not-found",
+            "conflict"
+          ]
+        },
+        "details": false
+      }
+    }
+  ],
   "$defs": {
     "NovaErrorCode": {
       "title": "NovaErrorCode",

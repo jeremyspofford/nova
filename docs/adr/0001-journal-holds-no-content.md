@@ -89,9 +89,27 @@ text.
   error `code` and `retryable` flag, not its message or details. The goal,
   summary and full error live in the run record (`schemas/run`), which is
   deleted with the run.
+- `service.health-changed` carries the service id, the previous and current
+  status, and optionally a bounded list of capability ids; never the health
+  check's message, which is free text that can quote a failing request.
 - The envelope's `id`, `correlationId`, `causationId` and `source.id` are
   identifier-patterned, so no free text rides in the envelope either.
-- Every payload is closed (`additionalProperties: false`), and the generated
-  TS type of each event replaces the envelope's open `payload` with the
-  event's own, so an extra field fails both the schema and the type check.
+- Every payload is closed (`additionalProperties: false`), and the schema
+  rejects an extra field.
+
+The generated TS type of each event replaces the envelope's open `payload`
+with the event's own, but that is only a help to the author: TypeScript's
+excess-property check catches an extra field in an object literal written
+inline where the type is expected, and nothing else (a payload built in a
+variable first, spread from another object, cast, or coming from JavaScript
+or another language passes the type check). **The enforcement is the schema
+validator at the bus**: an event bus must validate every published event
+against the envelope and, for a known event type, against that type's
+schema, and refuse what fails. That validator is not in this branch: it is
+`packages/shared/src/event-validator.ts` with the in-process bus
+(`core/hub/event-bus.ts`, which takes it as a required constructor argument)
+in the hub-skeleton branch (PR #4). Until that lands nothing enforces this
+section at runtime. An event type the validator does not know is only checked
+against the envelope, so every new event type needs its schema in
+`contracts/events/` before it is published.
 

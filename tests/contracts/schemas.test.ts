@@ -11,9 +11,22 @@ import { envelopeSchema, type EventEnvelope } from "../../contracts/events/envel
 import { commonSchema } from "../../contracts/schemas/common.ts";
 import { journalEntrySchema, type JournalEntry } from "../../contracts/schemas/journal-entry.ts";
 import { memoryRecordSchema, type DeletedState, type DeletionState, type LiveMemoryRecord, type MemoryRecord } from "../../contracts/schemas/memory-record.ts";
-import { novaErrorSchema } from "../../contracts/schemas/nova-error.ts";
+import { novaErrorSchema, type NovaErrorWire } from "../../contracts/schemas/nova-error.ts";
 import { runSchema, type Run } from "../../contracts/schemas/run.ts";
-import { NovaBudgetExceededError } from "../../contracts/errors/errors.ts";
+import {
+  ERROR_DETAIL_KEYS,
+  NovaBudgetExceededError,
+  NovaConflictError,
+  NovaInvalidInputError,
+  NovaNotFoundError,
+  NovaNotSupportedError,
+  NovaPermissionDeniedError,
+  NovaRateLimitedError,
+  NovaTimeoutError,
+  NovaUnavailableError,
+  NovaUpstreamError,
+  type NovaErrorCode,
+} from "../../contracts/errors/errors.ts";
 
 const ajv = new Ajv2020({ allErrors: true, strict: true, strictTypes: false, strictRequired: false });
 addFormatsModule.default(ajv);
@@ -298,7 +311,7 @@ describe("events", () => {
     {
       ...base,
       type: "service.health-changed",
-      payload: { serviceId: "search-searxng", previous: "healthy", current: { status: "unhealthy", checkedAt: "2026-12-05T14:10:00Z", message: "connection refused" } },
+      payload: { serviceId: "search-searxng", previous: "healthy", current: "degraded", missingCapabilities: ["search.extract"] },
     },
     {
       ...base,
@@ -342,7 +355,7 @@ describe("events", () => {
     const pin = "my bank PIN is 4921";
     const bad: unknown[] = [
       // @ts-expect-error service.health-changed payload is closed
-      { ...base, type: "service.health-changed", payload: { serviceId: "search-searxng", previous: "healthy", current: { status: "healthy", checkedAt: "2026-12-05T14:10:00Z" }, note: pin } } satisfies BaseEvent,
+      { ...base, type: "service.health-changed", payload: { serviceId: "search-searxng", previous: "healthy", current: "healthy", note: pin } } satisfies BaseEvent,
       // @ts-expect-error agent.spawned payload is closed
       { ...base, type: "agent.spawned", payload: { runId: "run_88", kind: "worker", approvalTier: 1, budget: { limitCents: 500, spentCents: 0 }, note: pin } } satisfies BaseEvent,
       // @ts-expect-error agent.finished payload is closed
@@ -407,6 +420,23 @@ describe("events", () => {
     expect(validate.event(JSON.parse(JSON.stringify({ ...events[1], ...patch })))).toBe(false);
   });
 
+  // Review 3 of PR #2 (N10): a health event carries statuses and capability
+  // ids only. A health message is free text (it can quote a failing request),
+  // so it stays out of the append-only event log.
+  it("service.health-changed carries no free text", () => {
+    const e = events[0]!;
+    const bad: unknown[] = [
+      // @ts-expect-error no health message in the event
+      { ...base, type: "service.health-changed", payload: { serviceId: "search-searxng", previous: "healthy", current: "unhealthy", message: "GET /?q=my bank PIN 4921 refused" } } satisfies BaseEvent,
+      // @ts-expect-error current is a status, not a ServiceHealth with a message
+      { ...base, type: "service.health-changed", payload: { serviceId: "search-searxng", previous: "healthy", current: { status: "unhealthy", checkedAt: "2026-12-05T14:10:00Z", message: "PIN 4921" } } } satisfies BaseEvent,
+    ];
+    for (const x of bad) expect(validate.event(x)).toBe(false);
+    for (const caps of [["my bank PIN 4921"], ["search"], Array.from({ length: 65 }, (_, i) => `search.c${i}`)]) {
+      expect(validate.event({ ...e, payload: { ...e.payload, missingCapabilities: caps } })).toBe(false);
+    }
+  });
+
   it("the error wire form rejects unknown codes", () => {
     expect(validate.error({ code: "teapot", message: "x", retryable: false })).toBe(false);
   });
@@ -428,4 +458,66 @@ describe("permissions", () => {
       expect(permissions(withScope([ref]))).toBe(false);
     },
   );
+});
+
+// Review 3 of PR #2 (N9): the wire `details` fail closed in the schema too,
+// with the same per-code keys as ERROR_DETAIL_RULES.
+describe("error wire details", () => {
+  type Branch = { properties: { code: { const?: string; enum?: string[] }; details: false | { properties: Record<string, unknown> } } };
+  const detailProps = Object.keys(novaErrorSchema.properties.details.properties);
+
+  it("the schema and ERROR_DETAIL_RULES allow the same keys for every code", () => {
+    const fromSchema: Record<string, string[]> = {};
+    for (const b of novaErrorSchema.oneOf as unknown as Branch[]) {
+      const codes = b.properties.code.const !== undefined ? [b.properties.code.const] : b.properties.code.enum!;
+      const d = b.properties.details;
+      const allowed = d === false ? [] : detailProps.filter((k) => d.properties[k] !== false);
+      for (const c of codes) fromSchema[c] = allowed;
+    }
+    const fromRules = Object.fromEntries(Object.entries(ERROR_DETAIL_KEYS).map(([c, k]) => [c, [...k].sort()]));
+    expect(Object.fromEntries(Object.entries(fromSchema).map(([c, k]) => [c, [...k].sort()]))).toEqual(fromRules);
+  });
+
+  const errors = [
+    new NovaTimeoutError("t", 5000),
+    new NovaUnavailableError("u"),
+    new NovaNotFoundError("n"),
+    new NovaPermissionDeniedError("p", { reason: "approval-tier", requiredTier: 2, heldTier: 1 }),
+    new NovaPermissionDeniedError("p", { reason: "namespace", namespace: "client/acme" }),
+    new NovaBudgetExceededError("b", 500, 512),
+    new NovaInvalidInputError("i", [{ path: "/q", message: "too short" }]),
+    new NovaConflictError("c"),
+    new NovaRateLimitedError("r", 1200),
+    new NovaUpstreamError("x", { service: "tavily", status: 502, summary: "bad gateway" }),
+    new NovaNotSupportedError("s", "search.extract"),
+  ];
+  it.each(errors.map((e) => [e.code, e] as const))("what a %s error serialises is valid", (_c, e) => {
+    expect(errorsOf(validate.error, e.toWire())).toEqual([]);
+  });
+
+  it.each(Object.keys(ERROR_DETAIL_KEYS) as NovaErrorCode[])("a %s error with a key it does not allow is rejected", (code) => {
+    expect(validate.error({ code, message: "m", retryable: false, details: { note: "PIN 4921" } })).toBe(false);
+    for (const k of detailProps.filter((p) => !ERROR_DETAIL_KEYS[code].includes(p))) {
+      expect(validate.error({ code, message: "m", retryable: false, details: { [k]: 1 } })).toBe(false);
+    }
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a namespace sentence", { code: "permission-denied", details: { reason: "namespace", namespace: "my bank PIN 4921" } }],
+    ["a service sentence", { code: "upstream-error", details: { cause: { service: "said PIN 4921" } } }],
+    ["a capability sentence", { code: "not-supported", details: { capability: "PIN 4921" } }],
+    ["an extra cause field", { code: "upstream-error", details: { cause: { service: "tavily", body: "PIN 4921" } } }],
+    ["an extra issue field", { code: "invalid-input", details: { issues: [{ path: "/q", message: "m", value: "PIN 4921" }] } }],
+  ])("rejects %s", (_n, patch) => {
+    expect(validate.error({ message: "m", retryable: false, ...patch })).toBe(false);
+  });
+
+  it("the generated type rejects another code's detail keys", () => {
+    // @ts-expect-error timeout details cannot carry a capability
+    const bad: NovaErrorWire = { code: "timeout", message: "m", retryable: true, details: { capability: "search.extract" } };
+    // @ts-expect-error unavailable carries no details
+    const bad2: NovaErrorWire = { code: "unavailable", message: "m", retryable: true, details: {} };
+    expect(validate.error(bad)).toBe(false);
+    expect(validate.error(bad2)).toBe(false);
+  });
 });

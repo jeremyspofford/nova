@@ -1,4 +1,4 @@
-import type { ApprovalTier, Namespace } from "../schemas/common.ts";
+import { type ApprovalTier, type Namespace } from "../schemas/common.ts";
 import type { NovaErrorCode, NovaErrorWire } from "../schemas/nova-error.ts";
 export type { NovaErrorCode, NovaErrorWire };
 /** Plain JSON, the only thing error details may hold. */
@@ -182,5 +182,5 @@ export declare function sanitizeDetails(details: unknown): ErrorDetails;
  * failed in a way this side has no code for), so the result is always a
  * NovaError.
  */
-export declare function fromWire(wire: NovaErrorWire): NovaError;
+export declare function fromWire(wire: unknown): NovaError;
 export declare function isNovaError(e: unknown): e is NovaError;

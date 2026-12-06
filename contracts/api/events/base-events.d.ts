@@ -1,11 +1,14 @@
-import type { ApprovalTier, BudgetEnvelope, HealthStatus, Identifier, ServiceHealth } from "../schemas/common.ts";
+import type { ApprovalTier, BudgetEnvelope, CapabilityId, HealthStatus, Identifier } from "../schemas/common.ts";
 import type { NovaErrorCode } from "../schemas/nova-error.ts";
 import type { RunId } from "../schemas/run.ts";
 import type { EventEnvelope } from "./envelope.ts";
+/** A service's health status changed. Statuses and capability ids only: no health message (free text that can quote a failing request); read it from the service's health() when needed. */
 export interface ServiceHealthChangedPayload {
     serviceId: Identifier;
     previous: HealthStatus;
-    current: ServiceHealth;
+    current: HealthStatus;
+    /** Optional capabilities unavailable now, so core can degrade gracefully. */
+    missingCapabilities?: CapabilityId[];
 }
 export type ServiceHealthChangedEvent = Omit<EventEnvelope, "type" | "payload"> & {
     type: "service.health-changed";
@@ -63,14 +66,14 @@ export type MemoryDeletedEvent = Omit<EventEnvelope, "type" | "payload"> & {
     type: "memory.deleted";
     payload: MemoryDeletedPayload;
 };
-/** The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text. */
+/** The first events the hub needs: service health status, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text. */
 export type BaseEvent = ServiceHealthChangedEvent | AgentSpawnedEvent | AgentFinishedEvent | MemoryWrittenEvent | MemoryDeletedEvent;
 /** The JSON Schema (draft 2020-12) these types are generated from. */
 export declare const baseEventsSchema: {
     readonly $schema: "https://json-schema.org/draft/2020-12/schema";
     readonly $id: "https://nova.invalid/contracts/events/base-events.schema.json";
     readonly title: "BaseEvent";
-    readonly description: "The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.";
+    readonly description: "The first events the hub needs: service health status, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.";
     readonly oneOf: readonly [{
         readonly $ref: "#/$defs/ServiceHealthChangedEvent";
     }, {
@@ -85,6 +88,7 @@ export declare const baseEventsSchema: {
     readonly $defs: {
         readonly ServiceHealthChangedPayload: {
             readonly title: "ServiceHealthChangedPayload";
+            readonly description: "A service's health status changed. Statuses and capability ids only: no health message (free text that can quote a failing request); read it from the service's health() when needed.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["serviceId", "previous", "current"];
@@ -96,7 +100,16 @@ export declare const baseEventsSchema: {
                     readonly $ref: "../schemas/common.schema.json#/$defs/HealthStatus";
                 };
                 readonly current: {
-                    readonly $ref: "../schemas/common.schema.json#/$defs/ServiceHealth";
+                    readonly $ref: "../schemas/common.schema.json#/$defs/HealthStatus";
+                };
+                readonly missingCapabilities: {
+                    readonly description: "Optional capabilities unavailable now, so core can degrade gracefully.";
+                    readonly type: "array";
+                    readonly items: {
+                        readonly $ref: "../schemas/common.schema.json#/$defs/CapabilityId";
+                    };
+                    readonly maxItems: 64;
+                    readonly uniqueItems: true;
                 };
             };
         };
