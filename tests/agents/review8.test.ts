@@ -142,7 +142,11 @@ describe("P1 / finding 3: spend earned with the slot, reported after the next aw
     expect(v.spentCents).toBe(3);
   });
 
-  it("spend reported for work with no slot since the last step still fails the run", async () => {
+  // Review 9: the run held its slot after "fanned out" until awaitSubagent
+  // gave it up, so this spend may have been earned with it (A1/A2 in
+  // review9.test.ts have the same shape and are correct workers). The
+  // runtime cannot tell them apart: charged, the run goes on.
+  it("spend reported after a race, the slot held since the last step: charged, the run goes on (review 9)", async () => {
     h = harness({ machines: [{ id: "hub", maxConcurrent: 3 }] });
     const pacer = new Pacer();
     const sub = worker("sub", async function* (ctx) {
@@ -167,9 +171,8 @@ describe("P1 / finding 3: spend earned with the slot, reported after the next aw
     pacer.release(5);
     await drive(rt);
     const v = must(await rt.get(run.id));
-    expect(v.run.status).toBe("failed");
-    expect(v.error?.code).toBe("invalid-input");
-    expect(v.error?.details).toEqual({ issues: [{ path: "/spentCents", message: "reported while the run held no slot: do machine or seat work inside ctx.withSlot()" }] });
+    expect(v.error).toBeUndefined();
+    expect(v.run.status).toBe("succeeded");
     expect(v.spentCents).toBe(2);
   });
 });
@@ -220,10 +223,10 @@ describe("a coordinator that keeps its slot while its subagents need it is repor
     });
     const coord = worker("coord", async function* (ctx) {
       const a = must(await ctx.spawnSubagent({ worker: "sub", goal: "a", budget: { limitCents: 5 }, key: "a" }));
-      // A worker bug: waiting on a subagent inside withSlot keeps the slot it needs.
-      const pa = ctx.awaitSubagent(a.id);
-      await ctx.withSlot(() => Promise.race([pa, unstuck]));
-      await pa;
+      // A worker bug: waiting on a subagent inside withSlot keeps the slot it
+      // needs. Seen when awaitSubagent is called inside the callback (review 9).
+      await ctx.withSlot(() => Promise.race([ctx.awaitSubagent(a.id), unstuck]));
+      await ctx.awaitSubagent(a.id);
       yield { type: "result", summary: "done" };
     });
     const rt = await open(h, { workers: [sub, coord] });

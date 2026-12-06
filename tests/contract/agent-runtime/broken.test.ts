@@ -3,13 +3,13 @@
 // would, and the matching check must say so.
 
 import { describe, expect, it } from "vitest";
-import { NovaConflictError } from "@nova/contracts/errors/errors";
+import { NovaConflictError, NovaInvalidInputError } from "@nova/contracts/errors/errors";
 import { err, ok } from "@nova/contracts/errors/result";
 import type { AgentRuntimePort, HandoffHandler } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { openCoreRuntime } from "./core-runtime.ts";
-import { checkDailyCapLateSpend, checkFanOut, checkRaceThenWait, checkRaceThenWork, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, checkWorkspaceRelease, type MakeRuntime } from "./suite.ts";
+import { checkDailyCapLateSpend, checkFanOut, checkRaceThenWait, checkRaceThenWork, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, checkSpendBeforeWait, checkWorkspaceRelease, type MakeRuntime } from "./suite.ts";
 
 /** Wraps every worker's run(); the runtime underneath is the real one. */
 function withWorkers(wrap: (w: AgentWorker, rt: () => AgentRuntimePort) => AgentWorker): MakeRuntime {
@@ -90,19 +90,54 @@ describe("the agent runtime contract suite fails broken runtimes", () => {
       run: (ctx: WorkContext) =>
         w.run({
           ...ctx,
-          // A second callback opened inside the first keeps the slot after it.
-          withSlot: <T>(fn: () => Promise<T>) =>
-            ctx.withSlot(async () => {
-              const r = await fn();
-              void ctx.withSlot(() => new Promise<void>((done) => ctx.signal.addEventListener("abort", () => done(), { once: true }))).catch(() => {});
-              return r;
-            }),
+          // A second callback queued behind the first is handed the slot when
+          // it settles, and keeps it until the call is abandoned.
+          withSlot: <T>(fn: () => Promise<T>) => {
+            const r = ctx.withSlot(fn);
+            void ctx.withSlot(() => new Promise<void>((done) => ctx.signal.addEventListener("abort", () => done(), { once: true }))).catch(() => {});
+            return r;
+          },
         }),
     }));
     const v = await checkRaceThenWait(make);
     expect(v).toContainEqual(expect.stringMatching(/one-slot machine, then the original promise: a coordinator that raced, worked and waited again did not finish/));
     expect(v).toContainEqual(expect.stringMatching(/one-slot machine, then Promise.all: a coordinator that raced, worked and waited again did not finish/));
     expect(v).toContainEqual(expect.stringMatching(/one shared seat, then the original promise: a coordinator that raced, worked and waited again did not finish/));
+  });
+
+  it("a runtime that judges spend unearned once the run gave its slot up (the ninth review's false failure)", async () => {
+    // The eighth review's rule: spend reported after an awaitSubagent with no
+    // withSlot() callback since the previous step fails the run, although
+    // the run held its own slot (no wait pending) when it did the work.
+    const make = withWorkers((w) => ({
+      ...w,
+      run: (ctx: WorkContext) => (async function* (): AsyncGenerator<WorkStep> {
+        let gaveUp = false;
+        let slotUsed = false;
+        const inner = w.run({
+          ...ctx,
+          awaitSubagent: (id: string) => {
+            gaveUp = true;
+            return ctx.awaitSubagent(id);
+          },
+          withSlot: <T>(fn: () => Promise<T>) => {
+            slotUsed = true;
+            return ctx.withSlot(fn);
+          },
+        });
+        for await (const step of inner) {
+          if (gaveUp && !slotUsed && (step.spentCents ?? 0) > 0) {
+            yield { type: "fail", spentCents: step.spentCents ?? 0, error: new NovaInvalidInputError("the worker reported spend while the run held no slot", [{ path: "/spentCents", message: "slotless" }]) };
+            return;
+          }
+          slotUsed = false;
+          yield step;
+        }
+      })(),
+    }));
+    const v = await checkSpendBeforeWait(make);
+    expect(v).toContainEqual(expect.stringMatching(/A1: .*a correct worker ended failed \(invalid-input\), not succeeded/));
+    expect(v).toContainEqual(expect.stringMatching(/A2: .*a correct worker ended failed \(invalid-input\), not succeeded/));
   });
 
   it("a runtime that loses a subagent's outcome across a restart", async () => {

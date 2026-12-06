@@ -139,13 +139,31 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   worker suite's withSlot stub records calls (callbacks still running at
   the end, calls after abort) + 2 broken workers. `tests/agents/review8.test.ts`
   ports the reviewer's probes and fuzz (FUZZ_SEEDS, default 6; 60 run locally).
+- PR #6 ninth review fixes (2026-12-06): (1, blocking) spend is earned when
+  the run held its slot at ANY time since its previous step (`slotWorked`
+  set wherever an active run gives its slot up: awaitSubagent,
+  releaseIdleSlot; reset when the worker is pulled, at #start and
+  #deactivate): A1 (plan, spawn, race, checkpoint with the spend) and A2
+  (spawn, awaitSubagent not awaited, spend) succeed. Consequence: every call
+  resumes holding its slot, so the invalid-input path is a backstop; paid
+  work outside withSlot after a race is charged, not failed (known limit in
+  the worker port; review7/review8 tests updated). (2, blocking)
+  coordinator-stall only when awaitSubagent() is CALLED inside a withSlot()
+  callback (AsyncLocalStorage scope) on a subagent queued for a slot the
+  run holds; a long withSlot() call is plain work (`doing` "working; N
+  subagent(s) wait for a slot"). (4) a run's withSlot() callbacks run one at
+  a time (FIFO, slot handed straight to the next); nested calls run at once
+  on the same slot. (5) a queued run keeps every slot reason over all its
+  eligible seats (`Live.blockedBy`); the stall check matches any.
+  Contract: `checkSpendBeforeWait` (A1/A2) + broken runtime (the eighth
+  review's rule). `tests/agents/review9.test.ts` (10).
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
   `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
   third review: read-only runs/ repros, port Results, live work and budget
   stops under a failing disk, slot holds, handoff seq, slotless steps,
   running time), `review4.test.ts` (9, fourth review), `review5.test.ts` (11,
   fifth review), `review6.test.ts` (18, sixth review), `review7.test.ts` (11, seventh
-  review), `review8.test.ts` (8 + 6 fuzz seeds, eighth review), `run-files.test.ts`
+  review), `review8.test.ts` (8 + 6 fuzz seeds, eighth review), `review9.test.ts` (10, ninth review), `run-files.test.ts`
   (4, directory fsync), `crash.test.ts` (2:
   a crash after every write, spend exact, no duplicate subagent), API e2e,
   `tests/contract/agent-runtime/` (runtime port suite, 16 incl. "no run

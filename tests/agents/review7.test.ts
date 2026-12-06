@@ -1,9 +1,8 @@
 // Seventh PR #6 review: a coordinator that races its waits (Promise.race)
 // and then works does that work with its slot (review 8 replaced
 // ctx.resumeWork() with the scoped ctx.withSlot(fn)), so a one-slot seat
-// never has two calls in flight; a step that reports spend while the run
-// holds no slot, with no withSlot() since its previous step, fails the run
-// (invalid-input) instead of overlapping silently; a coordinator stopped
+// never has two calls in flight; spend reported after a race is charged
+// (review 9: it cannot be told apart from spend earned before the wait); a coordinator stopped
 // inside withSlot keeps its slot until its call has drained; close() waits
 // for a workspace release in flight and records it; the Activity line says
 // what the coordinator is really doing; a worker's error details are checked
@@ -109,17 +108,21 @@ describe("finding 1: Promise.race, then work, on a one-slot seat (the review rep
     expect(v.spentCents).toBe(3);
   });
 
-  it("working outside withSlot: the spend it reports while slotless fails the run with invalid-input, charged", async () => {
+  // Review 9: the run held its slot between spawning and awaitSubagent, so
+  // the spend may have been earned with it (the shape of a correct worker,
+  // A1 in review9.test.ts): charged, the run goes on. Paid work done outside
+  // withSlot after a race is a worker bug the runtime cannot tell apart
+  // (a known limit in the port).
+  it("working outside withSlot after a race: indistinguishable from spend earned before the wait, charged, the run goes on", async () => {
     h = harness(ONE_SEAT);
     const { seat, workers } = setup(false);
     const rt = await open(h, { workers });
     const run = must(await rt.spawn(spawnReq("coord", { budget: { limitCents: 100 } })));
     await drive(seat);
     const v = must(await rt.get(run.id));
-    expect(v.run.status).toBe("failed");
-    expect(v.error?.code).toBe("invalid-input");
-    expect(v.error?.details).toEqual({ issues: [{ path: "/spentCents", message: "reported while the run held no slot: do machine or seat work inside ctx.withSlot()" }] });
-    expect(v.spentCents).toBeGreaterThanOrEqual(1);
+    expect(v.error).toBeUndefined();
+    expect(v.run.status).toBe("succeeded");
+    expect(v.spentCents).toBe(3);
   });
 
   it("a Promise.all fan-out on the same one-slot seat still finishes", async () => {

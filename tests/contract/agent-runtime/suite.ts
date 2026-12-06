@@ -45,6 +45,10 @@
 //   after its withSlot() work (the original pending promise, Promise.all
 //   over all of them), it holds no slot its subagents need: on a one-slot
 //   machine, on one shared seat, and across a restart in the middle;
+// - spend earned with the run's own slot before a wait started (no
+//   withSlot() needed then) and reported after the run gave the slot up
+//   (after a Promise.race, or with a wait not awaited yet) is charged and
+//   never fails a correct worker (the ninth review);
 // - workspaces are released (at least once): after a run has finished
 //   (succeeded, failed, stopped, budget-stopped) and its last call of
 //   worker.run() has ended, never before; a release that fails degrades health and is retried, also
@@ -820,6 +824,77 @@ export async function checkRaceThenWork(make: MakeRuntime): Promise<string[]> {
 }
 
 /**
+ * A correct worker never fails for spend it earned holding its own slot
+ * (the ninth review's A1 and A2): with no wait pending it may work without
+ * withSlot(), and report that spend after it gave the slot up, in the step
+ * after a Promise.race (A1) or right after an awaitSubagent it has not
+ * awaited yet (A2). The run succeeds and the spend is charged once.
+ */
+export async function checkSpendBeforeWait(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const scenarios: Array<{ label: string; coord: AgentWorker; cents: number }> = [
+    {
+      label: "A1: plan, spawn, race, then a checkpoint with the planning spend",
+      cents: 3,
+      coord: worker("coord", async function* (ctx) {
+        const cost = await Promise.resolve(3); // a model call with the slot, no wait pending
+        const a = await ctx.spawnSubagent({ key: "a", worker: "sub", goal: "a", budget: { limitCents: 5 } });
+        const b = await ctx.spawnSubagent({ key: "b", worker: "sub", goal: "b", budget: { limitCents: 5 } });
+        if (!a.ok || !b.ok) throw new Error("spawn failed");
+        const pa = ctx.awaitSubagent(a.value.id);
+        const pb = ctx.awaitSubagent(b.value.id);
+        await Promise.race([pa, pb]);
+        yield { type: "checkpoint", state: { planned: true }, spentCents: cost };
+        await Promise.all([pa, pb]);
+        yield { type: "result", summary: "done" };
+      }),
+    },
+    {
+      label: "A2: spawn, awaitSubagent not awaited yet, then the planning spend",
+      cents: 2,
+      coord: worker("coord", async function* (ctx) {
+        const a = await ctx.spawnSubagent({ key: "a", worker: "sub", goal: "a", budget: { limitCents: 5 } });
+        if (!a.ok) throw new Error("spawn failed");
+        const pa = ctx.awaitSubagent(a.value.id);
+        yield { type: "spend", spentCents: 2 };
+        await pa;
+        yield { type: "result", summary: "done" };
+      }),
+    },
+  ];
+  for (const sc of scenarios) {
+    const env = new Env(make);
+    const pacer = new Pacer();
+    const sub = worker("sub", async function* (ctx) {
+      await pacer.next(ctx.signal);
+      yield { type: "result", summary: "ok" };
+    });
+    try {
+      const s = await env.open([sub, sc.coord], { machines: [{ id: "hub", maxConcurrent: 3 }] });
+      const run = await s.runtime.spawn(spawnReq("coord"));
+      if (!run.ok) throw new Error(`spawn failed: ${run.error.code}`);
+      await settle();
+      let n = 0;
+      const done = await untilDone(s.runtime, [run.value.id], () => {
+        // One subagent first (the race), a few pumps later the rest.
+        n++;
+        if (n === 1) pacer.release(1);
+        if (n === 4) pacer.release(5);
+        env.clock.advance(1000);
+        s.tick();
+      });
+      const v = await view(s.runtime, run.value.id);
+      if (!done || v?.run.status !== "succeeded") violations.push(`${sc.label}: a correct worker ended ${v?.run.status ?? "unknown"} (${v?.error?.code ?? v?.doing ?? ""}), not succeeded`);
+      else if (v.spentCents !== sc.cents) violations.push(`${sc.label}: ${v.spentCents} charged, not ${sc.cents}`);
+    } catch (e) {
+      violations.push(`${sc.label}: ${String(e)}`);
+    }
+    await env.dispose(violations);
+  }
+  return violations;
+}
+
+/**
  * Promise.race, work inside withSlot(), then wait again (the eighth review's
  * deadlock): the coordinator awaits the ORIGINAL pending promise, or
  * Promise.all over all of its waits, after a free local step done with its
@@ -998,6 +1073,7 @@ export function agentRuntimeContract(name: string, make: MakeRuntime): void {
     it("a coordinator waiting on several subagents at once never deadlocks on its own slot", async () => expect(await checkFanOut(make)).toEqual([]));
     it("a coordinator that races its waits works only once it has its slot back (withSlot)", async () => expect(await checkRaceThenWork(make)).toEqual([]));
     it("a coordinator that races, works and waits again never deadlocks on its own slot", async () => expect(await checkRaceThenWait(make)).toEqual([]));
+    it("a correct worker never fails for spend earned with its own slot, reported after it gave the slot up", async () => expect(await checkSpendBeforeWait(make)).toEqual([]));
     it("a finished run's workspace is released once its last call has ended", async () => expect(await checkWorkspaceRelease(make)).toEqual([]));
   });
 }
