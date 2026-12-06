@@ -31,6 +31,8 @@ import {
   type NovaError,
 } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
+import type { MemoryDeletedEvent, MemoryWrittenEvent } from "@nova/contracts/events/base-events";
+import type { EventEnvelope } from "@nova/contracts/events/envelope";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { MemoryIndexPort } from "@nova/contracts/ports/memory-index.port";
 import type {
@@ -174,7 +176,7 @@ export class FileMemoryStore implements MemoryPort {
       const now = this.#files.get(entry.rel);
       if (!now) return err(notFound(id));
       if (now.problem || !now.record) {
-        return err(new NovaConflictError(`the file for memory ${id} cannot be read: ${now.problem}`, { details: { file: now.rel } }));
+        return err(new NovaConflictError(`the file for memory ${id} (${now.rel}) cannot be read: ${now.problem}`));
       }
       return ok(now.record);
     });
@@ -318,7 +320,11 @@ export class FileMemoryStore implements MemoryPort {
   // ---- deletion ---------------------------------------------------------
 
   async #requestDeletion(entry: FileEntry, requestedBy: Actor): Promise<Result<DeletedMemoryRecord>> {
-    const tomb = { id: entry.id, namespace: entry.namespace, deletion: { state: "deleting", requestedAt: this.#now().toISOString(), requestedBy, pending: ["store", "index"] } };
+    const tomb: DeletedMemoryRecord = {
+      id: entry.id,
+      namespace: entry.namespace,
+      deletion: { state: "deleting", requestedAt: this.#now().toISOString(), requestedBy, pending: ["store", "index"] },
+    };
     const valid = this.#o.validate.tombstone(tomb);
     if (!valid.ok) return err(valid.error);
     await this.#saveTombstone(valid.value);
@@ -353,18 +359,17 @@ export class FileMemoryStore implements MemoryPort {
       if (all) pending.delete("index");
     }
     const base = { requestedAt: tomb.deletion.requestedAt, requestedBy: tomb.deletion.requestedBy };
+    const [first, ...rest] = [...pending];
     const deletion: DeletionState =
-      pending.size === 0
+      first === undefined
         ? { state: "deleted", ...base, completedAt: this.#now().toISOString(), pending: [] }
-        : { state: "deleting", ...base, pending: [...pending] };
+        : { state: "deleting", ...base, pending: [first, ...rest] };
     const next: DeletedMemoryRecord = { id, namespace: tomb.namespace, deletion };
     await this.#saveTombstone(next);
     if (deletion.state === "deleted") {
       await this.#journalLine(tomb.namespace, "memory.deleted", id);
-      await this.#publish("memory.deleted", tomb.namespace, { recordId: id, state: "deleted" });
-    } else {
-      await this.#publish("memory.deleted", tomb.namespace, { recordId: id, state: "deleting" });
     }
+    await this.#publish({ ...this.#envelope(tomb.namespace), type: "memory.deleted", payload: { recordId: id, state: deletion.state } });
     return next;
   }
 
@@ -492,7 +497,11 @@ export class FileMemoryStore implements MemoryPort {
     this.#files.delete(entry.rel);
     if (this.#byId.get(entry.id) === entry.rel) this.#byId.delete(entry.id);
     if (!entry.record) return;
-    const tomb = { id: entry.id, namespace: entry.namespace, deletion: { state: "deleting", requestedAt: this.#now().toISOString(), requestedBy: REMOVED_ON_DISK, pending: ["index"] } };
+    const tomb: DeletedMemoryRecord = {
+      id: entry.id,
+      namespace: entry.namespace,
+      deletion: { state: "deleting", requestedAt: this.#now().toISOString(), requestedBy: REMOVED_ON_DISK, pending: ["index"] },
+    };
     const valid = this.#o.validate.tombstone(tomb);
     if (!valid.ok) return this.#log(`file for ${entry.id} disappeared but its tombstone is invalid: ${valid.error.message}`);
     await this.#saveTombstone(valid.value);
@@ -548,21 +557,24 @@ export class FileMemoryStore implements MemoryPort {
     if (!r.ok) throw r.error;
   }
 
+  /** memory.written carries the id only: no path, title, body or provenance (ADR 0001). */
   async #publishWritten(record: LiveMemoryRecord): Promise<void> {
-    await this.#publish("memory.written", record.namespace, { recordId: record.id, path: record.path, provenance: record.provenance });
+    await this.#publish({ ...this.#envelope(record.namespace), type: "memory.written", payload: { recordId: record.id } });
   }
 
-  async #publish(type: string, namespace: Namespace, payload: Record<string, unknown>): Promise<void> {
-    const r = await this.#o.bus.publish({
+  #envelope(namespace: Namespace): Omit<EventEnvelope, "type" | "payload"> {
+    return {
       specVersion: 1,
       id: `evt-${randomUUID()}`,
-      type,
       time: this.#now().toISOString(),
       namespace,
       source: { kind: "core", id: "memory" },
-      payload,
-    });
-    if (!r.ok) this.#log(`publishing ${type} failed: ${r.error.message}`);
+    };
+  }
+
+  async #publish(event: MemoryWrittenEvent | MemoryDeletedEvent): Promise<void> {
+    const r = await this.#o.bus.publish(event);
+    if (!r.ok) this.#log(`publishing ${event.type} failed: ${r.error.message}`);
   }
 
   async #atomicWrite(target: string, text: string): Promise<void> {
