@@ -44,6 +44,19 @@
 //      reply that fails part-way is not stored; the journal notes
 //      "message.reply-failed".
 //
+// One Send, one message: a client may give each Send an id (`sendId`). A
+// repeat of it (a browser silently repeats a POST whose connection broke
+// before any answer) never stores or runs anything a second time. The id
+// counts for one author in one session, and for one text:
+// - the first copy still runs: the repeat joins it, from its first event;
+// - it has finished: the stored message, then the stored reply, or an error
+//   when no reply was stored;
+// - other text under the same id, or a message deleted since: a conflict,
+//   nothing stored.
+// A turn with an id whose listener is gone runs on for a moment
+// (repeatGraceMs), so the repeat still finds it; then it is stopped, as a
+// turn without an id is at once.
+//
 // Every stream ends with exactly one "reply" or "error" event. An
 // unexpected exception (a provider breaking its contract, a bug) still ends
 // it with an "error" event and a "message.reply-failed" line, and the seat in
@@ -58,7 +71,9 @@ import { assembleContext, type ContextReport } from "../context/assemble.ts";
 import { plainTime } from "../seats/picker.ts";
 import type { SeatRegistry } from "../seats/registry.ts";
 import type { PickRequest, PickResult, Seat, SeatViewer } from "../seats/seat.ts";
-import type { ChatStore } from "./store.ts";
+import { parseMessage, serializeMessage } from "./message-file.ts";
+import { SEND_GONE, type ChatStore } from "./store.ts";
+import { Turn } from "./turn.ts";
 import type { ChatMessageRecord, ChatSession } from "./types.ts";
 
 /** Finds the provider that serves a seat; undefined when none is connected. */
@@ -77,6 +92,8 @@ export interface ChatServiceOptions {
   soul?: () => Promise<{ text: string; namespace?: Namespace; localOnly?: boolean } | undefined>;
   contextBudgetTokens?: number;
   recentMessages?: number;
+  /** How long a turn with a sendId runs on with nobody listening. Default 10 s. */
+  repeatGraceMs?: number;
   now?: () => Date;
 }
 
@@ -148,9 +165,17 @@ export const viewerOf = (scope: readonly Namespace[], author: Actor): SeatViewer
 const UNEXPECTED_FAILURE_MS = 5 * 60 * 1000;
 /** Used when a rate-limited provider does not say until when. */
 const DEFAULT_LIMIT_MS = 60 * 60 * 1000;
+/** A client's id for one Send. */
+export const SEND_ID = /^[A-Za-z0-9_-]{16,64}$/;
+/** How many failed replies are remembered, so a repeat of the Send hears the same reason. */
+const FAILURES_KEPT = 200;
 
 export class ChatService {
   readonly #o: ChatServiceOptions;
+  /** The Sends with an id being stored or answered now, by who, where and which. */
+  readonly #turns = new Map<string, Promise<Result<Turn>>>();
+  /** Why the latest failed replies failed, by the owner message's id. */
+  readonly #failures = new Map<string, NovaError>();
   constructor(options: ChatServiceOptions) {
     this.#o = options;
   }
@@ -246,17 +271,90 @@ export class ChatService {
   /**
    * Checks and stores the owner's message, then returns the stream of what
    * follows. An Err means nothing was stored (bad input, unknown session).
+   * `sendId`: the client's id for this Send (see "One Send, one message").
    */
-  async post(scope: readonly Namespace[], author: Actor, sessionId: string, text: unknown, signal?: AbortSignal): Promise<Result<AsyncIterable<ChatEvent>>> {
+  async post(scope: readonly Namespace[], author: Actor, sessionId: string, text: unknown, signal?: AbortSignal, sendId?: unknown): Promise<Result<AsyncIterable<ChatEvent>>> {
     const s = this.#o.store.getSession(scope, sessionId);
     if (!s.ok) return s;
     if (typeof text !== "string") return err(new NovaInvalidInputError("text must be a string", [{ path: "/text", message: "must be a string" }]));
+    if (sendId !== undefined) {
+      if (typeof sendId !== "string" || !SEND_ID.test(sendId)) return err(new NovaInvalidInputError("sendId is not valid", [{ path: "/sendId", message: "must be 16 to 64 letters, digits, - or _" }]));
+      return this.#postOnce(scope, author, s.value, text, sendId, signal);
+    }
     const session = s.value;
     const history = await this.#o.store.listMessages(session);
     if (!history.ok) return history;
     const owner = await this.#o.store.append(session, { role: "owner", text, author });
     if (!owner.ok) return owner;
     return ok(this.#reply(session, owner.value, history.value, viewerOf(scope, author), signal));
+  }
+
+  async #postOnce(scope: readonly Namespace[], author: Actor, session: ChatSession, text: string, sendId: string, signal: AbortSignal | undefined): Promise<Result<AsyncIterable<ChatEvent>>> {
+    const key = JSON.stringify([session.id, author.kind, author.id, sendId]);
+    // Set with nothing awaited in between: of two copies at once, one starts the turn and the other joins it.
+    const running = this.#turns.get(key);
+    if (!running) {
+      const started = this.#startTurn(viewerOf(scope, author), author, session, text, sendId, () => this.#turns.delete(key));
+      this.#turns.set(key, started);
+      const t = await started;
+      if (t.ok) return ok(t.value.listen(signal));
+      this.#turns.delete(key);
+      return t;
+    }
+    const t = await running;
+    if (!t.ok) return t;
+    if (t.value.text !== text) return err(otherText());
+    const turn = t.value;
+    const now = await this.#o.store.listMessages(session);
+    if (!now.ok) return now;
+    if (!now.value.some((m) => m.id === turn.messageId)) return err(new NovaConflictError(SEND_GONE));
+    return ok(turn.listen(signal));
+  }
+
+  /** The turn for a Send: what is already stored for it, or the message stored now and its reply running. `ended` is called when it is over. */
+  async #startTurn(viewer: SeatViewer, author: Actor, session: ChatSession, text: string, sendId: string, ended: () => void): Promise<Result<Turn>> {
+    const history = await this.#o.store.listMessages(session);
+    if (!history.ok) return history;
+    const grace = this.#o.repeatGraceMs ?? 10_000;
+    const before = history.value.find((m) => m.role === "owner" && m.sendId === sendId && m.provenance.author.kind === author.kind && m.provenance.author.id === author.id);
+    if (before) {
+      // Compared as the file would hold it: line ends can change on disk.
+      const { path, ...onDisk } = before;
+      const same = parseMessage(serializeMessage({ ...onDisk, text }), path);
+      if (!same.ok || same.message.text !== before.text) return err(otherText());
+      const reply = history.value.find((m) => m.role === "agent" && m.inReplyTo === before.id);
+      const last: ChatEvent = reply
+        ? { type: "reply", message: reply }
+        : { type: "error", error: this.#failures.get(before.id) ?? new NovaUnavailableError("This message was already saved, and no reply to it was stored. Nova does not run the same message twice.") };
+      const turn = new Turn(text, before.id, grace);
+      void turn.run(
+        (async function* (): AsyncGenerator<ChatEvent> {
+          yield { type: "owner-message", message: before };
+          yield last;
+        })(),
+      ).finally(ended);
+      return ok(turn);
+    }
+    const owner = await this.#o.store.append(session, { role: "owner", text, author, sendId });
+    if (!owner.ok) return owner;
+    const turn = new Turn(text, owner.value.id, grace);
+    const reply = this.#reply(session, owner.value, history.value, viewer, turn.signal);
+    const remember = (e: ChatEvent) => {
+      if (e.type !== "error") return;
+      this.#failures.set(owner.value.id, e.error);
+      if (this.#failures.size > FAILURES_KEPT) this.#failures.delete(this.#failures.keys().next().value!);
+    };
+    void turn
+      .run(
+        (async function* () {
+          for await (const e of reply) {
+            remember(e);
+            yield e;
+          }
+        })(),
+      )
+      .finally(ended);
+    return ok(turn);
   }
 
   /** Wraps the reply so it always ends with exactly one "reply" or "error" event, whatever is thrown. */
@@ -445,7 +543,7 @@ export class ChatService {
             );
             return;
           }
-          const reply = await this.#o.store.append(session, { role: "agent", text, author: { kind: "agent", id: seat.id }, seatId: seat.id, seatLocation: seat.location, usage: e.usage });
+          const reply = await this.#o.store.append(session, { role: "agent", text, author: { kind: "agent", id: seat.id }, seatId: seat.id, seatLocation: seat.location, usage: e.usage, inReplyTo: owner.id });
           yield reply.ok ? { type: "reply", message: reply.value } : await fail(reply.error);
           return;
         }
@@ -533,6 +631,8 @@ export class ChatService {
     return (this.#o.now ?? (() => new Date()))();
   }
 }
+
+const otherText = () => new NovaConflictError("A message with other text was already sent under this sendId, so this one was not saved.");
 
 /** A thrown value's code (ENOENT, RangeError, ...), never its message. */
 function errorCode(e: unknown): string {

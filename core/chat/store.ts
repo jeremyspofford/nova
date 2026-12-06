@@ -2,6 +2,10 @@
 //
 //   <chat root>/sessions/<session id>/session.json   the session (no message text)
 //   <chat root>/sessions/<session id>/<message id>.md one file per message (message-file.ts)
+//   <chat root>/sessions/<session id>/.sends/<sha256>  an empty file per Send that carried a sendId: that
+//                                                    Send was stored once (the hash is of who sent it and the
+//                                                    id). It outlives the message, so a late repeat of a Send
+//                                                    whose message was deleted never brings it back
 //   <chat root>/.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl
 //                                                    append-only journal (#18), shard = the
 //                                                    session's machine / seat agent / project
@@ -19,6 +23,9 @@
 //   points at a file that does not exist, which reads as "gone" (ADR 0001:
 //   a ref whose file is gone means deleted). Nothing is ever answered as an
 //   error after its file landed.
+//   A message with a sendId: its .sends file first, removed again if the
+//   message could not be written. A crash in between leaves a Send that reads
+//   as deleted: the client is told so and sends again under a new id.
 // - Deleting a message: the file is removed first (the deletion is what must
 //   happen), then the "message.deleted" line with who deleted it, tried up to
 //   three times. A line that still fails is logged (codes only) and the
@@ -53,10 +60,10 @@
 // message removes any temp file for it. Errors and log lines carry error
 // codes only, never a path or a message's text.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { NovaInvalidInputError, NovaNotFoundError, NovaUnavailableError, isNovaError } from "@nova/contracts/errors/errors";
+import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaUnavailableError, isNovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { LlmUsage } from "@nova/contracts/ports/llm-provider.port";
 import type { Actor, Namespace, Provenance } from "@nova/contracts/schemas/common";
@@ -64,6 +71,9 @@ import type { JournalActor, JournalEntry, JournalRef } from "@nova/contracts/sch
 import { Journal, type JournalValidator } from "../memory/journal.ts";
 import { parseMessage, serializeMessage } from "./message-file.ts";
 import type { ChatMessageRecord, ChatSession, MessageRole } from "./types.ts";
+
+/** A repeat of a Send whose message is no longer there. */
+export const SEND_GONE = "This message was sent before and is no longer in the session (it was deleted), so this copy was not saved. Send it again to add it as a new message.";
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** An actor id the journal can hold (JournalActor.id). */
@@ -86,6 +96,9 @@ export interface AppendInput {
   seatId?: string;
   seatLocation?: "local" | "cloud";
   usage?: LlmUsage;
+  /** The client's id for this Send: stored at most once per session and author. */
+  sendId?: string;
+  inReplyTo?: string;
 }
 
 const newId = (prefix: string, now: Date) => `${prefix}-${now.getTime().toString(36)}-${randomBytes(4).toString("hex")}`;
@@ -239,15 +252,39 @@ export class ChatStore {
         ...(input.seatId !== undefined ? { seatId: input.seatId } : {}),
         ...(input.seatLocation !== undefined ? { seatLocation: input.seatLocation } : {}),
         ...(input.usage !== undefined ? { usage: input.usage } : {}),
+        ...(input.sendId !== undefined ? { sendId: input.sendId } : {}),
+        ...(input.inReplyTo !== undefined ? { inReplyTo: input.inReplyTo } : {}),
         path,
       };
       const { path: _p, ...onDisk } = message;
-      // Journal line first, then the file (see "Write order"): no message ever exists without its line.
-      const j = await this.#journalLine(session, roleOf(input.author), "message.appended", { kind: "message", id, path }, journalActor(input.author));
-      if (!j.ok) return j;
-      await this.#atomicWrite(join(this.#o.root, path), serializeMessage(onDisk), messageKey(session.id, id));
-      return ok(message);
+      const claim = input.sendId !== undefined ? await this.#claim(session, input.author, input.sendId) : undefined;
+      let stored = false;
+      try {
+        // Journal line first, then the file (see "Write order"): no message ever exists without its line.
+        const j = await this.#journalLine(session, roleOf(input.author), "message.appended", { kind: "message", id, path }, journalActor(input.author));
+        if (!j.ok) return j;
+        await this.#atomicWrite(join(this.#o.root, path), serializeMessage(onDisk), messageKey(session.id, id));
+        stored = true;
+        return ok(message);
+      } finally {
+        if (!stored && claim !== undefined) await rm(claim, { force: true }).catch((e: unknown) => this.#log(`removing a send's mark after a failed write failed: ${errorCode(e)}`));
+      }
     });
+  }
+
+  /** Marks this Send as stored (see ".sends" above). Already marked, with no message left: the message was deleted. */
+  async #claim(session: ChatSession, author: Actor, sendId: string): Promise<string> {
+    const dir = join(this.#sessionDir(session.id), ".sends");
+    const file = join(dir, createHash("sha256").update(JSON.stringify([author.kind, author.id, sendId])).digest("hex"));
+    await mkdir(dir, { recursive: true });
+    try {
+      await (await open(file, "wx", 0o600)).close();
+    } catch (e) {
+      if (errorCode(e) === "EEXIST") throw new NovaConflictError(SEND_GONE);
+      throw e;
+    }
+    await this.#syncDir(dir);
+    return file;
   }
 
   /** The session's messages, oldest first. */

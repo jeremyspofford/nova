@@ -24,10 +24,17 @@
 //                                                replaced by a neutral one)
 //   GET    /api/sessions/:id/messages            its messages, oldest first (seat, model and machine
 //                                                fields left out for a reader who cannot see the seat)
-//   POST   /api/sessions/:id/messages            body { text }; the owner's message is stored, then
-//                                                the reply streams as server-sent events:
+//   POST   /api/sessions/:id/messages            body { text, sendId? }; the owner's message is stored,
+//                                                then the reply streams as server-sent events (with
+//                                                keep-alive comments while it is quiet):
 //                                                  owner-message, seat-changed?, seat, context, text*,
 //                                                  then reply | error (always exactly one of them)
+//                                                sendId: the client's own id for this Send (16-64 of
+//                                                A-Za-z0-9_-). A repeat with the same id is never stored
+//                                                or run twice: it joins the running reply, or gets the
+//                                                stored one; 409 for other text under the id, or when the
+//                                                message was deleted since. Messages in the list carry it
+//                                                back, to whoever sent them only
 //   DELETE /api/sessions/:id/messages/:mid       real deletion of one message; the same principals
 //                                                as posting (a "user" principal is 403, like memory
 //                                                DELETE); the journal records who deleted, by id
@@ -43,6 +50,7 @@ import type { Principal } from "@nova/contracts/ports/request-auth.port";
 import type { ChatEventView, ChatService } from "../chat/service.ts";
 import type { SeatViewer } from "../seats/seat.ts";
 import type { ChatStore } from "../chat/store.ts";
+import type { ChatMessageRecord } from "../chat/types.ts";
 import type { SeatRegistry } from "../seats/registry.ts";
 import { actorOf, readJson, send, sendError } from "./http.ts";
 
@@ -51,6 +59,8 @@ export interface ChatRoutesOptions {
   store: ChatStore;
   seats: SeatRegistry;
   maxBodyBytes: number;
+  /** Interval of keep-alive comments in a reply stream. Default 15 s. */
+  keepAliveMs?: number;
   log: (line: string) => void;
 }
 
@@ -137,16 +147,16 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     if (rest.length === 1 && method === "GET") return send(res, 200, o.chat.present(s.value, viewer));
     if (rest.length === 2 && rest[1] === "messages" && method === "GET") {
       const r = await o.store.listMessages(s.value);
-      return r.ok ? send(res, 200, { messages: r.value.map((m) => o.chat.presentMessage(s.value, m, viewer)) }) : sendError(res, r.error);
+      return r.ok ? send(res, 200, { messages: r.value.map((m) => o.chat.presentMessage(s.value, ownSendId(m, principal), viewer)) }) : sendError(res, r.error);
     }
     if (rest.length === 2 && rest[1] === "messages" && method === "POST") {
       const actor = actorOf(principal);
-      const b = object(await readJson(req, o.maxBodyBytes), ["text"]);
+      const b = object(await readJson(req, o.maxBodyBytes), ["text", "sendId"]);
       const ac = new AbortController();
       res.on("close", () => {
         if (!res.writableFinished) ac.abort();
       });
-      const r = await o.chat.post(scope, actor, id, b["text"], ac.signal);
+      const r = await o.chat.post(scope, actor, id, b["text"], ac.signal, b["sendId"]);
       if (!r.ok) return sendError(res, r.error);
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -157,6 +167,8 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       // The headers are sent: whatever happens now, the stream ends with exactly one final event.
       // (ChatService already guarantees that; this is the backstop for a throw outside it.)
       let ended = false;
+      const ping = setInterval(() => res.write(": keep-alive\n\n"), o.keepAliveMs ?? 15_000);
+      res.on("close", () => clearInterval(ping));
       try {
         for await (const e of r.value) {
           writeEvent(res, o.chat.presentEvent(s.value, e, viewer));
@@ -166,6 +178,7 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
         // Logged by nothing but its fact: an error's message can hold a path or text.
         o.log(`${principal.id}: the reply stream in session ${id} failed unexpectedly`);
       } finally {
+        clearInterval(ping);
         if (!ended) writeEvent(res, { type: "error", error: new NovaUnavailableError("The reply failed unexpectedly. Your message is saved.") });
         res.end();
       }
@@ -182,6 +195,13 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     if (e instanceof NovaInvalidInputError) return sendError(res, e);
     throw e;
   }
+}
+
+/** The message as this principal may read it: a Send's id is its sender's own. */
+function ownSendId(m: ChatMessageRecord, p: Principal): ChatMessageRecord {
+  if (m.sendId === undefined || (m.provenance.author.kind === p.kind && m.provenance.author.id === p.id)) return m;
+  const { sendId: _s, ...rest } = m;
+  return rest;
 }
 
 function writeEvent(res: ServerResponse, e: ChatEventView): void {
