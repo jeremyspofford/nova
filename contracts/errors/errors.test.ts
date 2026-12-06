@@ -155,7 +155,7 @@ describe("error taxonomy", () => {
     });
   });
 
-  it.each<[string, NovaErrorWire]>([
+  it.each<[string, unknown]>([
     ["a string where a number belongs", { code: "budget-exceeded", message: "m", retryable: false, details: { limitCents: "PIN 4921", spentCents: 3 } }],
     ["a fractional cent", { code: "budget-exceeded", message: "m", retryable: false, details: { limitCents: 4.921, spentCents: 3 } }],
     ["an object where a number belongs", { code: "timeout", message: "m", retryable: true, details: { timeoutMs: { pin: 4921 } } }],
@@ -177,10 +177,10 @@ describe("error taxonomy", () => {
       expect(JSON.stringify(e)).not.toContain(ghp);
       expect(JSON.stringify({ ...e })).not.toContain(ghp);
     }
-    expect(denied.info.namespace).not.toContain(ghp);
+    expect(denied.info.namespace).toBeUndefined();
     expect(invalid.issues[0]!.path).not.toContain(ghp);
     expect(upstream.upstream.service).not.toContain(ghp);
-    expect(unsupported.capability).toBe("[redacted]");
+    expect(unsupported.capability).toBe("unknown");
   });
 
   it("redacts credentials in a received wire error, in the parsed error and its re-serialisation", () => {
@@ -207,7 +207,7 @@ describe("error taxonomy", () => {
 
   it("a received capability or namespace field is sanitised before it becomes a typed field", () => {
     const back = fromWire({ code: "not-supported", message: "no", retryable: false, details: { capability: "ghp_0123456789abcdefghij" } });
-    expect((back as NovaNotSupportedError).capability).toBe("[redacted]");
+    expect((back as NovaNotSupportedError).capability).toBe("unknown");
   });
 
   it.each(["password", "Passwd", "client_secret", "accessToken", "API_KEY", "apiKey", "authorization", "Set-Cookie", "credentials", "private_key", "session_cookie"])(
@@ -326,6 +326,8 @@ describe("error taxonomy", () => {
     "the secretary was not found",
     "upstream returned 502 Bad Gateway",
     "authentication failed for the service",
+    "upstream returned code=502",
+    "spawn failed with code=ENOENT",
   ])("redactSecrets leaves plain words alone: %j", (input) => {
     expect(redactSecrets(input)).toBe(input);
   });
@@ -388,6 +390,12 @@ describe("redaction, review 2 of PR #2", () => {
     ["password: correct horse battery staple", "battery staple"],
     ["login failed, Password: my dog's name 1987\nretrying", "1987"],
     ["passphrase: correct horse battery staple", "staple"],
+    // Review 4 of PR #2: Firebase database auth and OAuth codes.
+    ["GET https://nova-x.firebaseio.com/users.json?auth=AbCdEf123456xyz failed", "AbCdEf123456xyz"],
+    ["GET https://nova-x.firebaseio.com/users.json?print=pretty&auth=AbCdEf123456xyz", "AbCdEf123456xyz"],
+    ["token exchange failed for code=4/0AX4XfWhAbCdEf123", "4/0AX4XfWhAbCdEf123"],
+    ["callback ?code=4/0AX4XfWhAbCdEf123&state=xyz", "4/0AX4XfWhAbCdEf123"],
+    ["callback /cb?state=xyz&code=4/0AX4XfWhAbCdEf123", "4/0AX4XfWhAbCdEf123"],
   ])("redactSecrets removes the credential in %j", (input, secret) => {
     const out = redactSecrets(input);
     expect(out).not.toContain(secret);
@@ -454,6 +462,88 @@ describe("redaction, review 2 of PR #2", () => {
     ["repeated SG. prefixes", "SG.a".repeat(50_000)],
     ["repeated webhook hosts", "hooks.slack.com/services/".repeat(8_000)],
     ["repeated name=value", "token=a&".repeat(25_000)],
+  ])("redactSecrets stays linear on %s (200 KB)", (_n, input) => {
+    const t0 = performance.now();
+    redactSecrets(input);
+    expect(performance.now() - t0).toBeLessThan(500);
+  });
+});
+
+describe("review 3 of PR #2", () => {
+  // N6: identifier-shaped details fail closed: a value that is not an
+  // identifier of the right shape is dropped, not redacted and kept.
+  it.each<[string, () => NovaError, (e: NovaError) => unknown, unknown]>([
+    ["a namespace with spaces", () => new NovaPermissionDeniedError("x", { reason: "namespace", namespace: "My Bank PIN 4921" }), (e) => (e as NovaPermissionDeniedError).info.namespace, undefined],
+    ["an upper-case namespace", () => new NovaPermissionDeniedError("x", { reason: "namespace", namespace: "Personal" }), (e) => (e as NovaPermissionDeniedError).info.namespace, undefined],
+    ["a capability sentence", () => new NovaNotSupportedError("x", "search extract with my notes"), (e) => (e as NovaNotSupportedError).capability, "unknown"],
+    ["a capability without a port", () => new NovaNotSupportedError("x", "extract"), (e) => (e as NovaNotSupportedError).capability, "unknown"],
+    ["a service sentence", () => new NovaUpstreamError("x", { service: "tavily said PIN 4921" }), (e) => (e as NovaUpstreamError).upstream.service, "unknown"],
+    ["an identifier-shaped credential as the service", () => new NovaUpstreamError("x", { service: "sk-abcdefghijklmnopqrst" }), (e) => (e as NovaUpstreamError).upstream.service, "unknown"],
+  ])("drops %s", (_n, make, field, expected) => {
+    const e = make();
+    expect(field(e)).toBe(expected);
+    expect(field(fromWire(JSON.parse(JSON.stringify(e)) as unknown))).toBe(expected);
+    expect(JSON.stringify(e)).not.toMatch(/PIN|sentence|notes|Personal|sk-abc|with my/);
+  });
+
+  it("keeps identifier-shaped details", () => {
+    expect(new NovaPermissionDeniedError("x", { reason: "namespace", namespace: "client/acme" }).info.namespace).toBe("client/acme");
+    expect(new NovaNotSupportedError("x", "search.extract").capability).toBe("search.extract");
+    expect(new NovaUpstreamError("x", { service: "search-searxng" }).upstream.service).toBe("search-searxng");
+  });
+
+  it("received identifier details are checked as well", () => {
+    const wire = { code: "permission-denied", message: "m", retryable: false, details: { reason: "namespace", namespace: "notes/my bank PIN" } };
+    expect(fromWire(wire).toWire().details).toEqual({ reason: "namespace" });
+  });
+
+  // N7: more credential shapes in free text.
+  it.each([
+    ["password=correct horse battery", "horse battery"],
+    ["login with password=correct horse battery\nnext", "horse battery"],
+    ["token 9f8e7d6c5b4a", "9f8e7d6c5b4a"],
+    ["the token is 9f8e7d6c5b4a", "9f8e7d6c5b4a"],
+    ["the token was AbCdEfGhIjKlMnOpQrSt", "AbCdEfGhIjKlMnOpQrSt"],
+    ["failed with password hunter2", "hunter2"],
+    ["secret x7Yq9zz1", "x7Yq9zz1"],
+    ["postgres://u:ab/cd@db/x", "ab/cd"],
+    ["postgres://u:ab/cd@db/x", "cd@"],
+    ["mysql://root:p@ss/w0rd@db:3306", "w0rd"],
+  ])("redactSecrets removes the credential in %j", (input, secret) => {
+    const out = redactSecrets(input);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[redacted]");
+    expect(redactSecrets(out)).toBe(out);
+  });
+
+  it("keeps the host after a URL password with a slash", () => {
+    expect(redactSecrets("postgres://u:ab/cd@db/x")).toBe("postgres://u:[redacted]@db/x");
+  });
+
+  it("redacts password= to the end of its line only", () => {
+    expect(redactSecrets("password=correct horse battery\nnext line stays")).toBe("password=[redacted]\nnext line stays");
+  });
+
+  it.each([
+    "the token is expired",
+    "token count 5",
+    "password reset failed",
+    "with password protection on",
+    "the secret santa list",
+    "token refresh needed",
+    "https://example.com/a/b@c",
+  ])("redactSecrets leaves plain words alone: %j", (input) => {
+    expect(redactSecrets(input)).toBe(input);
+  });
+
+  it.each<[string, string]>([
+    ["repeated password= labels", "password=".repeat(22_000)],
+    ["repeated secret words", "token ".repeat(33_000)],
+    ["repeated 'the token is'", "the token is ".repeat(15_000)],
+    ["a secret word then a long run", "token " + "a1".repeat(100_000)],
+    ["repeated URL passwords with slashes", "//a:b/".repeat(33_000)],
+    ["repeated URL users", "//a:".repeat(50_000) + "@"],
+    ["a URL password then a long slash run", "//u:" + "/".repeat(200_000)],
   ])("redactSecrets stays linear on %s (200 KB)", (_n, input) => {
     const t0 = performance.now();
     redactSecrets(input);

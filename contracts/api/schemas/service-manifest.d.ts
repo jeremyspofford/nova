@@ -1,4 +1,4 @@
-import type { Identifier, NamespaceAccess, Permissions, Semver } from "./common.ts";
+import type { CapabilityId, EventDeclaration, Identifier, NamespaceAccess, Permissions, Semver } from "./common.ts";
 /** The external service an adapter wraps. */
 export interface UpstreamService {
     name: string;
@@ -12,16 +12,14 @@ export interface PortImplementation {
     contractVersion: Semver;
 }
 export type Capability = {
-    /** '<port>.<capability>', e.g. 'search.extract'. */
-    name: string;
+    name: CapabilityId;
     /** Whether the port marks this capability optional. */
     optional: false;
     supported: true;
     /** Known gap, in plain words. */
     note?: string;
 } | {
-    /** '<port>.<capability>', e.g. 'search.extract'. */
-    name: string;
+    name: CapabilityId;
     /** Whether the port marks this capability optional. */
     optional: true;
     supported: boolean;
@@ -71,6 +69,8 @@ export interface AdapterManifest {
     permissions: Permissions;
     /** Namespaces this service may reach. Empty means none. */
     namespaces: NamespaceAccess[];
+    /** Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
+    events?: EventDeclaration[];
     health: HealthCheck;
     /** How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest. */
     run?: RunSpec;
@@ -97,6 +97,8 @@ export interface NovaServiceManifest {
     permissions: Permissions;
     /** Namespaces this service may reach. Empty means none. */
     namespaces: NamespaceAccess[];
+    /** Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus. */
+    events?: EventDeclaration[];
     health: HealthCheck;
     /** How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest. */
     run?: RunSpec;
@@ -188,6 +190,15 @@ export declare const serviceManifestSchema: {
             readonly items: {
                 readonly $ref: "common.schema.json#/$defs/NamespaceAccess";
             };
+        };
+        readonly events: {
+            readonly description: "Event types this adapter or service emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus.";
+            readonly type: "array";
+            readonly items: {
+                readonly $ref: "common.schema.json#/$defs/EventDeclaration";
+            };
+            readonly maxItems: 64;
+            readonly uniqueItems: true;
         };
         readonly health: {
             readonly title: "HealthCheck";
@@ -301,9 +312,7 @@ export declare const serviceManifestSchema: {
             readonly required: readonly ["name", "optional", "supported"];
             readonly properties: {
                 readonly name: {
-                    readonly description: "'<port>.<capability>', e.g. 'search.extract'.";
-                    readonly type: "string";
-                    readonly pattern: "^[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*$";
+                    readonly $ref: "common.schema.json#/$defs/CapabilityId";
                 };
                 readonly optional: {
                     readonly description: "Whether the port marks this capability optional.";

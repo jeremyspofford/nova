@@ -89,9 +89,54 @@ text.
   error `code` and `retryable` flag, not its message or details. The goal,
   summary and full error live in the run record (`schemas/run`), which is
   deleted with the run.
+- `service.health-changed` carries the service id, the previous and current
+  status, and optionally a bounded list of capability ids; never the health
+  check's message, which is free text that can quote a failing request.
 - The envelope's `id`, `correlationId`, `causationId` and `source.id` are
   identifier-patterned, so no free text rides in the envelope either.
-- Every payload is closed (`additionalProperties: false`), and the generated
-  TS type of each event replaces the envelope's open `payload` with the
-  event's own, so an extra field fails both the schema and the type check.
+- Every payload is closed (`additionalProperties: false`), and the schema
+  rejects an extra field.
 
+### Unknown event types fail closed
+
+Added 2026-12-06 (PR #2 review 4). **The bus refuses any event whose type
+has no registered payload schema.** The envelope (`EventEnvelope`) is only
+the base every event composes: its payload is an open object, so an event
+checked against the envelope alone could carry anything (a
+`message.appended` with `payload: { text: "my PIN is 1234" }` passes it).
+No event is ever envelope-checked only.
+
+- Event types come from two places. Core types are the `BaseEvent` union in
+  `contracts/events/base-events.schema.json`. An extension type (an
+  adapter's, a service's or a package's own event) is declared in its
+  manifest's optional `events` list (`{ type, schema }`, `EventDeclaration`
+  in `schemas/common`), where `schema` is the path of the event's JSON
+  Schema inside the package. The installer registers that schema with the
+  bus's event validator at install; an undeclared type has nothing
+  registered and is refused. An extension schema must compose the envelope
+  and close its payload (identifiers, never text), like the core ones.
+- Registration can add types, never replace a core one, and a type is
+  registered once (a second package declaring it is refused at install).
+- The rule is in the contracts in testable form: `contracts/events/known.ts`
+  exports `KNOWN_EVENT_TYPES` and `KNOWN_EVENT_SCHEMA_REFS` (derived from the
+  generated `BaseEvent` schema), `isKnownEventType` and
+  `eventSchemaRef(type, registered)`, which returns the schema to validate
+  against or `undefined`, meaning refuse. `tests/schemas/schemas.test.ts`
+  holds the reference behaviour a bus suite repeats.
+- Publishers take `BaseEvent` (the union of known types), not
+  `EventEnvelope`: a raw envelope does not typecheck as a `BaseEvent`
+  because its `type` is any string.
+
+The generated TS type of each event is only a help to the author:
+TypeScript's excess-property check catches an extra field in an object
+literal written inline where the type is expected, and nothing else (a
+payload built in a variable first, spread from another object, cast, or
+coming from JavaScript or another language passes the type check). **The
+enforcement is the schema validator at the bus**: it looks the event's
+schema up with `eventSchemaRef`, refuses the event when there is none, and
+otherwise validates the whole event against that schema and refuses what
+fails. That validator is not in this branch: it is
+`packages/shared/src/event-validator.ts` with the in-process bus
+(`core/hub/event-bus.ts`, which takes it as a required constructor argument)
+in the hub-skeleton branch (PR #4), which must implement exactly this rule.
+Until that lands nothing enforces this section at runtime.

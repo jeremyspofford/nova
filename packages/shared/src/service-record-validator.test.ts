@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { validateServiceRecord } from "./service-record-validator.ts";
 
 const manifest = JSON.parse(
-  readFileSync(join(import.meta.dirname, "../../../tests/fixtures/contracts/valid/service-manifest.service-manager.json"), "utf8"),
+  readFileSync(join(import.meta.dirname, "../../../tests/fixtures/schemas/valid/service-manifest.service-manager.json"), "utf8"),
 ) as Record<string, unknown>;
 
 const record = () => ({
