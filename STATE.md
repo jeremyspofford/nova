@@ -5,8 +5,8 @@ Updated: 2026-12-06
 ## Current milestone
 
 Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
-step). Branch `phase1/chat-core` (stacked on `phase1/memory-files`), worktree
-`.worktrees/p1-3-chat`. Built by a subagent; committed, not pushed, no PR.
+step). Branch `phase1/chat-core` (PR #7, stacked on `phase1/memory-files` / PR #5),
+worktree `.worktrees/p1-3-chat`.
 
 ### Done in this milestone
 
