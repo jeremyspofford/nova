@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { ReactNode } from "react";
 import { StatusText } from "./StatusText.tsx";
 import type { Status } from "./StatusText.tsx";
@@ -37,11 +38,14 @@ export interface ChoicesProps {
  * detail once, after the name.
  */
 export function Choices({ legend, name, value, options, onChange }: ChoicesProps) {
+  // Ids from React (unique per instance) and the option's position, never its value:
+  // values can collide once made into ids ("" and "default", spaces).
+  const base = useId();
   return (
     <fieldset className="nova-choices">
       <legend className="nova-choices-legend">{legend}</legend>
-      {options.map((o) => {
-        const id = `nova-choice-${name}-${o.value || "default"}`;
+      {options.map((o, i) => {
+        const id = `${base}-${i}`;
         return (
           <label key={o.value} className="nova-choice" htmlFor={id} data-unavailable={o.unavailable ? "" : undefined}>
             <input

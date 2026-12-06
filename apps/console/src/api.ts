@@ -165,11 +165,32 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
   };
 }
 
-/** The stream's last word when it broke after the owner's message was stored. */
+/**
+ * The stream's last word when it broke after the owner's message was stored.
+ * Never shown as it is: send.ts asks the hub for the messages and shows the
+ * stored reply, REPLY_NONE_YET or REPLY_UNKNOWN instead.
+ */
 export const CUT_OFF: WireError = {
   code: "unavailable",
-  message: "The connection to the hub closed before the reply finished. Your message is saved; no reply was stored.",
+  message: "The connection to the hub closed before the reply finished. Your message is saved.",
   retryable: true,
+  details: { reply: "cut" },
+};
+
+/** Asked after a cut: the hub's list has the owner's message and no reply after it (yet: the hub may still be answering). */
+export const REPLY_NONE_YET: WireError = {
+  code: "unavailable",
+  message: "The connection to the hub closed before the reply finished. Your message is saved, with no reply stored yet; Nova checks again when the hub is back.",
+  retryable: true,
+  details: { reply: "none-yet" },
+};
+
+/** After a cut the hub could not be asked: whether a reply was stored is not known. */
+export const REPLY_UNKNOWN: WireError = {
+  code: "unavailable",
+  message: "The connection to the hub closed before the reply finished, and the hub can't be asked right now, so Nova couldn't tell whether a reply came. Your message is saved; Nova checks again when the hub is back.",
+  retryable: true,
+  details: { reply: "unknown" },
 };
 
 /**

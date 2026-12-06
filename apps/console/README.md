@@ -52,7 +52,7 @@ console's dev origins are in the hub's `allowedOrigins`
 - **Sending**: a message is sent once the hub has stored it. The console
   does not queue: if the hub refuses, the message field says "Not sent" with
   the reason and keeps the text; if it can't be known whether the hub stored
-  it, the field says "Not confirmed" (it may have been saved) and keeps it. Each session keeps its
+  it, the field says "Not confirmed" (it may already be saved) and keeps it. Each session keeps its
   own draft (switching sessions or reloading the tab keeps it).
 - **States**: sign in (with why, when a kept token stopped working),
   loading, empty, hub offline (with and without a last known list), errors
@@ -75,9 +75,25 @@ console's dev origins are in the hub's `allowedOrigins`
   request went out, a 5xx from the hub or a proxy, a 200 that never
   confirmed, a cut stream) the console asks the hub for the messages: stored,
   it is shown as the saved message; not there, "Not sent"; the hub can't be
-  asked, "Not confirmed — it may have been saved", look before sending it
-  again. The text stays in the field unless it was stored. Stored, then no
-  reply: the text is the saved message, marked "Saved · nothing answered".
+  asked, "Not confirmed — it may already be saved" (the details in a notice
+  in the conversation). The text stays in the field unless it was stored.
+  Stored, then the hub said nothing answered: the text is the saved message,
+  marked "Saved · nothing answered".
+- **Settling later** (review 3): a send or a reply the hub couldn't be asked
+  about stays unsettled for its session. When the hub answers again (any
+  refresh it answers; the browser's online event starts one), the open
+  session's messages are asked for: the send is shown as saved (with its
+  reply, if one was stored) and leaves the field ("Saved — the hub had
+  stored it ..."), or "Not sent" with the text kept. Sending the same words
+  again first asks the hub; if it still can't be asked, the field warns
+  "this may already be saved — check first", and Send again sends anyway.
+- **Replies after a cut**: the stored reply is shown when the hub's list has
+  one after the owner's message (a proxy's 502 after the full stream, an
+  empty 200, a stream cut after the message was stored). "No reply stored
+  yet" only when the list shows none; when the hub can't be asked, "couldn't
+  tell whether a reply came", settled when it is back.
+- **Scrolling**: sending brings the conversation to its newest message;
+  scrolled up while something new arrives, "Jump to latest" takes you down.
 - **Content Security Policy** (`csp.ts`, a meta tag in `index.html`):
   `default-src 'self'`, `connect-src 'self'` (the hub is reached through this
   origin), no inline script; only the dev server allows inline styles.

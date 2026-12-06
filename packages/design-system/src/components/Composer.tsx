@@ -15,9 +15,13 @@ import { StatusText } from "./StatusText.tsx";
  * - { unconfirmed }: it is not known whether the message arrived (the
  *   connection broke and the receiver can't be asked). Never called "Not
  *   sent": shown as "Not confirmed — <reason>", the text kept in the field
- *   like a refusal, so the owner can look before sending it again.
+ *   like a refusal, so the owner can look before sending it again. Once it
+ *   is known, settleSend(draftKey, ...) says so.
+ * - { saved }: it was already delivered (an earlier send that could not be
+ *   confirmed then); the text leaves the field like "sent", and `saved` is
+ *   the line shown under it ("Saved — ...").
  */
-export type SendResult = "sent" | { queued: string } | { notSent: string; cause?: string } | { unconfirmed: string };
+export type SendResult = "sent" | { queued: string } | { notSent: string; cause?: string } | { unconfirmed: string } | { saved: string };
 
 /** Sends a draft. Throwing (or rejecting) counts as not sent, with the error's message as the reason. */
 export type SendHandler = (text: string) => SendResult | Promise<SendResult>;
@@ -26,7 +30,8 @@ export type SendOutcome =
   | { status: "sent" }
   | { status: "queued"; note: string }
   | { status: "not-sent"; reason: string; cause?: string }
-  | { status: "unconfirmed"; reason: string };
+  | { status: "unconfirmed"; reason: string }
+  | { status: "saved"; note: string };
 
 /**
  * Calls the handler and says what happened. Returns null when there is
@@ -40,6 +45,7 @@ export async function trySend(text: string, onSend: SendHandler | undefined): Pr
     if (typeof r === "object" && r !== null && "queued" in r) return { status: "queued", note: r.queued };
     if (typeof r === "object" && r !== null && "notSent" in r) return { status: "not-sent", reason: r.notSent, ...(r.cause !== undefined ? { cause: r.cause } : {}) };
     if (typeof r === "object" && r !== null && "unconfirmed" in r) return { status: "unconfirmed", reason: r.unconfirmed };
+    if (typeof r === "object" && r !== null && "saved" in r) return { status: "saved", note: r.saved };
     return { status: "not-sent", reason: "the send handler gave no answer" };
   } catch (e) {
     const reason = e instanceof Error && e.message ? e.message : "something went wrong";
@@ -116,7 +122,7 @@ export interface ComposerProps {
   onDictate?: () => void;
 }
 
-type Feedback = { tone: "queued" | "not-sent" | "unconfirmed"; text: string; cause?: string } | null;
+type Feedback = { tone: "queued" | "not-sent" | "unconfirmed" | "saved"; text: string; cause?: string } | null;
 type Pending = { text: string; rewritten: boolean };
 
 /** The mounted Composer showing a draft. */
@@ -140,6 +146,8 @@ interface DraftSlot {
   persist: boolean;
   /** A send in flight, and whether the owner has touched the sent text since. */
   pending: Pending | null;
+  /** The text of a send that came back unconfirmed, until settleSend says what happened to it. */
+  unconfirmed: Pending | null;
   feedback: Feedback;
   owner: Owner | null;
   notify: ((draft: string) => void) | undefined;
@@ -182,6 +190,7 @@ function openSlot(key: string | undefined, value: string | undefined, defaultVal
     text: value ?? (key !== undefined ? stored(key) : null) ?? defaultValue ?? "",
     persist: key !== undefined && value === undefined,
     pending: null,
+    unconfirmed: null,
     feedback: null,
     owner: null,
     notify: undefined,
@@ -253,6 +262,29 @@ export function clearNotSent(cause: string): void {
   }
 }
 
+/**
+ * A send that came back { unconfirmed } is settled: the receiver was asked
+ * again and it is now known what happened. A string result is shown as the
+ * "Saved" line and the sent text leaves the field (only if the owner has not
+ * changed it since); { notSent } is shown as "Not sent — <reason>", the text
+ * kept. Nothing happens when that draft has no unconfirmed send (it was sent
+ * again, or settled already).
+ */
+export function settleSend(draftKey: string, result: { saved: string } | { notSent: string }): void {
+  const slot = slots.get(draftKey);
+  const u = slot?.unconfirmed;
+  if (!slot || !u || slot.pending) return;
+  slot.unconfirmed = null;
+  if ("saved" in result) {
+    slot.feedback = { tone: "saved", text: result.saved };
+    // removeSent clears `pending`, which is already null; it removes the text if untouched.
+    removeSent(slot, u);
+  } else {
+    slot.feedback = { tone: "not-sent", text: `Not sent — ${result.notSent}` };
+  }
+  slot.owner?.rerender();
+}
+
 /** Unkeyed slots while their Composer is mounted (keyed ones are in `slots`). */
 const unkeyed = new Set<DraftSlot>();
 
@@ -308,10 +340,11 @@ function ComposerField({
     // beforeinput is native only (React does not expose inputType): it sees an
     // edit that replaces the sent text in one go, e.g. select all + paste.
     const onBeforeInput = (e: Event) => {
-      const p = slot.pending;
-      if (!p || p.rewritten) return;
       const inputType = (e as InputEvent).inputType ?? "";
-      if (editTouchesSent(inputType, field.selectionStart, field.selectionEnd, p.text.length)) p.rewritten = true;
+      for (const p of [slot.pending, slot.unconfirmed]) {
+        if (!p || p.rewritten) continue;
+        if (editTouchesSent(inputType, field.selectionStart, field.selectionEnd, p.text.length)) p.rewritten = true;
+      }
     };
     const onCompositionStart = () => {
       owner.composing = true;
@@ -352,9 +385,11 @@ function ComposerField({
     // Any moment the field stops starting with the sent text, it was rewritten,
     // even if it is later retyped to start with it again.
     if (p && !field.value.startsWith(p.text)) p.rewritten = true;
+    const u = slot.unconfirmed;
+    if (u && !field.value.startsWith(u.text)) u.rewritten = true;
     commitText(slot, field.value);
-    // The owner is changing the draft: an old "Not sent" (or "Not confirmed") line no longer applies.
-    if (slot.feedback?.tone === "not-sent" || slot.feedback?.tone === "unconfirmed") {
+    // The owner is changing the draft: an old "Not sent", "Not confirmed" or "Saved" line no longer applies.
+    if (slot.feedback?.tone === "not-sent" || slot.feedback?.tone === "unconfirmed" || slot.feedback?.tone === "saved") {
       slot.feedback = null;
       rerender();
     }
@@ -368,11 +403,13 @@ function ComposerField({
     if (text.trim() === "") return;
     const p: Pending = { text, rewritten: false };
     slot.pending = p;
+    slot.unconfirmed = null;
     slot.feedback = null;
     rerender();
     const outcome = await trySend(text, onSend);
     if (!outcome || outcome.status === "not-sent" || outcome.status === "unconfirmed") {
       slot.pending = null;
+      slot.unconfirmed = outcome?.status === "unconfirmed" ? { text, rewritten: p.rewritten } : null;
       slot.feedback = !outcome
         ? null
         : outcome.status === "unconfirmed"
@@ -381,7 +418,7 @@ function ComposerField({
       slot.owner?.rerender();
       return;
     }
-    slot.feedback = outcome.status === "queued" ? { tone: "queued", text: outcome.note } : null;
+    slot.feedback = outcome.status === "queued" ? { tone: "queued", text: outcome.note } : outcome.status === "saved" ? { tone: "saved", text: outcome.note } : null;
     removeSent(slot, p);
     slot.owner?.rerender();
   };

@@ -5,7 +5,11 @@ export interface BackLinkProps {
   href: string;
   /** Names the place it goes back to: "Sessions", "Back to the session". */
   label: string;
-  /** In-app navigation; the link's default is prevented. */
+  /**
+   * In-app navigation for a plain click; the link's default is prevented.
+   * A modified click (ctrl, meta, shift, alt, a middle click) is left to the
+   * browser: a new tab or window opens at `href`.
+   */
   onClick: () => void;
 }
 
@@ -16,6 +20,7 @@ export function BackLink({ href, label, onClick }: BackLinkProps) {
       className="nova-back-link"
       href={href}
       onClick={(e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
         onClick();
       }}

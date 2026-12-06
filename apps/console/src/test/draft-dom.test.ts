@@ -162,11 +162,11 @@ describe("stored, then no reply: the text is the saved message, and the failure 
 describe("the stream cut before owner-message: the hub is asked whether it stored the message (review 1, 4)", () => {
   const cut: Reply = { events: [], cutBeforeEnd: true };
   const storedNow: ChatMessage = { ...ownerMessage, id: "m-new", text: TEXT, createdAt: "2026-12-06T05:29:00.000Z" };
-  it("stored: shown as the saved message, nothing answered; no resend asked for", async () => {
+  it("stored: shown as the saved message, no reply stored yet; no resend asked for", async () => {
     const r = await sendThrough(cut, [earlier, storedNow]);
     expect(r.feedback).toBeNull();
     expect(r.field).toBe("");
-    expect(r.page).toContain("Saved · nothing answered");
+    expect(r.page).toContain("Saved · no reply yet");
     expect(r.page).toContain("Your message is saved");
     expect(host.querySelectorAll(".nova-message").length).toBe(2);
   });
@@ -176,10 +176,10 @@ describe("the stream cut before owner-message: the hub is asked whether it store
     expect(r.feedback).toContain("Not sent");
     expect(r.page).not.toContain("Saved · nothing answered");
   });
-  it("the hub can't be asked: says it may have been saved, the text kept, and no blind resend", async () => {
+  it("the hub can't be asked: says it may already be saved, the text kept, and no blind resend", async () => {
     const r = await sendThrough(cut, { kind: "offline" });
     expect(r.field).toBe(TEXT);
-    expect(r.feedback).toContain("may have been saved");
+    expect(r.feedback).toContain("may already be saved");
     expect(r.feedback).not.toContain("send it again once");
   });
 });
@@ -209,7 +209,7 @@ describe("a failure after the request may have reached the hub: asked before say
         expect(asked).toBe(1);
         expect(r.feedback).toBeNull();
         expect(r.field).toBe("");
-        expect(r.page).toContain("Saved · nothing answered");
+        expect(r.page).toContain("Saved · no reply yet");
       });
       it("not stored: Not sent, the text kept", async () => {
         const r = await sendThrough(reply, [earlier]);
@@ -217,11 +217,11 @@ describe("a failure after the request may have reached the hub: asked before say
         expect(r.field).toBe(TEXT);
         expect(r.feedback).toContain("Not sent");
       });
-      it("the hub can't be asked: 'may have been saved, check before sending again', never 'Not sent', the text kept", async () => {
+      it("the hub can't be asked: 'may already be saved, check before sending again', never 'Not sent', the text kept", async () => {
         const r = await sendThrough(reply, { kind: "offline" });
         expect(r.field).toBe(TEXT);
         expect(r.feedback).not.toContain("Not sent");
-        expect(r.feedback).toContain("may have been saved");
+        expect(r.feedback).toContain("may already be saved");
         expect(r.feedback).toMatch(/before sending it again/);
       });
     });

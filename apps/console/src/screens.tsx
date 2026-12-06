@@ -4,7 +4,7 @@
 // fetching; these only render what they are given, so every state is
 // testable without a browser.
 
-import { ArrowRightLeft, CircleAlert, Clock, CloudOff, FileWarning, Info, LockKeyhole, LogIn, LogOut, MapPinOff, Plus, RefreshCw, SquarePen, Unplug } from "lucide-react";
+import { ArrowRightLeft, CircleAlert, CircleHelp, Clock, CloudOff, FileWarning, Info, LockKeyhole, LogIn, LogOut, MapPinOff, Plus, RefreshCw, SquarePen, Unplug } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import {
   BackLink,
@@ -199,6 +199,8 @@ export interface ChatViewProps {
   hubOffline: boolean;
   /** Why the last delete did not happen. (A send that did not happen is said under the message field, with the text kept.) */
   actionProblem: ActionProblem | null;
+  /** The last send may have been stored, and the hub can't be asked yet (review 3, B1): said in the conversation, in full. */
+  unconfirmedSend?: boolean;
   onSend: SendHandler;
   onDelete: (messageId: string) => Promise<unknown>;
   onBack: () => void;
@@ -235,6 +237,21 @@ export function failureKind(e: WireError): { icon: LucideIcon; action: "seat" | 
   return { icon: CircleAlert, action: "seat", tone: "critical" };
 }
 
+/** The Composer's draft key for a session: the app settles an unconfirmed send through it (settleSend). */
+export const draftKeyOf = (sessionId: string) => `session:${sessionId}`;
+
+/** The full story of an unconfirmed send; the composer's own line is kept short (review 3, B4). */
+export const UNCONFIRMED_DETAILS =
+  "Your last message may already be saved: the connection to the hub broke before the hub said, and it can't be asked right now. Nova checks again when the hub is back and shows the message here if it was saved; until then your text stays in the field.";
+
+/** The note on the owner's message a reply failure is about. */
+export function failureNote(e: WireError): string {
+  const reply = e.details?.["reply"];
+  if (reply === "none-yet") return "Saved · no reply yet";
+  if (reply === "unknown") return "Saved · reply not known yet";
+  return "Saved · nothing answered";
+}
+
 /** A move to another seat, in words. The hub's reason names both seats; a hidden move names none. */
 export function moveWords(m: SeatMove): string {
   if (m.seatHidden) return "This session moved to another seat: its seat hit its usage limit. The seats are not ones this device can see, so they aren't named.";
@@ -248,14 +265,14 @@ export function ChatView(p: ChatViewProps) {
   const s = p.session;
   const seatLabel = s ? seatLabelOf(s, p.seat) : "this seat";
   const hidden = s?.seatHidden === true || (s !== null && s.seatId === undefined);
-  const where = s ? (hidden ? seatLabel : `${seatLabel} on ${s.machine ?? "an unknown machine"}`) : "";
+  const where = s ? (hidden ? seatLabel : `${seatLabel} on ${s.machine ?? "a machine not known"}`) : "";
   const orb: OrbState = p.hubOffline ? "offline" : p.conversation.working ? "working" : "idle";
   const header = (
     <Header
       back={<BackLink href="#sessions" label="Sessions" onClick={p.onBack} />}
       mark={<Orb state={orb} />}
       title={s ? s.project : "Session"}
-      meta={s ? `${hidden ? "" : `${s.machine ?? "?"} → `}${seatLabel} → ${s.project} · ${s.namespace}` : undefined}
+      meta={s ? `${hidden ? "" : `${s.machine ?? "machine not known"} → `}${seatLabel} → ${s.project} · ${s.namespace}` : undefined}
       actions={
         <>
           {s ? <Button variant="quiet" icon={Info} label="Seat and why it was picked" onClick={p.onSeat} /> : null}
@@ -339,6 +356,11 @@ export function ChatView(p: ChatViewProps) {
         No model is connected to {seatLabel} yet. A message you send is saved, but nothing answers until one is.
       </Notice>
     ) : null,
+    p.unconfirmedSend ? (
+      <Notice key="unconfirmed" icon={CircleHelp}>
+        {UNCONFIRMED_DETAILS}
+      </Notice>
+    ) : null,
     p.actionProblem ? (
       <Notice key="action" tone={p.actionProblem.problem.kind === "offline" ? "neutral" : "critical"} icon={p.actionProblem.problem.kind === "offline" ? CloudOff : CircleAlert}>
         {actionProblemWords(p.actionProblem)}
@@ -361,14 +383,14 @@ export function ChatView(p: ChatViewProps) {
               from={m.role === "owner" ? "owner" : "nova"}
               time={clock(m.createdAt, now)}
               dateTime={m.createdAt}
-              {...(m.id === failedId ? { note: "Saved · nothing answered" } : {})}
+              {...(m.id === failedId && c.failure ? { note: failureNote(c.failure.error) } : {})}
               onDelete={() => p.onDelete(m.id)}
             >
               <Paragraphs text={m.text} />
             </Message>
           ))}
           {c.streaming ? (
-            <Message from="nova" time={clock(now.toISOString(), now)} note="Replying">
+            <Message from="nova" time={clock(now.toISOString(), now)} note="Replying" busy>
               <Paragraphs text={c.streaming} />
             </Message>
           ) : null}
@@ -379,9 +401,9 @@ export function ChatView(p: ChatViewProps) {
           ) : null}
         </MessageList>
       ) : (
-        <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} notices={notices} />
+        <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} notices={notices} takeFocus />
       )}
-      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={`session:${s.id}`} />
+      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={draftKeyOf(s.id)} />
     </>
   );
 }

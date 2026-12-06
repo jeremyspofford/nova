@@ -1,3 +1,4 @@
+import { ArrowDown } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
@@ -20,6 +21,12 @@ export interface MessageProps {
    * keep the message; the question goes away either way.
    */
   onDelete?: () => unknown;
+  /**
+   * The text is still arriving (a reply streaming in): aria-busy, so a
+   * screen reader reading the conversation's log waits for it to finish
+   * instead of re-reading it piece by piece.
+   */
+  busy?: boolean;
 }
 
 /**
@@ -86,10 +93,10 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
   );
 }
 
-export function Message({ from, time, dateTime, children, panel, note, onDelete }: MessageProps) {
+export function Message({ from, time, dateTime, children, panel, note, onDelete, busy = false }: MessageProps) {
   const bodyId = useId();
   return (
-    <article className="nova-message" data-from={from} tabIndex={-1}>
+    <article className="nova-message" data-from={from} tabIndex={-1} aria-busy={busy || undefined}>
       <div id={bodyId} className="nova-message-body">
         {children}
       </div>
@@ -143,6 +150,13 @@ const SLIVER_LIMIT = 64;
  * below or the header above; at the bottom they are in view right above the
  * composer, next to the message they are about.
  *
+ * Sending brings the reader back: when a new message from the owner appears
+ * (they just sent it), the list goes to its newest message and follows
+ * again, wherever the reader had scrolled. Scrolled up while something new
+ * arrives (a reply, a notice), the list stays put and a calm "Jump to
+ * latest" button sits at its foot; it is a real button (Tab reaches it,
+ * Enter presses it) and goes away at the bottom.
+ *
  * Focus is never lost to the page: when the message holding focus leaves the
  * list (it was deleted), focus moves to the message after it, or to the list
  * itself when it was the last.
@@ -171,15 +185,52 @@ export function MessageList({ children, notices }: { children: ReactNode; notice
   const atBottom = useRef(true);
   /** scrollTop after the last scroll event or follow: a lower one later means the reader scrolled up. */
   const lastTop = useRef(0);
+  /** Something new arrived below while the reader was scrolled up. */
+  const [newBelow, setNewBelow] = useState(false);
+  /** The content's height when last seen: taller while scrolled up means something new arrived. */
+  const lastHeight = useRef(0);
+  /** The owner's messages seen so far: one that was not means they just sent. Null before the first render. */
+  const seenOwn = useRef<WeakSet<Element> | null>(null);
+  const toBottom = () => {
+    const el = ref.current;
+    if (!el) return;
+    atBottom.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+    lastHeight.current = el.scrollHeight;
+    setNewBelow(false);
+  };
+  /** Called after each render and resize: follow, or note that something new is below. */
+  const grew = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (atBottom.current) {
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    } else if (el.scrollHeight > lastHeight.current + 1) {
+      setNewBelow(true);
+    }
+    lastHeight.current = el.scrollHeight;
+  };
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const first = seenOwn.current === null;
+    const seen = (seenOwn.current ??= new WeakSet());
+    let sent = false;
+    for (const m of el.querySelectorAll('.nova-message[data-from="owner"]')) {
+      if (seen.has(m)) continue;
+      seen.add(m);
+      sent = !first;
+    }
+    if (sent) toBottom();
+    else grew();
+  });
   useEffect(() => {
     const el = ref.current;
     const col = column.current;
     if (!el || !col || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      if (!atBottom.current) return;
-      el.scrollTop = el.scrollHeight;
-      lastTop.current = el.scrollTop;
-    });
+    const ro = new ResizeObserver(grew);
     ro.observe(col);
     ro.observe(el);
     return () => ro.disconnect();
@@ -217,8 +268,10 @@ export function MessageList({ children, notices }: { children: ReactNode; notice
       onScroll={(e) => {
         const el = e.currentTarget;
         const top = el.scrollTop;
-        if (isAtBottom(top, el.clientHeight, el.scrollHeight)) atBottom.current = true;
-        else if (top < lastTop.current - 1) atBottom.current = false;
+        if (isAtBottom(top, el.clientHeight, el.scrollHeight)) {
+          atBottom.current = true;
+          setNewBelow(false);
+        } else if (top < lastTop.current - 1) atBottom.current = false;
         lastTop.current = top;
       }}
     >
@@ -227,6 +280,22 @@ export function MessageList({ children, notices }: { children: ReactNode; notice
         {notices ? <div className="nova-message-notices">{notices}</div> : null}
       </div>
       <div ref={spacer} aria-hidden="true" />
+      {newBelow ? (
+        <div className="nova-jump-latest">
+          <button
+            type="button"
+            className="nova-button"
+            data-variant="secondary"
+            onClick={() => {
+              toBottom();
+              ref.current?.focus({ preventScroll: true });
+            }}
+          >
+            <ArrowDown size={16} strokeWidth={1.75} aria-hidden="true" />
+            Jump to latest
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

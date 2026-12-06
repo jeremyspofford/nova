@@ -14,9 +14,15 @@
 //   a 200 that never confirmed (NO_CONFIRMATION), the stream broke or ended
 //   before `owner-message`. The console asks the hub for the session's
 //   messages: a new owner message with this text is this send's (shown,
-//   marked "Saved · nothing answered", never sent twice); not there: "Not
-//   sent", text kept. The hub can't be asked: "Not confirmed — it may have
-//   been saved", text kept, so the owner looks before sending it again.
+//   never sent twice), with the reply stored after it if there is one; not
+//   there: "Not sent", text kept. The hub can't be asked: "Not confirmed —
+//   it may already be saved", text kept, and the send stays unsettled
+//   (onUnsettled): the app asks again when the hub is back (App.tsx).
+// - The stream broke after `owner-message`: sent. Whether a reply was
+//   stored is asked too: a stored reply is shown; none in the list: "no
+//   reply stored yet"; the hub can't be asked: "couldn't tell whether a
+//   reply came", unsettled until the hub is back. "No reply" is said only
+//   when the hub's list shows none.
 // - Stored, then the reply failed (no seat connected, usage limit with no
 //   seat to move to, seat location changed, the stream cut): sent. The text
 //   is the stored message, shown in the conversation and marked "Saved ·
@@ -25,8 +31,8 @@
 
 import type { SendResult } from "@nova/design-system";
 import type { HubClient, HubProblem } from "./api.ts";
-import { CUT_OFF, NO_CONFIRMATION, problemOf } from "./api.ts";
-import type { ChatStreamEvent } from "./wire.ts";
+import { CUT_OFF, NO_CONFIRMATION, problemOf, REPLY_NONE_YET, REPLY_UNKNOWN } from "./api.ts";
+import type { ChatMessage, ChatStreamEvent } from "./wire.ts";
 
 /**
  * Why a message was not sent, as the Composer shows it ("Not sent — <reason>").
@@ -57,15 +63,59 @@ export function provenNotStored(p: HubProblem): boolean {
 }
 
 /** Asked, and the message is not among the saved ones: why it was not sent. */
-function notAmongSaved(p: HubProblem): string {
-  if (p.kind === "error" && p.error === NO_CONFIRMATION.error) return "the hub answered but didn't confirm it saved your message, and it isn't among the saved messages. Your text is still here.";
-  if (p.kind === "error") return notSentReason(p);
+export function notAmongSaved(p: HubProblem | null): string {
+  if (p?.kind === "error" && p.error === NO_CONFIRMATION.error) return "the hub answered but didn't confirm it saved your message, and it isn't among the saved messages. Your text is still here.";
+  if (p?.kind === "error") return notSentReason(p);
   return "the connection to the hub broke, and your message isn't among the saved messages. Your text is still here.";
 }
 
-/** It is not known whether the hub stored the message. */
-const MAYBE_SAVED = "the connection to the hub broke before it said whether your message was saved, and the hub can't be asked now. It may have been saved: look at the conversation once the hub is back before sending it again. Your text is still here.";
-const MAYBE_SAVED_SIGNED_OUT = "the hub stopped letting this device in before it said whether your message was saved. It may have been saved: sign in again and look at the conversation before sending it again. Your text is still here.";
+/**
+ * It is not known whether the hub stored the message. Short (the composer's
+ * line, at most two lines on a phone); the details are a notice in the
+ * conversation (screens.tsx, UNCONFIRMED_DETAILS).
+ */
+export const MAYBE_SAVED = "it may already be saved. Check the conversation before sending it again.";
+export const MAYBE_SAVED_SIGNED_OUT = "it may already be saved. Sign in again, then check the conversation.";
+/** The same words sent again while the first send is unsettled and the hub still can't be asked. */
+export const CHECK_FIRST = "this may already be saved — check first. Press Send again to send it anyway.";
+/** An unsettled send turned out to be stored. */
+export const SAVED_AFTER_ALL = "Saved — the hub had stored it before the connection broke.";
+
+/**
+ * Something the hub could not be asked about yet; the app asks again when
+ * the hub is back (App.tsx). `send`: whether this text was stored (`known`:
+ * the message ids shown before the send). `reply`: whether a reply to this
+ * stored owner message was stored.
+ */
+export type Unsettled = { kind: "send"; text: string; known: readonly string[]; warned?: boolean } | { kind: "reply"; ownerId: string };
+
+/** The agent's reply stored after owner message `ownerId`, before the owner's next message. */
+export function replyTo(messages: readonly ChatMessage[], ownerId: string): ChatMessage | undefined {
+  const i = messages.findIndex((m) => m.id === ownerId);
+  if (i < 0) return undefined;
+  for (const m of messages.slice(i + 1)) {
+    if (m.role === "owner") return undefined;
+    if (m.role === "agent") return m;
+  }
+  return undefined;
+}
+
+/** A stored owner message with this text that is not among the ones shown before the send: this send's. */
+export function storedSend(messages: readonly ChatMessage[], text: string, known: readonly string[]): ChatMessage | undefined {
+  const k = new Set(known);
+  return [...messages].reverse().find((m) => m.role === "owner" && m.text === text && !k.has(m.id));
+}
+
+/**
+ * What the hub's list says about this stored owner message's reply, as
+ * stream events: the stored reply, or "no reply stored yet" (and still
+ * unsettled: the hub may be answering).
+ */
+export function replyEvents(messages: readonly ChatMessage[], ownerId: string): { events: ChatStreamEvent[]; unsettled: Unsettled | null } {
+  const reply = replyTo(messages, ownerId);
+  if (reply) return { events: [{ type: "reply", message: reply }], unsettled: null };
+  return { events: [{ type: "error", error: REPLY_NONE_YET }], unsettled: { kind: "reply", ownerId } };
+}
 
 export interface SendHandlers {
   /** Every stream event, in order (also after the send resolved). */
@@ -82,34 +132,58 @@ export interface SendHandlers {
    * Without it, a cut is "not sent".
    */
   knownIds?: () => readonly string[];
+  /** What is left to ask the hub once it answers again; null once nothing is. */
+  onUnsettled?: (u: Unsettled | null) => void;
 }
 
 /** Sends `text`; resolves as soon as the outcome for the Composer is known, and keeps reading the reply. */
 export async function sendMessage(client: HubClient, sessionId: string, text: string, h: SendHandlers): Promise<SendResult> {
   // The messages shown before this send: a stored owner message with this text that is not among them is this send's.
-  const known = h.knownIds ? new Set(h.knownIds()) : null;
+  const known = h.knownIds ? [...h.knownIds()] : null;
+  const unsettled = (u: Unsettled | null) => h.onUnsettled?.(u);
 
   /** The request may have reached the hub, and the hub never said it stored the message: ask it. */
   async function settle(p: HubProblem): Promise<SendResult> {
     if (known) {
+      let messages: ChatMessage[];
       try {
-        const messages = await client.messages(sessionId);
-        const mine = [...messages].reverse().find((m) => m.role === "owner" && m.text === text && !known.has(m.id));
-        if (mine) {
-          h.onEvent({ type: "owner-message", message: mine });
-          h.onEvent({ type: "error", error: CUT_OFF });
-          return "sent";
-        }
-        h.onProblem(p);
-        return { notSent: notAmongSaved(p) };
+        messages = await client.messages(sessionId);
       } catch (e) {
         const q = problemOf(e);
         h.onProblem(q.kind === "signed-out" ? q : p);
+        unsettled({ kind: "send", text, known });
         return { unconfirmed: q.kind === "signed-out" ? MAYBE_SAVED_SIGNED_OUT : MAYBE_SAVED };
       }
+      const mine = storedSend(messages, text, known);
+      if (mine) {
+        h.onEvent({ type: "owner-message", message: mine });
+        const r = replyEvents(messages, mine.id);
+        r.events.forEach(h.onEvent);
+        unsettled(r.unsettled);
+        return "sent";
+      }
+      unsettled(null);
+      h.onProblem(p);
+      return { notSent: notAmongSaved(p) };
     }
     h.onProblem(p);
     return { unconfirmed: MAYBE_SAVED };
+  }
+
+  /** The stream broke after the hub stored the owner's message: was a reply stored? */
+  async function checkReply(ownerId: string): Promise<void> {
+    let messages: ChatMessage[];
+    try {
+      messages = await client.messages(sessionId);
+    } catch (e) {
+      h.onProblem(problemOf(e));
+      h.onEvent({ type: "error", error: REPLY_UNKNOWN });
+      unsettled({ kind: "reply", ownerId });
+      return;
+    }
+    const r = replyEvents(messages, ownerId);
+    r.events.forEach(h.onEvent);
+    unsettled(r.unsettled);
   }
 
   let stream: AsyncIterable<ChatStreamEvent>;
@@ -130,17 +204,24 @@ export async function sendMessage(client: HubClient, sessionId: string, text: st
     }
   }
   return new Promise<SendResult>((resolve) => {
-    let accepted = false;
+    let ownerId: string | null = null;
+    let cut = false;
     let problem: HubProblem = NO_CONFIRMATION;
     h.onLive(true);
     void (async () => {
       try {
         for await (const e of stream) {
+          // The stream broke after storing (api.ts guardStream): asked below, never shown as it is.
+          if (e.type === "error" && e.error === CUT_OFF && ownerId !== null) {
+            cut = true;
+            break;
+          }
           h.onEvent(e);
           // An error before the hub said it stored the message: its words, but not proof (the hub stores first).
-          if (e.type === "error" && !accepted) problem = { kind: "error", status: 200, error: e.error };
-          if (e.type === "owner-message" && !accepted) {
-            accepted = true;
+          if (e.type === "error" && ownerId === null) problem = { kind: "error", status: 200, error: e.error };
+          if (e.type === "owner-message" && ownerId === null) {
+            ownerId = e.message.id;
+            unsettled(null);
             resolve("sent");
           }
         }
@@ -148,7 +229,8 @@ export async function sendMessage(client: HubClient, sessionId: string, text: st
         problem = problemOf(e);
       }
       try {
-        if (!accepted) resolve(await settle(problem));
+        if (ownerId === null) resolve(await settle(problem));
+        else if (cut) await checkReply(ownerId);
       } finally {
         h.onLive(false);
         h.afterSend();

@@ -3,7 +3,7 @@
 // design-system components.
 
 import { MessageSquare } from "lucide-react";
-import { AppShell, clearNotSent, SessionList, StatusText } from "@nova/design-system";
+import { AppShell, clearNotSent, SessionList, settleSend, StatusText } from "@nova/design-system";
 import type { Destination, SendResult, Status } from "@nova/design-system";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HubClient, HubProblem } from "./api.ts";
@@ -12,11 +12,12 @@ import { cleanToken } from "./auth.ts";
 import type { TokenStore } from "./auth.ts";
 import { applyChatEvent, emptyConversation, removeMessage } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
-import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
-import { sendMessage, SIGNED_OUT } from "./send.ts";
+import { ChatView, draftKeyOf, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
+import { CHECK_FIRST, notAmongSaved, replyEvents, replyTo, SAVED_AFTER_ALL, sendMessage, SIGNED_OUT, storedSend } from "./send.ts";
+import type { Unsettled } from "./send.ts";
 import type { ActionProblem } from "./screens.tsx";
 import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups } from "./view.ts";
-import type { Health, Pick, Seat, Session } from "./wire.ts";
+import type { ChatMessage, Health, Pick, Seat, Session } from "./wire.ts";
 
 /** Only Chat exists so far. More destinations arrive with their screens (at most five). */
 const destinations: Destination[] = [{ id: "chat", label: "Chat", icon: MessageSquare }];
@@ -57,11 +58,14 @@ interface HubState {
 
 function useHub(client: HubClient, signedIn: boolean) {
   const [hub, setHub] = useState<HubState>({ sessions: null, unreadable: { count: 0, ids: [] }, seats: [], health: null, problem: null });
+  /** Counts the refreshes the hub answered: each one is a moment the hub is reachable. */
+  const [answered, setAnswered] = useState(0);
   const refresh = useCallback(async () => {
     if (!signedIn) return;
     try {
       const [health, list, seats] = await Promise.all([client.health(), client.sessions(), client.seats()]);
       setHub({ health, sessions: list.sessions, unreadable: { count: list.unreadable, ids: list.unreadableIds ?? [] }, seats: seats.seats, problem: null });
+      setAnswered((n) => n + 1);
     } catch (e) {
       setHub((h) => ({ ...h, problem: problemOf(e) }));
     }
@@ -78,13 +82,17 @@ function useHub(client: HubClient, signedIn: boolean) {
     const onVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
+    // The browser says the network is back: ask the hub now rather than at the next tick.
+    const onOnline = () => void refresh();
     document.addEventListener("visibilitychange", onVisible);
+    addEventListener("online", onOnline);
     return () => {
       clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);
+      removeEventListener("online", onOnline);
     };
   }, [refresh]);
-  return { hub, refresh };
+  return { hub, refresh, answered };
 }
 
 function hubFooter(hub: HubState): { status: Status; words: string } {
@@ -96,16 +104,69 @@ function hubFooter(hub: HubState): { status: Status; words: string } {
   return { status: "down", words: "Hub · unhealthy" };
 }
 
-/** An open session: its messages and the reply in progress. */
-function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive: (id: string | null) => void, afterSend: () => void, onProblem: (p: HubProblem) => void) {
+/**
+ * An open session: its messages and the reply in progress.
+ *
+ * Review 3, B1: what the hub could not be asked about yet (a send that may
+ * have been stored, a reply that may have been stored) is kept per session
+ * (`unsettled`). Each time the hub answers again (`answered`: a refresh the
+ * hub answered, which the browser's online event also starts), the open
+ * session's messages are asked for and it is settled: the send shown as
+ * saved (with its reply, if stored) and taken out of the field, or "Not
+ * sent" with the text kept. Opening the session settles it too.
+ */
+function useSession(client: HubClient, id: string | null, hubUp: boolean, answered: number, onLive: (id: string | null) => void, afterSend: () => void, onProblem: (p: HubProblem) => void) {
   const [conv, setConv] = useState<Conversation>(emptyConversation());
   const [loading, setLoading] = useState(false);
   const [loadProblem, setLoadProblem] = useState<HubProblem | null>(null);
   const [actionProblem, setActionProblem] = useState<ActionProblem | null>(null);
+  const [unsettled, setUnsettledState] = useState<ReadonlyMap<string, Unsettled>>(new Map());
+  const unsettledRef = useRef(unsettled);
+  const setUnsettled = useCallback((sid: string, u: Unsettled | null) => {
+    const next = new Map(unsettledRef.current);
+    if (u) next.set(sid, u);
+    else next.delete(sid);
+    unsettledRef.current = next;
+    setUnsettledState(next);
+  }, []);
+  /** A send is in flight in this session: nothing is settled under it. */
+  const live = useRef<string | null>(null);
   const current = useRef<string | null>(null);
   current.current = id;
   const shown = useRef<readonly string[]>([]);
   shown.current = conv.messages.map((m) => m.id);
+
+  /** Settles what was unsettled in session `sid` from the hub's list of its messages. Returns the send's stored message, if it was one. */
+  const settleWith = useCallback(
+    (sid: string, messages: readonly ChatMessage[]): ChatMessage | undefined => {
+      const u = unsettledRef.current.get(sid);
+      if (!u) return undefined;
+      if (u.kind === "send") {
+        const mine = storedSend(messages, u.text, u.known);
+        if (!mine) {
+          setUnsettled(sid, null);
+          settleSend(draftKeyOf(sid), { notSent: notAmongSaved(null) });
+          return undefined;
+        }
+        const r = replyEvents(messages, mine.id);
+        setUnsettled(sid, r.unsettled);
+        if (current.current === sid) setConv((c) => r.events.reduce((x: Conversation, e) => applyChatEvent(x, e), applyChatEvent(c, { type: "owner-message", message: mine })));
+        settleSend(draftKeyOf(sid), { saved: SAVED_AFTER_ALL });
+        return mine;
+      }
+      const reply = replyTo(messages, u.ownerId);
+      if (reply) {
+        setUnsettled(sid, null);
+        if (current.current === sid) setConv((c) => ({ ...applyChatEvent(c, { type: "reply", message: reply }), failure: null, partial: null }));
+      } else if (current.current === sid) {
+        // Asked now: the list proves no reply is stored yet (no longer "couldn't tell").
+        const r = replyEvents(messages, u.ownerId);
+        setConv((c) => (c.failure?.ownerMessageId === u.ownerId ? r.events.reduce((x: Conversation, e) => applyChatEvent(x, e), c) : c));
+      }
+      return undefined;
+    },
+    [setUnsettled],
+  );
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -116,6 +177,8 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
     try {
       const messages = await client.messages(id);
       if (current.current === id) setConv(emptyConversation(messages));
+      // Loaded from the list: a pending reply that is in it now shows by itself; a pending send is settled.
+      settleWith(id, messages);
     } catch (e) {
       const p = problemOf(e);
       onProblem(p);
@@ -132,22 +195,58 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
     if (hubUp && loadProblem?.kind === "offline") void load();
   }, [hubUp, loadProblem, load]);
 
+  // The hub answered again: settle what it couldn't be asked about in the open session.
+  const ask = useCallback(
+    async (sid: string) => {
+      if (!unsettledRef.current.has(sid) || live.current === sid) return;
+      try {
+        settleWith(sid, await client.messages(sid));
+      } catch {
+        // Still can't be asked: the next answer tries again.
+      }
+    },
+    [client, settleWith],
+  );
+  useEffect(() => {
+    if (id && answered > 0) void ask(id);
+  }, [id, answered, ask]);
+
   // "sent" once the hub has stored the owner's message; otherwise not sent,
   // with the reason, and the Composer keeps the text. Nothing is queued (send.ts).
   const send = useCallback(
     async (text: string): Promise<SendResult> => {
       if (!id) return { notSent: "no session is open. Your text is still here." };
+      // The same words again while the last send is unsettled: ask the hub first; if it can't be
+      // asked, warn once ("check first"); sending again after the warning is the owner's call.
+      const u = unsettledRef.current.get(id);
+      if (u?.kind === "send" && u.text === text && !u.warned) {
+        let messages: ChatMessage[] | null = null;
+        try {
+          messages = await client.messages(id);
+        } catch {
+          setUnsettled(id, { ...u, warned: true });
+          return { unconfirmed: CHECK_FIRST };
+        }
+        const mine = settleWith(id, messages);
+        if (mine) return { saved: SAVED_AFTER_ALL };
+      }
+      if (u?.kind === "send") setUnsettled(id, null);
+      live.current = id;
       return sendMessage(client, id, text, {
         onEvent: (e) => {
           if (current.current === id) setConv((c) => applyChatEvent(c, e));
         },
-        onLive: (live) => onLive(live ? id : null),
+        onLive: (on) => {
+          live.current = on ? id : live.current === id ? null : live.current;
+          onLive(on ? id : null);
+        },
         onProblem,
         afterSend,
         knownIds: () => shown.current,
+        onUnsettled: (next) => setUnsettled(id, next),
       });
     },
-    [client, id, onLive, afterSend, onProblem],
+    [client, id, onLive, afterSend, onProblem, setUnsettled, settleWith],
   );
 
   const del = useCallback(
@@ -166,7 +265,7 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
     [client, id, onProblem],
   );
 
-  return { conv, loading, loadProblem, actionProblem, send, del, reload: load };
+  return { conv, loading, loadProblem, actionProblem, send, del, reload: load, unconfirmedSend: id !== null && unsettled.get(id)?.kind === "send" };
 }
 
 type FieldErrors = { namespace?: string | undefined; project?: string | undefined };
@@ -359,7 +458,7 @@ function useRoute(): [Route, (r: Route) => void] {
 export function App({ client, tokens }: { client: HubClient; tokens: TokenStore }) {
   const [route, go] = useRoute();
   const auth = useSignIn(client, tokens);
-  const { hub, refresh } = useHub(client, auth.signedIn);
+  const { hub, refresh, answered } = useHub(client, auth.signedIn);
   const { onProblem } = auth;
   useEffect(() => {
     if (hub.problem) onProblem(hub.problem);
@@ -368,7 +467,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   const openId = route.name === "session" || route.name === "seat" ? route.id : null;
   const hubUp = hub.problem === null && hub.sessions !== null;
   const offline = hub.problem?.kind === "offline";
-  const session = useSession(client, auth.signedIn && route.name === "session" ? route.id : null, hubUp, setLiveId, refresh, onProblem);
+  const session = useSession(client, auth.signedIn && route.name === "session" ? route.id : null, hubUp, answered, setLiveId, refresh, onProblem);
   const suggested = hub.sessions?.[0]?.namespace ?? "";
   const create = useNewSession(client, auth.signedIn && route.name === "new", suggested);
 
@@ -450,6 +549,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         loadProblem={session.loadProblem ?? (openSession === null && hub.sessions !== null ? { kind: "error", status: 404, error: { code: "not-found", message: "This session was not found on the hub. It may have been started in a namespace this device can't reach.", retryable: false } } : hub.sessions === null ? hub.problem : null)}
         hubOffline={offline && hub.sessions !== null}
         actionProblem={session.actionProblem}
+        unconfirmedSend={session.unconfirmedSend}
         onSend={session.send}
         onDelete={session.del}
         onBack={() => go({ name: "sessions" })}
