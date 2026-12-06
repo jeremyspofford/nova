@@ -1,11 +1,17 @@
 // The hub as wired by its composition root: HTTP API, default-deny auth,
 // dev sign-in, Service Manager with the process runtime, events over SSE.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DevLoopbackRequestAuth, isLoopback } from "@nova/core/hub/auth";
+import { DevTokenRequestAuth, isLoopback } from "@nova/core/hub/auth";
+import { InProcessEventBus } from "@nova/core/hub/event-bus";
+import { createHubServer } from "@nova/core/hub/server";
+import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
+import { validateEvent } from "@nova/shared/event-validator";
+import { baseManifest } from "../contract/service-runtime/suite.ts";
 import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { processFixtures as fx } from "../contract/service-runtime/process-fixtures.ts";
@@ -25,15 +31,41 @@ const config = (extra: Record<string, unknown> = {}) =>
     process.cwd(),
   );
 
-async function startHub(devAuth: boolean): Promise<Hub> {
-  hub = await buildHub(config(), { devAuth, version: "0.1.0-test", log: () => {} });
+async function startHub(devAuth: boolean, extra: Record<string, unknown> = {}): Promise<Hub> {
+  hub = await buildHub(config(extra), { devAuth, version: "0.1.0-test", log: () => {} });
   await hub.listen();
   return hub;
 }
 
-const api = (path: string, init?: RequestInit) => fetch(new URL(path, hub!.url()), init);
+/** The hub's API with the dev sign-in token, as the console or curl would call it. */
+const api = (path: string, init: RequestInit = {}) =>
+  fetch(new URL(path, hub!.url()), {
+    ...init,
+    headers: { ...(hub?.devToken ? { authorization: `Bearer ${hub.devToken}` } : {}), ...(init.headers as Record<string, string>) },
+  });
 const postJson = (path: string, body: unknown) =>
   api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+/**
+ * A raw request, so Host and other headers fetch() fixes can be set freely.
+ * Resolves with the status and body.
+ */
+function raw(path: string, options: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string }> {
+  const url = new URL(hub!.url());
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: url.hostname, port: url.port, path, method: options.method ?? "GET", headers: options.headers ?? {} },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => (body += c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on("error", reject);
+    req.end(options.body);
+  });
+}
 
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), "nova-hub-"));
@@ -59,9 +91,33 @@ describe("hub sign-in seam", () => {
     await expect(buildHub(config({ listen: { host: "0.0.0.0", port: 0 } }), { devAuth: true, log: () => {} })).rejects.toThrow(/loopback/);
   });
 
+  it("dev sign-in: a random token per start, in a 0600 file, required on every request", async () => {
+    await startHub(true);
+    const token = hub!.devToken!;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const file = join(dataDir, "dev-auth-token");
+    expect(readFileSync(file, "utf8").trim()).toBe(token);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const url = hub!.url();
+    expect((await fetch(new URL("/health", url))).status).toBe(401);
+    expect((await fetch(new URL("/health", url), { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    expect((await fetch(new URL("/health", url), { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+    await hub!.close();
+    hub = undefined;
+    expect(existsSync(file), "the token file goes when the hub stops").toBe(false);
+    await startHub(true);
+    expect(hub!.devToken).not.toBe(token);
+  });
+
   it("dev sign-in accepts only direct loopback requests", async () => {
-    const auth = new DevLoopbackRequestAuth({ namespaces: ["system"] });
-    const req = (remoteAddress: string, headers: Record<string, string> = {}) => ({ method: "GET", path: "/", headers, remoteAddress });
+    const token = DevTokenRequestAuth.newToken();
+    const auth = new DevTokenRequestAuth({ grants: [{ token, id: "dev-owner", namespaces: ["system"] }] });
+    const req = (remoteAddress: string, headers: Record<string, string> = {}) => ({
+      method: "GET",
+      path: "/",
+      headers: { authorization: `Bearer ${token}`, ...headers },
+      remoteAddress,
+    });
     expect((await auth.authenticate(req("127.0.0.1"))).ok).toBe(true);
     expect((await auth.authenticate(req("::ffff:127.0.0.1"))).ok).toBe(true);
     expect((await auth.authenticate(req("::1"))).ok).toBe(true);
@@ -74,6 +130,103 @@ describe("hub sign-in seam", () => {
     await startHub(true);
     const res = await api("/health", { headers: { forwarded: "for=203.0.113.9" } });
     expect(res.status).toBe(401);
+  });
+});
+
+describe("cross-site requests (review of PR #4: a web page or DNS rebinding must not reach the API)", () => {
+  // The attack: any page the owner opens POSTs a manifest whose command runs
+  // on this machine. A no-cors Blob POST carries no content type and an
+  // evil Origin; DNS rebinding carries an evil Host; a browser marks both
+  // Sec-Fetch-Site: cross-site.
+  let marker: string;
+  const pwn = () => ({
+    ...baseManifest("pwn", "1.0.0"),
+    run: { process: { command: "/bin/sh", args: ["-c", `touch ${marker}; exec sleep 30`] } },
+  });
+
+  beforeEach(() => {
+    marker = join(dataDir, "PWNED");
+  });
+
+  async function expectNotRun(): Promise<void> {
+    await new Promise((r) => setTimeout(r, 300));
+    expect(existsSync(marker), "the attacker's command ran").toBe(false);
+    const list = (await (await api("/api/services")).json()) as { services: unknown[] };
+    expect(list.services).toEqual([]);
+  }
+
+  it("the review's no-cors POST (no token, evil Origin, no content type) is refused", async () => {
+    await startHub(true);
+    const port = new URL(hub!.url()).port;
+    const r = await raw("/api/services", {
+      method: "POST",
+      headers: { host: `127.0.0.1:${port}`, origin: "http://evil.example", "sec-fetch-site": "cross-site" },
+      body: JSON.stringify(pwn()),
+    });
+    expect(r.status).toBeGreaterThanOrEqual(400);
+    await expectNotRun();
+  });
+
+  it("even with the token: evil Origin, evil Host, Sec-Fetch-Site cross-site, and a missing or wrong content type are each refused", async () => {
+    await startHub(true);
+    const port = new URL(hub!.url()).port;
+    const auth = { authorization: `Bearer ${hub!.devToken}` };
+    const json = { "content-type": "application/json" };
+    const host = { host: `127.0.0.1:${port}` };
+    const body = JSON.stringify(pwn());
+    const cases: [string, Record<string, string>, number, string][] = [
+      ["evil Origin", { ...auth, ...json, ...host, origin: "http://evil.example" }, 403, "permission-denied"],
+      ["null Origin", { ...auth, ...json, ...host, origin: "null" }, 403, "permission-denied"],
+      ["evil Host (DNS rebinding)", { ...auth, ...json, host: `evil.example:${port}` }, 421, "permission-denied"],
+      ["loopback name on another port", { ...auth, ...json, host: "localhost:1" }, 421, "permission-denied"],
+      ["Sec-Fetch-Site cross-site", { ...auth, ...json, ...host, "sec-fetch-site": "cross-site" }, 403, "permission-denied"],
+      ["no content type", { ...auth, ...host }, 415, "invalid-input"],
+      ["text/plain", { ...auth, ...host, "content-type": "text/plain" }, 415, "invalid-input"],
+      ["empty content type", { ...auth, ...host, "content-type": "" }, 415, "invalid-input"],
+    ];
+    for (const [what, headers, status, code] of cases) {
+      const r = await raw("/api/services", { method: "POST", headers, body });
+      expect(r.status, what).toBe(status);
+      expect((JSON.parse(r.body) as { error: { code: string } }).error.code, what).toBe(code);
+    }
+    await expectNotRun();
+  });
+
+  it("GET routes and the event stream refuse a cross-site caller too", async () => {
+    await startHub(true);
+    const port = new URL(hub!.url()).port;
+    const auth = { authorization: `Bearer ${hub!.devToken}` };
+    for (const path of ["/health", "/api/services", "/api/events"]) {
+      expect((await raw(path, { headers: { ...auth, host: `evil.example:${port}` } })).status, `${path} evil Host`).toBe(421);
+      expect((await raw(path, { headers: { ...auth, host: `localhost:${port}`, origin: "http://evil.example" } })).status, `${path} evil Origin`).toBe(403);
+      expect((await raw(path, { headers: { ...auth, host: `localhost:${port}`, "sec-fetch-site": "cross-site" } })).status, `${path} cross-site`).toBe(403);
+    }
+  });
+
+  it("the console's origin, once allowed in the config, may call the API (CORS preflight answered)", async () => {
+    await startHub(true, { allowedOrigins: ["http://localhost:5173"] });
+    const port = new URL(hub!.url()).port;
+    const pre = await raw("/api/services", {
+      method: "OPTIONS",
+      headers: {
+        host: `127.0.0.1:${port}`,
+        origin: "http://localhost:5173",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization, content-type",
+      },
+    });
+    expect(pre.status).toBe(204);
+    const evilPre = await raw("/api/services", { method: "OPTIONS", headers: { host: `127.0.0.1:${port}`, origin: "http://evil.example" } });
+    expect(evilPre.status).toBe(403);
+    const res = await api("/api/services", { headers: { origin: "http://localhost:5173", "sec-fetch-site": "same-site" } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
+  });
+
+  it("a configured public host name is accepted as Host", async () => {
+    await startHub(true, { listen: { host: "127.0.0.1", port: 0, publicHosts: ["nova.example.test"] } });
+    const r = await raw("/health", { headers: { authorization: `Bearer ${hub!.devToken}`, host: "nova.example.test" } });
+    expect(r.status).toBe(200);
   });
 });
 
@@ -114,13 +267,13 @@ describe("hub API", () => {
     expect(list.services.map((s) => s.serviceId)).toEqual(["demo"]);
     expect(((await (await api("/api/services/demo")).json()) as { active: { version: string } }).active.version).toBe("1.0.0");
 
-    await waitFor("healthy event on the stream", () => text.includes('"current":{"status":"healthy"'));
+    await waitFor("healthy event on the stream", () => text.includes('"current":"healthy"'));
     expect(text).toContain("event: service.health-changed");
 
     // Kill the service: health goes red, the event arrives, /health says degraded.
     const i = await hub!.runtime.inspect({ serviceId: "demo", version: "1.0.0" });
     await fetch(new URL("/exit", i.ok ? i.value.baseUrl! : ""), { method: "POST" });
-    await waitFor("unhealthy event on the stream", () => text.includes('"previous":"healthy","current":{"status":"unhealthy"'));
+    await waitFor("unhealthy event on the stream", () => text.includes('"previous":"healthy","current":"unhealthy"'));
     const h = (await (await api("/health")).json()) as { status: string };
     expect(h.status).toBe("degraded");
     await reader.cancel();
@@ -140,6 +293,64 @@ describe("hub API", () => {
     expect(await rb.json()).toMatchObject({ active: { version: "1.0.0" } });
   });
 
+  it("never shows service environment values, only their names", async () => {
+    await startHub(true);
+    const secret = "s3cret-api-key-value";
+    const created = await postJson("/api/services", fx.service({ id: "envy", version: "1.0.0", env: { GREETING: secret } }));
+    expect(created.status).toBe(201);
+    const texts = [await created.text(), await (await api("/api/services")).text(), await (await api("/api/services/envy")).text()];
+    for (const t of texts) {
+      expect(t).not.toContain(secret);
+      expect(t).toContain('"GREETING"');
+    }
+    // The service itself still gets the real value.
+    const i = await hub!.runtime.inspect({ serviceId: "envy", version: "1.0.0" });
+    const info = await waitFor("info", () =>
+      fetch(new URL("/info", i.ok ? i.value.baseUrl! : "")).then((r) => r.json() as Promise<{ greeting: string }>).catch(() => undefined),
+    );
+    expect(info.greeting).toBe(secret);
+  });
+
+  it("answers a bad percent-encoding in the path with invalid-input", async () => {
+    await startHub(true);
+    const r = await api("/api/services/%E0%A4%A");
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { error: { code: string } }).error.code).toBe("invalid-input");
+  });
+
+  it("close() during an update's health gate returns promptly and leaves no service process running", async () => {
+    await startHub(true, {
+      health: { intervalOverrideMs: 100, retryBaseMs: 50, startupGraceMs: 3000, gateIntervalMs: 50, updateTimeoutMs: 30_000 },
+    });
+    await postJson("/api/services", fx.service({ id: "slow", version: "1.0.0" }));
+    const pidOf = async (version: string) => {
+      const i = await waitFor(`${version} running`, async () => {
+        const r = await hub!.runtime.inspect({ serviceId: "slow", version });
+        return r.ok && r.value.state === "running" ? r.value : undefined;
+      });
+      const info = await waitFor("info", () =>
+        fetch(new URL("/info", i.baseUrl!)).then((r) => r.json() as Promise<{ pid: number }>).catch(() => undefined),
+      );
+      return info.pid;
+    };
+    const v1 = await pidOf("1.0.0");
+    const update = postJson("/api/services/slow/update", fx.service({ id: "slow", version: "2.0.0", unhealthy: true })).catch(() => undefined);
+    const v2 = await pidOf("2.0.0");
+    const started = Date.now();
+    const runtime = hub!.runtime;
+    await hub!.close();
+    hub = undefined;
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await update;
+    await new Promise((r) => setTimeout(r, 500));
+    for (const pid of [v1, v2]) expect(() => process.kill(pid, 0), `pid ${pid} still runs`).toThrow();
+    for (const version of ["1.0.0", "2.0.0"]) {
+      const i = await runtime.inspect({ serviceId: "slow", version });
+      expect(i.ok && i.value.state).not.toBe("running");
+    }
+    expect((await runtime.start({ serviceId: "slow", version: "1.0.0" })).ok, "nothing starts after close").toBe(false);
+  });
+
   it("answers bad requests with the shared error taxonomy", async () => {
     await startHub(true);
     const notJson = await api("/api/services", { method: "POST", headers: { "content-type": "application/json" }, body: "{oops" });
@@ -155,5 +366,51 @@ describe("hub API", () => {
     expect(unknown.status).toBe(404);
     const wrongType = await api("/api/services", { method: "POST", headers: { "content-type": "text/plain" }, body: "hi" });
     expect(wrongType.status).toBe(415);
+  });
+});
+
+describe("event stream backpressure", () => {
+  it("drops a client that stops reading once its buffer passes the limit, and unsubscribes it", async () => {
+    const bus = new InProcessEventBus({ validate: validateEvent });
+    const token = DevTokenRequestAuth.newToken();
+    const services = { list: async () => ({ ok: true, value: [] }) } as unknown as ServiceManagerPort;
+    const server = createHubServer({
+      services,
+      auth: new DevTokenRequestAuth({ grants: [{ token, id: "dev-owner", namespaces: ["system"] }] }),
+      bus,
+      components: {},
+      version: "test",
+      sseMaxBufferBytes: 64 * 1024,
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const port = (server.address() as { port: number }).port;
+    try {
+      let closed = false;
+      const req = httpRequest({ host: "127.0.0.1", port, path: "/api/events", headers: { authorization: `Bearer ${token}` } }, (res) => {
+        res.pause(); // a client that never reads
+        res.on("close", () => (closed = true));
+      });
+      req.on("error", () => (closed = true));
+      req.end();
+      await waitFor("subscribed", () => bus.subscriberCount === 1);
+      const event = (i: number) => ({
+        specVersion: 1 as const,
+        id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+        type: "service.health-changed" as const,
+        time: new Date().toISOString(),
+        namespace: "system",
+        source: { kind: "service" as const, id: "service-manager" },
+        payload: { serviceId: "x".repeat(60), previous: "healthy" as const, current: "unhealthy" as const },
+      });
+      for (let i = 0; i < 60_000 && bus.subscriberCount > 0; i += 1) {
+        await bus.publish(event(i));
+        if (i % 1000 === 0) await new Promise((r) => setImmediate(r));
+      }
+      await waitFor("unsubscribed", () => bus.subscriberCount === 0, 10_000);
+      await waitFor("connection closed", () => closed, 10_000);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });

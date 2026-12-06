@@ -80,7 +80,8 @@ export class ChatService {
       return err(new NovaPermissionDeniedError(`namespace "${input.namespace}" is outside what you may reach`, { reason: "namespace", namespace: input.namespace }));
     }
     const pick = this.#o.seats.pick({ task: { kind: input.task ?? "chat", pace: "interactive" }, namespace: input.namespace, ...(input.machine ? { machine: input.machine } : {}), ...(input.seat ? { override: input.seat } : {}) });
-    if (!pick.chosen) return err(new NovaUnavailableError(pick.reason, { details: { considered: pick.considered.map((c) => ({ ...c })) } }));
+    // The pick's reason already names every seat it skipped and why; errors carry no free-form details.
+    if (!pick.chosen) return err(new NovaUnavailableError(pick.reason));
     const seat = pick.chosen;
     const r = await this.#o.store.createSession({
       namespace: input.namespace,
@@ -142,7 +143,6 @@ export class ChatService {
       yield await fail(
         new NovaUnavailableError(
           `No model seat is connected yet. This session's seat is ${seat.label}, ${KIND_WORDS[seat.kind]} on ${seat.machine}, and this hub has no connection to it, so nothing answered. Your message is saved.`,
-          { details: { seatId: seat.id, seatKind: seat.kind } },
         ),
       );
       return;
@@ -207,8 +207,8 @@ export class ChatService {
     const alt = this.#o.seats.pick({ task: { kind: "chat", pace: "interactive" }, namespace: session.namespace });
     const instead = alt.chosen ? ` ${alt.chosen.label} could take it: start a new session to use it.` : " No other seat can take it right now.";
     const message = `${seat.label} ${why}. Your message is saved. This session stays on ${seat.label} (sessions are fixed to their seat).${instead}`;
-    if (until !== undefined) return new NovaRateLimitedError(message, Math.max(0, new Date(until).getTime() - this.#now().getTime()), { details: { seatId: seat.id, until } });
-    return new NovaUnavailableError(message, { details: { seatId: seat.id } });
+    if (until !== undefined) return new NovaRateLimitedError(message, Math.max(0, new Date(until).getTime() - this.#now().getTime()));
+    return new NovaUnavailableError(message);
   }
 
   #now(): Date {

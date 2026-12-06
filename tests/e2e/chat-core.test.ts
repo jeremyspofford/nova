@@ -53,8 +53,10 @@ async function setup(options: { providers?: (s: Seat) => LlmProviderPort | undef
   const store = await ChatStore.open({ root: chatRoot, validateJournal: validateJournalEntry });
   const seats = new SeatRegistry({ seats: [API_SEAT, LOCAL_SEAT], defaultSeatId: "claude-api", namespaces: { "personal/health": { localOnly: true } } });
   const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] });
+  // The real validating bus (via the memory suite's recorder): memory events are checked against their schemas.
+  const bus = new RecordingBus();
   const memory = options.memory
-    ? await FileMemoryStore.open({ root: join(root, "memory"), indexes: { grep: new GrepIndex() }, bus: new RecordingBus(), validate: memoryValidators, journal: { device: "beelink", agent: "hub", project: "memory", sessionId: "t" } })
+    ? await FileMemoryStore.open({ root: join(root, "memory"), indexes: { grep: new GrepIndex() }, bus, validate: memoryValidators, journal: { device: "beelink", agent: "hub", project: "memory", sessionId: "t" } })
     : undefined;
   const soulPath = join(root, "SOUL.md");
   if (options.soul !== undefined) writeFileSync(soulPath, options.soul);
@@ -65,7 +67,7 @@ async function setup(options: { providers?: (s: Seat) => LlmProviderPort | undef
     ...(memory ? { memory } : {}),
     ...(options.soul !== undefined ? { soul: async () => ({ path: soulPath, text: readFileSync(soulPath, "utf8") }) } : {}),
   });
-  return { store, seats, chat, memory, chatRoot };
+  return { store, seats, chat, memory, chatRoot, bus };
 }
 
 async function post(chat: ChatService, sessionId: string, text: string, scope = SCOPE): Promise<ChatEvent[]> {
@@ -157,7 +159,7 @@ describe("chat core", () => {
   });
 
   it("puts SOUL and relevant memory into the context and reports what it included", async () => {
-    const { chat, memory } = await setup({ memory: true, soul: "You are Nova. Be brief." });
+    const { chat, memory, bus } = await setup({ memory: true, soul: "You are Nova. Be brief." });
     await memory!.write({ namespaces: ["personal"] }, { namespace: "personal", title: "Dell tailnet", body: "The Dell XPS 8960 is tailnet node 8950.", provenance: provenance("personal") });
     await memory!.write({ namespaces: ["client"] }, { namespace: "client", body: "Acme's Dell is node 1234.", provenance: provenance("client") });
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
@@ -173,10 +175,14 @@ describe("chat core", () => {
     expect(system.content).toContain("The Dell XPS 8960 is tailnet node 8950.");
     // Retrieval is scoped to the session's namespace: the client namespace never leaks in.
     expect(system.content).not.toContain("Acme");
+    // Events carry ids only: no memory body or title, no chat message, and none was refused.
+    expect(bus.rejected).toEqual([]);
+    expect(bus.events.map((e) => e.type)).toEqual(["memory.written", "memory.written"]);
+    expect(JSON.stringify(bus.events)).not.toMatch(/Dell|tailnet|8950|Acme|1234/);
   });
 
   it("deleting a message removes its text from the whole data root, journal included", async () => {
-    const { chat, store, chatRoot } = await setup();
+    const { chat, store, chatRoot, bus } = await setup({ memory: true });
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;
     const secret = "my bank PIN is 4417-unique-text";
@@ -195,6 +201,9 @@ describe("chat core", () => {
     const after = await store.listMessages(c.value.session);
     expect(after.ok && after.value.map((m) => m.text)).toEqual(["Noted."]);
     expect((await store.deleteMessage(c.value.session, owner.message.id)).ok).toBe(false);
+    // Nothing the turn published (through the real validating bus) held the text.
+    expect(bus.rejected).toEqual([]);
+    expect(JSON.stringify(bus.events)).not.toMatch(/4417|bank PIN|Noted/);
   });
 
   it("with no provider connected, stores the owner's message and answers with an honest error, never a reply", async () => {

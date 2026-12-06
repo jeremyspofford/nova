@@ -2,13 +2,20 @@
 // (rule 5, docs/architecture/14-repo-structure-and-contracts.md: services
 // talk only through port calls or contract events).
 //
-// Events are EventEnvelopes (contracts/events/envelope.schema.json); a type
-// listed in contracts/events/base-events.schema.json must also carry that
-// type's payload.
+// What can be published is a BaseEvent (contracts/events/base-events.schema.json):
+// a known type with its own closed payload. A raw EventEnvelope is not
+// publishable: its payload is open (ADR 0001, "Unknown event types fail closed").
 //
 // Delivery guarantees every implementation keeps:
-// - publish() checks the envelope (and, for a known type, the payload) and
-//   rejects a bad event with NovaInvalidInputError; nothing is delivered.
+// - publish() validates the event against its type's own schema, looked up
+//   with eventSchemaRef() (contracts/events/known.ts), and rejects with
+//   NovaInvalidInputError an event whose type has no schema or that fails
+//   it; it never checks an event against the envelope alone. Nothing is
+//   delivered.
+// - Extension event types (a manifest's `events`) are registered with the
+//   bus's validator at install and can never replace a core type. This port
+//   version publishes core types only; a typed publish for extension events
+//   is an additive change made with the first one.
 // - A subscriber only receives events whose namespace it may access: the
 //   event's namespace equals one of the subscription's namespaces or lies
 //   below one (subscribing to "client" also receives "client/acme").
@@ -24,7 +31,7 @@
 //
 // Contract suite: tests/contract/event-bus/.
 
-import type { EventEnvelope } from "../events/envelope.ts";
+import type { BaseEvent } from "../events/base-events.ts";
 import type { Namespace, Result, ServiceHealth } from "./primitives.ts";
 
 export interface EventFilter {
@@ -37,7 +44,11 @@ export interface EventFilter {
   types?: string[];
 }
 
-export type EventHandler = (event: EventEnvelope) => void | Promise<void>;
+/**
+ * What a handler receives: a core event with its own closed payload. Narrow
+ * on `type` to read the payload.
+ */
+export type EventHandler = (event: BaseEvent) => void | Promise<void>;
 
 export interface Subscription {
   /** Stops delivery. Events already handed to the handler still finish. Idempotent. */
@@ -45,7 +56,13 @@ export interface Subscription {
 }
 
 export interface EventBusPort {
-  publish(event: EventEnvelope): Promise<Result<void>>;
+  /**
+   * Validates the event against its type's schema and accepts it for delivery.
+   * Takes BaseEvent, never a raw EventEnvelope; build it as its own type (e.g.
+   * `AgentSpawnedEvent`) so an extra payload field fails the type check. The
+   * schema check at runtime is the enforcement.
+   */
+  publish(event: BaseEvent): Promise<Result<void>>;
   /** Registers a handler. NovaInvalidInputError for a malformed filter (e.g. a bad namespace or type pattern). */
   subscribe(filter: EventFilter, handler: EventHandler): Result<Subscription>;
   health(): Promise<ServiceHealth>;

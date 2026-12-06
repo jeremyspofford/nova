@@ -7,9 +7,16 @@
 // - The child gets only PATH from the hub's environment (plus the manifest's
 //   env, PORT, NOVA_SERVICE_ID and NOVA_SERVICE_VERSION). Hub secrets never
 //   leak into a service through its environment.
-// - Each child runs in its own process group; stop() signals the whole group
-//   (SIGTERM, then SIGKILL after the grace period), so helpers a service
-//   spawns stop with it.
+// - Each child runs in its own process group. Stopping a version signals the
+//   whole group: SIGTERM, then, once the group is empty or the grace period
+//   is over, SIGKILL to the group whatever the leader did. Helpers a service
+//   spawns stop with it, even ones that ignore SIGTERM and outlive the
+//   leader. That holds for every route that stops a version (stop, update,
+//   rollback, remove, close), and for a version whose leader already exited
+//   on its own: its group is reaped when it is stopped, started again or the
+//   runtime closes.
+// - After close() starts, nothing starts any more: start() is
+//   NovaUnavailableError.
 // - Calls touching one service are serialised, so two concurrent starts can
 //   never spawn two processes.
 //
@@ -50,6 +57,8 @@ interface Instance {
   manifest: ServiceManifest;
   state: "installed" | "running" | "exited";
   child?: ChildProcess | undefined;
+  /** Process group of the last start, until it is known to be empty. Outlives the leader. */
+  pgid?: number | undefined;
   exitPromise?: Promise<void>;
   baseUrl?: string;
   startedAt?: string;
@@ -58,6 +67,28 @@ interface Instance {
 }
 
 const now = (): string => new Date().toISOString();
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Signals a whole process group; a group that no longer exists is fine. */
+function signalGroup(pgid: number, sig: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(-pgid, sig);
+    return true;
+  } catch (e) {
+    // ESRCH: nobody left in the group. EPERM: something there we may not signal (not ours).
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Waits until the group is empty or the deadline passes; true when empty. */
+async function groupGone(pgid: number, deadline: number): Promise<boolean> {
+  for (;;) {
+    if (!signalGroup(pgid, 0)) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(20);
+  }
+}
+
 const keyOf = (r: InstanceRef): string => `${r.serviceId}@${r.version}`;
 
 function freePort(host: string): Promise<number> {
@@ -88,6 +119,7 @@ export class ProcessRuntime implements ServiceRuntimePort {
   readonly #stopGraceMs: number;
   readonly #healthTimeoutMs: number;
   readonly #logDir: string | undefined;
+  #closing = false;
 
   constructor(options: ProcessRuntimeOptions = {}) {
     this.#workDir = resolve(options.workDir ?? process.cwd());
@@ -186,11 +218,14 @@ export class ProcessRuntime implements ServiceRuntimePort {
     return { status: "healthy", checkedAt: now(), message: `${running} instance(s) running` };
   }
 
-  /** Stops every running instance. For hub shutdown and test cleanup; not part of the port. */
+  /**
+   * Stops every instance, running or exited, and reaps their process groups.
+   * From the moment it is called nothing starts any more. For hub shutdown
+   * and test cleanup; not part of the port. Safe to call twice.
+   */
   async close(): Promise<void> {
-    const refs = [...this.#instances.entries()]
-      .filter(([, i]) => i.state === "running")
-      .map(([, i]) => ({ serviceId: i.manifest.id, version: i.manifest.version }));
+    this.#closing = true;
+    const refs = [...this.#instances.values()].map((i) => ({ serviceId: i.manifest.id, version: i.manifest.version }));
     await Promise.all(refs.map((r) => this.stop(r)));
   }
 
@@ -234,6 +269,9 @@ export class ProcessRuntime implements ServiceRuntimePort {
     const inst = this.#instances.get(keyOf(ref));
     if (!inst) return err(this.#notFound(ref));
     if (inst.state === "running") return ok(this.#info(ref, inst));
+    if (this.#closing) return err(new NovaUnavailableError(`the runtime is shutting down; ${keyOf(ref)} was not started`));
+    // A previous run whose leader exited may have left helpers behind: reap them first.
+    await this.#reap(inst);
     const run = inst.manifest.run!.process;
     let port: number;
     try {
@@ -271,6 +309,7 @@ export class ProcessRuntime implements ServiceRuntimePort {
     if (!spawned.ok) return err(new NovaUnavailableError(`could not start ${keyOf(ref)}: ${spawned.code}`));
 
     inst.child = child;
+    inst.pgid = child.pid;
     inst.state = "running";
     inst.baseUrl = `http://${this.#host.includes(":") ? `[${this.#host}]` : this.#host}:${port}`;
     inst.startedAt = now();
@@ -296,31 +335,38 @@ export class ProcessRuntime implements ServiceRuntimePort {
   async #stop(ref: InstanceRef): Promise<Result<InstanceInfo>> {
     const inst = this.#instances.get(keyOf(ref));
     if (!inst) return err(this.#notFound(ref));
-    if (inst.state === "exited") {
-      inst.state = "installed";
-      return ok(this.#info(ref, inst));
-    }
-    if (inst.state !== "running" || !inst.child) return ok(this.#info(ref, inst));
-    const child = inst.child;
-    const exited = inst.exitPromise!;
-    inst.state = "installed"; // so the exit handler does not record a crash
-    const signal = (sig: NodeJS.Signals) => {
-      try {
-        process.kill(-child.pid!, sig);
-      } catch {
-        child.kill(sig);
-      }
-    };
-    signal("SIGTERM");
-    const timedOut = await Promise.race([exited.then(() => false), new Promise<boolean>((r) => setTimeout(() => r(true), this.#stopGraceMs))]);
-    if (timedOut) {
-      signal("SIGKILL");
-      await exited;
-    }
-    inst.child = undefined;
+    if (inst.state === "exited") inst.state = "installed";
+    // Running, or exited with its group possibly still populated: either way the group goes.
+    await this.#reap(inst);
     delete inst.baseUrl;
     delete inst.startedAt;
     return ok(this.#info(ref, inst));
+  }
+
+  /**
+   * Ends an instance's process group: SIGTERM to the group, wait for the
+   * leader (if still running) and the rest of the group until the grace
+   * period ends, then SIGKILL to the group regardless, and wait for it to
+   * be gone. Nothing to do when the instance never ran or was reaped.
+   */
+  async #reap(inst: Instance): Promise<void> {
+    const child = inst.child;
+    const pgid = inst.pgid;
+    if (inst.state === "running") inst.state = "installed"; // so the exit handler does not record a crash
+    if (pgid === undefined) return;
+    const exited = child ? inst.exitPromise : undefined;
+    const deadline = Date.now() + this.#stopGraceMs;
+    if (!signalGroup(pgid, "SIGTERM") && child) child.kill("SIGTERM");
+    if (exited) await Promise.race([exited, sleep(this.#stopGraceMs)]);
+    await groupGone(pgid, deadline);
+    signalGroup(pgid, "SIGKILL");
+    if (exited) {
+      if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await exited;
+    }
+    await groupGone(pgid, Date.now() + 2000);
+    inst.child = undefined;
+    inst.pgid = undefined;
   }
 
   /** Stops `from` (if installed), starts `to`; on failure starts `from` again. */

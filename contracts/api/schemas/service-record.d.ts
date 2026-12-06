@@ -1,7 +1,7 @@
 import type { Identifier, Semver, ServiceHealth, Timestamp } from "./common.ts";
 import type { ServiceManifest } from "./service-manifest.ts";
-/** installing: first install in progress. running: the active version is started (its health is reported separately). stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention. */
-export type ServiceState = "installing" | "running" | "stopped" | "updating" | "rolling-back" | "failed";
+/** installing: first install in progress. running: the active version is started (its health is reported separately). exited: the active version's process stopped on its own (crashed or quit) and is not running; an update or a hub restart brings it back. stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention. */
+export type ServiceState = "installing" | "running" | "exited" | "stopped" | "updating" | "rolling-back" | "failed";
 export interface ServiceVersion {
     version: Semver;
     /** The manifest this version was installed from. */
@@ -87,9 +87,9 @@ export declare const serviceRecordSchema: {
     readonly $defs: {
         readonly ServiceState: {
             readonly title: "ServiceState";
-            readonly description: "installing: first install in progress. running: the active version is started (its health is reported separately). stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention.";
+            readonly description: "installing: first install in progress. running: the active version is started (its health is reported separately). exited: the active version's process stopped on its own (crashed or quit) and is not running; an update or a hub restart brings it back. stopped: deliberately not running. updating: a new version is staged and being health-checked. rolling-back: returning to an earlier version. failed: the service could not be brought back to a running version; it needs attention.";
             readonly type: "string";
-            readonly enum: readonly ["installing", "running", "stopped", "updating", "rolling-back", "failed"];
+            readonly enum: readonly ["installing", "running", "exited", "stopped", "updating", "rolling-back", "failed"];
         };
         readonly ServiceVersion: {
             readonly title: "ServiceVersion";

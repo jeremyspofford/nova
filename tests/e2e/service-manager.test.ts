@@ -1,6 +1,10 @@
 import { validateEvent } from "@nova/shared/event-validator";
 // The Service Manager against the real process runtime, real child processes
 // (the fixture HTTP service), real files on disk and the hub's event bus.
+// The port's guarantees are in its contract suite
+// (tests/contract/service-manager/); this file covers what is specific to
+// this implementation: the record files, health flips the fixture is told to
+// make, the version actually served, and recovery after a restart.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,7 +47,7 @@ async function start(dir = dataDir): Promise<Harness> {
   const bus = new InProcessEventBus({ validate: validateEvent });
   const events: ServiceHealthChangedPayload[] = [];
   bus.subscribe({ namespaces: ["system"], types: ["service.health-changed"] }, (e) => {
-    events.push(e.payload as unknown as ServiceHealthChangedPayload);
+    if (e.type === "service.health-changed") events.push(e.payload);
   });
   const logs: string[] = [];
   const manager = await ServiceManager.open({ dataDir: dir, runtime, bus, policy: POLICY, log: (l) => logs.push(l) });
@@ -53,7 +57,7 @@ async function start(dir = dataDir): Promise<Harness> {
 }
 
 async function stop(h: Harness): Promise<void> {
-  h.manager.close();
+  await h.manager.close();
   await h.runtime.close();
   open.splice(open.indexOf(h), 1);
 }
@@ -94,35 +98,21 @@ afterEach(async () => {
 });
 
 describe("Service Manager", () => {
-  it("installs a service, writes its record to disk, and publishes it going healthy", async () => {
+  it("writes the record to disk at every change", async () => {
     const h = await start();
-    const r = await h.manager.install(fx.service({ id: "demo", version: "1.0.0" }));
-    expect(r.ok && r.value).toMatchObject({ serviceId: "demo", state: "running", active: { version: "1.0.0", status: "active" } });
-    await waitFor("healthy event", () => h.events.find((e) => e.current.status === "healthy"));
-    expect(h.events[0]).toMatchObject({ serviceId: "demo", previous: "unknown", current: { status: "healthy" } });
+    await h.manager.install(fx.service({ id: "demo", version: "1.0.0" }));
     expect(fileOf(h.dataDir, "demo")).toMatchObject({ serviceId: "demo", state: "running", lastChange: { action: "install", outcome: "succeeded" } });
-    const list = await h.manager.list();
-    expect(list.ok && list.value.map((s) => s.serviceId)).toEqual(["demo"]);
-  });
-
-  it("rejects an invalid manifest and refuses a second install of a different version", async () => {
-    const h = await start();
-    const bad = await h.manager.install({ id: "demo" });
-    expect(!bad.ok && bad.error.code).toBe("invalid-input");
-    expect((await h.manager.install(fx.service({ id: "demo", version: "1.0.0" }))).ok).toBe(true);
-    const same = await h.manager.install(fx.service({ id: "demo", version: "1.0.0" }));
-    expect(same.ok).toBe(true);
-    const other = await h.manager.install(fx.service({ id: "demo", version: "2.0.0" }));
-    expect(!other.ok && other.error.code).toBe("conflict");
-  });
-
-  it("a failed install leaves nothing behind", async () => {
-    const h = await start();
-    const r = await h.manager.install(fx.unstartable({ id: "nostart", version: "1.0.0" }));
-    expect(!r.ok && r.error.code).toBe("unavailable");
-    expect((await h.manager.get("nostart")).ok).toBe(false);
-    const again = await start();
-    expect((await again.manager.list()).ok && (await again.manager.list())).toMatchObject({ value: [] });
+    const u = await h.manager.update("demo", fx.service({ id: "demo", version: "2.0.0", exitAfterMs: 1500 }));
+    expect(u.ok && u.value.outcome).toBe("promoted");
+    expect(await versionServed(h, "demo")).toBe("2.0.0");
+    expect(fileOf(h.dataDir, "demo")).toMatchObject({
+      active: { version: "2.0.0", status: "active" },
+      history: [{ version: "1.0.0", status: "superseded" }],
+      lastChange: { action: "update", outcome: "succeeded" },
+    });
+    // The process stops on its own: the file says so too.
+    await waitFor("exited on disk", () => fileOf(h.dataDir, "demo").state === "exited");
+    expect(h.logs.some((l) => /demo@2\.0\.0 exited on its own \(code 4\)/.test(l))).toBe(true);
   });
 
   it("publishes health flips: unhealthy when the service says so, healthy again when it recovers", async () => {
@@ -131,38 +121,13 @@ describe("Service Manager", () => {
     await healthIs(h, "flip", "healthy");
     const url = await baseUrl(h, "flip");
     await post(url, "/unhealthy");
-    await waitFor("unhealthy event", () => h.events.find((e) => e.current.status === "unhealthy"));
+    await waitFor("unhealthy event", () => h.events.find((e) => e.current === "unhealthy"));
     await post(url, "/healthy");
-    await waitFor("second healthy event", () => h.events.filter((e) => e.current.status === "healthy").length === 2);
-    expect(h.events.map((e) => `${e.previous}->${e.current.status}`)).toEqual(["unknown->healthy", "healthy->unhealthy", "unhealthy->healthy"]);
-    expect(h.events[1]?.current.message).toContain("503");
-  });
-
-  it("publishes unhealthy when the process dies", async () => {
-    const h = await start();
-    await h.manager.install(fx.service({ id: "crash", version: "1.0.0" }));
-    await healthIs(h, "crash", "healthy");
-    await post(await baseUrl(h, "crash"), "/exit");
-    const e = await waitFor("unhealthy event", () => h.events.find((x) => x.current.status === "unhealthy"));
-    expect(e.current.message).toMatch(/exited|refused|request failed/);
-  });
-
-  it("update: stages, health-checks and promotes a healthy new version", async () => {
-    const h = await start();
-    await h.manager.install(fx.service({ id: "up", version: "1.0.0" }));
-    await healthIs(h, "up", "healthy");
-    const u = await h.manager.update("up", fx.service({ id: "up", version: "2.0.0" }));
-    expect(u.ok && u.value.outcome).toBe("promoted");
-    const rec = u.ok ? u.value.record : undefined;
-    expect(rec).toMatchObject({
-      state: "running",
-      active: { version: "2.0.0", status: "active" },
-      history: [{ version: "1.0.0", status: "superseded" }],
-      lastChange: { action: "update", outcome: "succeeded", fromVersion: "1.0.0", toVersion: "2.0.0" },
-    });
-    expect(rec?.staged).toBeUndefined();
-    expect(await versionServed(h, "up")).toBe("2.0.0");
-    expect(fileOf(h.dataDir, "up").active.version).toBe("2.0.0");
+    await waitFor("second healthy event", () => h.events.filter((e) => e.current === "healthy").length === 2);
+    expect(h.events.map((e) => `${e.previous}->${e.current}`)).toEqual(["unknown->healthy", "healthy->unhealthy", "unhealthy->healthy"]);
+    // The check's message stays in the service record; the event carries statuses only (ADR 0001).
+    expect(h.events.every((e) => !("message" in e) && typeof e.current === "string")).toBe(true);
+    expect(h.logs.some((l) => l.startsWith("flip is unhealthy (") && l.includes("503"))).toBe(true);
   });
 
   it("update: a new version that fails its health check is rolled back automatically", async () => {
@@ -185,36 +150,6 @@ describe("Service Manager", () => {
     // A failed version is not a rollback target.
     const rb = await h.manager.rollback("bad");
     expect(!rb.ok && rb.error.code).toBe("conflict");
-  });
-
-  it("update: a new version that does not even start is rolled back", async () => {
-    const h = await start();
-    await h.manager.install(fx.service({ id: "nostart2", version: "1.0.0" }));
-    const u = await h.manager.update("nostart2", fx.unstartable({ id: "nostart2", version: "2.0.0" }));
-    expect(u.ok && u.value.outcome).toBe("rolled-back");
-    expect(await versionServed(h, "nostart2")).toBe("1.0.0");
-  });
-
-  it("refuses a second change while one is in progress", async () => {
-    const h = await start();
-    await h.manager.install(fx.service({ id: "busy", version: "1.0.0" }));
-    const first = h.manager.update("busy", fx.service({ id: "busy", version: "2.0.0" }));
-    const second = await h.manager.update("busy", fx.service({ id: "busy", version: "3.0.0" }));
-    expect(!second.ok && second.error.code).toBe("conflict");
-    expect((await first).ok).toBe(true);
-  });
-
-  it("one-click rollback returns to the previous version", async () => {
-    const h = await start();
-    await h.manager.install(fx.service({ id: "rb", version: "1.0.0" }));
-    await h.manager.update("rb", fx.service({ id: "rb", version: "2.0.0" }));
-    const r = await h.manager.rollback("rb");
-    expect(r.ok && r.value).toMatchObject({
-      active: { version: "1.0.0", status: "active" },
-      history: [{ version: "2.0.0", status: "superseded", note: "rolled back by request" }],
-      lastChange: { action: "rollback", outcome: "succeeded" },
-    });
-    expect(await versionServed(h, "rb")).toBe("1.0.0");
   });
 
   it("restart: rebuilds the registry from disk and brings services back", async () => {
