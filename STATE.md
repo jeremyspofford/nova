@@ -5,8 +5,16 @@ Updated: 2026-12-06
 ## Current milestone
 
 Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
-step). Branch `phase1/chat-core` (PR #7, stacked on `phase1/memory-files` / PR #5),
-worktree `.worktrees/p1-3-chat`.
+step). Branch `phase1/chat-core` (PR #7, base `main`: #5 merged), worktree
+`.worktrees/p1-3-chat`.
+
+Status (2026-12-06): main (487ebce: #5, #16, #18) merged in; chat adapted to the
+merged memory API (YAML frontmatter ExtraKeys for message files; namespace refusal
+403); chat store temp files fixed (named by ids, removed on failure, `.tmp/` emptied
+at open, a deleted message's temp copies swept, fsync file + rename + fsync folder,
+codes-only errors/logs). `npm run ci` and `check:contracts-semver origin/main` green.
+Ready for review. #7 adds no event types: `events/base-events` stays at main's 2.0.0;
+the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
 
 ### Done in this milestone
 
@@ -54,7 +62,7 @@ worktree `.worktrees/p1-3-chat`.
 
 Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
 with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
-(PR #5, base `main`; #4 is merged), worktree `.worktrees/p1-2-memory`.
+(PR #5), worktree `.worktrees/p1-2-memory`. MERGED to main as 487ebce.
 
 ## Merged to main
 
@@ -62,6 +70,11 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
 - #2 phase0/contracts-scaffolding — merge commit ed5d79e. Includes ADR 0001
   "Unknown event types fail closed" (`contracts/events/known.ts`), closed
   per-code error details, content-free event payloads.
+- #5 phase1/memory-files — merge commit 487ebce (memory as files, journal,
+  grep retrieval; per-namespace ids, YAML frontmatter, `.links`/`.deleting`/
+  `.tombstones/<key>` layouts).
+- #16 phase1/novad (base-events 2.0.0, ADR 0004) and #18 (novad e2e fix) — on
+  main before 487ebce.
 
 ### Done in this milestone
 
@@ -245,9 +258,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #5 phase1/memory-files -> main. Memory as files, journal, grep retrieval. Review 7 (2 blockers + 3) fixed and pushed; awaiting re-review.
 - #6 phase1/agent-runtime (on #4). Background agent runtime.
-- #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
+- #7 phase1/chat-core -> main (was on #5; main 487ebce merged in). LLM provider port, seat picker, chat sessions. Ready for review.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
