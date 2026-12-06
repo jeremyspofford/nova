@@ -130,8 +130,11 @@ restore. Ids, times, counts and codes only, the same exposure as novad's `/healt
 read-only: starting a restore stays at the hub machine's shell (D5). No new auth: it is
 reachable on loopback or the tailnet only, like the rest of novad's local port. It is plain
 semantic HTML with the design system's tokens inlined (it must not depend on the console or
-the hub). **It lands in the next PR** (this one: contracts, core flow, reference engine, the
-wipe-and-restore proof).
+the hub). `novad run --backup-status <file>` serves it beside `/health`; `novad recovery
+--backup-status <file>` serves only it and needs no pairing (for a hub machine whose novad
+state is gone too). A status file that does not match the schema exactly (an unknown field,
+a code outside the identifier pattern) is refused, not shown. Screenshots of every state at
+phone and desktop, light and dark: `docs/plans/screenshots/recovery-page/`.
 
 ## Contracts
 
@@ -179,7 +182,6 @@ Each has a default in the code that is one config line to change.
 
 ## Deferred
 
-- The recovery page in novad (next PR, with screenshots at phone and desktop, light and dark).
 - The restic adapter (`adapters/backup-restic/`, Track B; cross-tool issue).
 - `restic check --read-data` on a schedule (the port's `verify()`); today the proof checks
   the newest snapshot's bytes, not the whole repository's.

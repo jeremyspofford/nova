@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyspofford/nova/apps/novad/internal/hubclient"
 	"github.com/jeremyspofford/nova/apps/novad/internal/identity"
 	"github.com/jeremyspofford/nova/apps/novad/internal/mesh"
+	"github.com/jeremyspofford/nova/apps/novad/internal/recovery"
 	"github.com/jeremyspofford/nova/apps/novad/internal/seats"
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
 )
@@ -56,6 +57,9 @@ type Agent struct {
 	Log    func(format string, args ...any)
 	// ProbeTimeout for one direct peer probe. Default 1.5 s.
 	ProbeTimeout time.Duration
+	// BackupStatus is the hub's backup status file (on the hub machine); the
+	// recovery page (GET /recovery) shows it. "": the page says it was not told.
+	BackupStatus string
 	// Seats drives the seats in this machine's allow-list; nil: no seat driving.
 	Seats *seats.Runner
 	// pollSeats and postSeatEvents stand in for the hub's seat routes in tests.
@@ -127,6 +131,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/health", a.serveHealth)
 		mux.HandleFunc("/probe", a.serveProbe)
+		mux.Handle("/recovery", &recovery.Page{StatusFile: a.BackupStatus, Hub: a.hubView})
 		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
@@ -349,6 +354,21 @@ func (a *Agent) serveProbe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(ProbeAnswer{DeviceID: id, Challenge: c, Signature: a.Key.Sign(identity.PeerProbeMessage(id, c))})
+}
+
+// hubView is what the recovery page says about the hub: what the last heartbeat found.
+func (a *Agent) hubView() recovery.Hub {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case a.lastHubTry.IsZero():
+		return recovery.Hub{State: "not-tried"}
+	case !a.hubReachable:
+		return recovery.Hub{State: "not-answering", LastTry: a.lastHubTry}
+	case a.hubProblem != "":
+		return recovery.Hub{State: "refused", LastTry: a.lastHubTry}
+	}
+	return recovery.Hub{State: "answering", LastTry: a.lastHubTry}
 }
 
 func (a *Agent) serveHealth(w http.ResponseWriter, r *http.Request) {

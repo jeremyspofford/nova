@@ -30,10 +30,15 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
   snapshot: tombstones win). Unit tests `tests/backup/backup-core.test.ts`.
 - Cross-tool issue #25: restic adapter for Track B.
 
+- PR #26 (PR 1 above). PR 2 (branch `phase1/recovery-page`, stacked on #26): novad
+  recovery page `apps/novad/internal/recovery/` (`GET /recovery` via `novad run
+  --backup-status`, or `novad recovery` with no pairing), strict status decode, CSS
+  copies with a drift test, e2e `tests/e2e/recovery-page.test.ts`; screenshots in
+  `docs/plans/screenshots/recovery-page/`.
+
 ### Next
 
-- PR 2: novad recovery page (`GET /recovery`, reads `backup-status.json`, works with the
-  hub down), screenshots phone/desktop light/dark.
+- Review and merge #26, then PR 2.
 - Wire the restic adapter when #25 lands; re-run the e2e on it.
 - Owner decision items D1-D5 (design note).
 

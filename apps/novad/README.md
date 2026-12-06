@@ -12,7 +12,9 @@ Go, standard library only, one static binary. This first slice does three things
 4. **Drives the subscription seats it is allowed to**: Claude Code on this
    machine answers chat through the hub (see "Seat driving" below).
 
-Wake-on-LAN, self-heal and the recovery page are later slices.
+5. **Shows the recovery page** on the hub machine (see "Recovery page" below).
+
+Wake-on-LAN and self-heal are later slices.
 
 ## Pairing a machine
 
@@ -235,6 +237,30 @@ and the `loopback-dev` stand-in's 127.0.0.1 only when this machine runs the
 stand-in too; never a LAN or internet address the hub names. For direct
 reachability between machines it must listen on the mesh address (e.g.
 `--listen 100.101.102.103:7310`).
+
+## Recovery page
+
+On the hub machine, novad shows the state of the hub's backups at
+`GET /recovery` on its local status address, so the page is there when the hub
+process is down or its data is gone (docs/plans/phase1-backup-restore.md):
+
+```sh
+novad run --backup-status <backup stateDir>/backup-status.json
+novad recovery --backup-status <backup stateDir>/backup-status.json   # no pairing needed
+```
+
+`novad recovery` serves only the page; use it when novad's own state is gone
+too. The page shows whether the hub answers, the last backup, the last
+restore-proof, how many backups are kept, the next scheduled runs, the last
+restore, and the exact `npm run hub:restore` steps. It reads only the status
+file (schema `contracts/schemas/backup-status.schema.json`; ids, times, counts
+and codes, refused if it holds anything else) and never contacts the hub. It is
+read-only: a restore starts at the hub machine's shell with the typed word
+`restore`. Same reach as `/health`: loopback by default, or the tailnet address
+given to `--listen`; no new auth. No scripts, no outside requests (strict CSP);
+the design system's tokens and component styles are inlined from copies in
+`internal/recovery/` (`tests/schemas/recovery-css.test.ts` fails when they drift).
+Screenshots: `docs/plans/screenshots/recovery-page/`.
 
 ## Development
 
