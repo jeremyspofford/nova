@@ -231,7 +231,15 @@ describe("novad + pairing + presence, two machines on loopback", () => {
     expect(await a.proc.exited).toBe(0);
     await waitFor("A offline", async () => (await devices())[0]?.presence === "offline", 10_000, 50);
     expect((await devices())[0]).toMatchObject({ deviceId: idA, presence: "offline", health: "unknown", lastReport: { stale: true } });
-    expect(events.filter((e) => e.type === "device.health-changed" && e.payload.deviceId === idA).at(-1)?.payload).toMatchObject({ current: "unknown" });
+    // Presence is computed on read; the change events come from the registry's
+    // periodic sweep and the bus delivers them asynchronously, so they can
+    // trail the read above by up to one sweep interval. Wait for the event.
+    const lastHealth = () => {
+      const e = events.filter((x) => x.type === "device.health-changed" && x.payload.deviceId === idA).at(-1);
+      return e?.type === "device.health-changed" ? e.payload : undefined;
+    };
+    await waitFor("A health-changed to unknown", () => lastHealth()?.current === "unknown", 5_000, 25);
+    expect(lastHealth()).toMatchObject({ current: "unknown" });
   });
 
   it("refuses a hub whose key is not the one in the pairing command, and saves nothing", async () => {
