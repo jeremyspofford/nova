@@ -87,13 +87,17 @@
       }
     }
   },
-  "allOf": [
+  "oneOf": [
     {
-      "if": { "properties": { "kind": { "const": "adapter" } } },
-      "then": {
-        "required": ["upstream"],
-        "properties": { "implements": { "minItems": 1 } }
-      }
+      "title": "AdapterManifest",
+      "description": "An adapter: names the upstream service it wraps and implements at least one port.",
+      "required": ["upstream"],
+      "properties": { "kind": { "const": "adapter" }, "implements": { "minItems": 1 } }
+    },
+    {
+      "title": "NovaServiceManifest",
+      "description": "One of Nova's own deployables.",
+      "properties": { "kind": { "const": "service" } }
     }
   ],
   "$defs": {
@@ -122,8 +126,10 @@
         "supported": { "type": "boolean" },
         "note": { "description": "Known gap, in plain words.", "type": "string", "maxLength": 512 }
       },
-      "if": { "properties": { "optional": { "const": false } } },
-      "then": { "properties": { "supported": { "const": true } } }
+      "oneOf": [
+        { "description": "A capability the port requires: always supported.", "properties": { "optional": { "const": false }, "supported": { "const": true } } },
+        { "description": "An optional capability: supported or not.", "properties": { "optional": { "const": true } } }
+      ]
     }
   }
 }

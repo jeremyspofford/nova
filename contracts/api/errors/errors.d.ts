@@ -109,14 +109,23 @@ export declare class NovaNotSupportedError extends NovaError {
     readonly capability: string;
     constructor(message: string, capability: string, options?: NovaErrorOptions);
 }
+export declare const REDACTED = "[redacted]";
 /**
- * Backstop redaction of obvious credentials in text (bearer tokens,
- * key=value secrets, common token prefixes, JWTs, URL passwords). It is a
- * second line of defence: adapters must not put secrets in messages at all.
+ * Backstop redaction of obvious credentials in text: private key blocks,
+ * Authorization/Cookie headers, name=value secrets (also URL-encoded and in
+ * query strings), bearer/basic credentials, well-known token prefixes (AWS,
+ * Google, GitHub, GitLab, Slack, sk-/pk-), JWTs, Azure AccountKey / SAS
+ * values, and URL passwords. It is a second line of defence: adapters must
+ * not put secrets in messages at all. Idempotent.
  */
 export declare function redactSecrets(text: string): string;
-export declare const isSecretKey: (key: string) => boolean;
-export declare const REDACTED = "[redacted]";
+/**
+ * Keys whose values are never kept, whatever they hold. The key is split into
+ * words (camelCase, "_", "-", ".", spaces) and matched by word, so "Api Key",
+ * "x.api.key", "X-Auth" and "sessionToken" match, while "sessionId",
+ * "maxTokens", "tokenCount" and "secretary" do not.
+ */
+export declare function isSecretKey(key: string): boolean;
 export declare const TRUNCATED = "[truncated]";
 /** Size caps on error details, so an error cannot carry a payload. */
 export declare const DETAILS_LIMITS: {
@@ -139,6 +148,13 @@ export declare const DETAILS_LIMITS: {
  * Anything that is not a plain object returns {}.
  */
 export declare function sanitizeDetails(details: unknown): ErrorDetails;
-/** Rebuilds a typed error from its wire form (e.g. received from a Python sidecar). */
+/**
+ * Rebuilds a typed error from its wire form (e.g. received from a Python
+ * sidecar). The input is untrusted and may not match the schema: a
+ * non-string message becomes "", a non-boolean retryable falls back to the
+ * code's default, and an unknown code becomes a NovaUpstreamError (the
+ * other side failed in a way this side has no code for), so the result is
+ * always a NovaError.
+ */
 export declare function fromWire(wire: NovaErrorWire): NovaError;
 export declare function isNovaError(e: unknown): e is NovaError;

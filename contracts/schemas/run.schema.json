@@ -40,17 +40,19 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "kind": { "const": "subagent" } } },
-      "then": { "required": ["parentRunId"] }
+      "description": "By status: only a finished run has a finish time, and a parked run carries its question.",
+      "oneOf": [
+        { "properties": { "status": { "enum": ["queued", "running", "paused"] }, "finishedAt": false } },
+        { "required": ["parkedQuestion"], "properties": { "status": { "const": "parked" }, "finishedAt": false } },
+        { "required": ["finishedAt"], "properties": { "status": { "enum": ["succeeded", "failed", "cancelled"] } } }
+      ]
     },
     {
-      "if": { "properties": { "status": { "const": "parked" } } },
-      "then": { "required": ["parkedQuestion"] }
-    },
-    {
-      "if": { "properties": { "status": { "enum": ["succeeded", "failed", "cancelled"] } } },
-      "then": { "required": ["finishedAt"] },
-      "else": { "properties": { "finishedAt": false } }
+      "description": "By kind: a subagent names the coordinator run it reports to.",
+      "oneOf": [
+        { "required": ["parentRunId"], "properties": { "kind": { "const": "subagent" } } },
+        { "properties": { "kind": { "enum": ["worker", "scheduled", "idle"] } } }
+      ]
     }
   ],
   "$defs": {

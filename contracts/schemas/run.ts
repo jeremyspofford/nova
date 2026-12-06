@@ -3,9 +3,6 @@
 
 import type { ApprovalTier, BudgetEnvelope, Namespace, Timestamp } from "./common.ts";
 
-/** queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished. */
-export type RunStatus = "queued" | "running" | "paused" | "parked" | "succeeded" | "failed" | "cancelled";
-
 /** What started the run; results hand off back here. */
 export interface RunOrigin {
   kind: "session" | "schedule" | "proactive-loop" | "run";
@@ -13,11 +10,38 @@ export interface RunOrigin {
 }
 
 /** One background agent's unit of work (#19, #48). Four kinds, one machinery. A run carries the approval tier and namespace of whatever spawned it and can never exceed them (enforced by core/agents against the parent, not expressible in this schema). Every run checkpoints so it can resume or migrate. */
-export interface Run {
+export type Run = {
   id: string;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
-  kind: "subagent" | "worker" | "scheduled" | "idle";
-  status: RunStatus;
+  kind: "subagent";
+  status: "queued" | "running" | "paused";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId: string;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on. */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses. */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  /** The question for the owner while status is 'parked'. */
+  parkedQuestion?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt?: never;
+} | {
+  id: string;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "worker" | "scheduled" | "idle";
+  status: "queued" | "running" | "paused";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
@@ -39,8 +63,119 @@ export interface Run {
   parkedQuestion?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
-  finishedAt?: Timestamp;
-}
+  finishedAt?: never;
+} | {
+  id: string;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "subagent";
+  status: "parked";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId: string;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on. */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses. */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  /** The question for the owner while status is 'parked'. */
+  parkedQuestion: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt?: never;
+} | {
+  id: string;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "worker" | "scheduled" | "idle";
+  status: "parked";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId?: string;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on. */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses. */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  /** The question for the owner while status is 'parked'. */
+  parkedQuestion: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt?: never;
+} | {
+  id: string;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "subagent";
+  status: "succeeded" | "failed" | "cancelled";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId: string;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on. */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses. */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  /** The question for the owner while status is 'parked'. */
+  parkedQuestion?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt: Timestamp;
+} | {
+  id: string;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "worker" | "scheduled" | "idle";
+  status: "succeeded" | "failed" | "cancelled";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId?: string;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on. */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses. */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  /** The question for the owner while status is 'parked'. */
+  parkedQuestion?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt: Timestamp;
+};
+
+/** queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished. */
+export type RunStatus = "queued" | "running" | "paused" | "parked" | "succeeded" | "failed" | "cancelled";
 
 /** The JSON Schema (draft 2020-12) these types are generated from. */
 export const runSchema = {
@@ -167,55 +302,72 @@ export const runSchema = {
   },
   "allOf": [
     {
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "subagent"
+      "description": "By status: only a finished run has a finish time, and a parked run carries its question.",
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "queued",
+                "running",
+                "paused"
+              ]
+            },
+            "finishedAt": false
+          }
+        },
+        {
+          "required": [
+            "parkedQuestion"
+          ],
+          "properties": {
+            "status": {
+              "const": "parked"
+            },
+            "finishedAt": false
+          }
+        },
+        {
+          "required": [
+            "finishedAt"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "succeeded",
+                "failed",
+                "cancelled"
+              ]
+            }
           }
         }
-      },
-      "then": {
-        "required": [
-          "parentRunId"
-        ]
-      }
+      ]
     },
     {
-      "if": {
-        "properties": {
-          "status": {
-            "const": "parked"
+      "description": "By kind: a subagent names the coordinator run it reports to.",
+      "oneOf": [
+        {
+          "required": [
+            "parentRunId"
+          ],
+          "properties": {
+            "kind": {
+              "const": "subagent"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "worker",
+                "scheduled",
+                "idle"
+              ]
+            }
           }
         }
-      },
-      "then": {
-        "required": [
-          "parkedQuestion"
-        ]
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "status": {
-            "enum": [
-              "succeeded",
-              "failed",
-              "cancelled"
-            ]
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "finishedAt"
-        ]
-      },
-      "else": {
-        "properties": {
-          "finishedAt": false
-        }
-      }
+      ]
     }
   ],
   "$defs": {

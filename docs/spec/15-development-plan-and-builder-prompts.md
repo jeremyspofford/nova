@@ -19,7 +19,7 @@ Mechanics:
 
 - Work is issued as **milestones**, not tasks. One milestone = one shippable feature, acceptance criteria copied from the spec.
 - Parallel work inside a track is done by that session's own subagents, coordinated by the parent session; the owner never manages subagents directly.
-- Every milestone: work in an isolated worktree → tests (incl. contract suites) pass → PR → the *other* tool's session cross-reviews and merges it (Integrator function) → design changes include screenshots that reach the owner. Nobody merges their own PR.
+- Every milestone: work in an isolated worktree → tests (incl. contract suites) pass → PR → a fresh-context reviewer subagent returns no blocking findings → the builder merges it (gate in `docs/spec/19-operating-model-fix.md`, which overrides the prompts below where they conflict) → design changes include screenshots that reach the owner.
 - Builders continue through milestones autonomously until done, blocked, or the owner says stop. Stopping at each milestone to ask "what's next?" is banned.
 - A question addressed to the owner is a labelled decision item with a plain-words explanation and a concrete example. Builders never answer owner questions for him.
 - Plan recommendations (Dec 2026, check before purchase — tiers/prices change): Claude Max $100/mo (5x) minimum for the primary builder, Ultra $200/mo (formerly Max 20x) during heavy build phases; ChatGPT Plus $20/mo is enough for Codex as cross-checker/second track, Pro $100 (5x) only if Codex becomes a daily parallel builder; Gemini AI Pro $19.99/mo is enough for the reviewer seat — no Ultra tier needed for reviews.

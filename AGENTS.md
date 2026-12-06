@@ -25,12 +25,15 @@ If these files are not in the repo yet, they are in the owner's builder packet (
 There are no pre-existing builder sessions. The owner starts ONE Claude session and ONE Codex session in this repo; those two sessions are the builders. Each builder generates and manages its OWN subagents (Claude Code subagents / Codex parallel agents) for parallel workstreams inside its track — subagents are created by the builder as needed, inherit these rules, work in their own worktrees, and report to their parent builder session. Nesting is capped: a subagent does not spawn its own subagents.
 
 - **Claude session (Track A, primary builder)** — core: contracts, hub, memory, novad, console, background-agent runtime. Also performs the Integrator function for Track B PRs (reviews and merges them; implements nothing in that pass).
-- **Codex session (Track B, second builder)** — adapters/integrations, gateway, Site Adapter factory, package manager. Performs the Integrator function for Track A PRs (reviews and merges them). Cross-review means: the tool that didn't write the PR reviews and merges it.
+- **Codex session (Track B, second builder)** — adapters/integrations, gateway, Site Adapter factory, package manager. May review Track A PRs; its findings are triaged like any review, but its review is not a merge gate (see `docs/spec/19-operating-model-fix.md`).
 - **Gemini (Reviewer)** — fresh chat per review, started by the owner when he wants one. Reviews only, never builds.
-- Nobody merges their own PR. No exceptions.
+- **Merge gate (`docs/spec/19-operating-model-fix.md`, overrides older text):** a builder merges its OWN PR when CI is green, a fresh-context reviewer subagent it spawned (given only the spec sections, the structure doc and the diff) returns no blocking findings, and, for design PRs, screenshots are attached. Fix and re-review with a new reviewer until clean.
+- Never ask the owner to relay anything to the other tool. File a GitHub issue labelled `cross-tool` and keep working.
+- Never pause for stack depth or for another session. Update the stack after each merge and continue.
 
 ## Git rules
 
-- Work in an isolated worktree/branch per milestone. PR per milestone. Cross-review by the other track before merge.
+- Work in an isolated worktree/branch per milestone. PR per milestone. Merge under the gate above, with a merge commit (no squash) so stacked branches stay on a shared history.
+- Update `STATE.md` at every merge. Report to the owner only merged PRs, audit-blocker issues filed against you, and genuine decision items.
 - Never force-push main. Never delete a branch you did not create in this session.
 - Commit messages say what changed and why, in plain words.

@@ -1,17 +1,42 @@
 import type { ApprovalTier, BudgetEnvelope, Namespace, Timestamp } from "./common.ts";
-/** queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished. */
-export type RunStatus = "queued" | "running" | "paused" | "parked" | "succeeded" | "failed" | "cancelled";
 /** What started the run; results hand off back here. */
 export interface RunOrigin {
     kind: "session" | "schedule" | "proactive-loop" | "run";
     ref: string;
 }
 /** One background agent's unit of work (#19, #48). Four kinds, one machinery. A run carries the approval tier and namespace of whatever spawned it and can never exceed them (enforced by core/agents against the parent, not expressible in this schema). Every run checkpoints so it can resume or migrate. */
-export interface Run {
+export type Run = {
     id: string;
     /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
-    kind: "subagent" | "worker" | "scheduled" | "idle";
-    status: RunStatus;
+    kind: "subagent";
+    status: "queued" | "running" | "paused";
+    /** What the run is doing, in plain words, as shown in the Activity view. */
+    goal: string;
+    /** The coordinator run, for a subagent. */
+    parentRunId: string;
+    /** What started the run; results hand off back here. */
+    spawnedBy: RunOrigin;
+    /** Inherited from the spawner. */
+    namespace: Namespace;
+    /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+    approvalTier: ApprovalTier;
+    budget: BudgetEnvelope;
+    /** Machine the run executes on. */
+    machine?: string;
+    /** Agent seat (provider/account) the run uses. */
+    seat?: string;
+    /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+    checkpointRef?: string;
+    /** The question for the owner while status is 'parked'. */
+    parkedQuestion?: string;
+    createdAt: Timestamp;
+    updatedAt: Timestamp;
+    finishedAt?: never;
+} | {
+    id: string;
+    /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+    kind: "worker" | "scheduled" | "idle";
+    status: "queued" | "running" | "paused";
     /** What the run is doing, in plain words, as shown in the Activity view. */
     goal: string;
     /** The coordinator run, for a subagent. */
@@ -33,8 +58,118 @@ export interface Run {
     parkedQuestion?: string;
     createdAt: Timestamp;
     updatedAt: Timestamp;
-    finishedAt?: Timestamp;
-}
+    finishedAt?: never;
+} | {
+    id: string;
+    /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+    kind: "subagent";
+    status: "parked";
+    /** What the run is doing, in plain words, as shown in the Activity view. */
+    goal: string;
+    /** The coordinator run, for a subagent. */
+    parentRunId: string;
+    /** What started the run; results hand off back here. */
+    spawnedBy: RunOrigin;
+    /** Inherited from the spawner. */
+    namespace: Namespace;
+    /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+    approvalTier: ApprovalTier;
+    budget: BudgetEnvelope;
+    /** Machine the run executes on. */
+    machine?: string;
+    /** Agent seat (provider/account) the run uses. */
+    seat?: string;
+    /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+    checkpointRef?: string;
+    /** The question for the owner while status is 'parked'. */
+    parkedQuestion: string;
+    createdAt: Timestamp;
+    updatedAt: Timestamp;
+    finishedAt?: never;
+} | {
+    id: string;
+    /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+    kind: "worker" | "scheduled" | "idle";
+    status: "parked";
+    /** What the run is doing, in plain words, as shown in the Activity view. */
+    goal: string;
+    /** The coordinator run, for a subagent. */
+    parentRunId?: string;
+    /** What started the run; results hand off back here. */
+    spawnedBy: RunOrigin;
+    /** Inherited from the spawner. */
+    namespace: Namespace;
+    /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+    approvalTier: ApprovalTier;
+    budget: BudgetEnvelope;
+    /** Machine the run executes on. */
+    machine?: string;
+    /** Agent seat (provider/account) the run uses. */
+    seat?: string;
+    /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+    checkpointRef?: string;
+    /** The question for the owner while status is 'parked'. */
+    parkedQuestion: string;
+    createdAt: Timestamp;
+    updatedAt: Timestamp;
+    finishedAt?: never;
+} | {
+    id: string;
+    /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+    kind: "subagent";
+    status: "succeeded" | "failed" | "cancelled";
+    /** What the run is doing, in plain words, as shown in the Activity view. */
+    goal: string;
+    /** The coordinator run, for a subagent. */
+    parentRunId: string;
+    /** What started the run; results hand off back here. */
+    spawnedBy: RunOrigin;
+    /** Inherited from the spawner. */
+    namespace: Namespace;
+    /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+    approvalTier: ApprovalTier;
+    budget: BudgetEnvelope;
+    /** Machine the run executes on. */
+    machine?: string;
+    /** Agent seat (provider/account) the run uses. */
+    seat?: string;
+    /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+    checkpointRef?: string;
+    /** The question for the owner while status is 'parked'. */
+    parkedQuestion?: string;
+    createdAt: Timestamp;
+    updatedAt: Timestamp;
+    finishedAt: Timestamp;
+} | {
+    id: string;
+    /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+    kind: "worker" | "scheduled" | "idle";
+    status: "succeeded" | "failed" | "cancelled";
+    /** What the run is doing, in plain words, as shown in the Activity view. */
+    goal: string;
+    /** The coordinator run, for a subagent. */
+    parentRunId?: string;
+    /** What started the run; results hand off back here. */
+    spawnedBy: RunOrigin;
+    /** Inherited from the spawner. */
+    namespace: Namespace;
+    /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+    approvalTier: ApprovalTier;
+    budget: BudgetEnvelope;
+    /** Machine the run executes on. */
+    machine?: string;
+    /** Agent seat (provider/account) the run uses. */
+    seat?: string;
+    /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+    checkpointRef?: string;
+    /** The question for the owner while status is 'parked'. */
+    parkedQuestion?: string;
+    createdAt: Timestamp;
+    updatedAt: Timestamp;
+    finishedAt: Timestamp;
+};
+/** queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished. */
+export type RunStatus = "queued" | "running" | "paused" | "parked" | "succeeded" | "failed" | "cancelled";
 /** The JSON Schema (draft 2020-12) these types are generated from. */
 export declare const runSchema: {
     readonly $schema: "https://json-schema.org/draft/2020-12/schema";
@@ -135,43 +270,46 @@ export declare const runSchema: {
         };
     };
     readonly allOf: readonly [{
-        readonly if: {
+        readonly description: "By status: only a finished run has a finish time, and a parked run carries its question.";
+        readonly oneOf: readonly [{
             readonly properties: {
-                readonly kind: {
-                    readonly const: "subagent";
+                readonly status: {
+                    readonly enum: readonly ["queued", "running", "paused"];
                 };
+                readonly finishedAt: false;
             };
-        };
-        readonly then: {
-            readonly required: readonly ["parentRunId"];
-        };
-    }, {
-        readonly if: {
+        }, {
+            readonly required: readonly ["parkedQuestion"];
             readonly properties: {
                 readonly status: {
                     readonly const: "parked";
                 };
+                readonly finishedAt: false;
             };
-        };
-        readonly then: {
-            readonly required: readonly ["parkedQuestion"];
-        };
-    }, {
-        readonly if: {
+        }, {
+            readonly required: readonly ["finishedAt"];
             readonly properties: {
                 readonly status: {
                     readonly enum: readonly ["succeeded", "failed", "cancelled"];
                 };
             };
-        };
-        readonly then: {
-            readonly required: readonly ["finishedAt"];
-        };
-        readonly else: {
+        }];
+    }, {
+        readonly description: "By kind: a subagent names the coordinator run it reports to.";
+        readonly oneOf: readonly [{
+            readonly required: readonly ["parentRunId"];
             readonly properties: {
-                readonly finishedAt: false;
+                readonly kind: {
+                    readonly const: "subagent";
+                };
             };
-        };
+        }, {
+            readonly properties: {
+                readonly kind: {
+                    readonly enum: readonly ["worker", "scheduled", "idle"];
+                };
+            };
+        }];
     }];
     readonly $defs: {
         readonly RunStatus: {

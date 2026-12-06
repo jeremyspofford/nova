@@ -109,6 +109,8 @@ describe("memory record", () => {
       { id: "m", namespace: "personal", deletion: { state: "deleted", requestedAt: "2026-12-06T08:00:00Z", requestedBy: by, completedAt: "2026-12-06T08:00:09Z", pending: ["backups"] } } satisfies MemoryRecord,
       // @ts-expect-error a deletion still in progress has no completion time
       { id: "m", namespace: "personal", deletion: { state: "deleting", requestedAt: "2026-12-06T08:00:00Z", requestedBy: by, completedAt: "2026-12-06T08:00:09Z", pending: ["index"] } } satisfies MemoryRecord,
+      // @ts-expect-error a deletion still in progress has something pending
+      { id: "m", namespace: "personal", deletion: { state: "deleting", requestedAt: "2026-12-06T08:00:00Z", requestedBy: by, pending: [] } } satisfies MemoryRecord,
     ];
     for (const r of bad) expect(validate.memory(r)).toBe(false);
     const narrow = (s: DeletionState): string => (s.state === "deleted" ? s.completedAt : s.pending.join(","));
@@ -206,6 +208,33 @@ describe("run", () => {
     expect(errorsOf(validate.run, { ...worker, status: "succeeded", finishedAt: "2026-12-05T15:00:00Z" })).toEqual([]);
   });
 
+  it("accepts a parked run with its question, and a finished subagent", () => {
+    const parked = { ...worker, status: "parked", parkedQuestion: "Which account should pay?" } satisfies Run;
+    const done = { ...worker, kind: "subagent", parentRunId: "run_80", status: "cancelled", finishedAt: "2026-12-05T15:00:00Z" } satisfies Run;
+    expect(errorsOf(validate.run, parked)).toEqual([]);
+    expect(errorsOf(validate.run, done)).toEqual([]);
+  });
+
+  // Type-level, as for deletion states: `npm run typecheck` fails if any
+  // expected-error directive below stops being an error, and each value is
+  // also run through the schema so both layers agree.
+  it("the generated type rejects what the schema rejects for runs", () => {
+    const { finishedAt: _f, ...open } = { ...worker, finishedAt: "x" };
+    const bad: unknown[] = [
+      // @ts-expect-error a running run has no finish time
+      { ...open, status: "running", finishedAt: "2026-12-05T15:00:00Z" } satisfies Run,
+      // @ts-expect-error a finished run needs a finish time
+      { ...open, status: "succeeded" } satisfies Run,
+      // @ts-expect-error a subagent needs its parent
+      { ...open, kind: "subagent" } satisfies Run,
+      // @ts-expect-error a parked run needs its question
+      { ...open, status: "parked" } satisfies Run,
+    ];
+    for (const r of bad) expect(validate.run(r)).toBe(false);
+    const finishedAt = (r: Run): string | undefined => (r.status === "succeeded" ? r.finishedAt.slice(0, 10) : undefined);
+    expect(finishedAt({ ...open, status: "succeeded", finishedAt: "2026-12-05T15:00:00Z" })).toBe("2026-12-05");
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ["a subagent with no parent", { kind: "subagent" }],
     ["a parked run with no question", { status: "parked" }],
@@ -244,12 +273,29 @@ describe("events", () => {
       type: "agent.finished",
       payload: { runId: "run_88", status: "failed", spentCents: 480, error: new NovaBudgetExceededError("cap", 500, 480).toWire() },
     },
-    { ...base, type: "memory.written", payload: { recordId: "mem_1", path: "people/katie.md", provenance: live.provenance } },
+    { ...base, type: "memory.written", payload: { recordId: "mem_1" } },
     { ...base, type: "memory.deleted", payload: { recordId: "mem_1", state: "deleted" } },
   ];
 
   it.each(events.map((e) => [e.type, e] as const))("accepts %s", (_t, e) => {
     expect(errorsOf(validate.event, e)).toEqual([]);
+  });
+
+  // ADR 0001 applied to events: a memory path is free text the owner or an
+  // agent chose (it can read "notes/my bank PIN is 4921.md"), and so is
+  // provenance.source.ref, so neither may outlive the memory in an event.
+  it.each<[string, Record<string, unknown>]>([
+    ["path and provenance", { path: "notes/my bank PIN is 4921.md", provenance: live.provenance }],
+    ["path", { path: "notes/my bank PIN is 4921.md" }],
+    ["provenance", { provenance: live.provenance }],
+    ["title", { title: "Katie" }],
+  ])("a memory.written event cannot carry the memory's %s", (_n, extra) => {
+    expect(validate.event({ ...events[3], payload: { recordId: "mem_1", ...extra } })).toBe(false);
+  });
+
+  it.each([3, 4])("a memory event's record id cannot carry text (event %i)", (i) => {
+    const e = events[i]!;
+    expect(validate.event({ ...e, payload: { ...e.payload, recordId: "my bank PIN is 4921" } })).toBe(false);
   });
 
   it("a memory.deleted event cannot carry what was deleted", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffSnapshots, versionProblems } from "./contract-api.ts";
+import { barrelProblems, diffSnapshots, versionProblems } from "./contract-api.ts";
 import {
   addedRequiredMembers,
   isDeprecatedModule,
@@ -20,7 +20,33 @@ const side = (body: string | undefined, version: string | undefined): Side => ({
 describe("removedLines", () => {
   it("is empty for pure additions and lists changed lines", () => {
     expect(removedLines(PORT_V1, PORT_ADDED)).toEqual([]);
-    expect(removedLines(PORT_V1, PORT_CHANGED)).toEqual(["    search(q: string): Promise<string[]>;"]);
+    expect(removedLines(PORT_V1, PORT_CHANGED)).toEqual(["search(q: string): Promise<string[]>;"]);
+  });
+  it("counts a member moved out of its block as removed", () => {
+    const before = `export interface SearchHit {\n    id: string;\n    title: string;\n}\n`;
+    const toNewInterface = `export interface SearchHit {\n    title: string;\n}\nexport interface Page {\n    id: string;\n}\n`;
+    const toClass = `export interface SearchHit {\n    title: string;\n}\nexport declare class Page {\n    id: string;\n}\n`;
+    for (const after of [toNewInterface, toClass]) {
+      expect(removedLines(before, after)).toEqual(["id: string;"]);
+      const p = semverProblems(side(before, "1.0.0"), side(after, "1.1.0"), false).join("\n");
+      expect(p).toMatch(/major bump.*id: string/);
+      expect(p).toMatch(/ADR/);
+    }
+  });
+  it("keeps reordering inside one block free of removals", () => {
+    const a = `export interface A {\n    x: string;\n    y: string;\n}\n`;
+    const b = `export interface A {\n    y: string;\n    x: string;\n}\n`;
+    expect(removedLines(a, b)).toEqual([]);
+  });
+  it("treats an edited or removed comment as additive, not breaking", () => {
+    const before = `export interface SearchPort {\n    /** Runs a search. */\n    search(q: string): Promise<string[]>;\n}\n`;
+    const edited = before.replace("Runs a search.", "Runs a web search.");
+    const dropped = PORT_V1;
+    for (const after of [edited, dropped]) {
+      expect(removedLines(before, after)).toEqual([]);
+      expect(semverProblems(side(before, "1.0.0"), side(after, "1.0.0"), false)[0]).toMatch(/bump minor/);
+      expect(semverProblems(side(before, "1.0.0"), side(after, "1.0.1"), false)).toEqual([]);
+    }
   });
 });
 
@@ -103,6 +129,18 @@ describe("required members added to interfaces and object types", () => {
     const inlineOptional = `export interface Manifest {\n    id: string;\n    run?: {\n        command: string;\n    };\n}\n`;
     expect(addedRequiredMembers(before, inlineOptional)).toEqual([]);
   });
+  it("treats an abstract member added to an existing abstract class as breaking", () => {
+    const before = `export declare abstract class Base {\n    abstract run(): void;\n}\n`;
+    const abstractAdded = `export declare abstract class Base {\n    abstract run(): void;\n    protected abstract stop(): void;\n    abstract readonly name: string;\n}\n`;
+    expect(addedRequiredMembers(before, abstractAdded)).toEqual([
+      "protected abstract stop(): void;",
+      "abstract readonly name: string;",
+    ]);
+    const p = semverProblems(side(before, "1.0.0"), side(abstractAdded, "1.1.0"), false).join("\n");
+    expect(p).toMatch(/major bump.*abstract stop/);
+    const concreteOrOptional = `export declare abstract class Base {\n    abstract run(): void;\n    stop(): void;\n    abstract label?: string;\n}\n`;
+    expect(addedRequiredMembers(before, concreteOrOptional)).toEqual([]);
+  });
   it("treats an added exported type at top level as additive", () => {
     expect(addedRequiredMembers(PORT_V1, PORT_ADDED)).toEqual([]);
   });
@@ -143,6 +181,22 @@ describe("contract-api checks", () => {
     expect(versionProblems(snaps, { "ports/gone.port": "1.0.0" })).toEqual([
       'contracts/versions.json: no version for module "ports/search.port" (add "ports/search.port": "1.0.0")',
       'contracts/versions.json: "ports/gone.port" has no matching contracts module (remove it)',
+    ]);
+  });
+  it("requires barrel index files to hold re-exports only", () => {
+    const ok = new Map([
+      ["index.d.ts", `/** Nova contracts. */\nexport * from "./ports/search.port.js";\nexport * as events from "./events/index.js";\nexport { type A, b } from "./a.js";\nexport type { T } from "./t.js";\nexport {};\n`],
+      ["events/index.d.ts", `export {\n    x,\n    y\n} from "./x.js";\n`],
+    ]);
+    expect(barrelProblems(ok)).toEqual([]);
+    const bad = new Map([
+      ["index.d.ts", `export * from "./a.js";\nexport interface Sneaky {\n    id: string;\n}\n`],
+      ["ports/index.d.ts", `export declare const x = 1;\n`],
+      ["ports/search.port.d.ts", PORT_V1],
+    ]);
+    expect(barrelProblems(bad)).toEqual([
+      "contracts/api/index.d.ts: a barrel index may only re-export (export * / export { } from); found: export interface Sneaky {",
+      "contracts/api/ports/index.d.ts: a barrel index may only re-export (export * / export { } from); found: export declare const x = 1",
     ]);
   });
   it("flags drift between committed and regenerated snapshots", () => {
