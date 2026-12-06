@@ -6,3 +6,4 @@ export * from "./package-manifest.ts";
 export * from "./run.ts";
 export * from "./service-manifest.ts";
 export * from "./skill-manifest.ts";
+export * from "./service-record.ts";

@@ -34,6 +34,23 @@ export interface HealthCheck {
   timeoutMs?: number;
 }
 
+/** Run as a local child process. The runtime picks a free loopback port and passes it in the PORT environment variable; the service's base URL is then http://127.0.0.1:<PORT>, and a path health endpoint is resolved against it. */
+export interface ProcessRun {
+  /** Executable, looked up on PATH unless it is a path. */
+  command: string;
+  args?: string[];
+  /** Working directory; a relative path is resolved against the runtime's work directory. */
+  cwd?: string;
+  /** Extra environment variables (non-secret configuration only). The runtime passes none of its own environment through except PATH. */
+  env?: Record<string, string>;
+}
+
+/** How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest. */
+export interface RunSpec {
+  /** Run as a local child process. The runtime picks a free loopback port and passes it in the PORT environment variable; the service's base URL is then http://127.0.0.1:<PORT>, and a path health endpoint is resolved against it. */
+  process: ProcessRun;
+}
+
 /** The manifest every adapter and Nova service ships (rule 3, docs/architecture/14-repo-structure-and-contracts.md). No manifest, no install. The Service Manager and MCP gateway read only manifests and ports. */
 export interface ServiceManifest {
   /** Version of this manifest format. */
@@ -57,6 +74,8 @@ export interface ServiceManifest {
   /** Namespaces this service may reach. Empty means none. */
   namespaces: NamespaceAccess[];
   health: HealthCheck;
+  /** How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest. */
+  run?: RunSpec;
 }
 
 /** The JSON Schema (draft 2020-12) these types are generated from. */
@@ -182,6 +201,56 @@ export const serviceManifestSchema = {
         "timeoutMs": {
           "type": "integer",
           "minimum": 1
+        }
+      }
+    },
+    "run": {
+      "title": "RunSpec",
+      "description": "How a service runtime (contracts/ports/service-runtime.port.ts) starts this service. Optional: a manifest without it validates but cannot be started. Holds no secrets; secrets reach a service through the secrets broker, never through its manifest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "process"
+      ],
+      "properties": {
+        "process": {
+          "title": "ProcessRun",
+          "description": "Run as a local child process. The runtime picks a free loopback port and passes it in the PORT environment variable; the service's base URL is then http://127.0.0.1:<PORT>, and a path health endpoint is resolved against it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "description": "Executable, looked up on PATH unless it is a path.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 4096
+              },
+              "maxItems": 64
+            },
+            "cwd": {
+              "description": "Working directory; a relative path is resolved against the runtime's work directory.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "env": {
+              "description": "Extra environment variables (non-secret configuration only). The runtime passes none of its own environment through except PATH.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            }
+          }
         }
       }
     }
