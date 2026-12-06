@@ -382,9 +382,14 @@ export function ChatView(p: ChatViewProps) {
   );
 }
 
-/** Message text as paragraphs: blank lines split them. */
+/**
+ * Message text as plain-text paragraphs: blank lines split them; a single line
+ * break stays inside its paragraph and shows (the design system's
+ * `.nova-message-body > p` keeps white space), so lists and code-like lines
+ * read as written. Never HTML or markdown.
+ */
 function Paragraphs({ text }: { text: string }) {
-  const parts = text.split(/\n\s*\n/);
+  const parts = text.split(/\n(?:[ \t]*\n)+/);
   return (
     <>
       {parts.map((t, i) => (

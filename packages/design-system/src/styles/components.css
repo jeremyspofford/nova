@@ -373,7 +373,8 @@ html, body {
   font-size: var(--nova-text-lg-size);
   line-height: var(--nova-text-lg-line);
 }
-.nova-message-body > p { margin: 0; }
+/* Plain text: a single line break is kept (lists, code-like lines); a blank line makes a new paragraph. */
+.nova-message-body > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .nova-message-body > p + p { margin-top: var(--nova-space-3); }
 .nova-message[data-from="owner"] { align-items: flex-end; }
 .nova-message[data-from="owner"] .nova-message-body {
