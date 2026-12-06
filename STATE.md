@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore, review 1 fixes)
+Updated: 2026-12-06 (backup/restore, review 2 fixes)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
@@ -56,6 +56,26 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
   recovery page reads the new status fields (proof overdue, unproven snapshots, replaced
   folders, a restore in progress or interrupted, links) and shows --recover.
   Screenshots: 8 states (new: proof-overdue, restore-running, restore-interrupted).
+
+### Done (review 2 of #26)
+
+- B1: a restore reads the deletion records of EVERY newer snapshot (port `paths`; suite case
+  "a path or source the snapshot does not hold restores nothing") and the live folders;
+  carriers take many roots. Devices: registry records unpairings (`unpaired`: id,
+  fingerprint, time) and the carrier drops by id or fingerprint, any hub key. A newer
+  snapshot that cannot be read refuses (`newer-unread`) unless `--accept-unread-newer`;
+  report and status say how many were read. Probe A ported.
+- B2: `prepareStagedTree` (hard links to copies, then no link/special file) shared by
+  restore and proof; proof fails `symbolic-link`/`special-file`; symlinked source roots
+  resolved; manifest flags hard links (`hardLinks` in the run, health note). Probes B, E.
+- B3: restore command modes take the data lock and refuse while interrupted (but
+  `--recover`); `rollBack` never removes a copy unless the other is in place; `--recover`
+  reports per folder. Probe C.
+- NB1 schema checks for files the hub rewrites (`hubSchemaCheck`); NB2 scheduled retry with
+  back-off; NB3 `after-delete-pending` runs at next start; NB4 meta staging removed after
+  backup; NB5 config/SOUL put back after typed "put back"; NB6 lock records host, machine id,
+  pid ns, container, no takeover without proof; NB7 `--clear-lock` asks for "clear" on an
+  unreadable or uncheckable lock; NB8 no duplicate memory.deleted lines.
 
 ### Next
 

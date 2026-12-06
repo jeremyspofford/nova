@@ -37,9 +37,11 @@ export interface BackupRun {
   removedSnapshots?: number;
   /** Symbolic links in the backed-up folders. A restore refuses a snapshot that holds one, so health is degraded while any is there. */
   links?: number;
+  /** Regular files with more than one name (hard links) in the backed-up folders. A restore, and the restore-proof, bring each name back as its own copy. */
+  hardLinks?: number;
 }
 
-/** The last restore-proof: the snapshot restored into a scratch folder and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode). failed: code says why; the counts say how much did not match. */
+/** The last restore-proof: the snapshot restored into a scratch folder, put through the same checks a real restore runs (no symbolic link, no special file; hard links become copies), and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode), files that changed while the backup ran checked by their schema. failed: code says why (mismatch, symbolic-link, special-file, or an error code); the counts say how much did not match. */
 export interface ProofRun {
   startedAt: Timestamp;
   finishedAt: Timestamp;
@@ -49,11 +51,16 @@ export interface ProofRun {
   checkedFiles?: number;
   mismatched?: number;
   missing?: number;
-  /** Files that changed while the backup ran, not checked. */
+  /** Files that changed while the backup ran and have no schema to check them by: not checked. */
   skippedChanged?: number;
+  /** Files checked by their schema instead of byte for byte: they changed while the backup ran (a journal, devices.json). */
+  schemaChecked?: number;
 }
 
-/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. code interrupted: a restore was interrupted and --recover put everything back. */
+/** What became of a file a snapshot carries beside the data (the hub config, the SOUL file). put-back: put where the hub config says it goes, the file that was there kept beside it (.replaced-<time>), after the owner typed "put back". kept: saved in the backup state folder (restored/) for the owner to compare and put back by hand. same: the file in place already holds the same bytes. */
+export type RestoredFile = "put-back" | "kept" | "same";
+
+/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: refused because a newer snapshot could not be read. */
 export interface RestoreRun {
   at: Timestamp;
   outcome: "ok" | "failed";
@@ -63,6 +70,12 @@ export interface RestoreRun {
   droppedMessages?: number;
   removedDevices?: number;
   unverified?: number;
+  /** Snapshots newer than the one restored, whose deletion records were looked for. */
+  newerSnapshots?: number;
+  /** Of those, the ones that could not be read (only with --accept-unread-newer). */
+  unreadNewerSnapshots?: number;
+  hubConfig?: RestoredFile;
+  soulFile?: RestoredFile;
 }
 
 /** The snapshot the last passed restore-proof checked, and when. */
@@ -303,12 +316,17 @@ export const backupStatusSchema = {
           "description": "Symbolic links in the backed-up folders. A restore refuses a snapshot that holds one, so health is degraded while any is there.",
           "type": "integer",
           "minimum": 0
+        },
+        "hardLinks": {
+          "description": "Regular files with more than one name (hard links) in the backed-up folders. A restore, and the restore-proof, bring each name back as its own copy.",
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
     "ProofRun": {
       "title": "ProofRun",
-      "description": "The last restore-proof: the snapshot restored into a scratch folder and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode). failed: code says why; the counts say how much did not match.",
+      "description": "The last restore-proof: the snapshot restored into a scratch folder, put through the same checks a real restore runs (no symbolic link, no special file; hard links become copies), and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode), files that changed while the backup ran checked by their schema. failed: code says why (mismatch, symbolic-link, special-file, or an error code); the counts say how much did not match.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -349,7 +367,12 @@ export const backupStatusSchema = {
           "minimum": 0
         },
         "skippedChanged": {
-          "description": "Files that changed while the backup ran, not checked.",
+          "description": "Files that changed while the backup ran and have no schema to check them by: not checked.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "schemaChecked": {
+          "description": "Files checked by their schema instead of byte for byte: they changed while the backup ran (a journal, devices.json).",
           "type": "integer",
           "minimum": 0
         }
@@ -357,7 +380,7 @@ export const backupStatusSchema = {
     },
     "RestoreRun": {
       "title": "RestoreRun",
-      "description": "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. code interrupted: a restore was interrupted and --recover put everything back.",
+      "description": "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: refused because a newer snapshot could not be read.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -396,8 +419,34 @@ export const backupStatusSchema = {
         "unverified": {
           "type": "integer",
           "minimum": 0
+        },
+        "newerSnapshots": {
+          "description": "Snapshots newer than the one restored, whose deletion records were looked for.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unreadNewerSnapshots": {
+          "description": "Of those, the ones that could not be read (only with --accept-unread-newer).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "hubConfig": {
+          "$ref": "#/$defs/RestoredFile"
+        },
+        "soulFile": {
+          "$ref": "#/$defs/RestoredFile"
         }
       }
+    },
+    "RestoredFile": {
+      "title": "RestoredFile",
+      "description": "What became of a file a snapshot carries beside the data (the hub config, the SOUL file). put-back: put where the hub config says it goes, the file that was there kept beside it (.replaced-<time>), after the owner typed \"put back\". kept: saved in the backup state folder (restored/) for the owner to compare and put back by hand. same: the file in place already holds the same bytes.",
+      "type": "string",
+      "enum": [
+        "put-back",
+        "kept",
+        "same"
+      ]
     },
     "ProvenSnapshot": {
       "title": "ProvenSnapshot",

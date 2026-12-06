@@ -1,5 +1,5 @@
 // Restores the hub's data from a backup:
-//   npm run hub:restore -- --config <file> [--snapshot <id>] [--list] [--accept-unverified]
+//   npm run hub:restore -- --config <file> [--snapshot <id>] [--list] [--accept-unverified] [--accept-unread-newer]
 //   npm run hub:restore -- --config <file> --recover          put back what an interrupted restore moved
 //   npm run hub:restore -- --config <file> --clear-lock       remove a data lock whose holder is not running
 //   npm run hub:restore -- --config <file> --remove-replaced  remove the folders restores replaced
@@ -18,6 +18,7 @@ const { values } = parseArgs({
     snapshot: { type: "string" },
     list: { type: "boolean", default: false },
     "accept-unverified": { type: "boolean", default: false },
+    "accept-unread-newer": { type: "boolean", default: false },
     recover: { type: "boolean", default: false },
     "clear-lock": { type: "boolean", default: false },
     "remove-replaced": { type: "boolean", default: false },
@@ -29,6 +30,7 @@ const code = await restoreCommand({
   ...(values.snapshot ? { snapshotId: values.snapshot } : {}),
   list: values.list,
   acceptUnverified: values["accept-unverified"],
+  acceptUnreadNewer: values["accept-unread-newer"],
   recover: values.recover,
   clearLock: values["clear-lock"],
   removeReplaced: values["remove-replaced"],

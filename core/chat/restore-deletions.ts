@@ -4,8 +4,8 @@
 // Chat keeps no tombstones; its journal records every deletion as a
 // content-free "message.deleted" line (session id + message id). Before a
 // restored chat tree goes live, for every such line in newer knowledge (the
-// chat folder being replaced, if it is still there, and the newest
-// snapshot's .journal/):
+// .journal/ of every newer snapshot, then the chat folder being replaced, if
+// it is still there):
 //   - the message's file is removed from the restored tree, and
 //   - the line itself is carried into the restored journal (ids only, as it
 //     was), so the deletion is in the next backup too, and a later restore
@@ -36,7 +36,13 @@ const deletedMessage = (e: Record<string, unknown>): { sessionId: string; messag
  * deleted, and carries those journal lines into `stagedRoot`'s journal.
  * Answers how many messages were removed.
  */
-export async function carryChatDeletions(newerRoot: string, stagedRoot: string, validateJournal: JournalValidator): Promise<number> {
+export async function carryChatDeletions(newerRoots: readonly string[], stagedRoot: string, validateJournal: JournalValidator): Promise<number> {
+  let dropped = 0;
+  for (const newerRoot of newerRoots) dropped += await carryFrom(newerRoot, stagedRoot, validateJournal);
+  return dropped;
+}
+
+async function carryFrom(newerRoot: string, stagedRoot: string, validateJournal: JournalValidator): Promise<number> {
   let dropped = 0;
   for (const e of await readJournalEntries(newerRoot)) {
     const d = deletedMessage(e);
@@ -57,5 +63,5 @@ export async function carryChatDeletions(newerRoot: string, stagedRoot: string, 
 
 /** The chat carrier a restore runs (core/backup/restore.ts), with the journal validator the composition root hands in. */
 export function makeChatCarrier(o: { validateJournal: JournalValidator }) {
-  return { paths: CHAT_DELETION_PATHS, carry: (newer: string, staged: string) => carryChatDeletions(newer, staged, o.validateJournal) };
+  return { paths: CHAT_DELETION_PATHS, carry: (newer: readonly string[], staged: string) => carryChatDeletions(newer, staged, o.validateJournal) };
 }

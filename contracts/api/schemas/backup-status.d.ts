@@ -29,8 +29,10 @@ export interface BackupRun {
     removedSnapshots?: number;
     /** Symbolic links in the backed-up folders. A restore refuses a snapshot that holds one, so health is degraded while any is there. */
     links?: number;
+    /** Regular files with more than one name (hard links) in the backed-up folders. A restore, and the restore-proof, bring each name back as its own copy. */
+    hardLinks?: number;
 }
-/** The last restore-proof: the snapshot restored into a scratch folder and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode). failed: code says why; the counts say how much did not match. */
+/** The last restore-proof: the snapshot restored into a scratch folder, put through the same checks a real restore runs (no symbolic link, no special file; hard links become copies), and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode), files that changed while the backup ran checked by their schema. failed: code says why (mismatch, symbolic-link, special-file, or an error code); the counts say how much did not match. */
 export interface ProofRun {
     startedAt: Timestamp;
     finishedAt: Timestamp;
@@ -40,10 +42,14 @@ export interface ProofRun {
     checkedFiles?: number;
     mismatched?: number;
     missing?: number;
-    /** Files that changed while the backup ran, not checked. */
+    /** Files that changed while the backup ran and have no schema to check them by: not checked. */
     skippedChanged?: number;
+    /** Files checked by their schema instead of byte for byte: they changed while the backup ran (a journal, devices.json). */
+    schemaChecked?: number;
 }
-/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. code interrupted: a restore was interrupted and --recover put everything back. */
+/** What became of a file a snapshot carries beside the data (the hub config, the SOUL file). put-back: put where the hub config says it goes, the file that was there kept beside it (.replaced-<time>), after the owner typed "put back". kept: saved in the backup state folder (restored/) for the owner to compare and put back by hand. same: the file in place already holds the same bytes. */
+export type RestoredFile = "put-back" | "kept" | "same";
+/** The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: refused because a newer snapshot could not be read. */
 export interface RestoreRun {
     at: Timestamp;
     outcome: "ok" | "failed";
@@ -53,6 +59,12 @@ export interface RestoreRun {
     droppedMessages?: number;
     removedDevices?: number;
     unverified?: number;
+    /** Snapshots newer than the one restored, whose deletion records were looked for. */
+    newerSnapshots?: number;
+    /** Of those, the ones that could not be read (only with --accept-unread-newer). */
+    unreadNewerSnapshots?: number;
+    hubConfig?: RestoredFile;
+    soulFile?: RestoredFile;
 }
 /** The snapshot the last passed restore-proof checked, and when. */
 export interface ProvenSnapshot {
@@ -262,11 +274,16 @@ export declare const backupStatusSchema: {
                     readonly type: "integer";
                     readonly minimum: 0;
                 };
+                readonly hardLinks: {
+                    readonly description: "Regular files with more than one name (hard links) in the backed-up folders. A restore, and the restore-proof, bring each name back as its own copy.";
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
             };
         };
         readonly ProofRun: {
             readonly title: "ProofRun";
-            readonly description: "The last restore-proof: the snapshot restored into a scratch folder and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode). failed: code says why; the counts say how much did not match.";
+            readonly description: "The last restore-proof: the snapshot restored into a scratch folder, put through the same checks a real restore runs (no symbolic link, no special file; hard links become copies), and every file checked against the manifest taken at backup time. passed: every file is there, byte for byte (sha256, size, mode), files that changed while the backup ran checked by their schema. failed: code says why (mismatch, symbolic-link, special-file, or an error code); the counts say how much did not match.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["startedAt", "finishedAt", "outcome"];
@@ -300,7 +317,12 @@ export declare const backupStatusSchema: {
                     readonly minimum: 0;
                 };
                 readonly skippedChanged: {
-                    readonly description: "Files that changed while the backup ran, not checked.";
+                    readonly description: "Files that changed while the backup ran and have no schema to check them by: not checked.";
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+                readonly schemaChecked: {
+                    readonly description: "Files checked by their schema instead of byte for byte: they changed while the backup ran (a journal, devices.json).";
                     readonly type: "integer";
                     readonly minimum: 0;
                 };
@@ -308,7 +330,7 @@ export declare const backupStatusSchema: {
         };
         readonly RestoreRun: {
             readonly title: "RestoreRun";
-            readonly description: "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. code interrupted: a restore was interrupted and --recover put everything back.";
+            readonly description: "The last restore. hiddenMemories: memories the snapshot holds that were deleted later; their tombstones were carried over and their files removed. droppedMessages: chat messages the snapshot holds that were deleted later, left out. removedDevices: paired machines the snapshot holds that were unpaired later, left out. Deletions are read from every snapshot newer than the one restored (newerSnapshots) and from the folders being replaced; unreadNewerSnapshots of them could not be read, and the restore went on only because the owner passed --accept-unread-newer: deletions recorded only there may have come back. unverified: files that differ from the snapshot's manifest, restored only because the owner passed --accept-unverified. hubConfig, soulFile: what became of the hub config and the SOUL file the snapshot held. code interrupted: a restore was interrupted and --recover put everything back; newer-unread: refused because a newer snapshot could not be read.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["at", "outcome"];
@@ -342,7 +364,29 @@ export declare const backupStatusSchema: {
                     readonly type: "integer";
                     readonly minimum: 0;
                 };
+                readonly newerSnapshots: {
+                    readonly description: "Snapshots newer than the one restored, whose deletion records were looked for.";
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+                readonly unreadNewerSnapshots: {
+                    readonly description: "Of those, the ones that could not be read (only with --accept-unread-newer).";
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+                readonly hubConfig: {
+                    readonly $ref: "#/$defs/RestoredFile";
+                };
+                readonly soulFile: {
+                    readonly $ref: "#/$defs/RestoredFile";
+                };
             };
+        };
+        readonly RestoredFile: {
+            readonly title: "RestoredFile";
+            readonly description: "What became of a file a snapshot carries beside the data (the hub config, the SOUL file). put-back: put where the hub config says it goes, the file that was there kept beside it (.replaced-<time>), after the owner typed \"put back\". kept: saved in the backup state folder (restored/) for the owner to compare and put back by hand. same: the file in place already holds the same bytes.";
+            readonly type: "string";
+            readonly enum: readonly ["put-back", "kept", "same"];
         };
         readonly ProvenSnapshot: {
             readonly title: "ProvenSnapshot";

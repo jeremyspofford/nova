@@ -13,8 +13,14 @@
 //                                  when it lives outside the backed-up folders, and the earlier
 //                                  snapshots' lists of files that changed while they were taken
 // Not backed up: <dataDir>/logs, <dataDir>/dev-auth-token (made fresh at each start), temp files,
-// the backup state folder, the repository key. The hub config and SOUL file come back beside the
-// running ones (<stateDir>/restored/), never over them.
+// the backup state folder, the repository key. The hub config and SOUL file come back in
+// <stateDir>/restored/; the restore command puts them where this config says they go only after the
+// owner types "put back" (the file there kept beside it).
+// A source folder that is a symbolic link (memory moved to another disk) is backed up and restored as
+// the folder it points at (resolved each time the sources are asked for).
+// Files the hub rewrites in place (devices.json, journals, run records, tombstones, service records)
+// are checked by their schema when they changed while a backup ran, or when that is not known (the
+// newest snapshot on a new machine): hubSchemaCheck. Every other file is checked byte for byte.
 // Secrets: Nova keeps no passwords (the vault does, spec 13 #4). The hub key
 // and any service env values in records are in the snapshot, which the engine
 // encrypts; the repository key is in passwordFile, read only by the engine.
@@ -23,6 +29,11 @@ import { lstatSync, realpathSync } from "node:fs";
 import { ok } from "@nova/contracts/errors/result";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import { memoryValidators, validateJournalEntry } from "@nova/shared/memory-validator";
+import { validateDeviceRecord } from "@nova/shared/device-validator";
+import { validateRun } from "@nova/shared/run-validator";
+import { validateServiceRecord } from "@nova/shared/service-record-validator";
+import type { SchemaCheck } from "../../backup/manifest.ts";
+import { resolveSourceRoot } from "../../backup/folders.ts";
 import { join, relative, isAbsolute } from "node:path";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
 import type { DeletionCarrier } from "../../backup/restore.ts";
@@ -42,14 +53,63 @@ export type BackupEngineFactory = (config: BackupConfig) => BackupPort | undefin
 export const installedBackupEngine: BackupEngineFactory = () => undefined;
 
 export function hubBackupSources(config: HubConfig): BackupSource[] {
-  return [
+  const sources: BackupSource[] = [
     { name: "memory", path: config.memory.root, exclude: [".tmp"] },
     { name: "chat", path: config.chat.root, exclude: [".tmp"] },
     { name: "agents", path: join(config.dataDir, "agents") },
     { name: "devices", path: join(config.dataDir, "devices") },
     { name: "services", path: join(config.dataDir, "services") },
   ];
+  return sources.map(resolveSourceRoot);
 }
+
+const parseJson = (bytes: Buffer): unknown => {
+  try {
+    return JSON.parse(bytes.toString("utf8")) as unknown;
+  } catch {
+    return undefined;
+  }
+};
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** A journal file: every whole line a valid journal entry (a last line still being written when the backup read it is not held against it). */
+function validJournal(bytes: Buffer): boolean {
+  const text = bytes.toString("utf8");
+  // The text after the last newline is "" or the torn line: either way not a whole line.
+  const whole = text.split("\n").slice(0, -1);
+  return whole.every((l) => {
+    if (l.trim() === "") return true;
+    const v = parseJson(Buffer.from(l));
+    return v !== undefined && validateJournalEntry(v).ok;
+  });
+}
+
+/**
+ * The hub's schema rules for files it rewrites in place (manifest.ts
+ * SchemaCheck), by manifest path. Anything else answers undefined: checked
+ * byte for byte.
+ */
+export const hubSchemaCheck: SchemaCheck = (path, bytes) => {
+  const [source, ...rest] = path.split("/");
+  const rel = rest.join("/");
+  if ((source === "memory" || source === "chat") && rel.startsWith(".journal/") && rel.endsWith(".jsonl")) return validJournal(bytes);
+  if (source === "memory" && /^\.tombstones\/[^/]+\.json$/.test(rel)) return memoryValidators.tombstone(parseJson(bytes)).ok;
+  if (source === "memory" && /^\.(links|deleting)\/[^/]+\.json$/.test(rel)) return isObject(parseJson(bytes));
+  if (source === "devices" && rel === "devices.json") {
+    const v = parseJson(bytes);
+    if (!isObject(v) || !Array.isArray(v["devices"])) return false;
+    if (v["lastAccepted"] !== undefined && (!isObject(v["lastAccepted"]) || !Object.values(v["lastAccepted"]).every((x) => typeof x === "number"))) return false;
+    return v["devices"].every((d) => validateDeviceRecord(d).ok);
+  }
+  if (source === "agents" && /^runs\/[^/]+\.json$/.test(rel)) {
+    const v = parseJson(bytes);
+    return isObject(v) && v["format"] === 1 && validateRun(v["run"]).ok;
+  }
+  if (source === "agents" && rel.endsWith(".json")) return isObject(parseJson(bytes));
+  if (source === "services" && /^[^/]+\.json$/.test(rel)) return validateServiceRecord(parseJson(bytes)).ok;
+  if (source === "services" && rel.endsWith(".json")) return isObject(parseJson(bytes));
+  return undefined;
+};
 
 /** Nothing listens while a restore runs; the memory store it opens on the staged tree needs somewhere to announce. */
 const quietBus: EventBusPort = {

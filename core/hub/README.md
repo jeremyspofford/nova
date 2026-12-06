@@ -74,20 +74,25 @@ Restore runs with the hub stopped, on the hub machine:
 ```sh
 npm run hub:restore -- --config <hub config> --list          # the snapshots
 npm run hub:restore -- --config <hub config> [--snapshot <id>]   # asks you to type "restore"
-npm run hub:restore -- --config <hub config> --accept-unverified # new machine: go on although the newest snapshot cannot be fully checked
+npm run hub:restore -- --config <hub config> --accept-unverified # go on although memory or message files differ from the backup's own list
+npm run hub:restore -- --config <hub config> --accept-unread-newer # go on although a newer backup cannot be read (deletions only it recorded may come back)
 npm run hub:restore -- --config <hub config> --recover       # after an interrupted restore: put every folder back
-npm run hub:restore -- --config <hub config> --clear-lock    # remove a data lock whose holder is not running
+npm run hub:restore -- --config <hub config> --clear-lock    # remove a data lock whose holder is not running (asks you to type "clear" when that cannot be told)
 npm run hub:restore -- --config <hub config> --remove-replaced   # remove the folders restores replaced (type "remove")
 ```
 
 The hub and a restore share one lock (`<stateDir>/data.lock`): the hub does not start
 while a restore runs or after one was interrupted (run `--recover`), and a restore does
-not run while the hub does. A restore refuses a snapshot holding a symbolic link, checks
-it against its own file list, keeps anything deleted (or unpaired) after that snapshot
-deleted, in the data and in later backups, puts each folder back with journaled renames,
-keeps the folders it replaced as `<folder>.replaced-<time>` (deletion does not reach them:
-`/health` says they are there until `--remove-replaced`), and leaves the snapshot's hub
-config and SOUL file in `<stateDir>/restored/`.
+not run while the hub does; every mode but `--list` takes that lock, and all but
+`--recover` refuse while a restore is interrupted. A restore refuses a snapshot holding a
+symbolic link (hard links come back as separate copies), checks it against its own file
+list (files the hub rewrites in place by their schema), reads the deletion records of every
+newer backup (it stops if one cannot be read) and keeps anything deleted (or unpaired)
+after that snapshot deleted, in the data and in later backups, puts each folder back with
+journaled renames, keeps the folders it replaced as `<folder>.replaced-<time>` (deletion
+does not reach them: `/health` says they are there until `--remove-replaced`), and offers
+to put the snapshot's hub config and SOUL file back where the config says (type `put
+back`); otherwise they stay in `<stateDir>/restored/`.
 
 ### Device routes (novad)
 

@@ -4,9 +4,9 @@
 //
 // When a restore brings back a snapshot older than what Nova knows now, the
 // memories deleted since are in that snapshot with no tombstone. Before the
-// restored tree goes live, from newer knowledge (the memory folder being
-// replaced, if it is still there, and the newest snapshot's .tombstones/,
-// .deleting/ and .journal/):
+// restored tree goes live, from newer knowledge (the .tombstones/,
+// .deleting/ and .journal/ of every newer snapshot, oldest first, then the
+// memory folder being replaced, if it is still there):
 //
 // 1. Every tombstone is carried into the restored tree where it has none, or
 //    where it has only a weaker one: an owner's or agent's deletion replaces
@@ -24,7 +24,9 @@
 //    backup.
 // 3. The deletion's journal lines (memory.delete-requested, memory.deleted,
 //    memory.removed-on-disk: ids only) are carried into the restored
-//    journal, so the next backup holds them too.
+//    journal, so the next backup holds them too: once per memory and kind
+//    (the store writes memory.deleted itself when it finishes a carried
+//    deletion; the same line in several newer roots is carried once).
 // A removed-on-disk deletion is carried as it is: the store hides the memory
 // and, as always for those, leaves the owner's copies alone.
 //
@@ -38,7 +40,7 @@ import { randomBytes } from "node:crypto";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { DeletedMemoryRecord } from "@nova/contracts/schemas/memory-record";
 import { FileMemoryStore, parseRecordKey, recordKey, type MemoryValidators } from "./file-store.ts";
-import { carryJournalLines } from "./journal.ts";
+import { carryJournalLines, readJournalEntries } from "./journal.ts";
 
 /** What under the memory root holds its deletion records, relative to it. */
 export const MEMORY_DELETION_PATHS = [".tombstones", ".deleting", ".journal"] as const;
@@ -157,8 +159,15 @@ async function heldCount(stagedRoot: string, keys: { id: string; namespace: stri
  * they cover from it. Answers how many memories the staged tree held that
  * are deleted now.
  */
-export async function carryMemoryDeletions(newerRoot: string, stagedRoot: string, o: MemoryCarrierOptions): Promise<number> {
-  const newer = await readTombstones(newerRoot, o.validate);
+export async function carryMemoryDeletions(newerRoots: readonly string[], stagedRoot: string, o: MemoryCarrierOptions): Promise<number> {
+  // The strongest deletion any newer root knows per record: an owner's or agent's beats removed-on-disk.
+  const newer = new Map<string, DeletedMemoryRecord>();
+  for (const root of newerRoots) {
+    for (const [key, t] of await readTombstones(root, o.validate)) {
+      const had = newer.get(key);
+      if (had === undefined || (removedOnDisk(had) && !removedOnDisk(t))) newer.set(key, t);
+    }
+  }
   const staged = await readTombstones(stagedRoot, o.validate);
   const carried: DeletedMemoryRecord[] = [];
   for (const [key, t] of newer) {
@@ -178,7 +187,9 @@ export async function carryMemoryDeletions(newerRoot: string, stagedRoot: string
         continue;
       }
       // Real deletion: the store finishes it on the staged tree, with every path known for the record.
-      const paths = [...new Set([...(await knownPaths(stagedRoot, key)), ...(await knownPaths(newerRoot, key))])].sort();
+      const known = [await knownPaths(stagedRoot, key)];
+      for (const root of newerRoots) known.push(await knownPaths(root, key));
+      const paths = [...new Set(known.flat())].sort();
       if (paths.length > 0) {
         await mkdir(join(stagedRoot, ".deleting"), { recursive: true, mode: 0o700 });
         await writeStaged(join(stagedRoot, ".deleting", `${key}.json`), `${JSON.stringify({ key, paths })}\n`);
@@ -192,7 +203,29 @@ export async function carryMemoryDeletions(newerRoot: string, stagedRoot: string
     }
   }
 
-  await carryJournalLines(newerRoot, stagedRoot, (e) => DELETION_KINDS.has(e.kind), o.validate.journal);
+  // Once per memory and kind, before the store runs: what the staged journal holds is not written again,
+  // nor the memory.deleted of a deletion the store finishes below (it writes its own, after this one's
+  // delete-requested, so the journal keeps the order things happened in).
+  const finishing = new Set(real.map((t) => `${t.namespace} ${t.id}`));
+  const seen = new Set<string>();
+  for (const e of await readJournalEntries(stagedRoot)) {
+    const k = deletionKey(e);
+    if (k) seen.add(k);
+  }
+  for (const root of newerRoots) {
+    await carryJournalLines(
+      root,
+      stagedRoot,
+      (e) => {
+        const k = deletionKey(e as unknown as Record<string, unknown>);
+        if (!k || seen.has(k)) return false;
+        if (e.kind === "memory.deleted" && finishing.has(k.slice("memory.deleted ".length))) return false;
+        seen.add(k);
+        return true;
+      },
+      o.validate.journal,
+    );
+  }
 
   if (real.length > 0) {
     // The store's open() carries every "deleting" tombstone on: the files go, then the tombstone says "deleted".
@@ -208,10 +241,19 @@ export async function carryMemoryDeletions(newerRoot: string, stagedRoot: string
     const unfinished = real.filter((t) => after.get(recordKey(t.namespace, t.id))?.deletion.state !== "deleted");
     if (unfinished.length > 0) throw Object.assign(new Error("a carried memory deletion could not finish in the restored tree"), { code: "deletion-unfinished" });
   }
+
   return count;
+}
+
+/** "<kind> <namespace> <memory id>" of a memory deletion line; undefined for any other line. */
+function deletionKey(e: Record<string, unknown>): string | undefined {
+  const kind = e["kind"];
+  const ref = e["ref"] as { kind?: unknown; id?: unknown } | undefined;
+  if (typeof kind !== "string" || !DELETION_KINDS.has(kind) || typeof ref?.id !== "string") return undefined;
+  return `${kind} ${typeof e["namespace"] === "string" ? e["namespace"] : ""} ${ref.id}`;
 }
 
 /** The memory carrier a restore runs (core/backup/restore.ts); the composition root hands in the validators and the bus. */
 export function makeMemoryCarrier(o: MemoryCarrierOptions) {
-  return { paths: MEMORY_DELETION_PATHS, carry: (newer: string, staged: string) => carryMemoryDeletions(newer, staged, o) };
+  return { paths: MEMORY_DELETION_PATHS, carry: (newer: readonly string[], staged: string) => carryMemoryDeletions(newer, staged, o) };
 }

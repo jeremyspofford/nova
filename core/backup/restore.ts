@@ -1,48 +1,72 @@
 // Restore: put a snapshot back in place of the hub's data, with the hub
 // stopped. Design: docs/plans/phase1-backup-restore.md ("How restore works").
 //
-// 1. The data lock (lock.ts) is taken for the whole restore: refused while
-//    the hub holds it, and the hub does not start while the restore does.
-//    Leftovers of a crashed restore (restore-* staging folders, .<folder>.
-//    restoring-* copies) are removed first; an interrupted restore that has
-//    not been recovered (restore-in-progress.json) refuses a new one.
+// 1. The data lock (lock.ts) is taken for the whole restore (by the restore
+//    command before it asks the owner, or here): refused while the hub holds
+//    it, and the hub does not start while the restore does. Leftovers of a
+//    crashed restore (restore-* staging folders, .<folder>.restoring-*
+//    copies) are removed first; an interrupted restore that has not been
+//    recovered (restore-in-progress.json) refuses a new one.
 // 2. The snapshot (default: the newest) is restored into a staging folder in
-//    the state folder. It goes no further when it holds a symbolic link, a
-//    hard link or a special file (a snapshot is data from outside: a link
-//    could carry a later write out of the data folder).
-// 3. It is checked against the manifest it carries. The files that changed
+//    the state folder and prepared (folders.ts prepareStagedTree, the same as
+//    the restore-proof): hard links become separate copies (restic restores
+//    them as links); it goes no further when it holds a symbolic link or a
+//    special file (a snapshot is data from outside: a link could carry a
+//    later write out of the data folder).
+// 3. Deletion records are read from EVERY snapshot newer than this one (only
+//    the carriers' paths: tombstones, journals, devices.json; ids and
+//    times, no content, so cheap), in order, through the same checks. A
+//    newer snapshot can be another hub's (the disk was lost and the hub set
+//    up again before this restore): the one before it still holds the
+//    deletions. A newer snapshot that cannot be read refuses the restore
+//    (code newer-unread): it could hold a deletion. The owner can go on with
+//    --accept-unread-newer (acceptUnreadNewer); the report then says how
+//    many were not read and that deletions recorded only there may come
+//    back. (A snapshot the retention policy removed is not newer knowledge
+//    any more; what it recorded is in every later snapshot of the same hub.)
+// 4. It is checked against the manifest it carries. The files that changed
 //    while it was taken are known from the state folder, or from a later
-//    snapshot's meta (each carries the lists of the earlier ones). A file
-//    that does not match, or a missing manifest, refuses the restore; on a
-//    new machine that cannot know the newest snapshot's list, the owner can
-//    pass --accept-unverified (acceptUnverified) to go on anyway, and the
-//    report says how many files differ.
-// 4. Deletion wins (ADR 0001): every deletion Nova knows of that is newer
+//    snapshot's meta (each carries the lists of the earlier ones); they are
+//    checked by schema (schemaCheck), every other file byte for byte. On a
+//    new machine that cannot know the newest snapshot's list, a file the hub
+//    rewrites in place (devices.json, a journal) that differs is checked by
+//    schema too, so the common disaster path (the newest snapshot, a wiped
+//    machine) needs no flag. A file that does not match, or a missing
+//    manifest, refuses the restore; the owner can pass --accept-unverified
+//    (acceptUnverified) to go on anyway, and the report says how many files
+//    differ.
+// 5. Deletion wins (ADR 0001): every deletion Nova knows of that is newer
 //    than the snapshot is carried into the staged tree by each store's
 //    carrier (memory: tombstones, files removed, journal lines; chat: files
-//    removed, journal lines; devices: unpaired machines dropped). Newer
-//    knowledge is the folder being replaced, when it is still there, and
-//    the newest snapshot's deletion records. The deletions then stay in the
-//    data and in every later backup.
-// 5. Each source goes live with two renames, old -> <folder>.replaced-<time>
+//    removed, journal lines; devices: machines unpaired since dropped, by
+//    device id or key fingerprint, whatever hub key the record comes from).
+//    Newer knowledge is every newer snapshot (oldest first) and then the
+//    folder being replaced, when it is still there. The deletions then stay
+//    in the data and in every later backup.
+// 6. Each source goes live with two renames, old -> <folder>.replaced-<time>
 //    and staged -> live (the staged copy is first moved, or across file
 //    systems copied, next to its place). Every step is written first to
 //    <stateDir>/restore-in-progress.json; a failure puts back what was
 //    moved, and so does `npm run hub:restore -- --recover` after a crash
-//    (recoverInterruptedRestore). Replaced folders are kept and named in
-//    the report.
-// 6. The hub config and SOUL file in the snapshot are put in
-//    <stateDir>/restored/ for the owner to compare; the running ones are
-//    never overwritten.
+//    (recoverInterruptedRestore). Putting back never removes a copy unless
+//    the other one is verified in place: when the replaced folder is gone,
+//    the restored copy stays (and is said). Replaced folders are kept and
+//    named in the report.
+// 7. The hub config and SOUL file in the snapshot are put in
+//    <stateDir>/restored/; the restore command offers to put them where the
+//    hub config says they go (putBackRestoredFile), after the owner types
+//    "put back", the file there kept beside it. Otherwise they stay there
+//    for the owner to compare, and the report says so.
 
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, copyFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, copyFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaUnavailableError, type NovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
 import type { BackupSchedule, BackupStatus, RestoreRun } from "@nova/contracts/schemas/backup-status";
-import { checkStagedTree, removeRestoringLeftovers, removeStagingLeftovers, stampOf } from "./folders.ts";
+import { prepareStagedTree, problemCode, removeRestoringLeftovers, removeStagingLeftovers, resolveSourceRoot, stampOf } from "./folders.ts";
+import type { SchemaCheck } from "./manifest.ts";
 import { acquireDataLock, type DataLock } from "./lock.ts";
 import { META_FILES, META_SOURCE, engineError, knownUnstable, verifyRestored } from "./service.ts";
 import { MARKER_FILE, ensureStateDir, readStatus, syncDir, writeDurable, writeStatus, type StatusValidator } from "./state.ts";
@@ -51,10 +75,10 @@ export { checkStagedTree } from "./folders.ts";
 
 /** How one source carries newer deletions into a staged copy of itself. */
 export interface DeletionCarrier {
-  /** Paths inside the source holding its deletion records (restored from the newest snapshot to read them). */
+  /** Paths inside the source holding its deletion records (restored from every newer snapshot to read them). */
   paths: readonly string[];
-  /** Applies the deletions recorded under `newer` to `staged`; answers how many restored items they removed. */
-  carry(newer: string, staged: string): Promise<number>;
+  /** Applies the deletions recorded under each of `newer` (oldest first) to `staged`; answers how many restored items they removed. */
+  carry(newer: readonly string[], staged: string): Promise<number>;
 }
 
 /** The phases of one source's swap, each written to the marker before it is done. */
@@ -74,6 +98,12 @@ export interface RestoreOptions {
   schedule: BackupSchedule;
   /** Go on when files differ from the manifest and this machine cannot know why, or the manifest is missing (--accept-unverified). */
   acceptUnverified?: boolean;
+  /** Go on when a newer snapshot cannot be read, so deletions recorded only there may come back (--accept-unread-newer). */
+  acceptUnreadNewer?: boolean;
+  /** Checks a file the hub rewrites in place by its schema (manifest.ts SchemaCheck). */
+  schemaCheck?: SchemaCheck;
+  /** The data lock, when the caller already holds it (the restore command takes it before it asks the owner); it then releases it too. */
+  lock?: DataLock;
   log?: (line: string) => void;
   now?: () => Date;
   /** Test only: answer true to stop dead at a swap step, as a crash would (nothing cleaned up, the lock left). */
@@ -96,6 +126,12 @@ export interface RestoreReport {
   droppedMessages: number;
   /** Paired machines the snapshot holds that were unpaired later: left out. */
   removedDevices: number;
+  /** Snapshots newer than this one, whose deletion records were read. */
+  newerSnapshots: number;
+  /** Of those, the ones that could not be read (restored anyway: acceptUnreadNewer). Deletions recorded only there may have come back. */
+  unreadNewerSnapshots: number;
+  /** Hard-linked files that came back as separate copies. */
+  materialized: number;
   /** The hub config the snapshot held, saved for comparison. */
   restoredConfig?: string;
   /** The SOUL file the snapshot held, saved for comparison. */
@@ -105,6 +141,9 @@ export interface RestoreReport {
 }
 
 /** The journal of a restore's steps (<stateDir>/restore-in-progress.json). Paths, so it lives in the 0700 state folder only. */
+/** What putting one folder back did. */
+export type PutBack = "put-back" | "restored-kept" | "untouched" | "missing";
+
 export interface RestoreMarker {
   version: 1;
   snapshotId: string;
@@ -148,24 +187,61 @@ const clearMarker = (stateDir: string) => {
   syncDir(stateDir);
 };
 
+const present = (p: string) => lstatSync(p, { throwIfNoEntry: false }) !== undefined;
+
 /**
  * Puts every folder a restore moved back as it was, by the marker's steps
  * (the last step of each source was written before it was done, so the
- * folders are looked at, not assumed). A committed restore is finished
- * instead: only its staging is removed.
+ * folders are looked at, not assumed). A copy is removed only when the other
+ * one is verified in place: when the folder a restore replaced is gone (by
+ * hand), the restored copy is put in place rather than lost. A committed
+ * restore is finished instead: only its staging is removed. Answers what
+ * happened to each source.
  */
-function rollBack(m: RestoreMarker): void {
+function rollBack(m: RestoreMarker): { source: string; outcome: PutBack }[] {
+  const out: { source: string; outcome: PutBack }[] = [];
   if (!m.committed) {
     for (const s of [...m.steps].reverse()) {
-      // "swap"/"done" with the staged copy gone from beside its place: the live place holds restored data.
-      if ((s.step === "swap" || s.step === "done") && !existsSync(s.sibling)) rmSync(s.path, { recursive: true, force: true });
-      // The replaced folder goes back wherever the live place is empty ("copy": it was never moved).
-      if (s.step !== "copy" && s.kept !== undefined && existsSync(s.kept) && !existsSync(s.path)) renameSync(s.kept, s.path);
-      rmSync(s.sibling, { recursive: true, force: true });
+      const live = present(s.path);
+      const kept = s.kept !== undefined && present(s.kept);
+      const sib = present(s.sibling);
+      let outcome: PutBack;
+      if (s.step === "copy") {
+        // Nothing was moved: only the restored copy on its way in goes.
+        if (sib) rmSync(s.sibling, { recursive: true, force: true });
+        outcome = "untouched";
+      } else if ((s.step === "swap" || s.step === "done") && !sib && live) {
+        // The live place holds the restored copy.
+        if (s.kept === undefined) {
+          rmSync(s.path, { recursive: true, force: true }); // nothing was there before
+          outcome = "put-back";
+        } else if (kept) {
+          rmSync(s.path, { recursive: true, force: true });
+          renameSync(s.kept, s.path);
+          outcome = "put-back";
+        } else outcome = "restored-kept";
+      } else if (live) {
+        // The folder was never moved away (or is back): the restored copy beside it goes.
+        if (sib) rmSync(s.sibling, { recursive: true, force: true });
+        outcome = "put-back";
+      } else if (kept) {
+        renameSync(s.kept!, s.path);
+        if (sib) rmSync(s.sibling, { recursive: true, force: true });
+        outcome = "put-back";
+      } else if (s.kept === undefined) {
+        if (sib) rmSync(s.sibling, { recursive: true, force: true }); // nothing was there before
+        outcome = "put-back";
+      } else if (sib) {
+        // The replaced folder is gone: the restored copy is the only one left, so it goes in place.
+        renameSync(s.sibling, s.path);
+        outcome = "restored-kept";
+      } else outcome = "missing";
       syncDir(dirname(s.path));
+      out.push({ source: s.source, outcome });
     }
   }
   rmSync(m.work, { recursive: true, force: true });
+  return out.reverse();
 }
 
 function recordRestore(o: { stateDir: string; validateStatus: StatusValidator; schedule: BackupSchedule; now: () => Date; log: (l: string) => void }, change: (s: BackupStatus) => void): void {
@@ -195,7 +271,7 @@ export interface RecoverOptions {
  * place, finishes it), removes its leftovers and lets go of the lock.
  * Answers what it did.
  */
-export function recoverInterruptedRestore(o: RecoverOptions): Result<{ outcome: "nothing" | "rolled-back" | "finished"; snapshotId?: string }> {
+export function recoverInterruptedRestore(o: RecoverOptions): Result<{ outcome: "nothing" | "rolled-back" | "finished"; snapshotId?: string; sources: { source: string; outcome: PutBack }[] }> {
   const log = o.log ?? (() => {});
   const now = o.now ?? (() => new Date());
   ensureStateDir(o.stateDir);
@@ -204,9 +280,11 @@ export function recoverInterruptedRestore(o: RecoverOptions): Result<{ outcome: 
   try {
     const m = readMarker(o.stateDir);
     if (m === "unreadable") return err(new NovaUnavailableError(`the restore's journal of steps (${MARKER_FILE} in the backup state folder) cannot be read; compare each data folder with its .replaced- copy by hand`));
+    let sources: { source: string; outcome: PutBack }[] = [];
     try {
-      if (m) rollBack(m);
+      if (m) sources = rollBack(m);
       removeStagingLeftovers(o.stateDir);
+      // Only once every step is settled: a .restoring- copy can be the only data left until then.
       removeRestoringLeftovers(o.sources);
     } catch (e) {
       return err(new NovaUnavailableError(`putting the folders back failed (${codeOf(e)}); nothing more was changed, run --recover again`));
@@ -217,8 +295,8 @@ export function recoverInterruptedRestore(o: RecoverOptions): Result<{ outcome: 
       delete s.restoreInProgress;
       if (outcome === "rolled-back") s.lastRestore = { at: now().toISOString(), outcome: "failed", code: "interrupted", ...(m ? { snapshotId: m.snapshotId } : {}) };
     });
-    log(`restore: recovery ${outcome}`);
-    return ok({ outcome, ...(m ? { snapshotId: m.snapshotId } : {}) });
+    log(`restore: recovery ${outcome}${sources.length ? ` (${sources.map((x) => `${x.source}: ${x.outcome}`).join(", ")})` : ""}`);
+    return ok({ outcome, ...(m ? { snapshotId: m.snapshotId } : {}), sources });
   } finally {
     lock.value.release();
   }
@@ -231,22 +309,29 @@ export async function restoreFromBackup(o: RestoreOptions): Promise<Result<Resto
   ensureStateDir(o.stateDir);
   const names = new Set(o.sources.map((s) => s.name));
   if (names.has(META_SOURCE)) return err(new NovaInvalidInputError(`"${META_SOURCE}" is not a data source`));
+  // A source folder that is a symbolic link is restored into the folder it points at.
+  const opts: RestoreOptions = { ...o, sources: o.sources.map(resolveSourceRoot) };
 
-  const lock = acquireDataLock(o.stateDir, "restore", log);
-  if (!lock.ok) return lock;
+  let lock: DataLock;
+  if (o.lock) lock = o.lock;
+  else {
+    const taken = acquireDataLock(o.stateDir, "restore", log);
+    if (!taken.ok) return taken;
+    lock = taken.value;
+  }
   let crashed = false;
   let work: string | undefined;
   try {
     if (restoreInterrupted(o.stateDir)) return err(new NovaConflictError("a restore was interrupted; put it back first: npm run hub:restore -- --recover"));
     removeStagingLeftovers(o.stateDir);
-    removeRestoringLeftovers(o.sources);
-    const r = await restoreLocked(o, lock.value, ctx, (w) => (work = w), () => (crashed = true));
+    removeRestoringLeftovers(opts.sources);
+    const r = await restoreLocked(opts, lock, ctx, (w) => (work = w), () => (crashed = true));
     return r;
   } finally {
     if (!crashed) {
       if (work) rmSync(work, { recursive: true, force: true });
       recordRestore(ctx, (s) => delete s.restoreInProgress);
-      lock.value.release();
+      if (!o.lock) lock.release();
     }
   }
 }
@@ -259,9 +344,9 @@ async function restoreLocked(
   setCrashed: () => void,
 ): Promise<Result<RestoreReport>> {
   const { log, now } = ctx;
-  const fail = (e: NovaError, snapshotId?: string): Result<RestoreReport> => {
-    log(`restore: refused or failed (${e.code})`);
-    recordRestore(ctx, (s) => (s.lastRestore = { at: now().toISOString(), outcome: "failed", code: e.code, ...(snapshotId ? { snapshotId } : {}) }));
+  const fail = (e: NovaError, snapshotId?: string, code: string = e.code): Result<RestoreReport> => {
+    log(`restore: refused or failed (${code})`);
+    recordRestore(ctx, (s) => (s.lastRestore = { at: now().toISOString(), outcome: "failed", code, ...(snapshotId ? { snapshotId } : {}) }));
     return err(e);
   };
 
@@ -271,6 +356,7 @@ async function restoreLocked(
   const newest = list.value.at(-1)!;
   const snap = o.snapshotId === undefined ? newest : list.value.find((s) => s.id === o.snapshotId);
   if (!snap) return fail(new NovaNotFoundError("no snapshot with that id"));
+  const newerList = list.value.slice(list.value.indexOf(snap) + 1);
   recordRestore(ctx, (s) => (s.restoreInProgress = { startedAt: lock.info.startedAt, snapshotId: snap.id, pid: process.pid }));
 
   const work = join(o.stateDir, `restore-${randomBytes(6).toString("hex")}`);
@@ -278,22 +364,44 @@ async function restoreLocked(
   const staging = join(work, "staging");
   const r = await o.engine.restore({ snapshotId: snap.id, target: staging });
   if (!r.ok) return fail(engineError(r.error), snap.id);
-  const shape = await checkStagedTree(staging).catch((e: unknown) => ({ ok: false as const, problem: `unreadable (${codeOf(e)})`, count: 1 }));
-  if (!shape.ok) return fail(new NovaUnavailableError(`the snapshot holds ${shape.count} ${shape.problem}(s); a restore puts back folders and plain files only, so nothing was restored`), snap.id);
+  const shape = await prepareStagedTree(staging);
+  if (!shape.ok) return fail(new NovaUnavailableError(`the snapshot holds ${shape.count} ${shape.problem}(s); a restore puts back folders and plain files only, so nothing was restored`), snap.id, problemCode(shape.problem));
 
-  // Newer knowledge from the newest snapshot: its deletion records, and the unstable lists it carries.
-  const newerSnapshot = snap.id !== newest.id ? join(work, "newest") : undefined;
+  // Newer knowledge from EVERY newer snapshot (oldest first): its deletion records, and the unstable lists it carries.
   const inSnapshot = o.sources.filter((s) => snap.sources.includes(s.name) && existsSync(join(staging, s.name)));
-  if (newerSnapshot) {
-    const paths = [`${META_SOURCE}/${META_FILES.unstable}`, ...inSnapshot.flatMap((s) => (o.carriers?.[s.name]?.paths ?? []).map((p) => `${s.name}/${p}`))];
-    const nr = await o.engine.restore({ snapshotId: newest.id, target: newerSnapshot, paths });
-    if (!nr.ok) return fail(engineError(nr.error), snap.id);
-    const nshape = await checkStagedTree(newerSnapshot).catch(() => ({ ok: false as const, problem: "unreadable", count: 1 }));
-    if (!nshape.ok) return fail(new NovaUnavailableError(`the newest snapshot holds ${nshape.count} ${nshape.problem}(s) where its deletion records are; nothing was restored`), snap.id);
+  const newerRoots: string[] = [];
+  const unread: string[] = [];
+  for (const [i, n] of newerList.entries()) {
+    const target = join(work, `newer-${i}`);
+    const paths = [
+      ...(n.sources.includes(META_SOURCE) ? [`${META_SOURCE}/${META_FILES.unstable}`] : []),
+      ...inSnapshot.filter((s) => n.sources.includes(s.name)).flatMap((s) => (o.carriers?.[s.name]?.paths ?? []).map((p) => `${s.name}/${p}`)),
+    ];
+    if (paths.length === 0) continue;
+    const nr = await o.engine.restore({ snapshotId: n.id, target, paths });
+    if (!nr.ok) {
+      unread.push(engineError(nr.error).code);
+      continue;
+    }
+    const nshape = await prepareStagedTree(target);
+    if (!nshape.ok) {
+      unread.push(problemCode(nshape.problem));
+      continue;
+    }
+    newerRoots.push(target);
+  }
+  if (unread.length > 0 && !o.acceptUnreadNewer) {
+    return fail(
+      new NovaUnavailableError(
+        `${unread.length} newer backup(s) could not be read (${[...new Set(unread)].join(", ")}), so not every deletion made after this snapshot is known: something you deleted could come back. Nothing was restored. To restore anyway, knowing that, run the restore again with --accept-unread-newer`,
+      ),
+      snap.id,
+      "newer-unread",
+    );
   }
 
-  const unstable = knownUnstable(o.stateDir, snap.id, newerSnapshot ? [newerSnapshot, staging] : [staging]);
-  const verdict = await verifyRestored(staging, unstable);
+  const unstable = knownUnstable(o.stateDir, snap.id, [...newerRoots].reverse().concat(staging));
+  const verdict = await verifyRestored(staging, unstable, o.schemaCheck);
   let checkedFiles = 0;
   let unverified = 0;
   if (!verdict.ok) {
@@ -324,9 +432,10 @@ async function restoreLocked(
   for (const s of inSnapshot) {
     const carrier = o.carriers?.[s.name];
     if (!carrier) continue;
-    const from = [s.path, ...(newerSnapshot ? [join(newerSnapshot, s.name)] : [])].filter((p) => existsSync(p));
+    // Oldest first: every newer snapshot, then the folder being replaced (the newest knowledge).
+    const from = [...newerRoots.map((r) => join(r, s.name)), s.path].filter((p) => existsSync(p));
     try {
-      for (const f of from) carried[s.name] = (carried[s.name] ?? 0) + (await carrier.carry(f, join(staging, s.name)));
+      carried[s.name] = from.length > 0 ? await carrier.carry(from, join(staging, s.name)) : 0;
     } catch (e) {
       return fail(new NovaUnavailableError(`deletions made after the snapshot could not be carried into the ${s.name} folder (${codeOf(e)}); nothing was restored`), snap.id);
     }
@@ -378,13 +487,22 @@ async function restoreLocked(
     marker.committed = true;
     saveMarker(o.stateDir, marker);
   } catch (e) {
+    let back: { source: string; outcome: PutBack }[];
     try {
-      rollBack(marker);
+      back = rollBack(marker);
       clearMarker(o.stateDir);
     } catch (e2) {
       return fail(new NovaUnavailableError(`the restored data could not be put in place (${codeOf(e)}), and putting the folders back failed too (${codeOf(e2)}): run npm run hub:restore -- --recover`), snap.id);
     }
-    return fail(new NovaUnavailableError(`the restored data could not be put in place (${codeOf(e)}); everything was put back as it was`), snap.id);
+    const odd = back.filter((b) => b.outcome === "restored-kept" || b.outcome === "missing");
+    return fail(
+      new NovaUnavailableError(
+        odd.length === 0
+          ? `the restored data could not be put in place (${codeOf(e)}); everything was put back as it was`
+          : `the restored data could not be put in place (${codeOf(e)}); ${odd.map((b) => `${b.source}: ${putBackWords[b.outcome]}`).join("; ")}`,
+      ),
+      snap.id,
+    );
   }
 
   // The data is in place. What follows can fail without undoing it: it is said, not hidden.
@@ -422,10 +540,16 @@ async function restoreLocked(
       hiddenMemories,
       droppedMessages,
       removedDevices,
-      ...(unverified !== 0 ? { code: unverified < 0 ? "unverified-manifest" : "unverified-files", unverified: unverifiedCount } : {}),
+      newerSnapshots: newerList.length,
+      ...(unread.length > 0 ? { unreadNewerSnapshots: unread.length } : {}),
+      ...(unverified !== 0 ? { code: unverified < 0 ? "unverified-manifest" : "unverified-files", unverified: unverifiedCount } : unread.length > 0 ? { code: "newer-unread" } : {}),
+      ...(restoredConfig ? { hubConfig: "kept" as const } : {}),
+      ...(restoredSoul ? { soulFile: "kept" as const } : {}),
     };
   });
-  log(`restore: snapshot ${snap.id} put back (${inSnapshot.length} source(s), ${checkedFiles} files checked, ${unverifiedCount} unverified, ${hiddenMemories} deleted memories, ${droppedMessages} deleted messages, ${removedDevices} unpaired machines left out)`);
+  log(
+    `restore: snapshot ${snap.id} put back (${inSnapshot.length} source(s), ${checkedFiles} files checked, ${unverifiedCount} unverified, ${newerRoots.length}/${newerList.length} newer snapshot(s) read, ${hiddenMemories} deleted memories, ${droppedMessages} deleted messages, ${removedDevices} unpaired machines left out)`,
+  );
   return ok({
     snapshotId: snap.id,
     snapshotTime: snap.time,
@@ -436,8 +560,57 @@ async function restoreLocked(
     hiddenMemories,
     droppedMessages,
     removedDevices,
+    newerSnapshots: newerList.length,
+    unreadNewerSnapshots: unread.length,
+    materialized: shape.materialized,
     ...(restoredConfig ? { restoredConfig } : {}),
     ...(restoredSoul ? { restoredSoul } : {}),
     warnings,
+  });
+}
+
+/** A put-back outcome in plain words. */
+export const putBackWords: Record<PutBack, string> = {
+  "put-back": "put back as it was",
+  "restored-kept": "the folder it replaced is gone; the restored copy was put in place",
+  untouched: "not touched yet; left as it was",
+  missing: "neither the folder nor the restored copy is there; nothing could be put back",
+};
+
+/**
+ * Puts a file a restore brought back (<stateDir>/restored/...) where the hub
+ * config says it goes, the file there now kept beside it as
+ * <file>.replaced-<time>. Answers "same" when the bytes there already match
+ * (nothing is moved), "put-back" otherwise. The owner asked for it (the
+ * restore command's typed "put back").
+ */
+export function putBackRestoredFile(restored: string, place: string, now: Date = new Date()): { outcome: "put-back" | "same"; kept?: string } {
+  const want = readFileSync(restored);
+  let have: Buffer | undefined;
+  try {
+    have = readFileSync(place);
+  } catch {
+    have = undefined;
+  }
+  if (have !== undefined && have.equals(want)) {
+    rmSync(restored, { force: true });
+    return { outcome: "same" };
+  }
+  mkdirSync(dirname(place), { recursive: true });
+  const kept = have !== undefined ? `${place}.replaced-${stampOf(now)}` : undefined;
+  const tmp = `${place}.${randomBytes(6).toString("hex")}.restoring`;
+  copyFileSync(restored, tmp);
+  if (kept) renameSync(place, kept);
+  renameSync(tmp, place);
+  syncDir(dirname(place));
+  rmSync(restored, { force: true });
+  return { outcome: "put-back", ...(kept ? { kept } : {}) };
+}
+
+/** Records in the status file what became of the hub config and the SOUL file after the last restore. */
+export function noteRestoredFiles(o: { stateDir: string; validateStatus: StatusValidator; schedule: BackupSchedule; now?: () => Date }, files: { hubConfig?: "put-back" | "kept" | "same"; soulFile?: "put-back" | "kept" | "same" }): void {
+  const now = o.now ?? (() => new Date());
+  recordRestore({ ...o, now, log: () => {} }, (s) => {
+    if (s.lastRestore?.outcome === "ok") Object.assign(s.lastRestore, files);
   });
 }

@@ -4,16 +4,26 @@
 // the command says what it will replace and goes on only when the word
 // "restore" is typed. Being signed in to the hub machine's shell is the
 // owner's authority here, as for novad pair; there is no new sign-in.
+//
+// Every mode that changes something takes the data lock first (lock.ts) and
+// holds it until it is done, so none runs beside the hub or another restore:
+// the restore itself and --remove-replaced take it as a restore; --recover
+// takes over the lock an interrupted restore left; --clear-lock removes a
+// lock under the takeover guard. Each refuses while a restore is
+// interrupted (restore-in-progress.json), except --recover, which is the way
+// out: a folder an interrupted restore moved may be the only copy of the
+// data, so nothing else touches the folders until it is put back. --list
+// only reads.
 
 import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { findReplacedFolders } from "../../backup/folders.ts";
-import { clearDataLock, inspectDataLock } from "../../backup/lock.ts";
-import { recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
+import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type LockState } from "../../backup/lock.ts";
+import { noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
 import { engineError } from "../../backup/service.ts";
-import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
+import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 import type { HubConfig } from "./config.ts";
 
 export interface RestoreCommandOptions {
@@ -22,6 +32,8 @@ export interface RestoreCommandOptions {
   list?: boolean;
   /** Go on when the snapshot cannot be fully checked on this machine (--accept-unverified). */
   acceptUnverified?: boolean;
+  /** Go on when a newer snapshot cannot be read, so a deletion recorded only there may come back (--accept-unread-newer). */
+  acceptUnreadNewer?: boolean;
   /** Put back what an interrupted restore moved (--recover). */
   recover?: boolean;
   /** Remove a data lock whose holder is not running (--clear-lock). */
@@ -33,9 +45,24 @@ export interface RestoreCommandOptions {
   output: Writable;
 }
 
+const INTERRUPTED = "A restore was interrupted. Nothing else touches the data folders until what it moved is put back: npm run hub:restore -- --recover";
+
 /** Runs the command; answers the process exit code. */
 export async function restoreCommand(o: RestoreCommandOptions): Promise<number> {
   const say = (l: string) => o.output.write(`${l}\n`);
+  const lines = lineReader(o.input);
+  const ask = async (prompt: string) => {
+    o.output.write(prompt);
+    return (await lines.next()).trim();
+  };
+  try {
+    return await run(o, say, ask);
+  } finally {
+    lines.close();
+  }
+}
+
+async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (prompt: string) => Promise<string>): Promise<number> {
   const b = o.config.backup;
   if (!b) {
     say("Backups are not set up in this hub config (no \"backup\" setting), so there is nothing to restore from.");
@@ -50,41 +77,34 @@ export async function restoreCommand(o: RestoreCommandOptions): Promise<number> 
       say(`Recovery failed (${r.error.code}): ${r.error.message}`);
       return 1;
     }
-    if (r.value.outcome === "rolled-back") say("The interrupted restore was undone: every folder it had moved was put back as it was. Start the hub, or run the restore again.");
+    for (const s of r.value.sources) say(`${s.source}: ${putBackWords[s.outcome]}.`);
+    const odd = r.value.sources.filter((s) => s.outcome === "restored-kept" || s.outcome === "missing");
+    if (r.value.outcome === "rolled-back" && odd.length === 0) say("The interrupted restore was undone: every folder it had moved was put back as it was. Start the hub, or run the restore again.");
+    else if (r.value.outcome === "rolled-back") say("The interrupted restore was undone where it could be; look at the folders named above before you start the hub.");
     else if (r.value.outcome === "finished") say("The interrupted restore had already put every folder in place; what it left behind was removed. Start the hub.");
     else say("No restore was interrupted. Leftovers of earlier restores, if any, were removed.");
     return 0;
   }
 
-  if (o.clearLock) {
-    const before = inspectDataLock(b.stateDir);
-    const r = clearDataLock(b.stateDir);
-    if (!r.ok) {
-      say(`The lock was not removed: ${r.error.message}.`);
-      return 1;
-    }
-    if (before.kind === "free") say("Nothing holds the data lock.");
-    else say(r.value.cleared ? `The data lock left by a ${r.value.cleared.holder} (process ${r.value.cleared.pid}, not running) was removed.` : "The data lock, which did not say who held it, was removed.");
-    if (restoreInterrupted(b.stateDir)) say("A restore was interrupted: run npm run hub:restore -- --recover before starting the hub.");
-    return 0;
-  }
+  if (o.clearLock) return clearLock(b.stateDir, say, ask);
 
   if (o.removeReplaced) {
-    const found = findReplacedFolders(sources);
-    if (found.length === 0) {
-      say("No folder replaced by a restore is kept.");
+    return withLock(b.stateDir, say, async () => {
+      const found = findReplacedFolders(sources);
+      if (found.length === 0) {
+        say("No folder replaced by a restore is kept.");
+        return 0;
+      }
+      say("These folders were replaced by a restore and are kept. Deleting a memory or a message does not reach them:");
+      for (const f of found) say(`  ${f.path}  (the ${f.source} folder before the restore of ${f.since})`);
+      if ((await ask('Type the word "remove" to remove them for good: ')) !== "remove") {
+        say("Nothing was removed.");
+        return 1;
+      }
+      for (const f of found) rmSync(f.path, { recursive: true, force: true });
+      say(`Removed ${found.length} folder(s).`);
       return 0;
-    }
-    say("These folders were replaced by a restore and are kept. Deleting a memory or a message does not reach them:");
-    for (const f of found) say(`  ${f.path}  (the ${f.source} folder before the restore of ${f.since})`);
-    o.output.write('Type the word "remove" to remove them for good: ');
-    if ((await firstLine(o.input)).trim() !== "remove") {
-      say("Nothing was removed.");
-      return 1;
-    }
-    for (const f of found) rmSync(f.path, { recursive: true, force: true });
-    say(`Removed ${found.length} folder(s).`);
-    return 0;
+    });
   }
 
   const problems = backupSettingProblems(o.config);
@@ -97,83 +117,230 @@ export async function restoreCommand(o: RestoreCommandOptions): Promise<number> 
     say("No backup engine is installed in this build yet (the restic adapter, adapters/backup-restic/, is coming: issue #25). Nothing was restored.");
     return 2;
   }
-  const list = await engine.snapshots();
-  if (!list.ok) {
-    const e = engineError(list.error);
-    say(`The backup repository cannot be read (${e.code}): ${e.message}`);
-    return 1;
-  }
+  const readList = async () => {
+    const list = await engine.snapshots();
+    if (!list.ok) {
+      const e = engineError(list.error);
+      say(`The backup repository cannot be read (${e.code}): ${e.message}`);
+    }
+    return list;
+  };
   if (o.list) {
+    const list = await readList();
+    if (!list.ok) return 1;
     if (list.value.length === 0) say("The repository holds no snapshot yet.");
     for (const s of [...list.value].reverse()) say(`${s.id}  ${s.time}  ${s.tags.join(",") || "-"}  ${s.files ?? "?"} files`);
     return 0;
   }
-  const lock = inspectDataLock(b.stateDir);
-  if (lock.kind === "held" && lock.alive === "yes") {
-    say(lock.info.holder === "hub" ? "The hub is running. Stop it first (Ctrl-C in its terminal, or stop its service), then run this again." : "Another restore is running. Wait for it to finish.");
-    return 1;
-  }
-  if (restoreInterrupted(b.stateDir)) {
-    say("A restore was interrupted. Put back what it moved first: npm run hub:restore -- --recover");
-    return 1;
-  }
-  const snap = o.snapshotId ? list.value.find((s) => s.id === o.snapshotId) : list.value.at(-1);
-  if (!snap) {
-    say(o.snapshotId ? "No snapshot with that id (see --list)." : "The repository holds no snapshot yet.");
-    return 1;
-  }
-  say(`This puts back the hub's data from the backup taken ${snap.time} (snapshot ${snap.id}):`);
-  say("memory, chat, background runs, paired devices and the hub's key, installed services.");
-  say("Each folder that is there now is kept beside it, renamed \"<folder>.replaced-<time>\".");
-  say("Anything you deleted after that backup stays deleted, and machines you unpaired stay unpaired.");
-  o.output.write('Type the word "restore" to go on: ');
-  const word = await firstLine(o.input);
-  if (word.trim() !== "restore") {
-    say("Nothing was restored.");
-    return 1;
-  }
-  const r = await restoreFromBackup({
-    engine,
-    sources,
-    stateDir: b.stateDir,
-    snapshotId: snap.id,
-    carriers: hubDeletionCarriers(o.config),
-    validateStatus: validateBackupStatus,
-    schedule,
-    ...(o.acceptUnverified ? { acceptUnverified: true } : {}),
+
+  return withLock(b.stateDir, say, async (lock) => {
+    const list = await readList();
+    if (!list.ok) return 1;
+    const snap = o.snapshotId ? list.value.find((s) => s.id === o.snapshotId) : list.value.at(-1);
+    if (!snap) {
+      say(o.snapshotId ? "No snapshot with that id (see --list)." : "The repository holds no snapshot yet.");
+      return 1;
+    }
+    const newer = list.value.length - 1 - list.value.indexOf(snap);
+    say(`This puts back the hub's data from the backup taken ${snap.time} (snapshot ${snap.id}):`);
+    say("memory, chat, background runs, paired devices and the hub's key, installed services.");
+    say("Each folder that is there now is kept beside it, renamed \"<folder>.replaced-<time>\".");
+    say(
+      newer > 0
+        ? `Deletions and unpairings made after that backup are carried over: the deletion records of the ${newer} newer backup(s) and of the folders there now are read first, and the restore stops if one cannot be read.`
+        : "Deletions and unpairings recorded in the folders there now are carried over.",
+    );
+    if ((await ask('Type the word "restore" to go on: ')) !== "restore") {
+      say("Nothing was restored.");
+      return 1;
+    }
+    const r = await restoreFromBackup({
+      engine,
+      sources,
+      stateDir: b.stateDir,
+      snapshotId: snap.id,
+      carriers: hubDeletionCarriers(o.config),
+      validateStatus: validateBackupStatus,
+      schedule,
+      schemaCheck: hubSchemaCheck,
+      lock,
+      ...(o.acceptUnverified ? { acceptUnverified: true } : {}),
+      ...(o.acceptUnreadNewer ? { acceptUnreadNewer: true } : {}),
+    });
+    if (!r.ok) {
+      say(`Restore failed (${r.error.code}): ${r.error.message}`);
+      return 1;
+    }
+    const v = r.value;
+    say(`Restored ${v.restored.join(", ")} from ${v.snapshotTime}. ${v.checkedFiles} files checked against the backup's own list.`);
+    if (v.unverified < 0) say("That backup carries no list of what it holds, so nothing was checked; restored anyway (--accept-unverified).");
+    else if (v.unverified > 0) say(`${v.unverified} file(s) differ from that backup's list of what it holds; restored anyway (--accept-unverified).`);
+    if (v.materialized > 0) say(`${v.materialized} hard-linked file(s) came back as separate copies.`);
+    const read = v.newerSnapshots - v.unreadNewerSnapshots;
+    say(v.newerSnapshots > 0 ? `Deletions were read from ${read} of the ${v.newerSnapshots} newer backup(s) and from the folders that were there.` : "Deletions were read from the folders that were there (no backup is newer than this one).");
+    if (v.unreadNewerSnapshots > 0) {
+      say(
+        `${v.unreadNewerSnapshots} newer backup(s) could not be read (restored anyway: --accept-unread-newer). Anything deleted, or any machine unpaired, that only those backups recorded may have come back: check, and delete or unpair it again.`,
+      );
+    }
+    if (v.hiddenMemories > 0) say(`${v.hiddenMemories} memory(ies) in that backup were deleted later; they stay deleted.`);
+    if (v.droppedMessages > 0) say(`${v.droppedMessages} chat message(s) in that backup were deleted later; they were left out.`);
+    if (v.removedDevices > 0) say(`${v.removedDevices} paired machine(s) in that backup were unpaired later; they stay unpaired.`);
+    for (const [name, kept] of v.replaced) say(`The ${name} folder that was there is kept at ${kept}.`);
+    if (v.replaced.length > 0) say("Deleting a memory or a message does not reach those kept folders. Once you are sure, remove them: npm run hub:restore -- --remove-replaced");
+    await offerPutBack(o.config, v, say, ask, { stateDir: b.stateDir, validateStatus: validateBackupStatus, schedule });
+    say("Not in any backup: the hub's logs, the dev sign-in token, the backup state folder and the backup key (keep a copy of the key somewhere safe).");
+    for (const w of v.warnings) say(`Note: ${w}.`);
+    say("Start the hub again. Paired machines keep their keys and reconnect on their own.");
+    return 0;
   });
-  if (!r.ok) {
-    say(`Restore failed (${r.error.code}): ${r.error.message}`);
+}
+
+/**
+ * The hub config and SOUL file the snapshot held: the same as the files in
+ * place (nothing to do), or offered to be put where the hub config says they
+ * go, after the owner types "put back"; otherwise left in the state folder
+ * for the owner to compare, and said so.
+ */
+async function offerPutBack(
+  config: HubConfig,
+  v: { restoredConfig?: string; restoredSoul?: string },
+  say: (l: string) => void,
+  ask: (prompt: string) => Promise<string>,
+  status: Parameters<typeof noteRestoredFiles>[0],
+): Promise<void> {
+  const files: { key: "hubConfig" | "soulFile"; what: string; restored: string; place: string | undefined }[] = [];
+  if (v.restoredConfig) files.push({ key: "hubConfig", what: "hub config", restored: v.restoredConfig, place: config.configFile });
+  if (v.restoredSoul) files.push({ key: "soulFile", what: "SOUL file", restored: v.restoredSoul, place: soulOutsideBackup(config) });
+  if (files.length === 0) return;
+  const outcome: { hubConfig?: "put-back" | "kept" | "same"; soulFile?: "put-back" | "kept" | "same" } = {};
+  const differ: typeof files = [];
+  for (const f of files) {
+    if (f.place !== undefined && sameBytes(f.restored, f.place)) {
+      rmSync(f.restored, { force: true });
+      outcome[f.key] = "same";
+      say(`The ${f.what} in that backup is the same as yours (${f.place}).`);
+      continue;
+    }
+    say(`The ${f.what} from that backup is at ${f.restored}; compare it with yours${f.place ? ` (${f.place})` : ""}.`);
+    if (f.place !== undefined) differ.push(f);
+    else outcome[f.key] = "kept";
+  }
+  if (differ.length > 0) {
+    const answer = await ask(
+      `Type "put back" to put the ${differ.map((f) => f.what).join(" and ")} from that backup where your hub config says ${differ.length > 1 ? "they go" : "it goes"} (yours kept beside ${differ.length > 1 ? "them" : "it"}, renamed "<file>.replaced-<time>"), or press Enter to leave ${differ.length > 1 ? "them" : "it"}: `,
+    );
+    if (answer === "put back") {
+      for (const f of differ) {
+        try {
+          const r = putBackRestoredFile(f.restored, f.place!);
+          outcome[f.key] = r.outcome;
+          say(r.kept ? `Put back the ${f.what} at ${f.place}; yours is kept at ${r.kept}.` : `Put back the ${f.what} at ${f.place}.`);
+        } catch (e) {
+          outcome[f.key] = "kept";
+          say(`The ${f.what} could not be put back (${(e as NodeJS.ErrnoException).code ?? "error"}); it is still at ${f.restored}.`);
+        }
+      }
+    } else {
+      for (const f of differ) outcome[f.key] = "kept";
+      say(`They were not put back: the ${differ.map((f) => f.what).join(" and ")} from that backup stay${differ.length > 1 ? "" : "s"} in the backup state folder; copy ${differ.length > 1 ? "them" : "it"} in place by hand if you want ${differ.length > 1 ? "them" : "it"}.`);
+    }
+  }
+  noteRestoredFiles(status, outcome);
+}
+
+function sameBytes(a: string, b: string): boolean {
+  try {
+    return readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return false;
+  }
+}
+
+/** Runs `body` holding the data lock as a restore, after checking no restore was interrupted; says why when it cannot. */
+async function withLock(stateDir: string, say: (l: string) => void, body: (lock: import("../../backup/lock.ts").DataLock) => Promise<number>): Promise<number> {
+  const lock = acquireDataLock(stateDir, "restore");
+  if (!lock.ok) {
+    const state = inspectDataLock(stateDir);
+    if (state.kind === "held" && state.alive === "yes" && state.info.holder === "hub") say("The hub is running. Stop it first (Ctrl-C in its terminal, or stop its service), then run this again.");
+    else if (state.kind === "held" && state.alive === "yes") say("Another restore is running. Wait for it to finish.");
+    else if (state.kind === "held" && state.alive === "dead" && state.info.holder === "restore") say(INTERRUPTED);
+    else say(`${lock.error.message.charAt(0).toUpperCase()}${lock.error.message.slice(1)}.`);
     return 1;
   }
-  const v = r.value;
-  say(`Restored ${v.restored.join(", ")} from ${v.snapshotTime}. ${v.checkedFiles} files checked against the backup's own list.`);
-  if (v.unverified < 0) say("That backup carries no list of what it holds, so nothing was checked; restored anyway (--accept-unverified).");
-  else if (v.unverified > 0) say(`${v.unverified} file(s) differ from that backup's list of what it holds; restored anyway (--accept-unverified).`);
-  if (v.hiddenMemories > 0) say(`${v.hiddenMemories} memory(ies) in that backup were deleted later; they stay deleted.`);
-  if (v.droppedMessages > 0) say(`${v.droppedMessages} chat message(s) in that backup were deleted later; they were left out.`);
-  if (v.removedDevices > 0) say(`${v.removedDevices} paired machine(s) in that backup were unpaired later; they stay unpaired.`);
-  for (const [name, kept] of v.replaced) say(`The ${name} folder that was there is kept at ${kept}.`);
-  if (v.replaced.length > 0) say("Deleting a memory or a message does not reach those kept folders. Once you are sure, remove them: npm run hub:restore -- --remove-replaced");
-  if (v.restoredConfig) say(`The hub config from that backup is at ${v.restoredConfig}; compare it with yours.`);
-  if (v.restoredSoul) say(`The SOUL file from that backup is at ${v.restoredSoul}; compare it with yours${soulOutsideBackup(o.config) ? ` (${soulOutsideBackup(o.config)})` : ""}.`);
-  say("Not in any backup: the hub's logs, the dev sign-in token, the backup state folder and the backup key (keep a copy of the key somewhere safe).");
-  for (const w of v.warnings) say(`Note: ${w}.`);
-  say("Start the hub again. Paired machines keep their keys and reconnect on their own.");
+  try {
+    if (restoreInterrupted(stateDir)) {
+      say(INTERRUPTED);
+      return 1;
+    }
+    return await body(lock.value);
+  } finally {
+    lock.value.release();
+  }
+}
+
+/** --clear-lock: removes a lock whose holder is not running; asks first when that cannot be told, showing what is known. */
+async function clearLock(stateDir: string, say: (l: string) => void, ask: (prompt: string) => Promise<string>): Promise<number> {
+  if (restoreInterrupted(stateDir)) {
+    say(`${INTERRUPTED} (it takes over the lock the interrupted restore left).`);
+    return 1;
+  }
+  const first = clearDataLock(stateDir);
+  if (!first.ok) {
+    say(`The lock was not removed: ${first.error.message}.`);
+    return 1;
+  }
+  if (first.value.needsConfirmation) {
+    say(describeState(first.value.state, stateDir));
+    if ((await ask('If no hub or restore is running on this data anywhere, type the word "clear" to remove the lock: ')) !== "clear") {
+      say("The lock was left as it is.");
+      return 1;
+    }
+    const again = clearDataLock(stateDir, { confirmed: true });
+    if (!again.ok || again.value.needsConfirmation) {
+      say(`The lock was not removed${again.ok ? "" : `: ${again.error.message}`}.`);
+      return 1;
+    }
+    say("The data lock was removed.");
+    return 0;
+  }
+  const cleared = first.value.cleared;
+  say(cleared ? `The data lock left by a ${cleared.holder} (process ${cleared.pid}, not running) was removed.` : "Nothing holds the data lock.");
   return 0;
 }
 
-function firstLine(input: Readable): Promise<string> {
-  return new Promise((resolve) => {
-    const rl = createInterface({ input, terminal: false });
-    let done = false;
-    rl.once("line", (l) => {
-      done = true;
-      rl.close();
-      resolve(l);
-    });
-    rl.once("close", () => {
-      if (!done) resolve("");
-    });
+function describeState(state: LockState, stateDir: string): string {
+  if (state.kind === "held") {
+    const i = state.info;
+    return `The data lock is held by a ${i.holder} (process ${i.pid}, since ${i.startedAt || "an unknown time"}${i.hostname ? `, host ${i.hostname}` : ""}${i.containerId ? `, container ${i.containerId.slice(0, 12)}` : ""}). ${state.why ?? "Whether it still runs cannot be told from here"}.`;
+  }
+  const f = describeUnreadableLock(stateDir);
+  return f
+    ? `The data lock is there but does not say who holds it: ${f.bytes} bytes, last written ${f.modifiedAt}, owned by user id ${f.uid}.`
+    : "The data lock is there but cannot be read.";
+}
+
+/** Reads typed lines one at a time from the same input (each answer is the next line; "" once the input ends). */
+function lineReader(input: Readable): { next(): Promise<string>; close(): void } {
+  const rl = createInterface({ input, terminal: false });
+  const queued: string[] = [];
+  const waiting: ((l: string) => void)[] = [];
+  let ended = false;
+  rl.on("line", (l) => {
+    const w = waiting.shift();
+    if (w) w(l);
+    else queued.push(l);
   });
+  rl.on("close", () => {
+    ended = true;
+    for (const w of waiting.splice(0)) w("");
+  });
+  return {
+    next: () => {
+      if (queued.length > 0) return Promise.resolve(queued.shift()!);
+      if (ended) return Promise.resolve("");
+      return new Promise((resolve) => waiting.push(resolve));
+    },
+    close: () => rl.close(),
+  };
 }

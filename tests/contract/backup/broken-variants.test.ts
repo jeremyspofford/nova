@@ -12,6 +12,7 @@ import { err } from "@nova/contracts/errors/result";
 import { NovaUnavailableError } from "@nova/contracts/errors/errors";
 import { referenceFixture } from "./reference-repo.ts";
 import {
+  checkAbsentPaths,
   checkEncryptedAtRest,
   checkExclude,
   checkForget,
@@ -157,6 +158,13 @@ describe("the backup contract suite fails bad engines", () => {
   it("an engine whose restore ignores the paths filter", async () => {
     const make = broken((p) => ({ restore: (r) => p.restore({ snapshotId: r.snapshotId, target: r.target, ...(r.sources ? { sources: r.sources } : {}) }) }));
     expect(await checkSubset(make)).toContain("restoring a path restored what it does not name");
+  });
+
+  it("an engine that fails a restore when a path it is asked for is not in the snapshot", async () => {
+    const make = broken((p) => ({
+      restore: async (r) => (r.paths?.some((x) => x.includes(".tombstones")) || r.sources?.includes("other") ? err(new NovaUnavailableError("no such path")) : p.restore(r)),
+    }));
+    expect((await checkAbsentPaths(make)).some((v) => v.includes("failed"))).toBe(true);
   });
 
   it("a plain-text marker in the repository is found by name too", async () => {

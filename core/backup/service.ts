@@ -7,14 +7,27 @@
 //   (pass 2: what changed while the backup ran is "unstable" for this
 //   snapshot), retention. The unstable lists ride in the next snapshot's meta
 //   so a restore on a new machine (no state folder) can still check every
-//   snapshot but the newest fully.
+//   snapshot but the newest fully. A source whose folder is a symbolic link
+//   is backed up as the folder it points at (folders.ts resolveSourceRoot).
+//   The meta staging folder is removed once the snapshot is taken: the
+//   manifest (file names), the config and the SOUL file live in the
+//   encrypted snapshot only, never in plain text in the state folder.
 // - proofNow(): the restore-proof. The newest snapshot is restored into a
-//   scratch folder in the state folder and every file is checked against the
-//   manifest it carries (sha256, size, mode; links by target). Unstable files
-//   are counted, not checked. The scratch folder is removed after.
+//   scratch folder in the state folder, goes through the same staged-tree
+//   checks a real restore runs (prepareStagedTree: hard links become copies;
+//   a symbolic link or special file fails it, as it refuses a restore), and
+//   every file is checked against the manifest it carries (sha256, size,
+//   mode; links by target). Unstable files are checked by schema where a
+//   rule exists (schemaCheck), else counted. The scratch folder is removed
+//   after.
 // - A schedule: a nightly backup at backupAt and a restore-proof at proofAt
-//   (wall-clock times in timeZone), and, when afterDeleteMs is set, a backup
-//   that long after a deletion, so the deletion is in the newest snapshot.
+//   (wall-clock times in timeZone); one that finds another operation running
+//   tries again with back-off the same day (retryDelaysMs). When
+//   afterDeleteMs is set, a backup that long after a deletion, so the
+//   deletion is in the newest snapshot; it is noted in the state folder
+//   (after-delete-pending, a time only) until a backup taken after it
+//   succeeds, so one still pending when the hub stops runs first at the next
+//   start.
 // - health(): the "backup" component of /health, in plain words: a backup
 //   older than a day, a failed backup or proof, no proof passed for two proof
 //   intervals (48 hours), snapshots made since the last passed proof, links in
@@ -36,10 +49,10 @@ import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupSnapshot, BackupSource, RetentionPolicy } from "@nova/contracts/ports/backup.port";
 import type { BackupRun, BackupSchedule, BackupStatus, ProofRun } from "@nova/contracts/schemas/backup-status";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
-import { buildManifest, checkTree, pathKey, unstablePaths, type Manifest } from "./manifest.ts";
+import { buildManifest, checkTree, pathKey, unstablePaths, type Manifest, type SchemaCheck } from "./manifest.ts";
 import { nextDailyAt } from "./schedule.ts";
 import { ensureStateDir, readStatus, writePrivate, writeStatus, type StatusValidator } from "./state.ts";
-import { findReplacedFolders } from "./folders.ts";
+import { findReplacedFolders, prepareStagedTree, problemCode, resolveSourceRoot } from "./folders.ts";
 
 /** The name of the snapshot source that carries the manifest and the hub config. Never a data source's name. */
 export const META_SOURCE = "meta";
@@ -49,6 +62,12 @@ export const STALE_AFTER_MS = 26 * 3600_000;
 
 /** No restore-proof passed for this long (two daily proof intervals): health is degraded. */
 export const PROOF_STALE_AFTER_MS = 48 * 3600_000;
+
+/** Waits before a scheduled run that found another operation running tries again (about 7 hours in all: the same day). */
+export const RETRY_DELAYS_MS = [1, 2, 5, 10, 20, 30, 60, 120, 180].map((m) => m * 60_000);
+
+/** The state folder's note that a deletion waits for its backup (an ISO time, nothing else). */
+export const AFTER_DELETE_PENDING = "after-delete-pending";
 
 /** Meta files a snapshot carries besides the manifest. */
 export const META_FILES = { manifest: "manifest.json", hubConfig: "hub-config.json", soul: "soul.md", unstable: "unstable.json" } as const;
@@ -93,6 +112,10 @@ export interface BackupServiceOptions {
   /** The SOUL file when it lives outside every backed-up folder, copied into each snapshot's meta. */
   soulFile?: string;
   validateStatus: StatusValidator;
+  /** Rules that check a file the hub rewrites in place by its schema (devices.json, journals, run records). */
+  schemaCheck?: SchemaCheck;
+  /** Default RETRY_DELAYS_MS. */
+  retryDelaysMs?: readonly number[];
   log?: (line: string) => void;
   now?: () => Date;
 }
@@ -110,6 +133,9 @@ export class BackupService {
   #status: BackupStatus;
   #timers: NodeJS.Timeout[] = [];
   #afterDelete: NodeJS.Timeout | undefined;
+  /** When the oldest deletion not yet in a snapshot was noted (persisted in AFTER_DELETE_PENDING). */
+  #pendingSince: string | undefined;
+  #wakers = new Set<() => void>();
   #closed = false;
 
   constructor(options: BackupServiceOptions) {
@@ -146,13 +172,22 @@ export class BackupService {
     }
     this.#schedule();
     this.#save();
+    // A deletion's backup that was still pending when the hub last stopped runs first.
+    this.#pendingSince = this.#readPending();
+    if (this.#pendingSince !== undefined && this.#o.engine) {
+      this.#log("backup: a deletion's backup was pending when the hub stopped; backing up now");
+      void this.#afterDeleteBackup();
+    }
   }
 
+  /** Stops the schedule. A deletion's backup still waiting stays noted in the state folder and runs at the next start. */
   close(): void {
     this.#closed = true;
     for (const t of this.#timers) clearTimeout(t);
     this.#timers = [];
     if (this.#afterDelete) clearTimeout(this.#afterDelete);
+    for (const w of this.#wakers) w();
+    this.#wakers.clear();
   }
 
   status(): BackupStatus {
@@ -169,21 +204,73 @@ export class BackupService {
   noteDeletion(): void {
     const ms = this.#o.afterDeleteMs ?? 0;
     if (ms <= 0 || this.#closed || !this.#o.engine) return;
+    if (this.#pendingSince === undefined) {
+      this.#pendingSince = this.#now().toISOString();
+      try {
+        writePrivate(join(this.#o.stateDir, AFTER_DELETE_PENDING), `${this.#pendingSince}\n`);
+      } catch (e) {
+        this.#log(`backup: the pending deletion backup could not be noted (${codeOf(e)})`);
+      }
+    }
     if (this.#afterDelete) clearTimeout(this.#afterDelete);
     this.#afterDelete = setTimeout(() => {
       this.#afterDelete = undefined;
-      void this.backupNow("after-delete").then((r) => {
-        // A backup already running at that moment may predate the deletion: try again later.
-        if (!r.ok && r.error.code === "conflict") this.noteDeletion();
-      });
+      void this.#afterDeleteBackup();
     }, ms);
     this.#afterDelete.unref?.();
+  }
+
+  async #afterDeleteBackup(): Promise<void> {
+    const r = await this.backupNow("after-delete");
+    // A backup already running at that moment may predate the deletion: try again later.
+    if (!r.ok && r.error.code === "conflict" && !this.#closed) {
+      if ((this.#o.afterDeleteMs ?? 0) > 0) this.noteDeletion();
+      else await this.#withRetry(() => this.backupNow("after-delete"));
+    }
+  }
+
+  #readPending(): string | undefined {
+    try {
+      const t = readFileSync(join(this.#o.stateDir, AFTER_DELETE_PENDING), "utf8").trim();
+      return Number.isNaN(Date.parse(t)) ? new Date(0).toISOString() : t;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * A scheduled backup or restore-proof: when another operation is running,
+   * tries again after each of retryDelaysMs (the same day), then gives up
+   * until the next scheduled time.
+   */
+  async runScheduled(which: "backup" | "proof"): Promise<Result<BackupRun | ProofRun>> {
+    return this.#withRetry<BackupRun | ProofRun>(() => (which === "backup" ? this.backupNow("scheduled") : this.proofNow()));
+  }
+
+  async #withRetry<T>(run: () => Promise<Result<T>>): Promise<Result<T>> {
+    let r = await run();
+    for (const ms of this.#o.retryDelaysMs ?? RETRY_DELAYS_MS) {
+      if (r.ok || r.error.code !== "conflict" || this.#closed) return r;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(done, ms);
+        t.unref?.();
+        function done() {
+          clearTimeout(t);
+          resolve();
+        }
+        this.#wakers.add(done);
+      });
+      if (this.#closed) return r;
+      r = await run();
+    }
+    return r;
   }
 
   async backupNow(trigger: BackupRun["trigger"]): Promise<Result<BackupRun>> {
     if (this.#busy) return err(new NovaConflictError("a backup or restore-proof is already running"));
     this.#busy = true;
     const startedAt = this.#now().toISOString();
+    const meta = join(this.#o.stateDir, "meta");
     const done = (run: Omit<BackupRun, "startedAt" | "finishedAt" | "trigger">): BackupRun => {
       const full: BackupRun = { startedAt, finishedAt: this.#now().toISOString(), trigger, ...run };
       this.#status.lastBackup = full;
@@ -196,9 +283,8 @@ export class BackupService {
         done({ outcome: "failed", code: "engine-missing" });
         return err(new NovaUnavailableError("no backup engine is installed, so nothing can be backed up"));
       }
-      const sources = this.#o.sources();
+      const sources = this.#o.sources().map(resolveSourceRoot);
       const before = await buildManifest(sources);
-      const meta = join(this.#o.stateDir, "meta");
       rmSync(meta, { recursive: true, force: true });
       mkdirSync(meta, { recursive: true, mode: 0o700 });
       const manifest: Manifest = { version: 1, createdAt: startedAt, sources: sources.map((s) => s.name), entries: before };
@@ -236,7 +322,12 @@ export class BackupService {
       await this.#refreshSnapshots();
       const files = before.filter((e) => e.type === "file");
       const links = before.filter((e) => e.type === "link").length;
+      const hardLinks = files.filter((e) => (e.links ?? 1) > 1).length;
       if (links > 0) this.#log(`backup: ${links} symbolic link(s) in the backed-up folders; a restore refuses a snapshot that holds one`);
+      if (this.#pendingSince !== undefined && startedAt >= this.#pendingSince) {
+        this.#pendingSince = undefined;
+        rmSync(join(this.#o.stateDir, AFTER_DELETE_PENDING), { force: true });
+      }
       this.#log(`backup: snapshot ${snap.value.id} (${trigger}): ${files.length} files, ${unstable.length} changed while it ran${removed ? `, ${removed} old snapshot(s) removed` : ""}`);
       return ok(
         done({
@@ -246,6 +337,7 @@ export class BackupService {
           bytes: files.reduce((n, e) => n + (e.size ?? 0), 0),
           changedDuringBackup: unstable.length,
           ...(links > 0 ? { links } : {}),
+          ...(hardLinks > 0 ? { hardLinks } : {}),
           ...(this.#o.retention ? { removedSnapshots: removed } : {}),
         }),
       );
@@ -254,6 +346,8 @@ export class BackupService {
       done({ outcome: "failed", code: codeOf(e) });
       return err(new NovaUnavailableError(`the backup could not be made (${codeOf(e)})`));
     } finally {
+      // The manifest (file names), the config and the SOUL file live in the encrypted snapshot only.
+      rmSync(meta, { recursive: true, force: true });
       this.#busy = false;
     }
   }
@@ -281,7 +375,10 @@ export class BackupService {
       rmSync(scratch, { recursive: true, force: true });
       const r = await engine.restore({ snapshotId: latest.id, target: scratch });
       if (!r.ok) return ok(done({ outcome: "failed", code: r.error.code, snapshotId: latest.id }));
-      const verdict = await verifyRestored(scratch, knownUnstable(this.#o.stateDir, latest.id, [scratch]));
+      // The same checks a real restore runs before anything goes live.
+      const shape = await prepareStagedTree(scratch);
+      if (!shape.ok) return ok(done({ outcome: "failed", code: problemCode(shape.problem), snapshotId: latest.id }));
+      const verdict = await verifyRestored(scratch, knownUnstable(this.#o.stateDir, latest.id, [scratch]), this.#o.schemaCheck);
       if (!verdict.ok) return ok(done({ outcome: "failed", code: verdict.code, snapshotId: latest.id }));
       const c = verdict.check;
       const passed = c.mismatched === 0 && c.missing === 0;
@@ -298,6 +395,7 @@ export class BackupService {
           mismatched: c.mismatched,
           missing: c.missing,
           skippedChanged: c.skipped,
+          ...(c.schemaChecked > 0 ? { schemaChecked: c.schemaChecked } : {}),
         }),
       );
     } catch (e) {
@@ -321,6 +419,8 @@ export class BackupService {
         `${replaced.length} folder(s) replaced by a restore are kept (the oldest since ${replaced[0]!.since.slice(0, 10)}); deleting a memory or a message does not reach them: npm run hub:restore -- --remove-replaced removes them`,
       );
     }
+    const hard = s.lastBackup?.outcome === "ok" ? (s.lastBackup.hardLinks ?? 0) : 0;
+    if (hard > 0) notes.push(`${hard} hard-linked file(s) in the backed-up folders: a restore brings each name back as its own copy`);
     const withNotes = (m: string) => [m, ...notes].join("; ");
     const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message: withNotes(message) });
     if (s.engine === "missing") return degraded("backups are set up but no backup engine is installed, so nothing is being backed up");
@@ -332,7 +432,14 @@ export class BackupService {
     if (last.links) return degraded(`${last.links} symbolic link(s) in the backed-up folders: a restore refuses a snapshot that holds one; replace them with the files they point at`);
     const proof = s.lastProof;
     if (proof?.outcome === "failed") {
-      const what = proof.code === "mismatch" ? `${(proof.mismatched ?? 0) + (proof.missing ?? 0)} file(s) did not come back as they were` : `it could not run (${proof.code ?? "error"})`;
+      const what =
+        proof.code === "mismatch"
+          ? `${(proof.mismatched ?? 0) + (proof.missing ?? 0)} file(s) did not come back as they were`
+          : proof.code === "symbolic-link"
+            ? "the snapshot holds a symbolic link, and a restore refuses one; replace each link in the backed-up folders with the file it points at, then back up again"
+            : proof.code === "special-file"
+              ? "the snapshot holds a special file (a pipe, socket or device), and a restore refuses one; remove it from the backed-up folders, then back up again"
+              : `it could not run (${proof.code ?? "error"})`;
       return degraded(`the last restore-proof failed: ${what}`);
     }
     if (s.proofStaleAt && this.#now().getTime() > Date.parse(s.proofStaleAt)) {
@@ -411,8 +518,8 @@ export class BackupService {
       t.unref?.();
       this.#timers.push(t);
     };
-    plan("backupAt", () => this.backupNow("scheduled"));
-    plan("proofAt", () => this.proofNow());
+    plan("backupAt", () => this.runScheduled("backup"));
+    plan("proofAt", () => this.runScheduled("proof"));
   }
 
   #save(): void {
@@ -454,12 +561,14 @@ export function knownUnstable(stateDir: string, snapshotId: string, restoredRoot
 /**
  * Checks a tree restored from a snapshot (<root>/<source>/..., with
  * <root>/meta/manifest.json) against the manifest it carries, skipping the
- * snapshot's unstable files when they are known (`unstable`); when they are
- * not, every file is checked.
+ * snapshot's unstable files by schema (or not at all) when they are known
+ * (`unstable`); when they are not, every file is checked, a volatile one by
+ * schema when its checksum differs (manifest.ts checkTree).
  */
 export async function verifyRestored(
   root: string,
   unstable: ReadonlySet<string> | undefined,
+  schema?: SchemaCheck,
 ): Promise<{ ok: true; check: Awaited<ReturnType<typeof checkTree>>; manifest: Manifest } | { ok: false; code: string }> {
   let manifest: Manifest;
   try {
@@ -468,5 +577,5 @@ export async function verifyRestored(
   } catch {
     return { ok: false, code: "manifest-missing" };
   }
-  return { ok: true, check: await checkTree(root, manifest.entries, unstable ?? new Set()), manifest };
+  return { ok: true, check: await checkTree(root, manifest.entries, unstable, schema), manifest };
 }

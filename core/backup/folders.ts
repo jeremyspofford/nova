@@ -9,8 +9,9 @@
 //                                 last step is a rename on one file system). Only a crash
 //                                 leaves one; removed by the next restore or hub start.
 
-import { lstat, readdir } from "node:fs/promises";
-import { readdirSync, rmSync } from "node:fs";
+import { copyFile, lstat, readdir, rename, rm } from "node:fs/promises";
+import { constants, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { BackupSource } from "@nova/contracts/ports/backup.port";
 
@@ -127,4 +128,81 @@ export async function checkStagedTree(root: string): Promise<{ ok: true } | { ok
     if (count) return { ok: false, problem: p, count };
   }
   return { ok: true };
+}
+
+/**
+ * Hard-linked files in a staged tree become separate copies (restic restores
+ * a hard-linked pair as a hard-linked pair). Safe: each name gets its own
+ * file with the same bytes and mode, so a later write to one never reaches
+ * the other, nor a file outside the tree a hostile snapshot linked to (that
+ * one is only read). Links and special files are left for checkStagedTree to
+ * refuse. Answers how many files were copied.
+ */
+export async function materializeHardLinks(root: string): Promise<number> {
+  let n = 0;
+  const walk = async (dir: string): Promise<void> => {
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") return;
+      throw e;
+    }
+    for (const name of names) {
+      const p = join(dir, name);
+      const st = await lstat(p);
+      if (st.isDirectory()) await walk(p);
+      else if (st.isFile() && st.nlink > 1) {
+        const tmp = join(dir, `.${name}.${randomBytes(6).toString("hex")}.copy`);
+        try {
+          // COPYFILE_EXCL: never through something that appeared at tmp; the copy is a new inode.
+          await copyFile(p, tmp, constants.COPYFILE_EXCL);
+          await rename(tmp, p);
+        } catch (e) {
+          await rm(tmp, { force: true });
+          throw e;
+        }
+        n++;
+      }
+    }
+  };
+  const top = await lstat(root).catch(() => undefined);
+  if (top?.isDirectory()) await walk(root);
+  return n;
+}
+
+export type StagedTreeVerdict = { ok: true; materialized: number } | { ok: false; problem: TreeProblem | "unreadable"; count: number };
+
+/**
+ * What every staged tree goes through before it is trusted, the same for a
+ * restore and the restore-proof: hard links become copies, then
+ * checkStagedTree (no symbolic link, no special file, no hard link left).
+ */
+export async function prepareStagedTree(root: string): Promise<StagedTreeVerdict> {
+  try {
+    const materialized = await materializeHardLinks(root);
+    const shape = await checkStagedTree(root);
+    return shape.ok ? { ok: true, materialized } : shape;
+  } catch {
+    return { ok: false, problem: "unreadable", count: 1 };
+  }
+}
+
+/** A problem's identifier for codes ("symbolic link" -> "symbolic-link"). */
+export const problemCode = (p: TreeProblem | "unreadable") => p.replace(/ /g, "-");
+
+/**
+ * A source whose folder is a symbolic link (the memory folder moved to
+ * another disk and linked back) is backed up, and restored, as the folder it
+ * points at: the real contents, never the link. A link that points nowhere
+ * leaves the source as it is (missing: skipped). Only the folder itself is
+ * resolved; links inside it stay links (a restore refuses them).
+ */
+export function resolveSourceRoot<T extends { path: string }>(s: T): T {
+  try {
+    if (!lstatSync(s.path).isSymbolicLink()) return s;
+    return { ...s, path: realpathSync(s.path) };
+  } catch {
+    return s;
+  }
 }
