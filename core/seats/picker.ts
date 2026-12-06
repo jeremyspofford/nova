@@ -3,9 +3,17 @@
 // the namespace policy, it returns the seat plus a plain-words reason and
 // every seat it looked at.
 //
+// It is given only the seats the viewer may see (SeatRegistry.pick filters
+// them first), so no reason, list or override answer it writes can name a
+// seat outside the viewer's view; a hidden Default Seat is not mentioned, and
+// an override of a seat the viewer cannot see reads as no such seat. Values
+// the caller sent (a machine, a task kind, a seat id) are named back only
+// when they match a seat the viewer can see.
+//
 // Rules, in order:
 // 1. Hard rules a seat must pass to take the work at all:
-//    - a local-only namespace never goes to a cloud seat (#12);
+//    - a local-only namespace never goes to a cloud seat (#12), nor does
+//      work that has used a local-only scope (a local-only session);
 //    - a seat the hub has no connection to cannot answer ("not connected yet");
 //      Nova never picks a pretend seat;
 //    - a seat that is usage-limited or offline cannot answer now;
@@ -24,10 +32,15 @@ import type { Namespace } from "@nova/contracts/schemas/common";
 import { isMetered, type BudgetState, type ConsideredSeat, type OverrideOutcome, type PickRequest, type PickResult, type Seat, type SeatAvailability } from "./seat.ts";
 
 export interface PickContext {
-  /** In the owner's order of preference. */
+  /** In the owner's order of preference: only the seats the viewer may see. */
   seats: readonly Seat[];
   availability: (seatId: string) => SeatAvailability;
+  /** Undefined when there is none, or the viewer may not see it. */
   defaultSeatId: string | undefined;
+  /** A Default Seat is set but the viewer may not see it: it is not mentioned. */
+  defaultSeatHidden?: boolean;
+  /** Some registered seats are not in `seats` (the viewer may not see them). */
+  someHidden?: boolean;
   localOnly: (namespace: Namespace) => boolean;
   /** Whether something actually serves the seat (a provider is connected). */
   connected: (seat: Seat) => boolean;
@@ -43,9 +56,14 @@ const dollars = (cents: number): string => `$${(cents / 100).toFixed(2).replace(
 
 /** Why the seat cannot take the work at all, or undefined if it can. */
 function hardBlock(seat: Seat, req: PickRequest, ctx: PickContext): string | undefined {
-  if (req.machine !== undefined && seat.machine !== req.machine) return `it is on ${seat.machine}, not ${req.machine}`;
+  if (req.machine !== undefined && seat.machine !== req.machine) {
+    return ctx.seats.some((s) => s.machine === req.machine) ? `it is on ${seat.machine}, not ${req.machine}` : "it is not on the machine you asked for";
+  }
   if (seat.location === "cloud" && ctx.localOnly(req.namespace)) {
     return `${req.namespace} is set local-only and ${seat.label} runs in the cloud; a local-only namespace never goes to a cloud seat`;
+  }
+  if (seat.location === "cloud" && req.localOnly === true) {
+    return `this session has used local-only content and ${seat.label} runs in the cloud; it never goes to a cloud seat`;
   }
   if (!ctx.connected(seat)) return "it is not connected yet";
   const a = ctx.availability(seat.id);
@@ -69,6 +87,8 @@ function budgetBlock(seat: Seat, budget: BudgetState, pace: "interactive" | "bac
 const fits = (seat: Seat, kind: string): boolean => seat.capabilities.includes(kind);
 
 export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
+  // The task kind is named back only when a seat the viewer can see knows it.
+  const kindWords = ctx.seats.some((s) => fits(s, req.task.kind)) ? `${req.task.kind} work` : "that kind of work";
   const blocks = new Map<string, string | undefined>(ctx.seats.map((s) => [s.id, hardBlock(s, req, ctx)]));
   const usable = (s: Seat) => blocks.get(s.id) === undefined && fits(s, req.task.kind);
   const byId = (id: string | undefined) => ctx.seats.find((s) => s.id === id);
@@ -81,12 +101,12 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
   if (req.override !== undefined) {
     const asked = byId(req.override);
     if (!asked) {
-      override = { seatId: req.override, honoured: false, reason: `There is no seat called "${req.override}".` };
+      override = { honoured: false, reason: "There is no seat by that name." };
     } else if (blocks.get(asked.id) !== undefined) {
       override = { seatId: asked.id, honoured: false, reason: `You asked for ${asked.label}, but ${blocks.get(asked.id)}.` };
     } else {
       chosen = asked;
-      const note = fits(asked, req.task.kind) ? "" : ` It is not set up for ${req.task.kind} work; using it because you asked.`;
+      const note = fits(asked, req.task.kind) ? "" : ` It is not set up for ${kindWords}; using it because you asked.`;
       why = `${asked.label} on ${asked.machine}: you chose it.${note}`;
       override = { seatId: asked.id, honoured: true, reason: `You chose ${asked.label}.${note}` };
     }
@@ -102,12 +122,14 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
     if (next) {
       chosen = next;
       const defaultWhy = !defaultSeat
-        ? "You have no Default Seat set"
+        ? ctx.defaultSeatHidden
+          ? ""
+          : "You have no Default Seat set"
         : defaultSeat.id === override?.seatId && !override.honoured
           ? ""
           : blocks.get(defaultSeat.id) !== undefined
             ? `Your Default Seat ${defaultSeat.label} can't take this: ${blocks.get(defaultSeat.id)}`
-            : `Your Default Seat ${defaultSeat.label} is not set up for ${req.task.kind} work`;
+            : `Your Default Seat ${defaultSeat.label} is not set up for ${kindWords}`;
       why = `${next.label} on ${next.machine}: ${defaultWhy ? `${defaultWhy}. ` : ""}${next.label} is the first seat in your order that can.`;
     }
   }
@@ -116,7 +138,7 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
     if (chosen && s.id === chosen.id) return { seatId: s.id, verdict: "chosen", reason: why };
     const block = blocks.get(s.id);
     if (block !== undefined) return { seatId: s.id, verdict: "skipped", reason: `Skipped: ${block}.` };
-    if (!fits(s, req.task.kind)) return { seatId: s.id, verdict: "skipped", reason: `Skipped: it is not set up for ${req.task.kind} work.` };
+    if (!fits(s, req.task.kind)) return { seatId: s.id, verdict: "skipped", reason: `Skipped: it is not set up for ${kindWords}.` };
     return { seatId: s.id, verdict: "eligible", reason: "Could take this; another seat comes first." };
   });
 
@@ -124,7 +146,7 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
   if (chosen === null) {
     const skipped = considered.map((c) => `${byId(c.seatId)?.label ?? c.seatId}: ${c.reason.replace(/^Skipped: /, "")}`);
     const lead = ctx.seats.length > 0 && !ctx.seats.some((s) => ctx.connected(s)) ? "No model seat is connected yet, so nothing can answer." : "No seat can take this right now.";
-    reason = `${lead} ${skipped.length === 0 ? "No seats are registered." : skipped.join(" ")}`;
+    reason = `${lead} ${skipped.length === 0 ? (ctx.someHidden ? "No seat that can work here is registered." : "No seats are registered.") : skipped.join(" ")}`;
   } else {
     reason = why;
   }

@@ -41,7 +41,7 @@ import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
 import { memoryValidators } from "@nova/shared/memory-validator";
 import type { HubConfig } from "./config.ts";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import { validateJournalEntry } from "@nova/shared/memory-validator";
 import { ChatService, type ProviderResolver } from "../../chat/service.ts";
@@ -157,7 +157,8 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
   const seats = new SeatRegistry({ ...config.seats, connected: (s) => providers(s) !== undefined });
   const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry, log: (l) => log(l) });
   const soulFile = config.chat.soulFile;
-  const soulNamespace = soulFile ? namespaceOfFile(config.memory.root, soulFile) : undefined;
+  // Both sides through realpath: a SOUL file reached by a symlink, or a memory root that is one, is still found in its namespace.
+  const memoryRootReal = await realpath(config.memory.root);
   const chat = new ChatService({
     store: chatStore,
     seats,
@@ -170,7 +171,16 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
         log(`hub: the SOUL file could not be read (${errorCode(e)}); replies go without it`);
         return undefined;
       });
-      return text === undefined ? undefined : { path: soulFile, text, ...(soulNamespace ? { namespace: soulNamespace } : {}) };
+      if (text === undefined) return undefined;
+      // Where the file really is, resolved each time (a link can be repointed). If it cannot be resolved now, the SOUL is left out:
+      // its namespace is unknown, so it might be local-only.
+      const real = await realpath(soulFile).catch((e: unknown) => {
+        log(`hub: the SOUL file could not be resolved (${errorCode(e)}); replies go without it`);
+        return undefined;
+      });
+      if (real === undefined) return undefined;
+      const namespace = namespaceOfFile(memoryRootReal, real);
+      return { text, ...(namespace ? { namespace } : {}) };
     } } : {}),
     ...(config.chat.contextBudgetTokens !== undefined ? { contextBudgetTokens: config.chat.contextBudgetTokens } : {}),
     ...(config.chat.recentMessages !== undefined ? { recentMessages: config.chat.recentMessages } : {}),
@@ -235,8 +245,8 @@ function errorCode(e: unknown): string {
 }
 
 /**
- * The memory namespace a file is kept in: its folder relative to the memory
- * root (e.g. "personal/health", or deeper; local-only is inherited, so the
+ * The memory namespace a file is kept in (both paths already through
+ * realpath): its folder relative to the memory root (e.g. "personal/health", or deeper; local-only is inherited, so the
  * whole folder path is checked). Undefined for a file outside the memory root
  * or directly in it.
  */

@@ -17,8 +17,22 @@ seats incl. SOUL; picker knows connectivity, subscription seats not connected ye
 no pretend seat; deletion journals its actor, journal-entry 1.1.0 adds optional
 `actor`; user principal 403 on DELETE; SOUL log codes-only; /api/seats scoped for
 non-owners; listMessages fails on non-ENOENT read errors). Tests in
-`tests/e2e/chat-review1.test.ts`. `npm run ci` (1191 passed, 10 skipped) and
-`check:contracts-semver origin/main` green. Ready for review 2. #7 adds no event types: `events/base-events` stays at main's 2.0.0;
+`tests/e2e/chat-review1.test.ts`. Review 2 fixed (2026-12-06): picker given only
+the seats the caller can see (no reason/list/saved seatReason names a hidden
+seat; neutral reason for readers who can't see them); sticky session `localOnly`
++ recorded `seatLocation` (location change refused, local turns withheld from
+cloud seats); LLMProviderPort `placement: "local-only" | "any"` (required; core
+checks models() before and usage.model after; suite case + broken variants);
+usage-limit migration per spec 13 #10 (`seat-changed` event, session records
+new seat and why, local-only sessions move only to local seats); store:
+session.json validated at open, journal-first create/append, file-first
+delete with retried line, list fails on readdir/parse errors; clamped
+retry-after, stream always ends with one final event; query values validated
+and not echoed; SOUL id "soul" + realpath; CRLF round-trips; ADR 0001 dated
+note. Tests in `tests/e2e/chat-review2.test.ts` (25) and
+`tests/contract/llm-provider/broken-variants.test.ts` (4). `npm run ci` twice
+(1221 passed, 10 skipped) and `check:contracts-semver origin/main` green.
+Ready for review 3. Track B: LiteLLM adapter must implement `placement`. #7 adds no event types: `events/base-events` stays at main's 2.0.0;
 the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
 
 ### Done in this milestone
@@ -37,7 +51,8 @@ the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
   per message, content-free journal lines (`message.appended` with ref,
   `message.deleted` by id, `message.reply-failed`), real deletion; ChatService
   (honest "no model seat is connected yet", local-only re-checked at post time,
-  rate limit marks the seat usage-limited, no auto-migration).
+  rate limit marks the seat usage-limited and the session migrates to another
+  allowed seat, per spec 13 #10 since review 2).
 - `core/context/assemble.ts`: SOUL + recent window + memory slices in a token
   budget, with a report of what was included/left out and why.
 - Hub: `/api/seats`, `/api/sessions...` (SSE replies), config `chat`, `seats`,
@@ -264,7 +279,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
 - #6 phase1/agent-runtime (on #4). Background agent runtime.
-- #7 phase1/chat-core -> main (was on #5; main 487ebce merged in). LLM provider port, seat picker, chat sessions. Review 1 fixed; ready for review 2.
+- #7 phase1/chat-core -> main (was on #5; main 487ebce merged in). LLM provider port, seat picker, chat sessions. Review 2 fixed; ready for review 3.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 

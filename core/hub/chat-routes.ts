@@ -7,15 +7,21 @@
 //            (connected); the owner sees every seat, any other principal only the
 //            seats usable in its namespaces (a cloud seat is not usable in a
 //            local-only namespace). With namespace: the picker's choice for that
-//            task, with its reason (its considered list cut to the same seats)
+//            task, with its reason. The picker is given only the seats the caller
+//            can see, so no reason or list names another. task, machine and seat
+//            must be identifiers (400 otherwise, the value not echoed); a value
+//            that matches no seat the caller can see is never named back
 //   GET    /api/sessions                         sessions, newest first
 //   POST   /api/sessions                         body { namespace, project, machine?, seat?, task? }
 //                                                -> 201 { session, pick }
-//   GET    /api/sessions/:id                     one session
+//   GET    /api/sessions/:id                     one session (its seatReason as the caller may see it:
+//                                                a reason naming a seat the caller cannot see is
+//                                                replaced by a neutral one)
 //   GET    /api/sessions/:id/messages            its messages, oldest first
 //   POST   /api/sessions/:id/messages            body { text }; the owner's message is stored, then
 //                                                the reply streams as server-sent events:
-//                                                  owner-message, seat, context, text*, then reply | error
+//                                                  owner-message, seat-changed?, seat, context, text*,
+//                                                  then reply | error (always exactly one of them)
 //   DELETE /api/sessions/:id/messages/:mid       real deletion of one message; the same principals
 //                                                as posting (a "user" principal is 403, like memory
 //                                                DELETE); the journal records who deleted, by id
@@ -26,9 +32,10 @@
 // stream's final "error" event, carrying the same error wire form.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { NovaInvalidInputError, NovaPermissionDeniedError } from "@nova/contracts/errors/errors";
+import { NovaInvalidInputError, NovaPermissionDeniedError, NovaUnavailableError } from "@nova/contracts/errors/errors";
 import type { Principal } from "@nova/contracts/ports/request-auth.port";
 import type { ChatEvent, ChatService } from "../chat/service.ts";
+import type { SeatViewer } from "../seats/seat.ts";
 import type { ChatStore } from "../chat/store.ts";
 import type { SeatRegistry } from "../seats/registry.ts";
 import { actorOf, readJson, send, sendError } from "./http.ts";
@@ -53,11 +60,13 @@ function object(body: unknown, allowed: string[]): Record<string, unknown> {
   return o;
 }
 
+const viewerOf = (p: Principal): SeatViewer => ({ owner: p.kind === "owner", namespaces: p.namespaces });
+
 export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, o: ChatRoutesOptions): void {
   const q = url.searchParams;
+  const viewer = viewerOf(principal);
   // The owner sees every seat; any other principal only those usable in at least one of its namespaces.
-  const visible = (s: { location: string }) => principal.kind === "owner" || principal.namespaces.some((ns) => s.location !== "cloud" || !o.seats.isLocalOnly(ns));
-  const shown = o.seats.status().filter((s) => visible(s.seat));
+  const shown = o.seats.status().filter((s) => o.seats.canSee(viewer, s.seat));
   const ids = new Set(shown.map((s) => s.seat.id));
   const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected }));
   const defaultSeat = o.seats.defaultSeatId !== undefined && ids.has(o.seats.defaultSeatId) ? o.seats.defaultSeatId : null;
@@ -65,25 +74,29 @@ export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, 
   if (namespace === null) return send(res, 200, { defaultSeat, seats, pick: null, note: "add ?namespace= (and optionally task, machine, seat) to see which seat Nova would pick and why" });
   if (!NAMESPACE.test(namespace)) return sendError(res, new NovaInvalidInputError("namespace is not a namespace, e.g. personal or client/acme"));
   if (!inScope(namespace, principal.namespaces)) return sendError(res, new NovaPermissionDeniedError(`namespace "${namespace}" is outside what you may reach`, { reason: "namespace", namespace }));
+  const issues = ["task", "machine", "seat"].filter((k) => q.has(k) && !IDENTIFIER.test(q.get(k) ?? "")).map((k) => ({ path: `/${k}`, message: "must be an identifier" }));
+  if (issues.length > 0) return sendError(res, new NovaInvalidInputError("the query is not valid", issues));
   const machine = q.get("machine");
   const override = q.get("seat");
   const pick = o.seats.pick({
     task: { kind: q.get("task") ?? "chat", pace: "interactive" },
     namespace,
+    viewer,
     ...(machine ? { machine } : {}),
     ...(override ? { override } : {}),
   });
   send(res, 200, {
     defaultSeat,
     seats,
-    pick: { seatId: pick.chosen?.id ?? null, reason: pick.reason, considered: pick.considered.filter((c) => ids.has(c.seatId)), ...(pick.override ? { override: pick.override } : {}), localOnly: o.seats.isLocalOnly(namespace) },
+    pick: { seatId: pick.chosen?.id ?? null, reason: pick.reason, considered: pick.considered, ...(pick.override ? { override: pick.override } : {}), localOnly: o.seats.isLocalOnly(namespace) },
   });
 }
 
 export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, rest: string[], method: string, principal: Principal, o: ChatRoutesOptions): Promise<void> {
   const scope = principal.namespaces;
+  const viewer = viewerOf(principal);
   try {
-    if (rest.length === 0 && method === "GET") return send(res, 200, { sessions: o.store.listSessions(scope) });
+    if (rest.length === 0 && method === "GET") return send(res, 200, { sessions: o.store.listSessions(scope).map((s) => o.chat.present(s, viewer)) });
     if (rest.length === 0 && method === "POST") {
       const actor = actorOf(principal);
       const b = object(await readJson(req, o.maxBodyBytes), ["namespace", "project", "machine", "seat", "task"]);
@@ -102,12 +115,12 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       if (!r.ok) return sendError(res, r.error);
       o.log(`${principal.id} started session ${r.value.session.id} on ${r.value.session.seatId} in ${r.value.session.namespace}`);
       const p = r.value.pick;
-      return send(res, 201, { session: r.value.session, pick: { seatId: p.chosen?.id ?? null, reason: p.reason, considered: p.considered, ...(p.override ? { override: p.override } : {}) } });
+      return send(res, 201, { session: o.chat.present(r.value.session, viewer), pick: { seatId: p.chosen?.id ?? null, reason: p.reason, considered: p.considered, ...(p.override ? { override: p.override } : {}) } });
     }
     const id = rest[0]!;
     const s = o.store.getSession(scope, id);
     if (!s.ok) return sendError(res, s.error);
-    if (rest.length === 1 && method === "GET") return send(res, 200, s.value);
+    if (rest.length === 1 && method === "GET") return send(res, 200, o.chat.present(s.value, viewer));
     if (rest.length === 2 && rest[1] === "messages" && method === "GET") {
       const r = await o.store.listMessages(s.value);
       return r.ok ? send(res, 200, { messages: r.value }) : sendError(res, r.error);
@@ -127,8 +140,21 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
         connection: "keep-alive",
         "x-content-type-options": "nosniff",
       });
-      for await (const e of r.value) writeEvent(res, e);
-      res.end();
+      // The headers are sent: whatever happens now, the stream ends with exactly one final event.
+      // (ChatService already guarantees that; this is the backstop for a throw outside it.)
+      let ended = false;
+      try {
+        for await (const e of r.value) {
+          writeEvent(res, e);
+          if (e.type === "reply" || e.type === "error") ended = true;
+        }
+      } catch {
+        // Logged by nothing but its fact: an error's message can hold a path or text.
+        o.log(`${principal.id}: the reply stream in session ${id} failed unexpectedly`);
+      } finally {
+        if (!ended) writeEvent(res, { type: "error", error: new NovaUnavailableError("The reply failed unexpectedly. Your message is saved.") });
+        res.end();
+      }
       return;
     }
     if (rest.length === 3 && rest[1] === "messages" && method === "DELETE") {

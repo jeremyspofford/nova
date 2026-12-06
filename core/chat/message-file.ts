@@ -9,6 +9,8 @@
 //   role: owner
 //   createdAt: 2026-12-06T10:00:00.000Z
 //   seat: claude-sub                                     (agent messages)
+//   seatLocation: cloud                                  (agent messages: where the seat ran)
+//   eol: crlf                                            (only when the text's line ends are all CRLF)
 //   usage: {"model":"...","inputTokens":120,"outputTokens":48,"costCents":0.4}
 //   ---
 //
@@ -17,6 +19,12 @@
 // The block is YAML, read and written by the memory frontmatter module
 // (session, role, createdAt, seat and usage are its "extra" keys), so a
 // message file edited in Obsidian stays readable.
+//
+// Line ends: the frontmatter module reads lines split on CRLF or LF and
+// writes LF. A text whose every line end is CRLF is marked `eol: crlf` and
+// read back with CRLF, so it round-trips exactly. A text that mixes CRLF and
+// bare LF reads back with LF line ends (the words are kept; only the CR
+// before a line feed is lost). A lone CR (not before a line feed) is kept.
 //
 // The text lives here and only here: the journal line for the message holds
 // only its id and this file's path (docs/adr/0001-journal-holds-no-content.md),
@@ -27,15 +35,21 @@ import type { Provenance } from "@nova/contracts/schemas/common";
 import { parseMemoryFile, serializeMemoryFile, type ExtraKeys } from "../memory/frontmatter.ts";
 import type { ChatMessageRecord } from "./types.ts";
 
+/** Every line feed in the text comes after a CR, and there is at least one. */
+const allCrlf = (t: string): boolean => t.includes("\r\n") && !/(^|[^\r])\n/.test(t);
+
 export function serializeMessage(m: Omit<ChatMessageRecord, "path">): string {
+  const crlf = allCrlf(m.text);
   const extra: ExtraKeys = [
     ["session", m.sessionId],
     ["role", m.role],
     ["createdAt", m.createdAt],
   ];
   if (m.seatId !== undefined) extra.push(["seat", m.seatId]);
+  if (m.seatLocation !== undefined) extra.push(["seatLocation", m.seatLocation]);
   if (m.usage !== undefined) extra.push(["usage", m.usage]);
-  return serializeMemoryFile({ id: m.id, provenance: m.provenance, body: m.text, extra });
+  if (crlf) extra.push(["eol", "crlf"]);
+  return serializeMemoryFile({ id: m.id, provenance: m.provenance, body: crlf ? m.text.replace(/\r\n/g, "\n") : m.text, extra });
 }
 
 export function parseMessage(text: string, path: string): { ok: true; message: ChatMessageRecord } | { ok: false; problem: string } {
@@ -50,16 +64,19 @@ export function parseMessage(text: string, path: string): { ok: true; message: C
   if (typeof createdAt !== "string") return { ok: false, problem: 'no "createdAt"' };
   const usage = fields.get("usage");
   const seat = fields.get("seat");
+  const seatLocation = fields.get("seatLocation");
+  const body = fields.get("eol") === "crlf" ? f.file.body.replace(/\n/g, "\r\n") : f.file.body;
   return {
     ok: true,
     message: {
       id: f.file.id,
       sessionId,
       role,
-      text: f.file.body,
+      text: body,
       createdAt,
       provenance: f.file.provenance as Provenance,
       ...(typeof seat === "string" && seat !== "" ? { seatId: seat } : {}),
+      ...(seatLocation === "local" || seatLocation === "cloud" ? { seatLocation } : {}),
       ...(usage !== null && typeof usage === "object" && !Array.isArray(usage) ? { usage: usage as LlmUsage } : {}),
       path,
     },

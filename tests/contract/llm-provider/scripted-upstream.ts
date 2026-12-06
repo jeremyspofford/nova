@@ -14,7 +14,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 
 export type UpstreamStep =
-  | { kind: "reply"; chunks: string[]; inputTokens: number; outputTokens: number; costUsd?: number; finish?: "stop" | "length" }
+  /** `model`: the model the upstream says answered (a gateway fallback); default the model asked for. */
+  | { kind: "reply"; chunks: string[]; inputTokens: number; outputTokens: number; costUsd?: number; finish?: "stop" | "length"; model?: string }
   | { kind: "rate-limited"; retryAfterSeconds: number }
   | { kind: "budget-exceeded" }
   | { kind: "server-error"; body: string }
@@ -89,9 +90,9 @@ export class ScriptedUpstream {
     if (req.method === "GET" && path === "/health/liveliness") return json(res, 200, "I'm alive!");
     if (req.method !== "POST" || path !== "/v1/chat/completions") return json(res, 404, { error: { message: "no route", type: "not_found_error", param: null, code: "404" } });
 
-    const model = body["model"];
-    if (!this.models.some((m) => m.id === model)) {
-      return json(res, 400, { error: { message: `Invalid model name passed in model=${String(model)}`, type: "invalid_request_error", param: "model", code: "400" } });
+    const asked = body["model"];
+    if (!this.models.some((m) => m.id === asked)) {
+      return json(res, 400, { error: { message: `Invalid model name passed in model=${String(asked)}`, type: "invalid_request_error", param: "model", code: "400" } });
     }
     const step = this.#steps.shift();
     if (step === undefined) return json(res, 500, { error: { message: "scripted upstream: no step left", type: "internal", param: null, code: "500" } });
@@ -107,6 +108,7 @@ export class ScriptedUpstream {
       case "server-error":
         return json(res, 500, { error: { message: step.body, type: "internal_server_error", param: null, code: "500" } });
       case "reply": {
+        const model = step.model ?? asked;
         const finish = step.finish ?? "stop";
         const usage = { prompt_tokens: step.inputTokens, completion_tokens: step.outputTokens, total_tokens: step.inputTokens + step.outputTokens };
         if (step.costUsd !== undefined) res.setHeader("x-litellm-response-cost", String(step.costUsd));
@@ -124,15 +126,19 @@ export class ScriptedUpstream {
         res.end("data: [DONE]\n\n");
         return;
       }
-      case "break-mid-stream":
+      case "break-mid-stream": {
+        const model = asked;
         sseHead(res);
         for (const c of step.chunks) sse(res, { id, object: "chat.completion.chunk", model, choices: [{ index: 0, delta: { content: c }, finish_reason: null }] });
         setTimeout(() => res.destroy(), 20);
         return;
-      case "hang":
+      }
+      case "hang": {
+        const model = asked;
         sseHead(res);
         sse(res, { id, object: "chat.completion.chunk", model, choices: [{ index: 0, delta: { content: step.chunk }, finish_reason: null }] });
         return;
+      }
     }
   }
 }

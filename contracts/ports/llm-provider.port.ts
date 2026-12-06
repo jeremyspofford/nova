@@ -36,10 +36,33 @@
 // - Aborting the request's signal ends the stream with an "error" event
 //   (NovaTimeoutError or NovaUnavailableError) and releases the connection.
 //
+// Placement (where a request may be served)
+// - Every request says where it may go: placement "local-only" or "any".
+//   Core sets "local-only" whenever the seat runs on the owner's machines or
+//   the session has used a local-only namespace (#12).
+// - Under "local-only" a request is served only by a model that models()
+//   reports as local (LlmModel.local === true). The implementation never
+//   routes it to a fallback, a retry on another deployment, a load-balanced
+//   alternative or any other model that is not local, whatever the gateway's
+//   own routing settings say:
+//   - a request.model that models() does not report as local is
+//     NovaInvalidInputError (issue path "/model"), and nothing is sent;
+//   - a local model that cannot serve (down, overloaded, rate limiting) fails
+//     with its own error (NovaUnavailableError, NovaRateLimitedError, ...),
+//     never with a reply from somewhere else;
+//   - if the upstream answers from a model that is not local anyway, the
+//     reply is not returned: complete() is Err NovaUpstreamError, and stream()
+//     yields no text from that model and ends with an "error" event
+//     (NovaUpstreamError), never "done".
+// - Under "any" a gateway may route to a fallback; usage.model names the
+//   model that actually answered.
+//
 // Usage
 // - Every successful call reports its usage: input and output tokens as the
 //   provider counted them, and the cost in US cents when the gateway knows it
 //   (absent, never guessed, when it does not).
+// - usage.model is the model that actually answered. Under "local-only" it
+//   is always a model models() reports as local.
 //
 // Contract suite: tests/contract/llm-provider/.
 
@@ -64,9 +87,18 @@ export interface ChatMessage {
   content: string;
 }
 
+/**
+ * Where a request may be served. "local-only": only by a model models()
+ * reports as local, never a fallback (see "Placement" above). "any": any
+ * model the gateway routes to.
+ */
+export type LlmPlacement = "local-only" | "any";
+
 export interface ChatRequest {
   /** A model id from models(). */
   model: string;
+  /** Where the request may be served. Required: there is no default. */
+  placement: LlmPlacement;
   /** In order, oldest first. At least one message. */
   messages: ChatMessage[];
   /** Cap on reply tokens. */
@@ -92,7 +124,7 @@ export interface LlmAttribution {
 
 /** What one call used. */
 export interface LlmUsage {
-  /** The model that actually answered (a gateway may route to a fallback). */
+  /** The model that actually answered (under placement "any" a gateway may route to a fallback; under "local-only" it is always a local model). */
   model: string;
   inputTokens: number;
   outputTokens: number;

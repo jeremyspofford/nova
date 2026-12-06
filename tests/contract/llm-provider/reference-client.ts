@@ -24,6 +24,8 @@ export interface ReferenceClientOptions {
   baseUrl: string;
   apiKey: string;
   localModels?: string[];
+  /** Test-only fault for broken-variants.test.ts: ignore placement (no local-only checks). Never set it otherwise. */
+  ignorePlacement?: boolean;
 }
 
 export class ReferenceOpenAiClient implements LlmProviderPort {
@@ -40,14 +42,31 @@ export class ReferenceOpenAiClient implements LlmProviderPort {
     return ok(body.data.map((m) => ({ id: m.id, ...(m.owned_by ? { provider: m.owned_by } : {}), local: (this.#o.localModels ?? []).includes(m.id) })));
   }
 
+  /** Under local-only, the request's model must be local and so must the model that answered. */
+  #localOnly(request: ChatRequest): boolean {
+    return request.placement === "local-only" && this.#o.ignorePlacement !== true;
+  }
+
+  #isLocal(model: string): boolean {
+    return (this.#o.localModels ?? []).includes(model);
+  }
+
+  #checkPlacement(request: ChatRequest): NovaError | undefined {
+    if (this.#localOnly(request) && !this.#isLocal(request.model)) {
+      return new NovaInvalidInputError("a local-only request asked for a model that is not local", [{ path: "/model", message: "is not a local model" }]);
+    }
+    return undefined;
+  }
+
   async complete(request: ChatRequest): Promise<Result<ChatCompletion>> {
-    const bad = check(request);
+    const bad = check(request) ?? this.#checkPlacement(request);
     if (bad) return err(bad);
     const r = await this.#fetch("/v1/chat/completions", { method: "POST", body: JSON.stringify(wire(request, false)), ...(request.signal ? { signal: request.signal } : {}) });
     if (!r.ok) return r;
     const res = r.value;
     if (!res.ok) return err(await this.#httpError(res));
     const body = (await res.json()) as { model: string; choices: { message: { content: string }; finish_reason: string }[]; usage: { prompt_tokens: number; completion_tokens: number } };
+    if (this.#localOnly(request) && !this.#isLocal(body.model)) return err(notLocal());
     return ok({
       text: body.choices[0]?.message.content ?? "",
       finishReason: finish(body.choices[0]?.finish_reason),
@@ -56,8 +75,10 @@ export class ReferenceOpenAiClient implements LlmProviderPort {
   }
 
   async stream(request: ChatRequest): Promise<Result<AsyncIterable<ChatStreamEvent>>> {
-    const bad = check(request);
+    const bad = check(request) ?? this.#checkPlacement(request);
     if (bad) return err(bad);
+    const localOnly = this.#localOnly(request);
+    const isLocal = (m: string) => this.#isLocal(m);
     const r = await this.#fetch("/v1/chat/completions", { method: "POST", body: JSON.stringify(wire(request, true)), ...(request.signal ? { signal: request.signal } : {}) });
     if (!r.ok) return r;
     const res = r.value;
@@ -86,6 +107,11 @@ export class ReferenceOpenAiClient implements LlmProviderPort {
                   continue;
                 }
                 const ev = JSON.parse(data) as { model: string; choices: { delta: { content?: string }; finish_reason: string | null }[]; usage?: { prompt_tokens: number; completion_tokens: number } };
+                // Every chunk names the model that wrote it: under local-only, nothing from a model that is not local is passed on.
+                if (localOnly && !isLocal(ev.model)) {
+                  yield { type: "error", error: notLocal() };
+                  return;
+                }
                 const c = ev.choices[0];
                 if (c?.delta.content) yield { type: "text", text: c.delta.content };
                 if (c?.finish_reason) finishReason = finish(c.finish_reason);
@@ -141,6 +167,10 @@ export class ReferenceOpenAiClient implements LlmProviderPort {
     // Never the upstream body: it may carry keys or prompt text.
     return new NovaUpstreamError("the model gateway failed", { service: SERVICE, status: res.status });
   }
+}
+
+function notLocal(): NovaError {
+  return new NovaUpstreamError("the gateway answered a local-only request from a model that is not local; the reply was dropped", { service: SERVICE });
 }
 
 function check(r: ChatRequest): NovaError | undefined {

@@ -25,6 +25,8 @@ export interface HistoryMessage {
   id: string;
   role: "owner" | "agent";
   text: string;
+  /** For agent turns: where the seat that wrote it ran. */
+  from?: "local" | "cloud";
 }
 
 /**
@@ -38,11 +40,13 @@ export interface Withhold {
   admit: (namespace: Namespace) => boolean;
   /** The withheld namespaces inside the scope, named in the report (namespaces only, never what is in them). */
   namespaces: Namespace[];
+  /** Withhold every agent turn a local seat wrote (or whose seat location is unknown): it may hold local-only content. */
+  localTurns?: boolean;
 }
 
 export interface AssembleInput {
-  /** The SOUL/rules file, if one is set. `namespace`: the memory namespace it is kept in, if any. */
-  soul?: { path: string; text: string; namespace?: Namespace };
+  /** The SOUL/rules file, if one is set. `namespace`: the memory namespace it is kept in, if any. Reported by the fixed id "soul", never its path. */
+  soul?: { text: string; namespace?: Namespace };
   /** The conversation so far, oldest first, without the new message. */
   history: HistoryMessage[];
   message: { id: string; text: string };
@@ -64,7 +68,7 @@ export interface AssembleInput {
 
 export interface ContextItem {
   kind: "soul" | "message" | "slice";
-  /** Message id, memory record id, or the SOUL file path. */
+  /** Message id, memory record id, or "soul" for the SOUL/rules file. */
   id: string;
   tokens: number;
   /** Plain words: why it is in, or why it was left out. */
@@ -114,9 +118,9 @@ export async function assembleContext(input: AssembleInput): Promise<Result<Asse
     if (used + t <= budget) {
       soulText = input.soul.text;
       used += t;
-      included.push({ kind: "soul", id: input.soul.path, tokens: t, reason: "SOUL/rules: always first" });
+      included.push({ kind: "soul", id: "soul", tokens: t, reason: "SOUL/rules: always first" });
     } else {
-      left.push({ kind: "soul", id: input.soul.path, tokens: t, reason: "the SOUL/rules file does not fit the context budget next to the new message" });
+      left.push({ kind: "soul", id: "soul", tokens: t, reason: "the SOUL/rules file does not fit the context budget next to the new message" });
       notes.push("SOUL/rules was left out: it does not fit the budget. Raise the budget or shorten the file.");
     }
   } else {
@@ -152,7 +156,18 @@ export async function assembleContext(input: AssembleInput): Promise<Result<Asse
   // Recent window, newest first, then put back in order. The window has no
   // holes: once one message is out (window size or budget), every older one is too.
   const recent: HistoryMessage[] = [];
-  const history = input.history;
+  // Turns a cloud seat must not get are taken out first (and reported); the window is built from the rest.
+  const history: HistoryMessage[] = [];
+  let withheldTurns = 0;
+  for (const m of input.history) {
+    if (input.withhold?.localTurns && m.role === "agent" && m.from !== "cloud") {
+      withheldTurns++;
+      left.push({ kind: "message", id: m.id, tokens: estimateTokens(m.text), reason: "written by a local seat; withheld from a cloud seat (it may hold local-only content)" });
+    } else {
+      history.push(m);
+    }
+  }
+  if (withheldTurns > 0) notes.push(`${withheldTurns} earlier ${withheldTurns === 1 ? "reply" : "replies"} by a local seat ${withheldTurns === 1 ? "was" : "were"} left out: this seat runs in the cloud.`);
   let cut: string | undefined;
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i]!;

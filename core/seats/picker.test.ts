@@ -91,7 +91,8 @@ describe("seat picker", () => {
   it("refuses an override to an unknown seat", () => {
     const r = registry().pick({ task: chat, namespace: "personal", override: "grok" });
     expect(r.chosen?.id).toBe("claude-sub");
-    expect(r.override).toMatchObject({ honoured: false, reason: 'There is no seat called "grok".' });
+    // The asked value is not echoed back: it matches no seat.
+    expect(r.override).toEqual({ honoured: false, reason: "There is no seat by that name." });
   });
 
   it("skips a usage-limited seat with the time it frees up, and the seat comes back by itself", () => {
@@ -156,7 +157,8 @@ describe("seat picker", () => {
   it("skips seats not set up for the task kind", () => {
     const r = registry().pick({ task: { kind: "research" }, namespace: "personal" });
     expect(r.chosen).toBeNull();
-    expect(r.considered[0]?.reason).toBe("Skipped: it is not set up for research work.");
+    // A task kind no seat knows is not named back.
+    expect(r.considered[0]?.reason).toBe("Skipped: it is not set up for that kind of work.");
   });
 
   it("without a Default Seat, takes the first in the owner's order and says there is no default", () => {

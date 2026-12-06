@@ -9,17 +9,33 @@
 //                                                    key (the session id, or <session id>.<message id>),
 //                                                    never by a file name; emptied at open
 //
-// Every append writes the message file first (atomically), then a journal
-// line { kind: "message.appended", ref: { kind: "message", id, path } }; no
-// text ever goes in the journal (docs/adr/0001-journal-holds-no-content.md).
-// Deleting a message removes its file and appends "message.deleted" with the
-// message id and who deleted it (actor kind and id), so the text is gone from
-// the data root while the journal keeps a content-free trace.
+// No text ever goes in the journal (docs/adr/0001-journal-holds-no-content.md).
 //
-// Listing a session's messages skips a file removed while the list was being
-// read (ENOENT: deleted meanwhile). Any other read error fails the whole list
-// with the error's code (NovaUnavailableError): a list with a silent gap in it
-// would look complete, and a reply would be built on it.
+// Write order (so a failure never leaves a half-done operation answered
+// wrongly; "the journal" below is the content-free line):
+// - Creating a session, appending a message: the journal line first, then
+//   the file. If the line fails, nothing is written and the error is
+//   answered. If the file then fails, the error is answered and the line
+//   points at a file that does not exist, which reads as "gone" (ADR 0001:
+//   a ref whose file is gone means deleted). Nothing is ever answered as an
+//   error after its file landed.
+// - Deleting a message: the file is removed first (the deletion is what must
+//   happen), then the "message.deleted" line with who deleted it, tried up to
+//   three times. A line that still fails is logged (codes only) and the
+//   delete answers ok: it took effect.
+// - Updating a session (it moved seat, or became local-only): session.json is
+//   the truth and is written first; the line follows, tried up to three
+//   times, and a line that still fails is logged.
+//
+// Reading:
+// - At open, every session.json is checked against the session shape; one
+//   that does not fit is logged (by session id and a code) and not served,
+//   so one bad file never breaks the list.
+// - Listing a session's messages skips a file removed while the list was
+//   being read (ENOENT: deleted meanwhile). Any other read error, a folder
+//   that cannot be listed, or a file that is not a message of this session
+//   fails the whole list with a code (NovaUnavailableError): a list with a
+//   silent gap in it would look complete, and a reply would be built on it.
 //
 // Every write is atomic: a temp file in .tmp/ is written and fsynced, renamed
 // over the target, then the target's folder is fsynced so the rename itself
@@ -59,6 +75,7 @@ export interface AppendInput {
   text: string;
   author: Actor;
   seatId?: string;
+  seatLocation?: "local" | "cloud";
   usage?: LlmUsage;
 }
 
@@ -87,15 +104,25 @@ export class ChatStore {
     await mkdir(dir, { recursive: true });
     for (const id of await readdir(dir)) {
       if (!ID.test(id)) continue;
-      const raw = await readFile(join(dir, id, "session.json"), "utf8").catch(() => undefined);
-      if (raw === undefined) continue;
+      let raw: string;
       try {
-        const s = JSON.parse(raw) as ChatSession;
-        if (s.id === id) store.#sessions.set(id, s);
-      } catch {
-        // A broken session file is left alone, not served.
-        store.#log(`session ${id}: session.json is not valid JSON; not served`);
+        raw = await readFile(join(dir, id, "session.json"), "utf8");
+      } catch (e) {
+        // A folder without its session.json (a create that failed part-way) is not a session; anything else is reported.
+        if (errorCode(e) !== "ENOENT") store.#log(`session ${id}: session.json could not be read (${errorCode(e)}); not served`);
+        continue;
       }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        store.#log(`session ${id}: session.json is not valid JSON (invalid-json); not served`);
+        continue;
+      }
+      const problem = sessionProblem(parsed, id);
+      // A broken session file is left alone, not served: the list never fails on it.
+      if (problem !== undefined) store.#log(`session ${id}: session.json is not a valid session (${problem}); not served`);
+      else store.#sessions.set(id, parsed as ChatSession);
     }
     return store;
   }
@@ -108,11 +135,33 @@ export class ChatStore {
     return this.#locked(async () => {
       const now = this.#now();
       const session: ChatSession = { ...input, id: newId("s", now), createdAt: now.toISOString() };
-      await this.#atomicWrite(join(this.#sessionDir(session.id), "session.json"), `${JSON.stringify(session, null, 2)}\n`, session.id);
-      this.#sessions.set(session.id, session);
+      const problem = sessionProblem(session, session.id);
+      if (problem !== undefined) return err(new NovaInvalidInputError(`the session is not valid (${problem})`));
+      // Journal line first, then the file (see "Write order").
       const j = await this.#journalLine(session, "owner", "session.created");
       if (!j.ok) return j;
+      await this.#atomicWrite(join(this.#sessionDir(session.id), "session.json"), `${JSON.stringify(session, null, 2)}\n`, session.id);
+      this.#sessions.set(session.id, session);
       return ok(structuredClone(session));
+    });
+  }
+
+  /**
+   * Changes a session's seat or marks it local-only. session.json first (the
+   * truth), then the journal line `kind`, retried; a line that still fails is
+   * logged and the update stands.
+   */
+  updateSession(session: ChatSession, patch: Partial<Pick<ChatSession, "machine" | "seatId" | "agent" | "account" | "seatReason" | "consideredSeats" | "seatLocation" | "localOnly">>, kind: string): Promise<Result<ChatSession>> {
+    return this.#locked(async () => {
+      const current = this.#sessions.get(session.id);
+      if (!current) return err(new NovaNotFoundError("no session with that id"));
+      const next: ChatSession = { ...current, ...patch, localOnly: current.localOnly || patch.localOnly === true };
+      const problem = sessionProblem(next, next.id);
+      if (problem !== undefined) return err(new NovaInvalidInputError(`the session is not valid (${problem})`));
+      await this.#atomicWrite(join(this.#sessionDir(next.id), "session.json"), `${JSON.stringify(next, null, 2)}\n`, next.id);
+      this.#sessions.set(next.id, next);
+      await this.#journalRetried(next, "system", kind);
+      return ok(structuredClone(next));
     });
   }
 
@@ -151,18 +200,15 @@ export class ChatStore {
         createdAt: now.toISOString(),
         provenance,
         ...(input.seatId !== undefined ? { seatId: input.seatId } : {}),
+        ...(input.seatLocation !== undefined ? { seatLocation: input.seatLocation } : {}),
         ...(input.usage !== undefined ? { usage: input.usage } : {}),
         path,
       };
       const { path: _p, ...onDisk } = message;
-      await this.#atomicWrite(join(this.#o.root, path), serializeMessage(onDisk), messageKey(session.id, id));
+      // Journal line first, then the file (see "Write order"): no message ever exists without its line.
       const j = await this.#journalLine(session, input.role, "message.appended", { kind: "message", id, path });
-      if (!j.ok) {
-        // The line could not be written: take the file back so no message exists without its journal line.
-        await rm(join(this.#o.root, path), { force: true });
-        await this.#syncDir(this.#sessionDir(session.id));
-        return j;
-      }
+      if (!j.ok) return j;
+      await this.#atomicWrite(join(this.#o.root, path), serializeMessage(onDisk), messageKey(session.id, id));
       return ok(message);
     });
   }
@@ -170,7 +216,13 @@ export class ChatStore {
   /** The session's messages, oldest first. */
   async listMessages(session: ChatSession): Promise<Result<ChatMessageRecord[]>> {
     const dir = this.#sessionDir(session.id);
-    const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith(".md") && ID.test(n.slice(0, -3)));
+    let all: string[];
+    try {
+      all = await readdir(dir);
+    } catch (e) {
+      return err(new NovaUnavailableError(`this session's folder could not be read (${errorCode(e)}); the list is not shown with a gap in it`));
+    }
+    const names = all.filter((n) => n.endsWith(".md") && ID.test(n.slice(0, -3)));
     const out: ChatMessageRecord[] = [];
     for (const n of names) {
       let text: string;
@@ -180,8 +232,13 @@ export class ChatStore {
         if (errorCode(e) === "ENOENT") continue; // deleted meanwhile
         return err(new NovaUnavailableError(`a message in this session could not be read (${errorCode(e)}); the list is not shown with a gap in it`));
       }
+      const id = n.slice(0, -3); // matches ID: safe to name
       const p = parseMessage(text, `sessions/${session.id}/${n}`);
-      if (p.ok && p.message.sessionId === session.id && p.message.id === n.slice(0, -3)) out.push(p.message);
+      if (!p.ok) return err(new NovaUnavailableError(`message ${id} in this session is not a message file Nova can read (invalid-message); the list is not shown with a gap in it`));
+      if (p.message.sessionId !== session.id || p.message.id !== id) {
+        return err(new NovaUnavailableError(`message ${id} in this session names another session or id (mismatch); the list is not shown with a gap in it`));
+      }
+      out.push(p.message);
     }
     return ok(out.sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1)));
   }
@@ -204,13 +261,13 @@ export class ChatStore {
         (e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? false : Promise.reject(e)),
       );
       if (!there) return err(new NovaNotFoundError(`no message with id "${messageId}" in this session`));
+      // The file goes first (see "Write order"): once it is gone the delete took effect and is answered ok.
       await rm(file);
       await this.#syncDir(dir);
       // A temp copy of the message (a write that failed and could not clean up) goes too.
       await this.#sweepTemp(messageKey(session.id, messageId));
       const role = by.kind === "owner" ? "owner" : by.kind === "agent" ? "agent" : "system";
-      const j = await this.#journalLine(session, role, "message.deleted", { kind: "message", id: messageId }, { kind: by.kind, id: by.id });
-      if (!j.ok) return j;
+      await this.#journalRetried(session, role, "message.deleted", { kind: "message", id: messageId }, { kind: by.kind, id: by.id });
       return ok({ id: messageId, deleted: true as const });
     });
   }
@@ -218,6 +275,17 @@ export class ChatStore {
   /** A content-free journal line about the session (e.g. a reply that failed). */
   note(session: ChatSession, role: MessageRole | "system", kind: string): Promise<Result<JournalEntry>> {
     return this.#journalLine(session, role, kind);
+  }
+
+  /** A journal line for something that already took effect: tried up to three times, then logged (codes only). */
+  async #journalRetried(session: ChatSession, role: MessageRole | "system", kind: string, ref?: JournalRef, actor?: JournalActor): Promise<void> {
+    let code = "error";
+    for (let i = 0; i < 3; i++) {
+      const j = await this.#journalLine(session, role, kind, ref, actor).catch((e: unknown) => err(new NovaUnavailableError(errorCode(e))));
+      if (j.ok) return;
+      code = j.error.code;
+    }
+    this.#log(`session ${session.id}: the journal line ${kind} could not be written (${code}); what it records took effect`);
   }
 
   #journalLine(session: ChatSession, role: MessageRole | "system", kind: string, ref?: JournalRef, actor?: JournalActor): Promise<Result<JournalEntry>> {
@@ -306,6 +374,32 @@ export class ChatStore {
   #now(): Date {
     return (this.#o.now ?? (() => new Date()))();
   }
+}
+
+const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
+const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const SESSION_KEYS = ["id", "namespace", "project", "machine", "seatId", "agent", "account", "createdAt", "createdBy", "seatReason", "consideredSeats", "seatLocation", "localOnly"];
+
+/**
+ * Why a value is not a ChatSession with this id, as a short code-like
+ * phrase naming the field (never its value), or undefined when it is one.
+ */
+export function sessionProblem(v: unknown, id: string): string | undefined {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return "not-an-object";
+  const o = v as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (!SESSION_KEYS.includes(k)) return "unknown-field";
+  if (o["id"] !== id) return "id";
+  if (typeof o["namespace"] !== "string" || !NAMESPACE.test(o["namespace"])) return "namespace";
+  for (const k of ["project", "machine", "seatId", "agent"]) if (typeof o[k] !== "string" || !IDENTIFIER.test(o[k] as string)) return k;
+  if (typeof o["account"] !== "string" || o["account"] === "" || o["account"].length > 200) return "account";
+  if (typeof o["createdAt"] !== "string" || Number.isNaN(new Date(o["createdAt"]).getTime())) return "createdAt";
+  const by = o["createdBy"] as Record<string, unknown> | null;
+  if (by === null || typeof by !== "object" || Array.isArray(by) || !["owner", "agent", "service", "device"].includes(by["kind"] as string) || typeof by["id"] !== "string" || by["id"] === "") return "createdBy";
+  if (typeof o["seatReason"] !== "string" || o["seatReason"].length > 8000) return "seatReason";
+  if (!Array.isArray(o["consideredSeats"]) || !o["consideredSeats"].every((x) => typeof x === "string" && IDENTIFIER.test(x))) return "consideredSeats";
+  if (o["seatLocation"] !== "local" && o["seatLocation"] !== "cloud") return "seatLocation";
+  if (typeof o["localOnly"] !== "boolean") return "localOnly";
+  return undefined;
 }
 
 /** The temp-file key of a message: <session id>.<message id> (both ids Nova made). */

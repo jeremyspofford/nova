@@ -269,8 +269,10 @@ describe("review 1, finding 2: the picker knows which seats are connected", () =
     const e = events.at(-1);
     if (e?.type !== "error") throw new Error("expected an error");
     expect(e.error.code).toBe("rate-limited");
-    expect(e.error.message).not.toContain("Qwen");
-    expect(e.error.message).toMatch(/No other seat can take it right now\.$/);
+    // Since review 2 the session would move (spec 13 #10); with nothing connected to move to, it says so and suggests nothing.
+    expect(e.error.message).not.toMatch(/Qwen \(local\) could take/);
+    expect(e.error.message).toMatch(/No other seat can take this session right now/);
+    expect(e.error.message).toContain("Qwen (local): it is not connected yet.");
   });
 
   it("a session whose seat is no longer connected answers honestly and names only a connected seat that could take over", async () => {
@@ -284,7 +286,7 @@ describe("review 1, finding 2: the picker knows which seats are connected", () =
     if (e?.type !== "error") throw new Error("no error");
     expect(e.error.code).toBe("unavailable");
     expect(e.error.message).toBe(
-      "This session's seat is Claude API, an API seat on beelink, and this hub has no connection to it, so nothing answered. Your message is saved. This session stays on Claude API (sessions are fixed to their seat). Qwen (local) could take it: start a new session to use it.",
+      "This session's seat is Claude API, an API seat on beelink, and this hub has no connection to it, so nothing answered. Your message is saved. This session stays on Claude API. Qwen (local) could take it: start a new session to use it.",
     );
     connected.delete("local-qwen");
     const again = await post(chat, c.value.session.id, "Anyone?");
@@ -448,6 +450,9 @@ describe("review 1, findings 2 and 4 in the hub", () => {
   it("a SOUL file that cannot be read is logged with its error code only", async () => {
     const lines: string[] = [];
     const missing = join(tmpdir(), "nova-r1-no-such-dir", "SECRETNAME-SOUL.md");
+    // The dev config's local seat uses qwen3-14b: the upstream serves it, so the local-only placement check (review 2) passes.
+    await upstream.close();
+    upstream = await ScriptedUpstream.start([{ id: "qwen3-14b", owned_by: "ollama" }]);
     const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["qwen3-14b"] });
     const h = await start({ soulFile: missing, providers: () => client, log: (l) => lines.push(l) });
     const c = await h.chat.createSession(["personal"], OWNER, { namespace: "personal", project: "general" });
