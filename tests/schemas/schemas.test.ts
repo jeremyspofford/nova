@@ -332,7 +332,21 @@ describe("events", () => {
     },
     { ...base, type: "memory.written", payload: { recordId: "mem_1" } },
     { ...base, type: "memory.deleted", payload: { recordId: "mem_1", state: "deleted" } },
+    { ...base, type: "device.pairing-claimed", payload: { pairingId: "pair-k7qm3xwd2a" } },
+    { ...base, type: "device.paired", payload: { deviceId: "dev-0123456789", pairingId: "pair-k7qm3xwd2a" } },
+    { ...base, type: "device.unpaired", payload: { deviceId: "dev-0123456789", by: "owner" } },
+    { ...base, type: "device.presence-changed", payload: { deviceId: "dev-0123456789", previous: "offline", current: "online" } },
+    { ...base, type: "device.health-changed", payload: { deviceId: "dev-0123456789", previous: "unknown", current: "healthy" } },
   ];
+
+  // Device events carry ids and statuses only: no machine name, mesh address or pairing code.
+  it.each<[string, Record<string, unknown>]>([
+    ["device.paired", { deviceId: "dev-0123456789", pairingId: "pair-k7qm3xwd2a", name: "Katie's iPad" }],
+    ["device.pairing-claimed", { pairingId: "pair-k7qm3xwd2a", code: "K7QM-3XWD" }],
+    ["device.presence-changed", { deviceId: "dev-0123456789", previous: "offline", current: "online", address: "100.64.0.7" }],
+  ])("a %s event refuses extra fields", (type, payload) => {
+    expect(validate.event({ ...base, type, payload })).toBe(false);
+  });
 
   it.each(events.map((e) => [e.type, e] as const))("accepts %s", (_t, e) => {
     expect(errorsOf(validate.event, e)).toEqual([]);
@@ -371,6 +385,16 @@ describe("events", () => {
       { ...base, type: "memory.written", payload: { recordId: "mem_1", body: pin, title: "PIN" } } satisfies BaseEvent,
       // @ts-expect-error memory.deleted payload is closed
       { ...base, type: "memory.deleted", payload: { recordId: "mem_1", state: "deleted", body: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.pairing-claimed payload is closed
+      { ...base, type: "device.pairing-claimed", payload: { pairingId: "pair-1", code: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.paired payload is closed
+      { ...base, type: "device.paired", payload: { deviceId: "dev-1", pairingId: "pair-1", name: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.unpaired payload is closed
+      { ...base, type: "device.unpaired", payload: { deviceId: "dev-1", by: "owner", note: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.presence-changed payload is closed
+      { ...base, type: "device.presence-changed", payload: { deviceId: "dev-1", previous: "offline", current: "online", note: pin } } satisfies BaseEvent,
+      // @ts-expect-error device.health-changed payload is closed
+      { ...base, type: "device.health-changed", payload: { deviceId: "dev-1", previous: "unknown", current: "healthy", note: pin } } satisfies BaseEvent,
     ];
     expect(bad).toHaveLength(events.length);
     for (const e of bad) expect(validate.event(e)).toBe(false);

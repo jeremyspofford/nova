@@ -7,3 +7,5 @@ export * from "./run.ts";
 export * from "./service-manifest.ts";
 export * from "./skill-manifest.ts";
 export * from "./service-record.ts";
+export * from "./device.ts";
+export * from "./pairing.ts";

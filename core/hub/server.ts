@@ -30,6 +30,28 @@
 // 403 (signed in, not allowed), not 401. Provenance is stamped here: the author
 // is the principal, never something the request body claims.
 //
+// Devices (contracts/ports/device-registry.port.ts), owner only:
+//   POST /api/pairings                 start a pairing: the code (shown once) and the novad command
+//   GET  /api/pairings                 pairings waiting for a claim or a confirmation
+//   GET  /api/pairings/:id             one pairing (with the claimed key's fingerprint)
+//   POST /api/pairings/:id/confirm     body { fingerprint }: the one novad printed
+//   POST /api/pairings/:id/cancel
+//   GET  /api/devices                  every paired device (DeviceRecord[])
+//   GET  /api/devices/:id
+//   POST /api/devices/:id/unpair
+//
+// Device routes, called by novad. They do not use the owner's sign-in: a
+// claim carries the one-time pairing code, everything else is signed with
+// the device's key (the scheme is on the port). The browser guards apply.
+// Every answer to a request whose signature header parses is signed with the
+// hub key (Nova-Hub-Signature, over the request's key id and nonce, the
+// status and the body), and a 401 carries the machine-readable reason:
+//   { "error": {...}, "refusal": { "reason": "clock-skew", "hubTime": "..." } }
+//   POST /api/device/claim             body PairingClaimRequest
+//   GET  /api/device/pairing           (signed with the claimed key) how the pairing stands
+//   POST /api/device/heartbeat         (signed) body DeviceReport -> HeartbeatResponse
+//   POST /api/device/unpair            (signed) the device leaves
+//
 // Errors are the shared taxonomy's wire form: { "error": { code, message, retryable, details? } }.
 //
 // Before authentication, every request (any method, the event stream
@@ -48,8 +70,16 @@
 // Responses never carry a service's environment values (run.process.env):
 // the variable names stay, the values read "[redacted]".
 
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { TLSSocket } from "node:tls";
 import { NovaInvalidInputError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
+import {
+  HUB_ANSWER_SIGNATURE_HEADER,
+  parseDeviceSignatureHeader,
+  type DeviceRegistryPort,
+} from "@nova/contracts/ports/device-registry.port";
+import { isLoopback } from "./auth.ts";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
@@ -67,6 +97,8 @@ export interface HubServerOptions {
   bus: EventBusPort;
   /** Memory; the /api/memory routes exist only when it is given. */
   memory?: MemoryPort;
+  /** Device registry; without it the pairing and device routes answer 404. */
+  devices?: DeviceRegistryPort;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
   components: Record<string, HealthReporter>;
   version: string;
@@ -128,6 +160,27 @@ function sendError(res: ServerResponse, error: NovaError, status = statusOf(erro
   send(res, status, { error: error.toWire() });
 }
 
+/**
+ * The hub address as the owner reached it, for the copyable pairing command:
+ * the Host header (already checked by the browser guards) with the scheme the
+ * owner used: https when the connection is TLS, when the browser's Origin
+ * says so for this same host, or when a reverse proxy on this machine
+ * (e.g. `tailscale serve`, connecting from loopback) says it terminated TLS.
+ */
+export function addressUsed(req: IncomingMessage): string {
+  const host = req.headers.host ?? "127.0.0.1";
+  const origin = req.headers.origin?.toLowerCase();
+  const https =
+    (req.socket as TLSSocket).encrypted === true ||
+    origin === `https://${host.toLowerCase()}` ||
+    (req.headers["x-forwarded-proto"] === "https" && isLoopback(req.socket.remoteAddress));
+  return `${https ? "https" : "http"}://${host}`;
+}
+
+function notFound(res: ServerResponse, method: string, path: string): void {
+  send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${path.slice(0, 200)}`, retryable: false } });
+}
+
 const REDACTED = "[redacted]";
 
 /** A record as the API shows it: every version's run.process.env values replaced, names kept. */
@@ -141,8 +194,25 @@ export function redactRecord(record: ServiceRecord): ServiceRecord {
 }
 
 async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
+  return parseJson(await readBody(req, limit, true));
+}
+
+function parseJson(body: Buffer): unknown {
+  if (body.length === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    // Never the parser's message: it quotes the body, and a body can hold a pairing code.
+    throw new HttpError(400, new NovaInvalidInputError("request body is not valid JSON"));
+  }
+}
+
+/** The raw body. A non-empty body (or any body when `required`) must be JSON. */
+async function readBody(req: IncomingMessage, limit: number, required: boolean): Promise<Buffer> {
   const type = req.headers["content-type"];
-  if (type === undefined || !/^application\/json\s*(;|$)/i.test(type)) {
+  const announced = req.headers["content-length"] !== undefined && req.headers["content-length"] !== "0";
+  const chunked = req.headers["transfer-encoding"] !== undefined;
+  if ((required || announced || chunked) && (type === undefined || !/^application\/json\s*(;|$)/i.test(type))) {
     throw new HttpError(415, new NovaInvalidInputError("request body must be sent with Content-Type: application/json"));
   }
   const chunks: Buffer[] = [];
@@ -152,12 +222,7 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
     if (size > limit) throw new HttpError(413, new NovaInvalidInputError(`request body is larger than ${limit} bytes`));
     chunks.push(chunk as Buffer);
   }
-  if (size === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw new HttpError(400, new NovaInvalidInputError("request body is not valid JSON"));
-  }
+  return Buffer.concat(chunks);
 }
 
 /** Worst of several statuses: unhealthy > degraded > unknown > healthy. */
@@ -381,6 +446,7 @@ export function createHubServer(options: HubServerOptions): Server {
       res.end();
       return;
     }
+    if (url.pathname.startsWith("/api/device/") && options.devices) return deviceRoute(req, res, url, method, options.devices);
     const auth = await options.auth.authenticate({
       method,
       path: url.pathname,
@@ -431,7 +497,114 @@ export function createHubServer(options: HubServerOptions): Server {
         return r.ok ? send(res, 200, redactRecord(r.value)) : sendError(res, r.error);
       }
     }
-    send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
+    if (options.devices && (parts[1] === "pairings" || parts[1] === "devices") && parts[0] === "api") {
+      return ownerDeviceRoute(req, res, parts, method, principal, options.devices);
+    }
+    notFound(res, method, url.pathname);
+  }
+
+  /** Pairing and device management: the signed-in owner only. */
+  async function ownerDeviceRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    parts: string[],
+    method: string,
+    principal: Principal,
+    devices: DeviceRegistryPort,
+  ): Promise<void> {
+    if (principal.kind !== "owner") throw refused(403, "only the owner can pair and unpair machines");
+    const [, what, id, action] = parts;
+    const reply = <T>(r: { ok: true; value: T } | { ok: false; error: NovaError }, status = 200, shape: (v: T) => unknown = (v) => v) =>
+      r.ok ? send(res, status, shape(r.value)) : sendError(res, r.error);
+    if (what === "pairings") {
+      if (parts.length === 2 && method === "POST") {
+        const r = await devices.createPairing();
+        if (!r.ok) return sendError(res, r.error);
+        const { pairing, code, hub } = r.value;
+        const hubUrl = addressUsed(req);
+        log(`${principal.id} started pairing ${pairing.pairingId}`);
+        // The code is in this response only: never logged, never in an event.
+        return send(res, 201, {
+          pairing,
+          code,
+          hub,
+          command: `novad pair --hub ${hubUrl} --hub-fingerprint ${hub.fingerprint}`,
+          expiresAt: pairing.expiresAt,
+        });
+      }
+      if (parts.length === 2 && method === "GET") return reply(await devices.listPairings(), 200, (pairings) => ({ pairings }));
+      if (id !== undefined && parts.length === 3 && method === "GET") return reply(await devices.getPairing(id));
+      if (id !== undefined && parts.length === 4 && method === "POST" && action === "confirm") {
+        const body = (await readJson(req, maxBody)) as { fingerprint?: unknown };
+        if (typeof body !== "object" || body === null || typeof body.fingerprint !== "string") {
+          throw new HttpError(400, new NovaInvalidInputError("expected { fingerprint }: the fingerprint novad printed on the machine"));
+        }
+        const r = await devices.confirmPairing(id, body.fingerprint);
+        if (r.ok) log(`${principal.id} confirmed pairing ${id}: device ${r.value.deviceId}`);
+        return reply(r);
+      }
+      if (id !== undefined && parts.length === 4 && method === "POST" && action === "cancel") return reply(await devices.cancelPairing(id));
+    }
+    if (what === "devices") {
+      if (parts.length === 2 && method === "GET") return reply(await devices.listDevices(), 200, (list) => ({ devices: list }));
+      if (id !== undefined && parts.length === 3 && method === "GET") return reply(await devices.getDevice(id));
+      if (id !== undefined && parts.length === 4 && method === "POST" && action === "unpair") {
+        const r = await devices.unpair(id, "owner");
+        if (r.ok) log(`${principal.id} unpaired device ${id}`);
+        return reply(r, 200, () => ({ deviceId: id, unpaired: true }));
+      }
+    }
+    notFound(res, method, `/${parts.join("/")}`);
+  }
+
+  /** novad's routes: a one-time code (claim) or a signed request (everything else). Answers are signed. */
+  async function deviceRoute(req: IncomingMessage, res: ServerResponse, url: URL, method: string, devices: DeviceRegistryPort): Promise<void> {
+    const signed = parseDeviceSignatureHeader(req.headers.authorization);
+    const reply = (status: number, body: unknown): void => {
+      const text = JSON.stringify(body);
+      const headers: Record<string, string | number> = {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": Buffer.byteLength(text),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      };
+      if (signed) {
+        const bodySha256Hex = createHash("sha256").update(text).digest("hex");
+        headers[HUB_ANSWER_SIGNATURE_HEADER] = devices.signAnswer({ keyId: signed.keyId, nonce: signed.nonce, status, bodySha256Hex });
+      }
+      res.writeHead(status, headers);
+      res.end(text);
+    };
+    const fail = (error: NovaError, status = STATUS_BY_CODE[error.code] ?? 500) => reply(status, { error: error.toWire() });
+    try {
+      const body = await readBody(req, maxBody, method === "POST" && url.pathname === "/api/device/claim");
+      if (url.pathname === "/api/device/claim" && method === "POST") {
+        const r = await devices.claimPairing(parseJson(body));
+        return r.ok ? reply(201, r.value) : fail(r.error, r.error.code === "permission-denied" ? 403 : undefined);
+      }
+      const auth = await devices.authenticate({ method, path: req.url ?? url.pathname, headers: req.headers, body });
+      if (!auth.ok) return reply(401, { error: auth.error.toWire(), refusal: auth.refusal });
+      const caller = auth.value;
+      if (url.pathname === "/api/device/pairing" && method === "GET") {
+        if (caller.kind !== "pairing") throw refused(403, "only a machine waiting for confirmation asks this");
+        const r = await devices.pairingStatus(caller.pairingId);
+        return r.ok ? reply(200, r.value) : fail(r.error);
+      }
+      if (caller.kind !== "device") throw refused(403, "this machine is not paired yet");
+      if (url.pathname === "/api/device/heartbeat" && method === "POST") {
+        const r = await devices.heartbeat(caller.deviceId, parseJson(body));
+        return r.ok ? reply(200, r.value) : fail(r.error);
+      }
+      if (url.pathname === "/api/device/unpair" && method === "POST") {
+        const r = await devices.unpair(caller.deviceId, "device");
+        if (r.ok) log(`device ${caller.deviceId} unpaired itself`);
+        return r.ok ? reply(200, { deviceId: caller.deviceId, unpaired: true }) : fail(r.error);
+      }
+      reply(404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname.slice(0, 200)}`, retryable: false } });
+    } catch (e) {
+      if (e instanceof HttpError && !res.headersSent) return fail(e.error, e.status);
+      throw e;
+    }
   }
 
   return createServer((req, res) => {
