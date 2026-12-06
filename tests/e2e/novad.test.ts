@@ -234,7 +234,10 @@ describe("novad + pairing + presence, two machines on loopback", () => {
     // Presence is computed on read; the change events come from the registry's
     // periodic sweep and the bus delivers them asynchronously, so they can
     // trail the read above by up to one sweep interval. Wait for the event.
-    const lastHealth = () => events.filter((e) => e.type === "device.health-changed" && e.payload.deviceId === idA).at(-1)?.payload;
+    const lastHealth = () => {
+      const e = events.filter((x) => x.type === "device.health-changed" && x.payload.deviceId === idA).at(-1);
+      return e?.type === "device.health-changed" ? e.payload : undefined;
+    };
     await waitFor("A health-changed to unknown", () => lastHealth()?.current === "unknown", 5_000, 25);
     expect(lastHealth()).toMatchObject({ current: "unknown" });
   });
