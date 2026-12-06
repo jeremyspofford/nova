@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import { CSP, devCsp } from "./csp.ts";
 
 // The console in development. React's automatic JSX runtime via Vite's
 // built-in Oxc transform (as the design system gallery does; no React plugin).
@@ -13,11 +14,20 @@ import { defineConfig } from "vite";
 //   allowedOrigins (core/hub/composition-root/hub.dev.json lists both).
 // Sign-in is the token the owner pastes on the console's sign-in screen; the
 // proxy adds no credentials of its own.
-// Set NOVA_HUB to point it at another hub.
+// Set NOVA_HUB to point it at another hub. The page's CSP allows only this
+// origin (csp.ts): every hub request goes through the proxy.
 const hub = process.env["NOVA_HUB"] ?? "http://127.0.0.1:7300";
 
 export default defineConfig({
   root: new URL(".", import.meta.url).pathname,
+  plugins: [
+    {
+      // index.html carries the production CSP (csp.ts); the dev server adds inline styles for CSS hot reload.
+      name: "nova-dev-csp",
+      apply: "serve",
+      transformIndexHtml: (html) => html.replace(`content="${CSP}"`, `content="${devCsp(CSP)}"`),
+    },
+  ],
   oxc: { jsx: { runtime: "automatic" } },
   server: {
     port: 5200,
