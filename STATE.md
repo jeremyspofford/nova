@@ -5,7 +5,9 @@ Updated: 2026-12-06
 ## Current milestone
 
 Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime`
-(PR #6, stacked on `phase0/hub-skeleton` / PR #4), worktree `.worktrees/p1-4-agents`.
+(PR #6, now on main: #4 merged), worktree `.worktrees/p1-4-agents`.
+origin/main (through #18: novad + device events, base-events 2.0.0) merged in
+2026-12-06; the agent events then land as base-events 3.0.0.
 
 ### Phase 1 item 4: NOT done yet: runtime + API done, Activity view pending
 
@@ -18,7 +20,8 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   (optional `progress`, `pauseReason`; each status carries exactly its own
   fields; spawner, machine and seat are identifiers; ADR 0003). The agent events (`agent.status-changed`,
   `agent.parked`, `agent.handoff`) are core events in the `BaseEvent` union
-  (`events/base-events` 1.0.0 -> 2.0.0, ADR 0002), so the bus knows their
+  (`events/base-events` -> 3.0.0, ADR 0002; main's 2.0.0 is the device
+  events of ADR 0004, so this branch's further breaking change takes 3.0.0), so the bus knows their
   schemas and fails closed on anything else (ADR 0001). The separate
   `events/agent-events` module is gone.
 - `core/agents/`: runtime (spawn/list/pause/resume/stop/answer, handoff,
@@ -93,6 +96,10 @@ worktree `.worktrees/p0-3-hub`.
 - #2 phase0/contracts-scaffolding — merge commit ed5d79e. Includes ADR 0001
   "Unknown event types fail closed" (`contracts/events/known.ts`), closed
   per-code error details, content-free event payloads.
+- #3 phase0/design-system — 7e0b651. #13 docs/pwa-interim — ec3a76d.
+- #4 phase0/hub-skeleton — 4a21837.
+- #16 phase1/novad — 3ff6a54 (device pairing, device events, ADR 0004,
+  base-events 2.0.0). #18 fix/novad-e2e-health-event — b3b657b.
 
 ## Done
 
@@ -133,7 +140,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
 - #5 phase1/memory-files (on #4). Memory as files, journal, grep retrieval.
-- #6 phase1/agent-runtime (on #4). Background agent runtime.
+- #6 phase1/agent-runtime -> main. Background agent runtime. main (b3b657b, through #18) merged in 2026-12-06.
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
@@ -179,3 +186,48 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
      applies from the next step.
   10. maxDurationSeconds counts running time only (not queued, paused, parked, or hub down); changed in the third PR #6 review.
   11. No limit on concurrent idle-loop runs (spec says "the" idle loop; not enforced).
+
+## Phase 1 item 1 — novad + pairing + mesh (branch `phase1/novad`, worktree `.worktrees/p1-1-novad`)
+
+Status: built, all gates green locally, PR open (not merged).
+
+Done:
+- Contracts: `schemas/device` 1.0.0, `schemas/pairing` 1.0.0, `ports/device-registry.port` 1.0.0
+  (pairing, signed device requests, presence, peers); `events/base-events` 2.0.0 with five
+  content-free device events (ADR 0004; #6 also bumps base-events: whichever merges second
+  regenerates and takes 3.0.0; done: #6 merged main in 2026-12-06 and took 3.0.0). Cross-language vectors: `tests/fixtures/device-identity/vectors.json`.
+- Contract suite `tests/contract/device-registry/` (14 cases + restart case), run against
+  `core/devices/registry.ts` (FileDeviceRegistry: 0600 JSON, code digests only until claimed,
+  5 wrong codes cancel open pairings, replay/skew checks, offline sweep).
+- Hub routes: owner `/api/pairings*`, `/api/devices*`; novad `/api/device/{claim,pairing,heartbeat,unpair}`.
+  Validators in `packages/shared/src/device-validator.ts`, wired by the composition root.
+- `apps/novad` (Go, stdlib only): pair (code from stdin, pins the hub key), run (heartbeat,
+  peer probes, local /health), status, unpair. Mesh: tailscale (`status --json`), loopback-dev, off.
+- e2e `tests/e2e/novad.test.ts`: real hub + two real novad processes: pair -> online -> direct
+  reach -> unpair -> offline; leak checks over logs, events, API answers, process args/output.
+- CI: setup-go + `npm run test:novad`; `npm run ci` runs it.
+- Verified live on this machine: novad read the real Windows Tailscale client from WSL
+  (running, 2 addresses, DNS name) and the hub accepted the report.
+
+Review fixes (2026-12-06, PR #16 review):
+- B1: a 401 no longer unpairs. The hub answers refused device requests with a reason
+  (`unknown-device`, `clock-skew` + hubTime, `predates-restart`, `replay`, `bad-signature`,
+  `malformed`, `unsigned`) and signs every device answer (`Nova-Hub-Signature`, over key id,
+  request nonce, status, body). novad forgets its key only on a correctly signed
+  `unknown-device`; anything else keeps the key, logs the real reason (clock offset), backs off.
+  `novad pair` follows the same rules while waiting.
+- Hub computes health from the checks (worst; none -> unknown; inconsistent report refused;
+  schema: a verdict needs >= 1 check). Presence computed on read. Offline: `lastReport` marked
+  stale, peers get no addresses. Replay floor after restart (start time + persisted
+  `lastAccepted` per key). One pairing per key. Device/pairing ids drawn again on collision.
+  Refusal log lines aggregated per reason per minute.
+- Contract suite feeds the shared vectors through the registry and the harness's identity
+  helpers (core/devices/identity.ts); vectors gain hubAnswer and peerProbe.
+- novad: peers probed only on mesh addresses, and reachable only if they sign a fresh challenge
+  with the key the hub introduced (`Peer.publicKey`). 2xx hub answers must be signed. Default
+  state dir `~/.local/state/nova-novad`; refuses a dir holding `identity.json`. Pairing code not
+  echoed on a TTY. Pairing command keeps the owner's scheme/host.
+- Schemas `device`/`pairing` and the port are new in this PR, so they stay 1.0.0.
+
+Next / owner items: see the PR body (hub TLS vs tailnet encryption, Headscale manifest kind,
+second real machine, WSL port reach).

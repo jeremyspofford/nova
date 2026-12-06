@@ -7,6 +7,8 @@
 //   service runtime  -> adapters/runtime-process (ProcessRuntime)
 //   event bus        -> core/hub/event-bus (InProcessEventBus)
 //   service manager  -> services/service-manager (ServiceManager, in-process)
+//   device registry  -> core/devices (FileDeviceRegistry), schema validators from
+//                       packages/shared/src/device-validator.ts
 //   request auth     -> DenyAllRequestAuth, or DevTokenRequestAuth with --dev-auth
 //                       (a random token per start, in <dataDir>/dev-auth-token, 0600)
 //                       (Authentik, #27, will be wired here behind the same port)
@@ -25,6 +27,8 @@ import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-prov
 import { ServiceManager } from "@nova/service-manager/service-manager";
 import { DenyAllRequestAuth, DevTokenRequestAuth, isLoopback } from "../auth.ts";
 import { InProcessEventBus } from "../event-bus.ts";
+import { FileDeviceRegistry } from "../../devices/registry.ts";
+import { deviceValidators } from "@nova/shared/device-validator";
 import { validateEvent } from "@nova/shared/event-validator";
 import { validateRun } from "@nova/shared/run-validator";
 import { AgentRuntime } from "../../agents/runtime.ts";
@@ -61,6 +65,7 @@ export interface Hub {
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
   readonly agents: AgentRuntime;
+  readonly devices: FileDeviceRegistry;
   /** The dev sign-in token, when --dev-auth is on. */
   readonly devToken?: string;
 }
@@ -121,8 +126,17 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log: (l) => log(`agents: ${l}`),
   });
 
-  // Every health change goes to the hub log as well.
-  bus.subscribe({ namespaces: [config.eventNamespace], types: ["service.*"] }, (e) => {
+  const devices = await FileDeviceRegistry.open({
+    dataDir: config.dataDir,
+    bus,
+    eventNamespace: config.eventNamespace,
+    validate: deviceValidators,
+    ...config.devices,
+    log: (l) => log(`devices: ${l}`),
+  });
+
+  // Every health change goes to the hub log as well (ids and statuses only).
+  bus.subscribe({ namespaces: [config.eventNamespace], types: ["service.*", "device.*"] }, (e) => {
     log(`event: ${e.type} ${JSON.stringify(e.payload)}`);
   });
 
@@ -131,7 +145,8 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     auth,
     bus,
     agents,
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth, agents },
+    devices,
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, agents, devices },
     version: options.version ?? "0.0.0",
     publicHosts: config.listen.publicHosts,
     allowedOrigins: config.allowedOrigins,
@@ -144,6 +159,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     manager,
     runtime,
     agents,
+    devices,
     ...(devToken !== undefined ? { devToken } : {}),
     listen: () =>
       new Promise((resolve, reject) => {
@@ -164,6 +180,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       await agents.close();
       // Changes in progress finish (an update's health gate is cut short) before
       // the runtime stops everything, so no process starts after close().
+      devices.close();
       await manager.close();
       await runtime.close();
       if (devToken !== undefined) rmSync(tokenFile, { force: true });

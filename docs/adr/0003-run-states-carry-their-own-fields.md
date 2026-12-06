@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-12-06
 - Contract: `contracts/schemas/run.schema.json` (`schemas/run` 1.0.0 -> 2.0.0)
+- Note (2026-12-06): this lands together with ADR 0002, whose agent events
+  reference the run's `RunId` and `RunStatus`. ADR 0004 (device events, PR #16)
+  merged first and took `events/base-events` 2.0.0, so that change lands as
+  `events/base-events` 3.0.0. `schemas/run` is unaffected and stays 2.0.0.
 
 ## Context
 

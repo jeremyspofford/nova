@@ -19,7 +19,10 @@
 //     "dailyBackgroundBudgetCents": 1000,         // $10/day background pacing (spec 13)
 //     "overCap": "defer",                         // or "refuse"
 //     "timeZone": "America/New_York"              // the pacing day; default the machine's
-//   }
+//   },
+//   "devices": { "heartbeatMs": 15000,            // optional: heartbeat interval asked of novad,
+//                "offlineAfterMs": 50000,         // silence before a device reads offline,
+//                "pairingTtlMs": 600000 }         // how long a pairing code lives
 // }
 //
 // Agent run records, checkpoints and the pacing ledger live in <dataDir>/agents/.
@@ -50,6 +53,7 @@ export interface HubConfig {
   eventNamespace: string;
   devAuthNamespaces: string[];
   agents: AgentsConfig;
+  devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
 }
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
@@ -133,8 +137,13 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   if (typeof ns !== "string") problems.push("eventNamespace must be a string");
   const devNs = o["devAuthNamespaces"] ?? [ns];
   if (!Array.isArray(devNs) || devNs.some((n) => typeof n !== "string")) problems.push("devAuthNamespaces must be a list of namespaces");
+  const devices = (o["devices"] ?? {}) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(devices)) {
+    if (!["heartbeatMs", "offlineAfterMs", "pairingTtlMs"].includes(k)) problems.push(`unknown setting "devices.${k}"`);
+    else if (typeof v !== "number" || !Number.isInteger(v) || v < 100) problems.push(`devices.${k} must be a whole number of milliseconds, at least 100`);
+  }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "agents"].includes(k)) {
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "agents", "devices"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
@@ -154,6 +163,7 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     eventNamespace: ns as string,
     devAuthNamespaces: devNs as string[],
     agents,
+    devices: devices as HubConfig["devices"],
   };
 }
 

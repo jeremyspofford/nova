@@ -38,6 +38,7 @@ describe("validateEvent", () => {
     expect([...KNOWN_EVENT_TYPES].sort()).toEqual(
       [
         "agent.finished", "agent.handoff", "agent.parked", "agent.spawned", "agent.status-changed",
+        "device.health-changed", "device.paired", "device.pairing-claimed", "device.presence-changed", "device.unpaired",
         "memory.deleted", "memory.written", "service.health-changed",
       ],
     );

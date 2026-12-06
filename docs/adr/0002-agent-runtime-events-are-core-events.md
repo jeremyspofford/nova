@@ -2,7 +2,12 @@
 
 - Status: accepted
 - Date: 2026-12-06
-- Contract: `contracts/events/base-events.schema.json` (`events/base-events` 1.0.0 -> 2.0.0)
+- Contract: `contracts/events/base-events.schema.json` (`events/base-events` 2.0.0 -> 3.0.0;
+  written as 1.0.0 -> 2.0.0, see the note below)
+- Note (2026-12-06): ADR 0004 (device events, PR #16) merged first and took
+  `events/base-events` 2.0.0. This decision is unchanged; it lands on top of
+  that as 3.0.0, and the `BaseEvent` union holds both the device and the agent
+  events.
 
 ## Context
 

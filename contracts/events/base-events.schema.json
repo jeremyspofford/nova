@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nova.invalid/contracts/events/base-events.schema.json",
   "title": "BaseEvent",
-  "description": "The core events: service health status, background agent lifecycle (spawned, status changes, parked on a question, handoff, finished), memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
+  "description": "The core events: service health status, background agent lifecycle (spawned, status changes, parked on a question, handoff, finished), memory writes and deletes, device pairing and presence. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
   "oneOf": [
     { "$ref": "#/$defs/ServiceHealthChangedEvent" },
     { "$ref": "#/$defs/AgentSpawnedEvent" },
@@ -11,7 +11,12 @@
     { "$ref": "#/$defs/MemoryDeletedEvent" },
     { "$ref": "#/$defs/AgentStatusChangedEvent" },
     { "$ref": "#/$defs/AgentParkedEvent" },
-    { "$ref": "#/$defs/AgentHandoffEvent" }
+    { "$ref": "#/$defs/AgentHandoffEvent" },
+    { "$ref": "#/$defs/DevicePairingClaimedEvent" },
+    { "$ref": "#/$defs/DevicePairedEvent" },
+    { "$ref": "#/$defs/DeviceUnpairedEvent" },
+    { "$ref": "#/$defs/DevicePresenceChangedEvent" },
+    { "$ref": "#/$defs/DeviceHealthChangedEvent" }
   ],
   "$defs": {
     "ServiceHealthChangedPayload": {
@@ -98,6 +103,62 @@
       "properties": {
         "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
         "state": { "type": "string", "enum": ["deleting", "deleted"] }
+      }
+    },
+    "DevicePairingClaimedPayload": {
+      "title": "DevicePairingClaimedPayload",
+      "description": "A machine claimed a pairing code; the owner is asked to compare fingerprints and confirm. Ids only: no code, no machine name, no fingerprint (read the pairing through the device registry).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pairingId"],
+      "properties": {
+        "pairingId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" }
+      }
+    },
+    "DevicePairedPayload": {
+      "title": "DevicePairedPayload",
+      "description": "The owner confirmed a pairing and the device exists. Ids only: no machine name.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deviceId", "pairingId"],
+      "properties": {
+        "deviceId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" },
+        "pairingId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" }
+      }
+    },
+    "DeviceUnpairedPayload": {
+      "title": "DeviceUnpairedPayload",
+      "description": "A device was removed from the registry; its key is refused from now on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deviceId", "by"],
+      "properties": {
+        "deviceId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" },
+        "by": { "description": "owner: removed on the hub. device: novad asked to be unpaired.", "type": "string", "enum": ["owner", "device"] }
+      }
+    },
+    "DevicePresenceChangedPayload": {
+      "title": "DevicePresenceChangedPayload",
+      "description": "A device came online (a signed heartbeat) or went offline (none within the offline window).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deviceId", "previous", "current"],
+      "properties": {
+        "deviceId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" },
+        "previous": { "type": "string", "enum": ["online", "offline"] },
+        "current": { "type": "string", "enum": ["online", "offline"] }
+      }
+    },
+    "DeviceHealthChangedPayload": {
+      "title": "DeviceHealthChangedPayload",
+      "description": "The hub's view of a device's health changed: the status it reported, or 'unknown' when it went offline. Statuses only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deviceId", "previous", "current"],
+      "properties": {
+        "deviceId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" },
+        "previous": { "$ref": "../schemas/common.schema.json#/$defs/HealthStatus" },
+        "current": { "$ref": "../schemas/common.schema.json#/$defs/HealthStatus" }
       }
     },
     "ServiceHealthChangedEvent": {
@@ -361,6 +422,56 @@
         "payload": {
           "$ref": "#/$defs/AgentHandoffPayload"
         }
+      }
+    },
+    "DevicePairingClaimedEvent": {
+      "title": "DevicePairingClaimedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "device.pairing-claimed" },
+        "payload": { "$ref": "#/$defs/DevicePairingClaimedPayload" }
+      }
+    },
+    "DevicePairedEvent": {
+      "title": "DevicePairedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "device.paired" },
+        "payload": { "$ref": "#/$defs/DevicePairedPayload" }
+      }
+    },
+    "DeviceUnpairedEvent": {
+      "title": "DeviceUnpairedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "device.unpaired" },
+        "payload": { "$ref": "#/$defs/DeviceUnpairedPayload" }
+      }
+    },
+    "DevicePresenceChangedEvent": {
+      "title": "DevicePresenceChangedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "device.presence-changed" },
+        "payload": { "$ref": "#/$defs/DevicePresenceChangedPayload" }
+      }
+    },
+    "DeviceHealthChangedEvent": {
+      "title": "DeviceHealthChangedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "device.health-changed" },
+        "payload": { "$ref": "#/$defs/DeviceHealthChangedPayload" }
       }
     }
   }

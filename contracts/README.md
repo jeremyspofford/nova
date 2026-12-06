@@ -8,7 +8,7 @@ Background: `docs/architecture/14-repo-structure-and-contracts.md`.
 | Folder | What lives there |
 |---|---|
 | `schemas/` | JSON Schemas (draft 2020-12), the cross-language truth: service manifest, package manifest, skill manifest, memory record, journal entry, run, error wire form, and `common` (namespace, approval tier, provenance, permissions, service health, budget envelope). |
-| `events/` | Event-bus envelope (the base, never publishable on its own), the core event types (`service.health-changed`, `agent.spawned`, `agent.status-changed`, `agent.parked`, `agent.handoff`, `agent.finished`, `memory.written`, `memory.deleted`) as the `BaseEvent` union, and `known.ts`: the known types and the fail-closed lookup every event validator uses. |
+| `events/` | Event-bus envelope (the base, never publishable on its own), the core event types (`service.health-changed`, `agent.spawned`, `agent.status-changed`, `agent.parked`, `agent.handoff`, `agent.finished`, `memory.written`, `memory.deleted`, and the device events `device.pairing-claimed`, `device.paired`, `device.unpaired`, `device.presence-changed`, `device.health-changed`) as the `BaseEvent` union, and `known.ts`: the known types and the fail-closed lookup every event validator uses. |
 | `errors/` | The error taxonomy every port returns instead of vendor errors (`NovaTimeoutError`, `NovaUpstreamError`, ...) and `Result<T>`. |
 | `ports/` | One file per capability interface. `primitives.ts` re-exports what every port uses. Ports are added one at a time, right before their first adapter. |
 | `api/` | Committed API snapshots (generated, do not edit). |

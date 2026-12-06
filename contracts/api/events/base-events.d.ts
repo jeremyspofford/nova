@@ -124,14 +124,61 @@ export type AgentHandoffEvent = Omit<EventEnvelope, "type" | "payload"> & {
     type: "agent.handoff";
     payload: AgentHandoffPayload;
 };
-/** The core events: service health status, background agent lifecycle (spawned, status changes, parked on a question, handoff, finished), memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text. */
-export type BaseEvent = ServiceHealthChangedEvent | AgentSpawnedEvent | AgentFinishedEvent | MemoryWrittenEvent | MemoryDeletedEvent | AgentStatusChangedEvent | AgentParkedEvent | AgentHandoffEvent;
+/** A machine claimed a pairing code; the owner is asked to compare fingerprints and confirm. Ids only: no code, no machine name, no fingerprint (read the pairing through the device registry). */
+export interface DevicePairingClaimedPayload {
+    pairingId: Identifier;
+}
+export type DevicePairingClaimedEvent = Omit<EventEnvelope, "type" | "payload"> & {
+    type: "device.pairing-claimed";
+    payload: DevicePairingClaimedPayload;
+};
+/** The owner confirmed a pairing and the device exists. Ids only: no machine name. */
+export interface DevicePairedPayload {
+    deviceId: Identifier;
+    pairingId: Identifier;
+}
+export type DevicePairedEvent = Omit<EventEnvelope, "type" | "payload"> & {
+    type: "device.paired";
+    payload: DevicePairedPayload;
+};
+/** A device was removed from the registry; its key is refused from now on. */
+export interface DeviceUnpairedPayload {
+    deviceId: Identifier;
+    /** owner: removed on the hub. device: novad asked to be unpaired. */
+    by: "owner" | "device";
+}
+export type DeviceUnpairedEvent = Omit<EventEnvelope, "type" | "payload"> & {
+    type: "device.unpaired";
+    payload: DeviceUnpairedPayload;
+};
+/** A device came online (a signed heartbeat) or went offline (none within the offline window). */
+export interface DevicePresenceChangedPayload {
+    deviceId: Identifier;
+    previous: "online" | "offline";
+    current: "online" | "offline";
+}
+export type DevicePresenceChangedEvent = Omit<EventEnvelope, "type" | "payload"> & {
+    type: "device.presence-changed";
+    payload: DevicePresenceChangedPayload;
+};
+/** The hub's view of a device's health changed: the status it reported, or 'unknown' when it went offline. Statuses only. */
+export interface DeviceHealthChangedPayload {
+    deviceId: Identifier;
+    previous: HealthStatus;
+    current: HealthStatus;
+}
+export type DeviceHealthChangedEvent = Omit<EventEnvelope, "type" | "payload"> & {
+    type: "device.health-changed";
+    payload: DeviceHealthChangedPayload;
+};
+/** The core events: service health status, background agent lifecycle (spawned, status changes, parked on a question, handoff, finished), memory writes and deletes, device pairing and presence. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text. */
+export type BaseEvent = ServiceHealthChangedEvent | AgentSpawnedEvent | AgentFinishedEvent | MemoryWrittenEvent | MemoryDeletedEvent | AgentStatusChangedEvent | AgentParkedEvent | AgentHandoffEvent | DevicePairingClaimedEvent | DevicePairedEvent | DeviceUnpairedEvent | DevicePresenceChangedEvent | DeviceHealthChangedEvent;
 /** The JSON Schema (draft 2020-12) these types are generated from. */
 export declare const baseEventsSchema: {
     readonly $schema: "https://json-schema.org/draft/2020-12/schema";
     readonly $id: "https://nova.invalid/contracts/events/base-events.schema.json";
     readonly title: "BaseEvent";
-    readonly description: "The core events: service health status, background agent lifecycle (spawned, status changes, parked on a question, handoff, finished), memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.";
+    readonly description: "The core events: service health status, background agent lifecycle (spawned, status changes, parked on a question, handoff, finished), memory writes and deletes, device pairing and presence. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.";
     readonly oneOf: readonly [{
         readonly $ref: "#/$defs/ServiceHealthChangedEvent";
     }, {
@@ -148,6 +195,16 @@ export declare const baseEventsSchema: {
         readonly $ref: "#/$defs/AgentParkedEvent";
     }, {
         readonly $ref: "#/$defs/AgentHandoffEvent";
+    }, {
+        readonly $ref: "#/$defs/DevicePairingClaimedEvent";
+    }, {
+        readonly $ref: "#/$defs/DevicePairedEvent";
+    }, {
+        readonly $ref: "#/$defs/DeviceUnpairedEvent";
+    }, {
+        readonly $ref: "#/$defs/DevicePresenceChangedEvent";
+    }, {
+        readonly $ref: "#/$defs/DeviceHealthChangedEvent";
     }];
     readonly $defs: {
         readonly ServiceHealthChangedPayload: {
@@ -306,6 +363,88 @@ export declare const baseEventsSchema: {
                 readonly state: {
                     readonly type: "string";
                     readonly enum: readonly ["deleting", "deleted"];
+                };
+            };
+        };
+        readonly DevicePairingClaimedPayload: {
+            readonly title: "DevicePairingClaimedPayload";
+            readonly description: "A machine claimed a pairing code; the owner is asked to compare fingerprints and confirm. Ids only: no code, no machine name, no fingerprint (read the pairing through the device registry).";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["pairingId"];
+            readonly properties: {
+                readonly pairingId: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/Identifier";
+                };
+            };
+        };
+        readonly DevicePairedPayload: {
+            readonly title: "DevicePairedPayload";
+            readonly description: "The owner confirmed a pairing and the device exists. Ids only: no machine name.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["deviceId", "pairingId"];
+            readonly properties: {
+                readonly deviceId: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/Identifier";
+                };
+                readonly pairingId: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/Identifier";
+                };
+            };
+        };
+        readonly DeviceUnpairedPayload: {
+            readonly title: "DeviceUnpairedPayload";
+            readonly description: "A device was removed from the registry; its key is refused from now on.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["deviceId", "by"];
+            readonly properties: {
+                readonly deviceId: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/Identifier";
+                };
+                readonly by: {
+                    readonly description: "owner: removed on the hub. device: novad asked to be unpaired.";
+                    readonly type: "string";
+                    readonly enum: readonly ["owner", "device"];
+                };
+            };
+        };
+        readonly DevicePresenceChangedPayload: {
+            readonly title: "DevicePresenceChangedPayload";
+            readonly description: "A device came online (a signed heartbeat) or went offline (none within the offline window).";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["deviceId", "previous", "current"];
+            readonly properties: {
+                readonly deviceId: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/Identifier";
+                };
+                readonly previous: {
+                    readonly type: "string";
+                    readonly enum: readonly ["online", "offline"];
+                };
+                readonly current: {
+                    readonly type: "string";
+                    readonly enum: readonly ["online", "offline"];
+                };
+            };
+        };
+        readonly DeviceHealthChangedPayload: {
+            readonly title: "DeviceHealthChangedPayload";
+            readonly description: "The hub's view of a device's health changed: the status it reported, or 'unknown' when it went offline. Statuses only.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["deviceId", "previous", "current"];
+            readonly properties: {
+                readonly deviceId: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/Identifier";
+                };
+                readonly previous: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/HealthStatus";
+                };
+                readonly current: {
+                    readonly $ref: "../schemas/common.schema.json#/$defs/HealthStatus";
                 };
             };
         };
@@ -548,6 +687,86 @@ export declare const baseEventsSchema: {
                 };
                 readonly payload: {
                     readonly $ref: "#/$defs/AgentHandoffPayload";
+                };
+            };
+        };
+        readonly DevicePairingClaimedEvent: {
+            readonly title: "DevicePairingClaimedEvent";
+            readonly allOf: readonly [{
+                readonly $ref: "envelope.schema.json";
+            }];
+            readonly type: "object";
+            readonly required: readonly ["type", "payload"];
+            readonly properties: {
+                readonly type: {
+                    readonly const: "device.pairing-claimed";
+                };
+                readonly payload: {
+                    readonly $ref: "#/$defs/DevicePairingClaimedPayload";
+                };
+            };
+        };
+        readonly DevicePairedEvent: {
+            readonly title: "DevicePairedEvent";
+            readonly allOf: readonly [{
+                readonly $ref: "envelope.schema.json";
+            }];
+            readonly type: "object";
+            readonly required: readonly ["type", "payload"];
+            readonly properties: {
+                readonly type: {
+                    readonly const: "device.paired";
+                };
+                readonly payload: {
+                    readonly $ref: "#/$defs/DevicePairedPayload";
+                };
+            };
+        };
+        readonly DeviceUnpairedEvent: {
+            readonly title: "DeviceUnpairedEvent";
+            readonly allOf: readonly [{
+                readonly $ref: "envelope.schema.json";
+            }];
+            readonly type: "object";
+            readonly required: readonly ["type", "payload"];
+            readonly properties: {
+                readonly type: {
+                    readonly const: "device.unpaired";
+                };
+                readonly payload: {
+                    readonly $ref: "#/$defs/DeviceUnpairedPayload";
+                };
+            };
+        };
+        readonly DevicePresenceChangedEvent: {
+            readonly title: "DevicePresenceChangedEvent";
+            readonly allOf: readonly [{
+                readonly $ref: "envelope.schema.json";
+            }];
+            readonly type: "object";
+            readonly required: readonly ["type", "payload"];
+            readonly properties: {
+                readonly type: {
+                    readonly const: "device.presence-changed";
+                };
+                readonly payload: {
+                    readonly $ref: "#/$defs/DevicePresenceChangedPayload";
+                };
+            };
+        };
+        readonly DeviceHealthChangedEvent: {
+            readonly title: "DeviceHealthChangedEvent";
+            readonly allOf: readonly [{
+                readonly $ref: "envelope.schema.json";
+            }];
+            readonly type: "object";
+            readonly required: readonly ["type", "payload"];
+            readonly properties: {
+                readonly type: {
+                    readonly const: "device.health-changed";
+                };
+                readonly payload: {
+                    readonly $ref: "#/$defs/DeviceHealthChangedPayload";
                 };
             };
         };
