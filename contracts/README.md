@@ -148,6 +148,12 @@ credentials or content in an error message.
 / `constructor` / `prototype` keys skipped) runs before the allow-list and is
 exported for other structured logs.
 
+## Ports and their first adapters
+
+| Port | Contract suite | First adapter |
+|---|---|---|
+| `llm-provider.port` 1.0.0 | `tests/contract/llm-provider/` (scripted OpenAI-compatible upstream in the test; a test-only reference client proves it passable) | `adapters/llm-litellm/`, **Track B's** (the LiteLLM gateway, #23). No LLM adapter exists yet; the hub runs with none and chat says so honestly. |
+
 ## Adding a port
 
 A port lands right before its first adapter, never earlier (doc 14, "Build order").

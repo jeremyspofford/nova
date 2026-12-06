@@ -31,6 +31,7 @@
 // "search" and "scan" are reserved: the memory store refuses them as ids, so
 // /api/memory/search and /api/memory/scan can never shadow a record.
 //   DELETE /api/memory/:id[?namespace=]              real deletion; returns the tombstone
+//   /api/seats, /api/sessions...                     chat and seats: see chat-routes.ts
 //
 // Memory is scoped to the signed-in principal's namespaces: a record outside
 // them does not exist for the caller, and naming a namespace outside them is
@@ -92,9 +93,11 @@ import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
-import type { Actor, HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
 import type { RunStatus } from "@nova/contracts/schemas/run";
 import { namespaceMatches } from "./event-bus.ts";
+import { actorOf, HttpError, parseJson, readBody, readJson, send, sendError, STATUS_BY_CODE } from "./http.ts";
+import { seatsRoute, sessionsRoute, type ChatRoutesOptions } from "./chat-routes.ts";
 import type { ServiceRecord } from "@nova/contracts/schemas/service-record";
 
 /** Every run status (schemas/run RunStatus); the satisfies check keeps the list in step with the type. */
@@ -114,6 +117,8 @@ export interface HubServerOptions {
   bus: EventBusPort;
   /** Memory; the /api/memory routes exist only when it is given. */
   memory?: MemoryPort;
+  /** Chat and seats; the /api/sessions and /api/seats routes exist only when it is given. */
+  chat?: Omit<ChatRoutesOptions, "maxBodyBytes" | "log">;
   /** Device registry; without it the pairing and device routes answer 404. */
   devices?: DeviceRegistryPort;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
@@ -132,50 +137,7 @@ export interface HubServerOptions {
   log?: (line: string) => void;
 }
 
-const STATUS_BY_CODE: Record<string, number> = {
-  "invalid-input": 400,
-  "permission-denied": 401,
-  "not-found": 404,
-  conflict: 409,
-  "rate-limited": 429,
-  "budget-exceeded": 402,
-  "not-supported": 501,
-  "upstream-error": 502,
-  unavailable: 503,
-  timeout: 504,
-};
-
-class HttpError {
-  readonly status: number;
-  readonly error: NovaError;
-  constructor(status: number, error: NovaError) {
-    this.status = status;
-    this.error = error;
-  }
-}
-
 const refused = (status: number, message: string) => new HttpError(status, new NovaPermissionDeniedError(message, { reason: "permission" }));
-
-function send(res: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(text),
-    "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
-  });
-  res.end(text);
-}
-
-/** HTTP status for an error: a refusal by namespace or by principal kind is 403 (signed in, not allowed); other permission-denied is 401. */
-function statusOf(error: NovaError): number {
-  if (error.code === "permission-denied" && (error.details?.["reason"] === "namespace" || error.details?.["reason"] === "approval-tier")) return 403;
-  return STATUS_BY_CODE[error.code] ?? 500;
-}
-
-function sendError(res: ServerResponse, error: NovaError, status = statusOf(error)): void {
-  send(res, status, { error: error.toWire() });
-}
 
 /**
  * The hub address as the owner reached it, for the copyable pairing command:
@@ -210,51 +172,10 @@ export function redactRecord(record: ServiceRecord): ServiceRecord {
   return r;
 }
 
-async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
-  return parseJson(await readBody(req, limit, true));
-}
-
-function parseJson(body: Buffer): unknown {
-  if (body.length === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
-  try {
-    return JSON.parse(body.toString("utf8"));
-  } catch {
-    // Never the parser's message: it quotes the body, and a body can hold a pairing code.
-    throw new HttpError(400, new NovaInvalidInputError("request body is not valid JSON"));
-  }
-}
-
-/** The raw body. A non-empty body (or any body when `required`) must be JSON. */
-async function readBody(req: IncomingMessage, limit: number, required: boolean): Promise<Buffer> {
-  const type = req.headers["content-type"];
-  const announced = req.headers["content-length"] !== undefined && req.headers["content-length"] !== "0";
-  const chunked = req.headers["transfer-encoding"] !== undefined;
-  if ((required || announced || chunked) && (type === undefined || !/^application\/json\s*(;|$)/i.test(type))) {
-    throw new HttpError(415, new NovaInvalidInputError("request body must be sent with Content-Type: application/json"));
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > limit) throw new HttpError(413, new NovaInvalidInputError(`request body is larger than ${limit} bytes`));
-    chunks.push(chunk as Buffer);
-  }
-  return Buffer.concat(chunks);
-}
-
 /** Worst of several statuses: unhealthy > degraded > unknown > healthy. */
 export function worst(statuses: HealthStatus[]): HealthStatus {
   const rank: Record<HealthStatus, number> = { healthy: 0, unknown: 1, degraded: 2, unhealthy: 3 };
   return statuses.reduce<HealthStatus>((w, s) => (rank[s] > rank[w] ? s : w), "healthy");
-}
-
-/** Who a principal is, as the author or requester of a memory change. */
-function actorOf(p: Principal): Actor {
-  if (p.kind === "user") {
-    // Actor has no "user" kind; attributing a user's change to the owner would be a false provenance.
-    throw new HttpError(403, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
-  }
-  return { kind: p.kind, id: p.id };
 }
 
 /**
@@ -528,6 +449,11 @@ export function createHubServer(options: HubServerOptions): Server {
     if (parts[0] === "api" && parts[1] === "events" && parts.length === 2 && method === "GET") return events(req, res, url, principal);
     if (parts[0] === "api" && parts[1] === "agents" && options.agents) return agentsRoute(req, res, url, method, parts, principal, options.agents);
     if (parts[0] === "api" && parts[1] === "memory" && options.memory) return memoryRoute(req, res, url, parts.slice(2), method, principal, options.memory);
+    if (parts[0] === "api" && options.chat) {
+      const chat: ChatRoutesOptions = { ...options.chat, maxBodyBytes: maxBody, log };
+      if (parts[1] === "seats" && parts.length === 2 && method === "GET") return seatsRoute(res, url, principal, chat);
+      if (parts[1] === "sessions") return sessionsRoute(req, res, parts.slice(2), method, principal, chat);
+    }
     if (parts[0] === "api" && parts[1] === "services") {
       const id = parts[2];
       const action = parts[3];

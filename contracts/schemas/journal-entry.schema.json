@@ -22,6 +22,7 @@
       "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
     },
     "ref": { "$ref": "#/$defs/JournalRef" },
+    "actor": { "$ref": "#/$defs/JournalActor" },
     "runId": { "description": "The run this entry belongs to, if any.", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
     "corrects": { "description": "Id of an earlier entry this one corrects.", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
   },
@@ -37,6 +38,17 @@
         "agent": { "$ref": "common.schema.json#/$defs/Identifier" },
         "project": { "$ref": "common.schema.json#/$defs/Identifier" },
         "date": { "description": "UTC calendar date, YYYY-MM-DD.", "type": "string", "format": "date" }
+      }
+    },
+    "JournalActor": {
+      "title": "JournalActor",
+      "description": "Who caused the event, when that is not plain from `role` (e.g. who deleted a message): a kind and an id, never a name or other free text. Optional.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["owner", "agent", "device", "service"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$" }
       }
     },
     "JournalRef": {

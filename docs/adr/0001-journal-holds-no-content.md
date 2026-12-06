@@ -75,6 +75,17 @@ The journal stays strictly append-only, and it never holds content.
   journal reader and writer for no benefit over keeping content in its own
   deletable file.
 
+## The actor of a deletion
+
+Added 2026-12-06 (PR #7 review 2). `schemas/journal-entry` 1.1.0 adds an
+optional `actor` field (`JournalActor`: a closed object `{ kind, id }`, the
+id an identifier). The chat store writes it on `message.deleted`, so the
+journal records who deleted a message by kind and id, and still no content.
+The rule above is unchanged: `actor` is an identifier, never free text, and
+an actor id that does not fit is refused before anything is removed. The
+Contract line at the top names 1.0.0, the version this decision was taken
+on; 1.1.0 is additive.
+
 ## Applies to events too
 
 Added 2026-12-06 (PR #2 review). The event log is append-only like the

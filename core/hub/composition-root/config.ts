@@ -22,10 +22,19 @@
 //   },
 //   "memory": { "root": "../../../.tmp/memory",   // memory files; default <dataDir>/memory
 //               "device": "dev" },                // journal shard device id; default "hub"
+//   "chat": { "root": "...",                      // sessions + message files; default <dataDir>/chat
+//             "soulFile": "SOUL.md",              // optional SOUL/rules file, read for every reply
+//             "contextBudgetTokens": 8000, "recentMessages": 12 },
+//   "seats": { "default": "claude-sub", "list": [ ... ] },   // see core/seats/config.ts
+//   "namespaces": { "personal/health": { "localOnly": true } },
 //   "devices": { "heartbeatMs": 15000,            // optional: heartbeat interval asked of novad,
 //                "offlineAfterMs": 50000,         // silence before a device reads offline,
 //                "pairingTtlMs": 600000 }         // how long a pairing code lives
 // }
+//
+// No LLM provider is configured here yet: the first adapter
+// (adapters/llm-litellm/, Track B) brings its own "llm" setting. Until then
+// every seat is "not connected", the picker picks none, and chat says so.
 //
 // Agent run records, checkpoints and the pacing ledger live in <dataDir>/agents/.
 //
@@ -35,6 +44,8 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { HealthPolicy } from "@nova/service-manager/health-policy";
+import { parseSeatsConfig } from "../../seats/config.ts";
+import type { SeatsConfig } from "../../seats/config.ts";
 import type { MachineConfig, SeatConfig } from "../../agents/runtime.ts";
 
 export interface AgentsConfig {
@@ -56,6 +67,8 @@ export interface HubConfig {
   devAuthNamespaces: string[];
   agents: AgentsConfig;
   memory: { root: string; device: string };
+  chat: { root: string; soulFile?: string; contextBudgetTokens?: number; recentMessages?: number };
+  seats: SeatsConfig;
   devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
 }
 
@@ -145,13 +158,21 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   const device = memory["device"] ?? "hub";
   if (typeof device !== "string" || !IDENTIFIER.test(device)) problems.push("memory.device must be an identifier like \"beelink\"");
   for (const k of Object.keys(memory)) if (!["root", "device"].includes(k)) problems.push(`unknown setting "memory.${k}"`);
+  const chat = (o["chat"] ?? {}) as Record<string, unknown>;
+  for (const k of Object.keys(chat)) if (!["root", "soulFile", "contextBudgetTokens", "recentMessages"].includes(k)) problems.push(`unknown setting "chat.${k}"`);
+  for (const k of ["root", "soulFile"]) if (chat[k] !== undefined && (typeof chat[k] !== "string" || chat[k] === "")) problems.push(`chat.${k} must be a path`);
+  for (const k of ["contextBudgetTokens", "recentMessages"]) {
+    if (chat[k] !== undefined && (typeof chat[k] !== "number" || !Number.isInteger(chat[k]) || (chat[k] as number) < 1)) problems.push(`chat.${k} must be a whole number above 0`);
+  }
+  const seats = parseSeatsConfig(o["seats"], o["namespaces"], problems);
+  if (o["llm"] !== undefined) problems.push('"llm": no LLM provider adapter exists in this build yet (the first, adapters/llm-litellm/, is coming); remove the setting');
   const devices = (o["devices"] ?? {}) as Record<string, unknown>;
   for (const [k, v] of Object.entries(devices)) {
     if (!["heartbeatMs", "offlineAfterMs", "pairingTtlMs"].includes(k)) problems.push(`unknown setting "devices.${k}"`);
     else if (typeof v !== "number" || !Number.isInteger(v) || v < 100) problems.push(`devices.${k} must be a whole number of milliseconds, at least 100`);
   }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "devices"].includes(k)) {
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "chat", "seats", "namespaces", "llm", "devices"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
@@ -175,6 +196,13 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
       root: typeof memory["root"] === "string" ? resolve(baseDir, memory["root"]) : resolve(baseDir, o["dataDir"] as string, "memory"),
       device: device as string,
     },
+    chat: {
+      root: typeof chat["root"] === "string" ? resolve(baseDir, chat["root"]) : resolve(baseDir, o["dataDir"] as string, "chat"),
+      ...(typeof chat["soulFile"] === "string" ? { soulFile: resolve(baseDir, chat["soulFile"]) } : {}),
+      ...(typeof chat["contextBudgetTokens"] === "number" ? { contextBudgetTokens: chat["contextBudgetTokens"] } : {}),
+      ...(typeof chat["recentMessages"] === "number" ? { recentMessages: chat["recentMessages"] } : {}),
+    },
+    seats,
     devices: devices as HubConfig["devices"],
   };
 }

@@ -4,12 +4,111 @@ Updated: 2026-12-06
 
 ## Current milestone
 
-Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime`
-(PR #6, now on main: #4 merged), worktree `.worktrees/p1-4-agents`.
-origin/main (through #18: novad + device events, base-events 2.0.0) merged in
-2026-12-06; the agent events then land as base-events 3.0.0. origin/main at
-487ebce (#5 memory files) merged in 2026-12-06 too: memory and agents sit side
-by side in the hub (routes, config, components, /health).
+Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
+step). Branch `phase1/chat-core` (PR #7, base `main`: #5 and #6 merged), worktree
+`.worktrees/p1-3-chat`.
+
+Status (2026-12-06): origin/main at 0af57ac (#6 background agent runtime) merged
+in: agents and chat sit side by side in the hub (routes: `/api/agents` and
+`/api/seats` + `/api/sessions`, helpers in `core/hub/http.ts`; config: `agents`
+and `chat`/`seats`/`namespaces`; components and /health list agents, chat,
+seats, memory, devices). `agents.seats` (runtime scheduling slots) and top-level
+`seats` (the chat seat registry) are separate settings for now.
+
+Status (2026-12-06): main (487ebce: #5, #16, #18) merged in; chat adapted to the
+merged memory API (YAML frontmatter ExtraKeys for message files; namespace refusal
+403); chat store temp files fixed (named by ids, removed on failure, `.tmp/` emptied
+at open, a deleted message's temp copies swept, fsync file + rename + fsync folder,
+codes-only errors/logs). Review 1 fixed (local-only children withheld from cloud
+seats incl. SOUL; picker knows connectivity, subscription seats not connected yet,
+no pretend seat; deletion journals its actor, journal-entry 1.1.0 adds optional
+`actor`; user principal 403 on DELETE; SOUL log codes-only; /api/seats scoped for
+non-owners; listMessages fails on non-ENOENT read errors). Tests in
+`tests/e2e/chat-review1.test.ts`. Review 2 fixed (2026-12-06): picker given only
+the seats the caller can see (no reason/list/saved seatReason names a hidden
+seat; neutral reason for readers who can't see them); sticky session `localOnly`
++ recorded `seatLocation` (location change refused, local turns withheld from
+cloud seats); LLMProviderPort `placement: "local-only" | "any"` (required; core
+checks models() before and usage.model after; suite case + broken variants);
+usage-limit migration per spec 13 #10 (`seat-changed` event, session records
+new seat and why, local-only sessions move only to local seats); store:
+session.json validated at open, journal-first create/append, file-first
+delete with retried line, list fails on readdir/parse errors; clamped
+retry-after, stream always ends with one final event; query values validated
+and not echoed; SOUL id "soul" + realpath; CRLF round-trips; ADR 0001 dated
+note. Tests in `tests/e2e/chat-review2.test.ts` (25) and
+`tests/contract/llm-provider/broken-variants.test.ts` (4). `npm run ci` twice
+(1221 passed, 10 skipped) and `check:contracts-semver origin/main` green.
+Review 3 fixed (2026-12-06): BLOCKING local-only fallback: the port now requires
+every local-only request to carry the gateway's per-request no-fallback /
+no-retry instruction (LiteLLM `disable_fallbacks: true` + `num_retries: 0`) and
+the model name's deployments to be all local (read from `/v1/model/info` before
+each local-only request, else install-time check); ScriptedUpstream routes like
+LiteLLM (deployments, load balancing, retries, fallbacks, `calls` record) and the
+suite fails on any recorded call to a non-local deployment; new suite case for a
+cloud deployment load-balanced under the local name; 3 new broken variants.
+Seat fields redacted for readers who cannot see the seat (session, messages,
+stream; `seatHidden`, `hidden-seat` author); `unreadable` count (+ ids for the
+owner) on GET /api/sessions; journal role/actor from the principal; SOUL opened
+once, namespace from /proc/self/fd (O_NOFOLLOW+inode fallback), hard links
+withheld from cloud seats (`soul-hardlinked`); seat labels <= 64 plain chars,
+reasons list <= 8 seats and stored seatReason clipped to 2000; sessions keep
+`task` + `pinnedMachine` and moves use them; unknown session ids echoed only when
+valid. Tests in `tests/e2e/chat-review3.test.ts` (10) + suite/broken variants.
+`npm run ci` twice (1235 passed, 10 skipped), semver green. Ready for review 4.
+Track B: LiteLLM adapter must implement `placement` incl. the review 3 rules
+(port "Placement" section). #7 adds no event types: `events/base-events` stays at main's 2.0.0;
+the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
+
+### Done in this milestone
+
+- Contract: `ports/llm-provider.port` 1.0.0 (models, complete, stream as an async
+  iterable of text deltas ending in exactly one done|error event, usage per call
+  with cost in cents when the gateway reports it; taxonomy errors only:
+  rate-limited with retryAfterMs, budget-exceeded from the gateway).
+- Suite: `tests/contract/llm-provider/` (scripted OpenAI/LiteLLM-shaped upstream
+  inside the test; a test-only reference client proves it passable). First real
+  adapter `adapters/llm-litellm/` is Track B's.
+- `core/seats/`: seat model, registry (availability, usage limits that lift by
+  themselves, local-only namespaces inherited downward), picker with plain-words
+  reasons, override refusal, budget/pacing rules, config parser.
+- `core/chat/`: sessions fixed to machine/seat/project/namespace, one Markdown file
+  per message, content-free journal lines (`message.appended` with ref,
+  `message.deleted` by id, `message.reply-failed`), real deletion; ChatService
+  (honest "no model seat is connected yet", local-only re-checked at post time,
+  rate limit marks the seat usage-limited and the session migrates to another
+  allowed seat, per spec 13 #10 since review 2).
+- `core/context/assemble.ts`: SOUL + recent window + memory slices in a token
+  budget, with a report of what was included/left out and why.
+- Hub: `/api/seats`, `/api/sessions...` (SSE replies), config `chat`, `seats`,
+  `namespaces`; composition root wires NO provider (none exists yet).
+- Live demo done (session, honest no-seat error, seat reasons, delete + grep).
+
+### Owner questions from this milestone (conservative reading in code)
+
+1. Session fixed to its seat vs "on a usage-limit hit, work migrates": chat does
+   NOT auto-move a session; it reports the limit and names the seat that could take
+   over (start a new session). Migration left to Runs/background work.
+2. How does chat reach a *subscription* seat (Claude Code CLI on a machine)? It is
+   an agent, not an LLM API; LLMProviderPort covers API/local models via the
+   gateway. Needs an agent-seat seam (novad?) — not built.
+3. Which override rules are "hard": built as local-only, usage-limited/offline,
+   budget used up, wrong machine. A seat not set up for the task kind is honoured
+   with a note.
+4. Budget caps apply only to metered (API) seats; subscription and local seats
+   never count. Budget state is unknown until the gateway is connected (not checked).
+5. A reply that fails part-way is not stored (the owner saw partial text).
+6. Retrieval for a session is limited to the session's own namespace (and below).
+7. Seat and session shapes are TS types in core, not JSON Schemas; they cross to the
+   console over HTTP. Make them schemas when the console/novad need them.
+8. Session deletion is not built (only message deletion).
+
+## Previous milestone
+
+Phase 1 item 4 — background agent runtime (core). PR #6 (`phase1/agent-runtime`,
+worktree `.worktrees/p1-4-agents`) MERGED to main as 0af57ac (2026-12-06).
+Its full record (nine review rounds, per-file test counts) is in STATE.md at
+0af57ac; the summary:
 
 ### Phase 1 item 4: NOT done yet: runtime + API done, Activity view pending
 
@@ -33,146 +132,10 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
 - `packages/shared/src/run-validator.ts`. A subagent's `agent.spawned` carries
   its `parentRunId`; a run's question exists only while it is parked.
 - Hub: composition root builds the runtime (`agents` config section);
-  `GET /api/agents`, `GET /api/agents/:id`, `POST .../pause|resume|stop|answer`.
-  Dev demo: `npm run hub:agents-demo -- --spawn 3`.
-- PR #6 review fixes (2026-12-06): spend from an abandoned worker call is
-  always charged (drained for its spend only, `abortDrainMs`); limits apply
-  between steps (the crossing step is kept); coordinators get an outcome only
-  with a slot; handoffs at least once (owed marker in the run record, handed
-  to the next subscriber, also after a crash); spend written once in the run
-  record (pacing rebuilt from records, `pacing.json` gone; subagent share
-  replayed at open); retention (`retainFinishedMs`, default 30 days);
-  children indexed; no owner text in logs; `?status=` validated.
-- PR #6 second review fixes (2026-12-06): every awaitSubagent outcome is
-  resolved by the pump with a slot held (also a finished subagent's, in a
-  race); config drift (removed machine/seat) never stops open(), the run
-  waits with `RunView.waiting.code`; a checkpoint commits with the run record
-  write (`checkpoints/<id>.<seq>.json`, uncommitted ones dropped at open);
-  `SubagentRequest.key` makes spawns idempotent per coordinator; handoff
-  retries on the live subscription (`handoffRetry`); interactive leases expire
-  (`interactiveLeaseMs`, `renew()`) and refuse unknown ids; runtime failures
-  (workspace acquire throwing, a write failing) go to health, never unhandled;
-  an unreadable checkpoint parks the run; pruned coordinators leave the child
-  index; the demo logs no run text.
-- PR #6 third review fixes (2026-12-06): a failed disk write never strands a
-  run: state changes are written before the worker is touched (a failed one
-  changes nothing), every port method returns `unavailable` instead of
-  throwing (HTTP 503), a step that could not be recorded abandons its call
-  and queues the run from its last committed checkpoint, the pump rewrites
-  unwritten records and redoes cut-short stops/pauses/preemptions, and
-  health stays degraded (with the code) until all of that went through and
-  the disk takes a probe write. An abandoned call keeps its slot (a hold)
-  until it has drained (at most `abortDrainMs`). Handoffs are marked taken
-  by sequence number. A coordinator's step without a slot waits for the
-  slot. `maxDurationSeconds` counts running time only (`runningMs`). A
-  runtime write error is never recorded as the worker failing.
-- PR #6 fourth review fixes (2026-12-06): one run never has two calls of
-  worker.run() at work: a run holds its abandoned call (`Live.previous`)
-  until the worker's call has really ended, also past `abortDrainMs` (the
-  machine/seat slot is still freed at `abortDrainMs`; documented in the
-  port); pause+resume, preempt+end and a failed-write re-queue all wait. A
-  worker's raw exception is recorded by class only (no message reaches
-  `GET /api/agents/:id`). `POST /api/agents/:id/pause|resume|stop|answer`
-  are owner-only (403 otherwise); reading stays namespace-scoped. A slotless
-  coordinator's spend counts toward its envelope and the daily cap when it
-  is reported. `writeJsonAtomic` fsyncs the directory after the rename.
-  `#blocker` no longer mutates the run; the seat/machine are written with
-  the start.
-- PR #6 fifth review fixes (2026-12-06): a coordinator holds no slot while
-  any awaitSubagent is pending (Promise.all fan-out no longer deadlocks on
-  one slot, one shared seat, or after a restart mid-fan-out); outcomes that
-  leave other waits pending are handed over slotless, the last one and any
-  slotless step only with a slot back. A finished run's workspace is
-  released once its last call has ended (`workspaceReleased` in the record;
-  failures degrade health and are retried, also after a crash; retention
-  waits for it). Every run record is validated before it is written
-  (`RunFiles` takes `validateRun`); one that fails is a runtime bug: the run
-  fails with invalid-input, the disk is not blamed. `progress` is clamped to
-  1024 (an empty note with a long goal). A non-JSON checkpoint state fails
-  the run with invalid-input. `#storageFault` always drains the call. Late
-  spend after `close()` returned is not written (logged `after-close`). The
-  demo worker's summary has no path. Port docs (comments only):
-  awaitSubagent slot rule, runtime releases workspaces, release() keeps
-  changes nobody took.
-- PR #6 sixth review fixes (2026-12-06): `close()` waits, at most
-  `abortDrainMs` in all, for every call in flight (`#inflight`) and every
-  drain, so a mid-step run's final spend is written; later spend is dropped
-  (`after-close`). `RunFiles.seal()` after close: no write of any kind.
-  A lease returned after close is not written; released only if the run had
-  finished. Worker and workspace-provider errors keep code + fixed summary +
-  fixed-set/numeric details only (`foreignError`). Workspace `purpose` is
-  `agent run <id>`. A run holding a workspace is pinned to its machine.
-  Contract check `checkReleaseKeepsChanges` + broken provider.
-- PR #6 seventh review fixes (2026-12-06): workers make their seat/machine
-  calls themselves (ctx has no seat client), so option (b): new
-  `WorkContext.resumeWork()` (agent-worker port, still 1.0.0, snapshot
-  regenerated) resolves once the run holds its slot again, also while waits
-  are pending; the slot is kept to the next step / awaitSubagent on a
-  pending child, then given up while waits are pending. Spend reported
-  slotless without resuming is charged, then fails the run (invalid-input,
-  `/spentCents`). Resumed + stopped/paused/preempted keeps the slot as a
-  hold. Contract check `checkRaceThenWork` + broken runtime (resumeWork that
-  does not wait). Workspace release: at least once (ports + README say so);
-  `close()` waits for a release in flight and records it. `doing` follows
-  the slot state. `foreignError` checks each kept detail against
-  ERROR_DETAIL_RULES and removes fromWire's defaults.
-- PR #6 eighth review fixes (2026-12-06): main (487ebce, #5 memory) merged in
-  first. Blocking: after Promise.race + resumeWork(), `await` on the ORIGINAL
-  pending promise held the only slot forever (also Promise.all after the
-  race, shared seat, across a restart). `resumeWork()` is gone; the slot is
-  scoped: `WorkContext.withSlot(fn)` runs fn holding the slot and gives it
-  back when fn settles; while waits are pending the run holds a slot ONLY
-  inside callbacks (Live.slotHolders), so no await order outside one can
-  hold it. Spend from a slotless step is legitimate when a withSlot()
-  callback ran since the previous step (finding 3); none since = still
-  invalid-input. Stall detection: a running coordinator holding its slot
-  with waits pending while its own subagents are queued on that slot for
-  `stallAfterMs` (default 10 min) -> health degraded "coordinator-stall", a
-  log line, `doing` "stalled: ...". `doing` also says "waiting for a free
-  slot" when the last outcome is ready but the slot is taken, and "waiting
-  for N subagent(s) before its next step" when a yielded step waits.
-  Known limit (finding 4, documented in the worker port): free work done
-  outside withSlot() while waits are pending is invisible to the runtime.
-  Contract: `checkRaceThenWait` (one-slot P3, Promise.all after race, shared
-  seat, restart mid-pattern) + 3 broken runtimes (withSlot that does not
-  wait, slot kept after the callback, outcome lost across a restart); the
-  worker suite's withSlot stub records calls (callbacks still running at
-  the end, calls after abort) + 2 broken workers. `tests/agents/review8.test.ts`
-  ports the reviewer's probes and fuzz (FUZZ_SEEDS, default 6; 60 run locally).
-- PR #6 ninth review fixes (2026-12-06): (1, blocking) spend is earned when
-  the run held its slot at ANY time since its previous step (`slotWorked`
-  set wherever an active run gives its slot up: awaitSubagent,
-  releaseIdleSlot; reset when the worker is pulled, at #start and
-  #deactivate): A1 (plan, spawn, race, checkpoint with the spend) and A2
-  (spawn, awaitSubagent not awaited, spend) succeed. Consequence: every call
-  resumes holding its slot, so the invalid-input path is a backstop; paid
-  work outside withSlot after a race is charged, not failed (known limit in
-  the worker port; review7/review8 tests updated). (2, blocking)
-  coordinator-stall only when awaitSubagent() is CALLED inside a withSlot()
-  callback (AsyncLocalStorage scope) on a subagent queued for a slot the
-  run holds; a long withSlot() call is plain work (`doing` "working; N
-  subagent(s) wait for a slot"). (4) a run's withSlot() callbacks run one at
-  a time (FIFO, slot handed straight to the next); nested calls run at once
-  on the same slot. (5) a queued run keeps every slot reason over all its
-  eligible seats (`Live.blockedBy`); the stall check matches any.
-  Contract: `checkSpendBeforeWait` (A1/A2) + broken runtime (the eighth
-  review's rule). `tests/agents/review9.test.ts` (10).
-- Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
-  `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
-  third review: read-only runs/ repros, port Results, live work and budget
-  stops under a failing disk, slot holds, handoff seq, slotless steps,
-  running time), `review4.test.ts` (9, fourth review), `review5.test.ts` (11,
-  fifth review), `review6.test.ts` (18, sixth review), `review7.test.ts` (11, seventh
-  review), `review8.test.ts` (8 + 6 fuzz seeds, eighth review), `review9.test.ts` (10, ninth review), `run-files.test.ts`
-  (4, directory fsync), `crash.test.ts` (2:
-  a crash after every write, spend exact, no duplicate subagent), API e2e,
-  `tests/contract/agent-runtime/` (runtime port suite, 16 incl. "no run
-  running without a worker, also when writes fail", "one run never has
-  two calls of run() at work", "Promise.all fan-out never deadlocks" and
-  "workspaces released once the last call ended", "Promise.race then
-  work inside withSlot" and "race, work, wait again never deadlocks", + 11 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
-  count-files, counter, paidCalls, fakeSeatWorker + broken workers),
-  workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
+- Tests: `tests/agents/` (runtime, limits, durability, recovery, disk, crash,
+  review4-9), `tests/contract/agent-runtime/`, `tests/contract/agent-worker/`,
+  workspace-provider suite, API e2e. Live demo done.
+
   (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from
   checkpoint 3 of 6 and finishes; owner pause survives restart).
 
@@ -183,12 +146,12 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   worktree `WorkspaceProvider` adapter, spawn from sessions/scheduler.
 - Owner questions from this milestone: see "Blockers / owner items" (4-11).
 
-## Previous milestone
+## Earlier milestone
 
 Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
 with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`,
-PR #5 MERGED to main as 487ebce (2026-12-06), merged into this branch the same
-day. Its record (done, owner questions, review fixes) follows "Merged to main".
+PR #5 MERGED to main as 487ebce (2026-12-06). Its record (done, owner questions,
+review fixes) follows "Merged to main".
 
 ## Merged to main
 
@@ -200,7 +163,10 @@ day. Its record (done, owner questions, review fixes) follows "Merged to main".
 - #4 phase0/hub-skeleton — 4a21837.
 - #16 phase1/novad — 3ff6a54 (device pairing, device events, ADR 0004,
   base-events 2.0.0). #18 fix/novad-e2e-health-event — b3b657b.
-- #5 phase1/memory-files — 487ebce (memory files, journal, grep retrieval).
+- #5 phase1/memory-files — 487ebce (memory files, journal, grep retrieval;
+  per-namespace ids, YAML frontmatter, `.links`/`.deleting`/`.tombstones/<key>`).
+- #6 phase1/agent-runtime — 0af57ac (background agent runtime, base-events
+  3.0.0, schemas/run 2.0.0, ADRs 0002/0003, `/api/agents`).
 
 ### #5 memory files: done
 
@@ -382,11 +348,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Open PRs (stack)
 
-- #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
-- #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #6 phase1/agent-runtime -> main. Background agent runtime. main (487ebce, through #5) merged in 2026-12-06; review 8 fixed (scoped withSlot slot, stall detection) and pushed; awaiting re-review.
-- #5 phase1/memory-files: MERGED (487ebce).
-- #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
+- #3, #4, #5 (487ebce) and #6 (0af57ac): MERGED.
+- #7 phase1/chat-core -> main (main 0af57ac merged in). LLM provider port, seat picker, chat sessions. Review 2 fixed; ready for review 3.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 

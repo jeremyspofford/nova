@@ -29,6 +29,13 @@ export interface RetrieveOptions {
   limit?: number;
   /** Longest slice. Default 600 characters. */
   maxSliceChars?: number;
+  /**
+   * Only namespaces this admits are served (a cloud seat: no local-only
+   * namespace). A hit outside it is never read, and a record that reads back
+   * outside it is dropped. More hits are asked for, so withheld ones do not
+   * crowd out the rest.
+   */
+  admit?: (namespace: Namespace) => boolean;
 }
 
 const WORD = /[\p{L}\p{N}]+/gu;
@@ -50,14 +57,18 @@ export async function retrieve(memory: MemoryPort, scope: MemoryScope, message: 
   const limit = options.limit ?? 5;
   const max = options.maxSliceChars ?? 600;
   if (message.trim() === "" || limit <= 0) return ok([]);
-  const hits = await memory.search(scope, { text: message, limit });
+  const admit = options.admit ?? (() => true);
+  const hits = await memory.search(scope, { text: message, limit: options.admit ? limit * 4 : limit });
   if (!hits.ok) return hits;
   const slices: RetrievedSlice[] = [];
   for (const hit of hits.value) {
+    if (slices.length >= limit) break;
+    if (!admit(hit.record.namespace)) continue; // withheld: never read
     // Ids are per namespace: read the hit's own record (the id alone may be in two namespaces of the scope).
     const full = await memory.read(scope, hit.record.id, { namespace: hit.record.namespace });
     if (!full.ok) continue; // deleted or broken since the search: never served
     const r = full.value;
+    if (!admit(r.namespace)) continue; // the record is in a withheld namespace, whatever the hit said
     slices.push({
       recordId: r.id,
       namespace: r.namespace,
