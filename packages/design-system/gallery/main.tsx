@@ -4,7 +4,7 @@
 //   ?theme=light|dark (omit to follow the system setting)
 // Chat, Home, a session row and "All sessions" navigate in place.
 import { BookOpen, House, MessageSquare, Server, Settings } from "lucide-react";
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../src/styles/index.css";
 import { AppShell, SessionList, StatusText } from "../src/index.ts";
@@ -25,7 +25,10 @@ const destinations: Destination[] = [
 ];
 
 const params = new URLSearchParams(location.search);
-const initialScreen = (params.get("screen") ?? "chat") as Screen;
+const screenFromUrl = (): Screen => {
+  const s = new URLSearchParams(location.search).get("screen");
+  return s === "sessions" || s === "home" ? s : "chat";
+};
 const state = (params.get("state") ?? "ready") as GalleryState;
 const theme = params.get("theme");
 if (theme === "light" || theme === "dark") document.documentElement.dataset.novaTheme = theme;
@@ -48,8 +51,14 @@ function groupsFor(s: GalleryState): SessionGroupData[] {
 }
 
 function App() {
-  const [screen, setScreen] = useState<Screen>(initialScreen);
+  const [screen, setScreen] = useState<Screen>(screenFromUrl);
   const [sessionId, setSessionId] = useState(conversationSessionId);
+  // Browser Back and Forward restore the screen the URL names.
+  useEffect(() => {
+    const onPop = () => setScreen(screenFromUrl());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   const go = (next: Screen) => {
     setScreen(next);
     const url = new URL(location.href);

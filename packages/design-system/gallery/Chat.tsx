@@ -11,12 +11,20 @@ import {
   SessionList,
   StatePanel,
 } from "../src/index.ts";
-import type { OrbState, SessionGroupData } from "../src/index.ts";
+import type { OrbState, SendHandler, SessionGroupData } from "../src/index.ts";
 import { conversationSessionId, sessionGroups } from "./data.ts";
 import type { GalleryState } from "./main.tsx";
 
 /** The gallery has nowhere to send to: Send is enabled, the draft is kept, and the composer says why. */
 const nowhere = () => ({ notSent: "the gallery is not connected to a hub" });
+/**
+ * Hub offline: the notice and hint say sends are queued on this device, so
+ * Send shows the designed queued state (the sent text leaves the field, the
+ * note says where it waits).
+ */
+const queuedOnDevice = () => ({ queued: "Queued on this device until the hub is back" });
+/** Claude not responding: the hint says messages wait, so Send shows them waiting. */
+const waitingForClaude = () => ({ queued: "Waiting on the hub until Claude responds" });
 
 function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: string; onBack: () => void }) {
   const s = sessionGroups.flatMap((g) => g.sessions.map((x) => ({ ...x, machine: g.machine }))).find((x) => x.id === sessionId);
@@ -86,7 +94,9 @@ export function ChatScreen({
   onBack: () => void;
 }) {
   const header = (orb: OrbState) => <ChatHeader orb={orb} sessionId={sessionId} onBack={onBack} />;
-  const composer = (hint: string) => <Composer placeholder="Message Claude on the Dell" hint={hint} onSend={nowhere} />;
+  const composer = (hint: string, onSend: SendHandler = nowhere) => (
+    <Composer placeholder="Message Claude on the Dell" hint={hint} onSend={onSend} />
+  );
   switch (state) {
     case "loading":
       return (
@@ -127,7 +137,7 @@ export function ChatScreen({
           {header("offline")}
           <Notice icon={CloudOff}>The hub (Beelink) is not answering. Showing saved messages; anything you send is queued on this device until it is back.</Notice>
           <Conversation />
-          {composer("Hub offline — messages are queued on this device")}
+          {composer("Hub offline — messages are queued on this device", queuedOnDevice)}
         </>
       );
     case "service-down":
@@ -138,7 +148,7 @@ export function ChatScreen({
             Claude is not responding on the Dell.
           </Notice>
           <Conversation />
-          {composer("Claude is not responding — messages wait until it is back")}
+          {composer("Claude is not responding — messages wait until it is back", waitingForClaude)}
         </>
       );
     default:

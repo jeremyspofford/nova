@@ -34,6 +34,24 @@ const type = (text: string) =>
     field().value += text;
     field().dispatchEvent(new Event("input", { bubbles: true }));
   });
+/** Selects everything in the field and replaces it in one edit (paste over a selection). */
+const replaceAll = (text: string) =>
+  act(() => {
+    const f = field();
+    f.setSelectionRange(0, f.value.length);
+    f.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertFromPaste", data: text, bubbles: true, cancelable: true }));
+    f.value = text;
+    f.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+/** Ctrl+A, Backspace: the field is emptied. */
+const clearAll = () =>
+  act(() => {
+    const f = field();
+    f.setSelectionRange(0, f.value.length);
+    f.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true }));
+    f.value = "";
+    f.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 const clickSend = () => act(async () => sendButton().click());
 const key = (init: KeyboardEventInit) =>
   act(async () => {
@@ -79,7 +97,67 @@ describe("Composer: the owner's text survives every outcome", () => {
     await clickSend();
     await type(" plus more typed while pending");
     await h.resolve("sent");
-    expect(field().value).toBe("plus more typed while pending");
+    // The space was typed by the owner after Send: it stays.
+    expect(field().value).toBe(" plus more typed while pending");
+  });
+
+  it("never strips whitespace typed while a send is pending", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("first");
+    await key({ key: "Enter" });
+    expect(h.calls).toEqual(["first"]);
+    // End, Shift+Enter twice, then an indented line.
+    await type("\n\n  indented code");
+    await h.resolve("sent");
+    expect(field().value).toBe("\n\n  indented code");
+  });
+
+  it("leaves the field alone when it was cleared and retyped to start with the sent text", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("Yes");
+    await key({ key: "Enter" });
+    await clearAll();
+    await type("Yes, and also check the Beelink");
+    await h.resolve("sent");
+    expect(field().value).toBe("Yes, and also check the Beelink");
+  });
+
+  it("leaves the field alone when the sent text was replaced in one edit", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("Yes");
+    await key({ key: "Enter" });
+    await replaceAll("Yes, and also check the Beelink");
+    await h.resolve("sent");
+    expect(field().value).toBe("Yes, and also check the Beelink");
+  });
+
+  it("leaves the field alone after a queued send when the sent text was rewritten", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("Yes");
+    await key({ key: "Enter" });
+    await clearAll();
+    await type("Yes, and more");
+    await h.resolve({ queued: "Queued on this device until the hub is back" });
+    expect(field().value).toBe("Yes, and more");
+  });
+
+  it("a rewrite during one send does not affect the next send", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("Yes");
+    await key({ key: "Enter" });
+    await clearAll();
+    await type("No");
+    await h.resolve("sent");
+    expect(field().value).toBe("No");
+    await key({ key: "Enter" });
+    await type(" later");
+    await h.resolve("sent");
+    expect(field().value).toBe(" later");
   });
 
   it("leaves the field alone when it no longer starts with the sent text", async () => {
@@ -124,6 +202,18 @@ describe("Composer: the owner's text survives every outcome", () => {
     await h.resolve({ queued: "Queued on this device until the hub is back" });
     expect(field().value).toBe("");
     expect(feedback()).toBe("Queued on this device until the hub is back");
+  });
+
+  it("clears the Not sent line when the owner edits the draft", async () => {
+    const h = pending();
+    render({ onSend: h.onSend });
+    await type("hello");
+    await clickSend();
+    await h.resolve({ notSent: "no seat" });
+    expect(feedback()).toBe("Not sent — no seat");
+    await type("!");
+    expect(feedback()).toBeNull();
+    expect(field().value).toBe("hello!");
   });
 
   it("clears an old feedback line on the next send", async () => {

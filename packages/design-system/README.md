@@ -17,7 +17,7 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 | `Orb` | The Nova mark: the owner's artwork, once per view. Glows (accent) only while listening/working. |
 | `SessionList`, `SessionRow` | Sessions grouped machine → agent → project, small live-status dot, quiet metadata on the right. With `fit`, as in the desktop sidebar, it never scrolls: it shows the selected and most recent sessions that fit, then an "All sessions" row that opens the full list as a page in the main surface. |
 | `MessageList`, `Message` | The conversation. No avatars: the owner's messages are right-aligned bubbles, Nova's are left-aligned text. Every message has a time. Code and file lists go in the quiet `panel`. |
-| `Composer` | The message field. The placeholder says who receives it; the hint says the seat or why sending is queued. Enter sends, Shift+Enter is a new line (Enter while an input method is composing does not send). Without `onSend`, Send is disabled. `onSend` returns `"sent"`, `{ queued: note }` or `{ notSent: reason }`. On sent or queued only the text that was sent leaves the field, so anything typed while the send was pending stays; queued shows its note under the field. On `notSent` or an error the text stays and a "Not sent — <reason>" line says why. |
+| `Composer` | The message field. The placeholder says who receives it; the hint says the seat or why sending is queued. Enter sends, Shift+Enter is a new line (Enter while an input method is composing does not send). Without `onSend`, Send is disabled. `onSend` returns `"sent"`, `{ queued: note }` or `{ notSent: reason }`. On sent or queued only the text that was sent leaves the field, so anything typed while the send was pending stays exactly as typed (spaces and new lines included); if the owner changed the sent text itself while the send was pending (cleared and retyped it, pasted over it, edited inside it), the field is left untouched. Queued shows its note under the field. On `notSent` or an error the text stays and a "Not sent — <reason>" line says why, until the owner edits the draft. A long draft scrolls inside the field, which is capped at 200px or 30% of the main area, whichever is smaller. |
 | `Page`, `Section` | The scroll container for a non-chat page; a titled group (a room, scenes). One scroll container per view. |
 | `Tile`, `TileGrid` | One device, one tile (Apple Home). Status in plain words. `on` uses the accent; `unavailable` says "No response". |
 | `Button` | `primary` (one per surface at most), `secondary`, `quiet`. Text says what happens. Icon-only buttons need `label`. |
@@ -29,11 +29,15 @@ Every screen designs five states besides the happy path: loading, empty,
 error, hub-offline, service-down (Chat, Sessions and Home in `gallery/`).
 
 One scroll container per view: the desktop sidebar never scrolls; the view's
-`MessageList` or `Page` is the only thing that does. One allowed exception: the
-composer's own field scrolls a long draft once it reaches its maximum height
-(200px), as every chat app's does; `gallery/check-gates.js` skips form fields
-explicitly. It checks this at several viewports and in every state, while
-resizing the window live (large to small and back), along with CLS and INP
+`MessageList`, `Page` or `StatePanel` is the only thing that does (a state page
+scrolls on a short window, such as a phone on its side, so its content is
+always reachable), and nothing overflows the main area. One allowed exception:
+the composer's own field scrolls a long draft once it reaches its maximum
+height (200px, or 30% of the main area on a short window, so the conversation
+keeps the rest), as every chat app's does; `gallery/check-gates.js` skips form
+fields explicitly. It checks this at several viewports (down to 1024x360,
+844x390 and 390x500) and in every state, while resizing the window live (large
+to small and back), with a 30-line draft, along with CLS and INP
 (`screenshots/perf.md`).
 
 Icons come from one set only: `lucide-react`. No emoji, no sparkles, no
@@ -84,7 +88,11 @@ when the window is resized live, down and back up) and
 `screenshots/graphite/composite.png`. The five designed states for Chat,
 Sessions and Home: `screenshots/states/<screen>-<state>-<device>-<theme>.png`,
 plus `states/chat-not-sent-<device>-<theme>.png` (the composer after a refused
-send).
+send) and `states/chat-queued-<device>-<theme>.png` (hub offline: a send is
+queued on this device). Short windows:
+`states/home-<hub-offline|service-down>-<844x390|1024x360>-<theme>.png` (the
+state page scrolled to its end) and
+`graphite/chat-phone-390x500-long-draft-<theme>.png` (a 30-line draft).
 Before/after for the review fixes: `screenshots/before-after/`. Gate
 measurements: `screenshots/perf.md`.
 
@@ -103,10 +111,20 @@ npm run gallery -w @nova/design-system   # http://127.0.0.1:5199/
 ```
 
 Query: `?screen=chat|sessions|home&state=ready|loading|empty|error|hub-offline|service-down&theme=light|dark`.
-Chat, Home, the session rows and "All sessions" navigate in place.
+Chat, Home, the session rows and "All sessions" navigate in place; browser
+Back and Forward restore the screen.
 
-**Content.** Machines are the owner's real machines. Sessions and the
-conversation are real work from this build, with times (ET, 2026-12-05) taken
+**Content.** Only machines the repo's docs name, with their source:
+
+- **Dell XPS 8960** ("the Dell"): `docs/spec/13-build-vs-integrate-map-v3.md`,
+  glossary. Claude Code runs on it: `docs/spec/15-development-plan-and-builder-prompts.md`
+  (Track A) and `docs/spec/16-builder-readiness.md` (Paste 1).
+- **Beelink**, the hub: `docs/spec/10-nova-in-plain-words.md`, "The shape".
+
+The docs also mention a work laptop and a phone, but nothing records their
+state, so they are not shown; nor is a Codex session, since no doc or git
+record says which machine Codex runs on. Sessions and the conversation are
+real work from this build, with times (ET, 2026-12-05) taken
 from git and GitHub: PR numbers, the CI run time, Codex's review times, the
 test count (92 tests in the repo at the 23:00 commit). Nothing shows an
 invented duration, latency or result. One exception for the owner to rule on:
@@ -124,8 +142,10 @@ The designed degraded states (hub offline, service down, errors) are
 hypothetical by nature; their wording is real copy, with no invented times. A
 session whose state is unknown (hub offline) or not responding never says
 "now": it shows when it was last seen, from its last update ("last seen 22:51").
-In the gallery, Send always answers "Not sent — the gallery is not connected to
-a hub": there is nowhere to send to.
+In the gallery there is nowhere to send to, so Send answers "Not sent — the
+gallery is not connected to a hub", except in the two states whose hint says
+messages wait: hub offline (queued on this device) and service down (waiting
+until Claude responds), which show the designed queued state.
 
 Screenshots are taken with the Playwright MCP: run
 `gallery/take-screenshots.js` through `browser_run_code_unsafe` (filename)

@@ -95,6 +95,9 @@ html, body {
 .nova-main {
   min-width: 0;
   min-height: 0;
+  /* Sized by the shell, never by its content: lets the composer cap its
+     field to a share of the main area (cqh). */
+  container-type: size;
   display: flex;
   flex-direction: column;
   background: var(--nova-color-canvas);
@@ -441,7 +444,11 @@ html, body {
   line-height: var(--nova-text-lg-line);
   padding: 4px 0;
   field-sizing: content;
-  max-height: 200px;
+  /* A long draft scrolls inside the field (the one allowed inner scroll).
+     Capped at 30% of the main area so, with its buttons, hint and any
+     "Not sent" line, the composer stays near 40% and the conversation keeps
+     the rest, and nothing is pushed under the tab bar. */
+  max-height: min(200px, 30cqh);
 }
 .nova-composer textarea::placeholder { color: var(--nova-color-text-muted); opacity: 1; }
 .nova-composer-actions { display: flex; gap: var(--nova-space-1); }
@@ -556,16 +563,24 @@ html, body {
 
 /* ---------- StatePanel, Notice ---------- */
 
+/* A state page is the view's one scroll region: on a short window (a phone
+   on its side, a small laptop) with a notice above it, its content is still
+   reachable. Centred with auto margins, not justify-content: centring an
+   overflowing column would push its top out of reach. */
 .nova-state {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: var(--nova-space-2);
   padding: var(--nova-space-12) var(--nova-space-6);
   text-align: center;
 }
+.nova-state > :first-child { margin-top: auto; }
+.nova-state > :last-child { margin-bottom: auto; }
 .nova-state-icon {
   display: grid;
   place-items: center;

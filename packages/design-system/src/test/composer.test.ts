@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { afterAccepted, Composer, trySend } from "../components/Composer.tsx";
+import { afterAccepted, Composer, editTouchesSent, trySend } from "../components/Composer.tsx";
 
 const sendButton = (html: string): string => /<button[^>]*aria-label="Send"[^>]*>/.exec(html)?.[0] ?? "";
 
@@ -65,10 +65,35 @@ describe("afterAccepted: only the sent text leaves the field", () => {
   it("empties the field when nothing else was typed", () => {
     expect(afterAccepted("hello", "hello")).toBe("");
   });
-  it("keeps what was typed after the send", () => {
-    expect(afterAccepted("first part plus more", "first part")).toBe("plus more");
+  it("keeps what was typed after the send, whitespace included", () => {
+    expect(afterAccepted("first part plus more", "first part")).toBe(" plus more");
+    expect(afterAccepted("first\n\n  indented code", "first")).toBe("\n\n  indented code");
+  });
+  it("leaves the field alone when it was rewritten during the send, even if it starts with the sent text", () => {
+    expect(afterAccepted("Yes, and also check the Beelink", "Yes", true)).toBe("Yes, and also check the Beelink");
   });
   it("leaves a rewritten field alone", () => {
     expect(afterAccepted("something else", "first part")).toBe("something else");
+  });
+});
+
+describe("editTouchesSent: does an edit change the text being sent?", () => {
+  // Sent text "Yes" (length 3).
+  it("typing after the sent text does not", () => {
+    expect(editTouchesSent("insertText", 3, 3, 3)).toBe(false);
+    expect(editTouchesSent("insertLineBreak", 9, 9, 3)).toBe(false);
+  });
+  it("Backspace after appended text does not", () => {
+    expect(editTouchesSent("deleteContentBackward", 5, 5, 3)).toBe(false);
+  });
+  it("Backspace right after the sent text does", () => {
+    expect(editTouchesSent("deleteContentBackward", 3, 3, 3)).toBe(true);
+  });
+  it("replacing a selection that starts inside the sent text does", () => {
+    expect(editTouchesSent("insertFromPaste", 0, 3, 3)).toBe(true);
+    expect(editTouchesSent("insertText", 1, 1, 3)).toBe(true);
+  });
+  it("undo and redo count as touching it", () => {
+    expect(editTouchesSent("historyUndo", 9, 9, 3)).toBe(true);
   });
 });

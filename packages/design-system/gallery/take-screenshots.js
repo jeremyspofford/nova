@@ -45,6 +45,54 @@ async (page) => {
     }
   }
 
+  // Hub offline: a send is queued on this device (the field clears, the note says where it waits).
+  for (const [device, width, height] of devices) {
+    await page.setViewportSize({ width, height });
+    for (const theme of themes) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.goto(`${base}?screen=chat&state=hub-offline`);
+      await page.waitForLoadState("networkidle");
+      await page.click(".nova-composer textarea");
+      await page.keyboard.type("Merge #3 once Codex approves.");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".nova-composer-feedback");
+      await page.screenshot({ path: `${out}/states/chat-queued-${device}-${theme}.png` });
+      written.push(`states/chat-queued-${device}-${theme}.png`);
+    }
+  }
+
+  // Short windows: a state page with a notice scrolls as one region (shown
+  // scrolled to the end, so the action is visible), and a 30-line draft on a
+  // short phone keeps the conversation and the hint in view.
+  for (const theme of themes) {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    for (const [w, h] of [[844, 390], [1024, 360]]) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const state of ["hub-offline", "service-down"]) {
+        await page.goto(`${base}?screen=home&state=${state}`);
+        await page.waitForLoadState("networkidle");
+        await page.evaluate(() => {
+          const s = document.querySelector(".nova-state");
+          if (s) s.scrollTop = s.scrollHeight;
+        });
+        const path = `states/home-${state}-${w}x${h}-${theme}.png`;
+        await page.screenshot({ path: `${out}/${path}` });
+        written.push(path);
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 500 });
+    await page.goto(`${base}?screen=chat`);
+    await page.waitForLoadState("networkidle");
+    await page.click(".nova-composer textarea");
+    for (let i = 1; i <= 30; i++) {
+      await page.keyboard.type(`line ${i} of a long draft`);
+      if (i < 30) await page.keyboard.press("Shift+Enter");
+    }
+    const path = `graphite/chat-phone-390x500-long-draft-${theme}.png`;
+    await page.screenshot({ path: `${out}/${path}` });
+    written.push(path);
+  }
+
   // The desktop sidebar fitting: loaded fresh at a small size, and resized
   // live (no reload) from 1440x900 down and back up.
   for (const theme of themes) {

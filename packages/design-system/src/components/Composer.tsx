@@ -1,5 +1,5 @@
 import { ArrowUp, Mic } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Button } from "./Button.tsx";
 import { StatusText } from "./StatusText.tsx";
@@ -41,12 +41,33 @@ export async function trySend(text: string, onSend: SendHandler | undefined): Pr
 
 /**
  * The field after `sent` was accepted: only the sent text is removed, so
- * anything typed while the send was pending stays. If the field no longer
- * starts with the sent text (the owner rewrote it), it is left alone.
+ * anything typed while the send was pending stays exactly as typed,
+ * whitespace and newlines included. If the owner touched the sent text while
+ * the send was pending (`rewritten`), or the field no longer starts with it,
+ * the field is left alone: "starts with the sent text" cannot tell
+ * kept-and-appended from cleared-and-retyped, so the Composer tracks edits.
  */
-export function afterAccepted(current: string, sent: string): string {
-  if (!current.startsWith(sent)) return current;
-  return current.slice(sent.length).replace(/^\s+/, "");
+export function afterAccepted(current: string, sent: string, rewritten = false): string {
+  if (rewritten || !current.startsWith(sent)) return current;
+  return current.slice(sent.length);
+}
+
+/**
+ * Whether an edit (a `beforeinput` event) reaches into the first `sentLength`
+ * characters of the field, i.e. changes the text that is being sent rather
+ * than adding after it. Undo/redo and unknown edits count as touching it.
+ */
+export function editTouchesSent(
+  inputType: string,
+  selectionStart: number,
+  selectionEnd: number,
+  sentLength: number,
+): boolean {
+  if (!inputType.startsWith("insert") && !inputType.startsWith("delete")) return true;
+  const collapsed = selectionStart === selectionEnd;
+  // Backspace with no selection removes the character before the caret.
+  const from = collapsed && inputType.startsWith("delete") && inputType.includes("Backward") ? selectionStart - 1 : selectionStart;
+  return from < sentLength;
 }
 
 export interface ComposerProps {
@@ -67,8 +88,35 @@ export function Composer({ placeholder, hint, defaultValue, disabled = false, on
   const [feedback, setFeedback] = useState<Feedback>(null);
   // A ref as well as state: a second Enter can arrive before React re-renders.
   const inFlight = useRef(false);
+  // While a send is pending: the text being sent, and whether the owner has
+  // touched it since (then the field is left alone when the send lands).
+  const pendingSend = useRef<{ text: string; rewritten: boolean } | null>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const canSend = !disabled && !sending && onSend !== undefined;
+
+  // beforeinput is native only (React does not expose inputType): it sees an
+  // edit that replaces the sent text in one go, e.g. select all + paste.
+  useEffect(() => {
+    const field = fieldRef.current;
+    if (!field) return;
+    const onBeforeInput = (e: Event) => {
+      const p = pendingSend.current;
+      if (!p || p.rewritten) return;
+      const inputType = (e as InputEvent).inputType ?? "";
+      if (editTouchesSent(inputType, field.selectionStart, field.selectionEnd, p.text.length)) p.rewritten = true;
+    };
+    field.addEventListener("beforeinput", onBeforeInput);
+    return () => field.removeEventListener("beforeinput", onBeforeInput);
+  }, []);
+
+  const onInput = () => {
+    const p = pendingSend.current;
+    // Any moment the field stops starting with the sent text, it was rewritten,
+    // even if it is later retyped to start with it again.
+    if (p && fieldRef.current && !fieldRef.current.value.startsWith(p.text)) p.rewritten = true;
+    // The owner is changing the draft: an old "Not sent" line no longer applies.
+    setFeedback((f) => (f?.tone === "not-sent" ? null : f));
+  };
 
   const send = async () => {
     const field = fieldRef.current;
@@ -76,17 +124,20 @@ export function Composer({ placeholder, hint, defaultValue, disabled = false, on
     const text = field.value;
     if (text.trim() === "") return;
     inFlight.current = true;
+    const p = { text, rewritten: false };
+    pendingSend.current = p;
     setSending(true);
     setFeedback(null);
     const outcome = await trySend(text, onSend);
     inFlight.current = false;
+    pendingSend.current = null;
     setSending(false);
     if (!outcome) return;
     if (outcome.status === "not-sent") {
       setFeedback({ tone: "not-sent", text: `Not sent — ${outcome.reason}` });
       return;
     }
-    field.value = afterAccepted(field.value, text);
+    field.value = afterAccepted(field.value, text, p.rewritten);
     if (outcome.status === "queued") setFeedback({ tone: "queued", text: outcome.note });
   };
 
@@ -116,6 +167,7 @@ export function Composer({ placeholder, hint, defaultValue, disabled = false, on
           defaultValue={defaultValue}
           disabled={disabled}
           onKeyDown={onKeyDown}
+          onInput={onInput}
         />
         <div className="nova-composer-actions">
           <Button variant="quiet" icon={Mic} label="Dictate" disabled={disabled} />
