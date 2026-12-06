@@ -35,8 +35,14 @@ import {
 } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { NovaErrorWire } from "@nova/contracts/errors/errors";
-import type { AgentEvent, AgentHandoffEvent } from "@nova/contracts/events/agent-events";
-import type { AgentFinishedEvent, AgentSpawnedEvent } from "@nova/contracts/events/base-events";
+import type {
+  AgentFinishedEvent,
+  BaseEvent,
+  AgentHandoffEvent,
+  AgentParkedEvent,
+  AgentSpawnedEvent,
+  AgentStatusChangedEvent,
+} from "@nova/contracts/events/base-events";
 import type { EventEnvelope } from "@nova/contracts/events/envelope";
 import type {
   AgentRuntimePort,
@@ -52,7 +58,7 @@ import type {
   SubagentRequest,
 } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentWorker, SeatAssignment, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
-import type { BusEvent, EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import type { ApprovalTier, Namespace, ServiceHealth } from "@nova/contracts/schemas/common";
 import type { Run, RunId, RunOrigin, RunStatus } from "@nova/contracts/schemas/run";
@@ -183,7 +189,7 @@ function finishedRun(run: Run): FinishedRun | undefined {
  * delivers it (contracts/ports/event-bus.port.ts), so a delivered event whose
  * type is agent.handoff carries a valid handoff payload.
  */
-function isHandoff(e: BusEvent): e is AgentHandoffEvent {
+function isHandoff(e: BaseEvent): e is AgentHandoffEvent {
   return e.type === "agent.handoff";
 }
 
@@ -527,13 +533,12 @@ export class AgentRuntime implements AgentRuntimePort {
     this.#runs.set(run.id, live);
     this.#save(live);
     // No goal: it is the owner's words and stays in the run record (ADR 0001).
+    const common = { runId: run.id, approvalTier: run.approvalTier, budget: { ...run.budget }, machine };
     this.#publish({
       ...this.#envelope(run),
       type: "agent.spawned",
-      payload: {
-        runId: run.id, kind: run.kind, approvalTier: run.approvalTier, budget: { ...run.budget }, machine,
-        ...(run.kind === "subagent" ? { parentRunId: run.parentRunId } : {}),
-      },
+      // A subagent names the coordinator it reports to; the event schema requires it.
+      payload: run.kind === "subagent" ? { ...common, kind: "subagent", parentRunId: run.parentRunId } : { ...common, kind: run.kind },
     });
     this.#log(`spawned ${run.id} (${run.kind}, ${worker.id}) for ${run.spawnedBy.kind}:${run.spawnedBy.ref}: ${run.goal}`);
     return ok(live);
@@ -1040,7 +1045,7 @@ export class AgentRuntime implements AgentRuntimePort {
     return { specVersion: 1, id: randomUUID(), time: this.#iso(), namespace: run.namespace, source: { ...SOURCE }, correlationId: run.id };
   }
 
-  #publish(event: AgentSpawnedEvent | AgentFinishedEvent | AgentEvent): void {
+  #publish(event: AgentSpawnedEvent | AgentFinishedEvent | AgentStatusChangedEvent | AgentParkedEvent | AgentHandoffEvent): void {
     const runId = event.payload.runId;
     this.#bus.publish(event).then(
       (r) => {

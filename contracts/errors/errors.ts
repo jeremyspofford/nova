@@ -20,7 +20,7 @@
 // details, so they are exactly as clean. Messages are free text and only
 // pattern-redacted: adapters must never put credentials or content in them.
 
-import type { ApprovalTier, Namespace } from "../schemas/common.ts";
+import { commonSchema, type ApprovalTier, type Namespace } from "../schemas/common.ts";
 import type { NovaErrorCode, NovaErrorWire } from "../schemas/nova-error.ts";
 
 export type { NovaErrorCode, NovaErrorWire };
@@ -48,6 +48,16 @@ const text = (max: number): DetailRule => (v) => (typeof v === "string" ? cleanT
 const nonNegative: DetailRule = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
 /** A whole number >= 0 (cents, status codes). */
 const count: DetailRule = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined);
+/**
+ * An identifier of the shape the schemas give it, or nothing: a value that
+ * does not match is dropped (not redacted and kept), and so is one redaction
+ * would change (an identifier-shaped credential such as "sk-...").
+ */
+const id = (pattern: RegExp, max: number): DetailRule => (v) =>
+  typeof v === "string" && v.length <= max && pattern.test(v) && redactSecrets(v) === v ? v : undefined;
+const NAMESPACE = new RegExp(commonSchema.$defs.Namespace.pattern);
+const IDENTIFIER = new RegExp(commonSchema.$defs.Identifier.pattern);
+const CAPABILITY = new RegExp(commonSchema.$defs.CapabilityId.pattern);
 const tier: DetailRule = (v) => (v === 0 || v === 1 || v === 2 || v === 3 ? v : undefined);
 const oneOf = (...allowed: string[]): DetailRule => (v) => (typeof v === "string" && allowed.includes(v) ? v : undefined);
 const record = (rules: Readonly<Record<string, DetailRule>>): DetailRule => (v) =>
@@ -76,7 +86,7 @@ export const ERROR_DETAIL_RULES: { readonly [C in NovaErrorCode]: Readonly<Recor
   "not-found": {},
   "permission-denied": {
     reason: oneOf("namespace", "approval-tier", "permission"),
-    namespace: text(128),
+    namespace: id(NAMESPACE, commonSchema.$defs.Namespace.maxLength),
     requiredTier: tier,
     heldTier: tier,
   },
@@ -84,8 +94,8 @@ export const ERROR_DETAIL_RULES: { readonly [C in NovaErrorCode]: Readonly<Recor
   "invalid-input": { issues: list(record({ path: text(256), message: text(512) }), 50) },
   conflict: {},
   "rate-limited": { retryAfterMs: nonNegative },
-  "upstream-error": { cause: record({ service: text(64), status: count, summary: text(512) }) },
-  "not-supported": { capability: text(128) },
+  "upstream-error": { cause: record({ service: id(IDENTIFIER, commonSchema.$defs.Identifier.maxLength), status: count, summary: text(512) }) },
+  "not-supported": { capability: id(CAPABILITY, commonSchema.$defs.CapabilityId.maxLength) },
 };
 
 /** The allowed detail keys of every code (ERROR_DETAIL_RULES without the rules). */
@@ -324,11 +334,11 @@ const SECRET_NAME = [
   "pin", "pin[ _.-]?code", "subscription[ _.-]?key",
 ].join("|");
 /**
- * A password-like label followed by ":" and an unquoted value: the value can
- * be several words ("password: correct horse battery staple"), so it goes to
- * the end of the line. Quoted values are left to KEY_VALUE.
+ * A password-like label followed by ":" or "=" and an unquoted value: the
+ * value can be several words ("password=correct horse battery staple"), so
+ * it goes to the end of the line. Quoted values are left to KEY_VALUE.
  */
-const PASSWORD_LINE = /(?<![A-Za-z0-9])(password|passwd|passphrase|passcode|pwd)(\s*:[ \t]*)(?![ \t"'\\]|\[redacted\])[^\r\n]+/gi;
+const PASSWORD_LINE = /(?<![A-Za-z0-9])(password|passwd|passphrase|passcode|pwd)(\s*[:=][ \t]*)(?![ \t"'\\]|\[redacted\])[^\r\n]+/gi;
 /**
  * name, separator (":", "=", or URL-encoded "=" / ":"), value. A quote
  * around the name or value may be JSON-escaped (`{\\"password\\":\\"x\\"}`).
@@ -337,14 +347,34 @@ const KEY_VALUE = new RegExp(
   `(?<![A-Za-z0-9])(${SECRET_NAME})(?![A-Za-z0-9])(\\\\?["']?\\s*(?:[:=]|%3[dDaA])\\s*)(?!\\[redacted\\])(\\\\?"[^"]*"|'[^']*'|[^\\s&,;"'\\\\]+)`,
   "gi",
 );
-/** A bare "key=" query parameter (`?key=...`, `&key=...`), as Google and others use. */
-const QUERY_KEY = /([?&;](?:key|code|access_code)=)(?!\[redacted\])[^&#\s"'<>]+/gi;
+/**
+ * A bare credential query parameter (`?key=...`, `&key=...`): Google's `key`,
+ * OAuth's `code`, Firebase's `auth`.
+ */
+const QUERY_KEY = /([?&;](?:key|code|access_code|auth)=)(?!\[redacted\])[^&#\s"'<>]+/gi;
+/**
+ * "code=" after a space or at the start (`exchange failed for code=4/0AX...`):
+ * an OAuth code quoted outside its URL. Only an opaque-looking value goes, so
+ * "code=502" and "code=ENOENT" survive.
+ */
+const BARE_CODE = /(?<!\S)(code=)(?!\[redacted\])([^&#\s"'<>]+)/gi;
 /** Webhook URLs whose path is the credential (Slack, Discord). */
 const WEBHOOK = /((?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:discord|discordapp)\.com\/api\/webhooks)\/)(?!\[redacted\])[^\s"'<>]+/gi;
 /** A Telegram bot token, bare or in a bot API path (`/bot123456:AA.../sendMessage`). */
 const TELEGRAM = /(?<![A-Za-z0-9])(bot)?[0-9]{5,}:[A-Za-z0-9_-]{30,}/g;
 /** "apikey X" / "api key X": names unambiguous enough to need no separator. */
 const KEY_SPACE_VALUE = /(?<![A-Za-z0-9])(api[ _.-]?key)(\s+)(?!\[redacted\])([A-Za-z0-9._~+/=-]{4,})/gi;
+
+/**
+ * A secret word, then (after "is" / "was") a value with no separator:
+ * "token 9f8e7d6c", "the token is 9f8e7d6c", "with password hunter2". Only an
+ * opaque-looking value is taken (see opaque()), so "the token is expired"
+ * and "password reset failed" survive.
+ */
+const WORD_VALUE = /(?<![A-Za-z0-9])(token|secret|password|passwd|passphrase|passcode|pwd)((?:\s+(?:is|was))?\s+)(?!\[redacted\])([A-Za-z0-9._~+/=-]+)/gi;
+/** Looks like a credential rather than a word: has a digit (6+), mixed case (12+), or is long (24+). */
+const opaque = (v: string): boolean =>
+  (v.length >= 6 && /[0-9]/.test(v)) || (v.length >= 12 && /[a-z]/.test(v) && /[A-Z]/.test(v)) || v.length >= 24;
 
 /**
  * "Bearer X" / "Bearer: X" / "Basic X". The credential must hold a digit or
@@ -364,13 +394,21 @@ const PREFIXED = [
   /(?<![A-Za-z0-9])hv[sbr]\.[A-Za-z0-9_-]{20,}/g, // HashiCorp Vault
 ];
 
-/** user:password@ in a URL; the user may be empty (`redis://:pass@host`). */
-const URL_PASSWORD = /(\/\/[^/\s:@]*):(?!\[redacted\]@)[^@\s/]+@/g;
+/**
+ * user:password@ in a URL; the user may be empty (`redis://:pass@host`). The
+ * password may hold "/" and "@" (unescaped, as people paste them), so it runs
+ * to the last "@" within 256 characters (the bound keeps this linear). A
+ * "host:port/path@..." is not a password: a value that starts with a port
+ * number and "/" is left alone.
+ */
+const URL_PASSWORD = /(\/\/[^/\s:@]*):(?!\[redacted\]@)([^\s?#]{1,256})@/g;
+const PORT_THEN_PATH = /^[0-9]{1,5}\//;
 
 /**
  * Backstop redaction of obvious credentials in text: PEM/PGP private key
  * blocks, Authorization/Cookie headers, name=value secrets (also URL-encoded,
- * JSON-escaped and in query strings, including a bare `key=`), PINs,
+ * JSON-escaped and in query strings, including a bare `key=`, `auth=` or
+ * `code=`, and an opaque `code=` after a space), PINs,
  * multi-word passwords (to the end of the line), bearer/basic credentials,
  * well-known token prefixes (AWS, Google, GitHub, GitLab, Slack, sk-/pk-,
  * Hugging Face, npm, SendGrid, Vault), JWTs, Telegram bot tokens, Slack and
@@ -389,10 +427,12 @@ export function redactSecrets(text: string): string {
     .replace(PASSWORD_LINE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
     .replace(KEY_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
     .replace(QUERY_KEY, `$1${REDACTED}`)
+    .replace(BARE_CODE, (m, name: string, value: string) => (opaque(value) ? `${name}${REDACTED}` : m))
     .replace(KEY_SPACE_VALUE, (_m, name: string, sep: string) => `${name}${sep}${REDACTED}`)
+    .replace(WORD_VALUE, (m, name: string, sep: string, value: string) => (opaque(value) ? `${name}${sep}${REDACTED}` : m))
     .replace(SCHEME, (_m, scheme: string, sep: string) => `${scheme}${sep}${REDACTED}`);
   for (const p of PREFIXED) out = out.replace(p, REDACTED);
-  return out.replace(URL_PASSWORD, `$1:${REDACTED}@`);
+  return out.replace(URL_PASSWORD, (m, user: string, pw: string) => (PORT_THEN_PATH.test(pw) ? m : `${user}:${REDACTED}@`));
 }
 
 /** "X-Api-Key" -> ["x", "api", "key"]; "privKey" -> ["priv", "key"]; "APIKey" -> ["api", "key"]. */
@@ -562,7 +602,7 @@ function sanitizeValue(v: unknown, depth: number, budget: { nodes: number }): Js
  * failed in a way this side has no code for), so the result is always a
  * NovaError.
  */
-export function fromWire(wire: NovaErrorWire): NovaError {
+export function fromWire(wire: unknown): NovaError {
   const w: Record<string, unknown> = isPlainRecord(wire) ? wire : {};
   const message = s(w["message"]) ?? "";
   const opts: NovaErrorOptions = {};

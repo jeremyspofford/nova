@@ -32,7 +32,14 @@
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     },
-    "signature": { "$ref": "#/$defs/PackageSignature" }
+    "signature": { "$ref": "#/$defs/PackageSignature" },
+    "events": {
+      "description": "Event types this package emits beyond the core ones in contracts/events/, each with the schema it ships. An event type with no registered schema is refused by the bus.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/EventDeclaration" },
+      "maxItems": 64,
+      "uniqueItems": true
+    }
   },
   "$comment": "Signing rule. A package from the Nova catalogue, or one whose source claims 'verified' or 'first-party' trust, must carry a signature. Unsigned packages from other external sources ('community' / 'unverified' trust) are still accepted for now: whether stage-1 external sources may install unsigned is a pending owner decision (docs/spec/13-build-vs-integrate-map-v3.md, Marketplace #47). The schema only checks that a signature is present; the installer verifies it.",
   "oneOf": [

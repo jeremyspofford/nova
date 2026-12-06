@@ -1,9 +1,9 @@
 {
   "errors/errors": "1.0.0",
   "errors/result": "1.0.0",
-  "events/agent-events": "1.0.0",
-  "events/base-events": "1.0.0",
+  "events/base-events": "2.0.0",
   "events/envelope": "1.0.0",
+  "events/known": "1.0.0",
   "ports/agent-runtime.port": "1.0.0",
   "ports/agent-worker.port": "1.0.0",
   "ports/event-bus.port": "1.0.0",

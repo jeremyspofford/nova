@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NovaUnavailableError, type JsonValue } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
-import type { BusEvent } from "@nova/contracts/ports/event-bus.port";
+import type { BaseEvent } from "@nova/contracts/events/base-events";
 import type { AgentWorker, WorkContext, WorkStep, WorkerRequirements } from "@nova/contracts/ports/agent-worker.port";
 import type { WorkspaceLease, WorkspaceProviderPort, WorkspaceRequest } from "@nova/contracts/ports/workspace-provider.port";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
@@ -138,7 +138,7 @@ export class FakeWorkspaces implements WorkspaceProviderPort {
  */
 export class CheckedBus extends InProcessEventBus {
   readonly rejected: { type: string; message: string }[] = [];
-  override async publish(event: BusEvent) {
+  override async publish(event: BaseEvent) {
     const r = await super.publish(event);
     if (!r.ok) this.rejected.push({ type: event.type, message: `${r.error.message} ${JSON.stringify(r.error.details)}` });
     return r;
@@ -149,7 +149,7 @@ export interface Harness {
   dir: string;
   clock: FakeClock;
   bus: CheckedBus;
-  events: BusEvent[];
+  events: BaseEvent[];
   log: string[];
   open(extra?: Partial<AgentRuntimeOptions>): Promise<AgentRuntime>;
 }
@@ -161,7 +161,7 @@ export function harness(base: Partial<AgentRuntimeOptions> = {}): Harness {
   const dir = mkdtempSync(join(tmpdir(), "nova-agents-"));
   const clock = new FakeClock();
   const bus = new CheckedBus({ validate: validateEvent, onHandlerError: (i) => console.error(`handler failed: ${String(i.error)}`) });
-  const events: BusEvent[] = [];
+  const events: BaseEvent[] = [];
   bus.subscribe({ namespaces: ["personal", "client", "system"], types: ["agent.*"] }, (e) => {
     events.push(e);
   });
@@ -177,7 +177,7 @@ export function harness(base: Partial<AgentRuntimeOptions> = {}): Harness {
 }
 
 /** An event's payload as plain fields, read without assuming which event it is. */
-export function payloadOf(e: BusEvent): Record<string, unknown> {
+export function payloadOf(e: BaseEvent): Record<string, unknown> {
   return Object.fromEntries(Object.entries(e.payload));
 }
 

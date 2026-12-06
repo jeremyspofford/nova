@@ -4,14 +4,19 @@
 
 import { NovaInvalidInputError, type InputIssue } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
-import type { BusEvent, EventBusPort, EventFilter, EventHandler, Subscription } from "@nova/contracts/ports/event-bus.port";
+import type { BaseEvent } from "@nova/contracts/events/base-events";
+import type { EventBusPort, EventFilter, EventHandler, Subscription } from "@nova/contracts/ports/event-bus.port";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
 const TYPE = /^[a-z]+(-[a-z]+)*(\.[a-z]+(-[a-z]+)*)+$/;
 const FAMILY = /^[a-z]+(-[a-z]+)*\.\*$/;
 
-/** Checks an event against the envelope schema before it is delivered. */
+/**
+ * Checks an event against its type's own schema before it is delivered, and
+ * refuses a type that has none (ADR 0001: never the envelope alone). The
+ * composition root wires in packages/shared/src/event-validator.ts.
+ */
 export type EventValidator = (event: unknown) => Result<unknown>;
 
 /** Logs a handler failure. Never given the event payload, only ids. */
@@ -20,7 +25,7 @@ export type HandlerErrorReporter = (info: { eventId: string; eventType: string; 
 interface Subscriber {
   filter: EventFilter;
   handler: EventHandler;
-  queue: BusEvent[];
+  queue: BaseEvent[];
   draining: boolean;
   active: boolean;
 }
@@ -49,7 +54,7 @@ export class InProcessEventBus implements EventBusPort {
       ((i) => console.error(`event bus: handler for ${i.eventType} (${i.eventId}) failed: ${String(i.error)}`));
   }
 
-  async publish(event: BusEvent): Promise<Result<void>> {
+  async publish(event: BaseEvent): Promise<Result<void>> {
     const valid = this.#validate(event);
     if (!valid.ok) return err(valid.error);
     // Each subscriber gets its own frozen copy, so one handler cannot change what another sees.

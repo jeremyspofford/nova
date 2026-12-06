@@ -115,13 +115,13 @@ describe("hub API", () => {
     expect(list.services.map((s) => s.serviceId)).toEqual(["demo"]);
     expect(((await (await api("/api/services/demo")).json()) as { active: { version: string } }).active.version).toBe("1.0.0");
 
-    await waitFor("healthy event on the stream", () => text.includes('"current":{"status":"healthy"'));
+    await waitFor("healthy event on the stream", () => text.includes('"current":"healthy"'));
     expect(text).toContain("event: service.health-changed");
 
     // Kill the service: health goes red, the event arrives, /health says degraded.
     const i = await hub!.runtime.inspect({ serviceId: "demo", version: "1.0.0" });
     await fetch(new URL("/exit", i.ok ? i.value.baseUrl! : ""), { method: "POST" });
-    await waitFor("unhealthy event on the stream", () => text.includes('"previous":"healthy","current":{"status":"unhealthy"'));
+    await waitFor("unhealthy event on the stream", () => text.includes('"previous":"healthy","current":"unhealthy"'));
     const h = (await (await api("/health")).json()) as { status: string };
     expect(h.status).toBe("degraded");
     await reader.cancel();

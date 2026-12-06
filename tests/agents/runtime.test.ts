@@ -5,7 +5,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { NovaRateLimitedError } from "@nova/contracts/errors/errors";
-import type { AgentHandoffPayload } from "@nova/contracts/events/agent-events";
+import type { AgentHandoffPayload } from "@nova/contracts/events/base-events";
 import type { RunOutcome } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentRuntime } from "@nova/core/agents/runtime";
 import { counter, FakeWorkspaces, harness, OWNER, Pacer, payloadOf, SESSION, settle, spawnReq, worker, type Harness } from "./support.ts";
@@ -86,6 +86,9 @@ describe("four kinds, one machinery", () => {
     const sub = views.find((v) => v.run.kind === "subagent")!;
     expect(sub.run.parentRunId).toBe(k.id);
     expect(sub.run.spawnedBy).toEqual({ kind: "run", ref: k.id });
+    // The subagent's spawn event names its coordinator (the event schema requires it).
+    const subSpawned = h!.events.find((e) => e.type === "agent.spawned" && e.payload.runId === sub.run.id);
+    expect(subSpawned && payloadOf(subSpawned)).toMatchObject({ kind: "subagent", parentRunId: k.id });
     expect(must(await rt.get(k.id)).result?.summary).toBe("child said: counted to 1");
     expect(new Set(views.map((v) => v.run.kind))).toEqual(new Set(["worker", "scheduled", "idle", "subagent"]));
   });

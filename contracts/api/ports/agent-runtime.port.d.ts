@@ -1,5 +1,5 @@
 import type { JsonValue, NovaErrorWire } from "../errors/errors.ts";
-import type { AgentHandoffPayload } from "../events/agent-events.ts";
+import type { AgentHandoffPayload } from "../events/base-events.ts";
 import type { Run, RunOrigin } from "../schemas/run.ts";
 import type { ApprovalTier, Namespace, Result, ServiceHealth } from "./primitives.ts";
 export type RunKind = Run["kind"];
