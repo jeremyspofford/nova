@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyspofford/nova/apps/novad/internal/hubclient"
 	"github.com/jeremyspofford/nova/apps/novad/internal/identity"
 	"github.com/jeremyspofford/nova/apps/novad/internal/mesh"
+	"github.com/jeremyspofford/nova/apps/novad/internal/seats"
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
 )
 
@@ -55,6 +56,11 @@ type Agent struct {
 	Log    func(format string, args ...any)
 	// ProbeTimeout for one direct peer probe. Default 1.5 s.
 	ProbeTimeout time.Duration
+	// Seats drives the seats in this machine's allow-list; nil: no seat driving.
+	Seats *seats.Runner
+	// pollSeats and postSeatEvents stand in for the hub's seat routes in tests.
+	pollSeats      func(ctx context.Context, req seats.PollRequest, res *seats.PollResponse) error
+	postSeatEvents func(ctx context.Context, req seats.EventsRequest, res *seats.EventsResponse) error
 
 	started time.Time
 	port    int
@@ -125,6 +131,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		a.Log("local status on http://%s/health", ln.Addr())
+	}
+	if a.Seats != nil {
+		seatCtx, stopSeats := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); a.runSeats(seatCtx) }()
+		defer func() { stopSeats(); <-done }()
+		a.Log("seats: driving %d seat(s) from this machine's seat list", len(a.Seats.Config.Seats))
 	}
 	wait := time.Duration(0)
 	failures := 0

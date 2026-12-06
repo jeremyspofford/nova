@@ -114,7 +114,7 @@ describe("hub chat API", () => {
     const body = (await created.json()) as { error: { code: string; message: string } };
     expect(body.error.code).toBe("unavailable");
     expect(body.error.message).toBe(
-      "No model seat is connected yet, so nothing can answer. Claude (subscription): it is not connected yet. Codex (subscription): it is not connected yet. Qwen (local): it is not connected yet.",
+      "No model seat is connected yet, so nothing can answer. Claude (subscription): it is not connected: no paired machine named beelink offers it. Codex (subscription): it is not connected: no paired machine named dell offers it. Qwen (local): it is not connected yet.",
     );
     const seats = (await (await api("/api/seats?namespace=personal")).json()) as { seats: { connected: boolean }[]; pick: { seatId: string | null } };
     expect(seats.seats.map((s) => s.connected)).toEqual([false, false, false]);
@@ -128,7 +128,7 @@ describe("hub chat API", () => {
     expect(created.status).toBe(201);
     const { session, pick } = (await created.json()) as { session: { id: string; seatId: string; machine: string }; pick: { reason: string } };
     expect(session).toMatchObject({ seatId: "local-qwen", machine: "dell" });
-    expect(pick.reason).toBe("Qwen (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected yet. Qwen (local) is the first seat in your order that can.");
+    expect(pick.reason).toBe("Qwen (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it. Qwen (local) is the first seat in your order that can.");
     up = false; // the connection goes away before the message is posted
 
     const posted = await postJson(`/api/sessions/${session.id}/messages`, { text: "Remind me: the Dell is node 8950-chat-api." });
@@ -175,7 +175,7 @@ describe("hub chat API", () => {
     const codex = (await (await api("/api/seats?namespace=personal&seat=codex-sub")).json()) as { pick: { seatId: string; reason: string } };
     expect(codex.pick.seatId).toBe("local-qwen");
     expect(codex.pick.reason).toBe(
-      "You asked for Codex (subscription), but it is not connected yet. Using Qwen (local) instead. Qwen (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected yet. Qwen (local) is the first seat in your order that can.",
+      "You asked for Codex (subscription), but it is not connected: no paired machine named dell offers it. Using Qwen (local) instead. Qwen (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it. Qwen (local) is the first seat in your order that can.",
     );
 
     // Signed in, not allowed: a namespace outside the principal's is 403 (main's rule since #5).

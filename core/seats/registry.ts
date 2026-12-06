@@ -22,6 +22,14 @@ export interface SeatRegistryOptions {
    * connection is "not connected yet", a hard block with its own reason.
    */
   connected: (seat: Seat) => boolean;
+  /** Why a seat is not connected, in plain words (e.g. "its machine is offline"); undefined: the plain "not connected yet". */
+  whyNotConnected?: (seat: Seat) => string | undefined;
+  /**
+   * What the thing serving a seat reports about it now (a driven seat's
+   * machine says its CLI is missing: offline with that reason). Checked after
+   * the registry's own marks; undefined: nothing to add.
+   */
+  reportedAvailability?: (seat: Seat) => SeatAvailability | undefined;
   now?: () => Date;
 }
 
@@ -40,6 +48,8 @@ export class SeatRegistry {
   readonly #offline = new Map<string, { reason: string; until?: string }>();
   readonly #now: () => Date;
   readonly #connected: (seat: Seat) => boolean;
+  readonly #why: ((seat: Seat) => string | undefined) | undefined;
+  readonly #reported: ((seat: Seat) => SeatAvailability | undefined) | undefined;
 
   constructor(options: SeatRegistryOptions) {
     const ids = new Set<string>();
@@ -54,6 +64,8 @@ export class SeatRegistry {
     for (const [id, until] of Object.entries(options.usageLimitedUntil ?? {})) this.#limited.set(id, until);
     this.#now = options.now ?? (() => new Date());
     this.#connected = options.connected;
+    this.#why = options.whyNotConnected;
+    this.#reported = options.reportedAvailability;
   }
 
   get defaultSeatId(): string | undefined {
@@ -104,6 +116,13 @@ export class SeatRegistry {
     return this.#seats.filter((s) => this.canSee(viewer, s)).map((s) => structuredClone(s));
   }
 
+  /** Why the seat is not connected, in plain words; undefined when it is, or when nothing more is known than "not connected yet". */
+  whyNotConnected(id: string): string | undefined {
+    const s = this.#seats.find((x) => x.id === id);
+    if (s === undefined || this.isConnected(id)) return undefined;
+    return this.#why?.(structuredClone(s));
+  }
+
   availability(id: string): SeatAvailability {
     const off = this.#offline.get(id);
     if (off !== undefined) {
@@ -115,7 +134,9 @@ export class SeatRegistry {
       if (new Date(until).getTime() > this.#now().getTime()) return { state: "usage-limited", until };
       this.#limited.delete(id);
     }
-    return { state: "available" };
+    const seat = this.#reported ? this.#seats.find((x) => x.id === id) : undefined;
+    const reported = seat ? this.#reported?.(structuredClone(seat)) : undefined;
+    return reported ?? { state: "available" };
   }
 
   /** `until` is clamped to a real date at most MAX_MARK_MS ahead (a provider's retry-after can be anything). */
@@ -149,6 +170,7 @@ export class SeatRegistry {
         someHidden: seats.length < this.#seats.length,
         localOnly: (ns) => this.isLocalOnly(ns),
         connected: (s) => this.isConnected(s.id),
+        whyNotConnected: (s) => this.whyNotConnected(s.id),
       },
       request,
     );
