@@ -31,7 +31,11 @@
         "body": { "description": "File content (Markdown).", "type": "string" },
         "tags": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 }, "uniqueItems": true },
         "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "provenance": { "$ref": "common.schema.json#/$defs/Provenance" },
+        "provenance": {
+          "description": "Where and when the memory came from. Set when it is created and kept as it is by every later update through Nova (only observedAt may be corrected); the latest edit is in lastEdit.",
+          "$ref": "common.schema.json#/$defs/Provenance"
+        },
+        "lastEdit": { "$ref": "#/$defs/MemoryEdit" },
         "updatedAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
         "deletion": {
           "title": "LiveDeletionState",
@@ -57,8 +61,27 @@
         "tags": false,
         "contentSha256": false,
         "provenance": false,
+        "lastEdit": false,
         "updatedAt": false,
         "deletion": { "$ref": "#/$defs/DeletionState" }
+      }
+    },
+    "MemoryEdit": {
+      "title": "MemoryEdit",
+      "description": "The latest update made through Nova after the memory was created: when, who, through what, and which fields it changed. Absent on a memory never updated through Nova. An edit made by hand in the file is not attributed (Nova cannot know who made it); updatedAt still moves.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "author", "source"],
+      "properties": {
+        "at": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "author": { "$ref": "common.schema.json#/$defs/Actor" },
+        "source": { "$ref": "common.schema.json#/$defs/Provenance/properties/source" },
+        "fields": {
+          "description": "What this edit changed. observedAt is part of the provenance, but a change to it is the editor's claim, named here, not the original author's.",
+          "type": "array",
+          "items": { "type": "string", "enum": ["body", "title", "tags", "observedAt"] },
+          "uniqueItems": true
+        }
       }
     },
     "DeletionTarget": {

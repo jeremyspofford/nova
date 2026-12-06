@@ -12,6 +12,8 @@
 //   "health":  { "intervalOverrideMs": 2000 },    // optional HealthPolicy overrides
 //   "eventNamespace": "system",                   // namespace of service health events
 //   "devAuthNamespaces": ["system"],              // what the dev principal may see
+//   "memory": { "root": "../../../.tmp/memory",   // memory files; default <dataDir>/memory
+//               "device": "dev" },                // journal shard device id; default "hub"
 //   "devices": { "heartbeatMs": 15000,            // optional: heartbeat interval asked of novad,
 //                "offlineAfterMs": 50000,         // silence before a device reads offline,
 //                "pairingTtlMs": 600000 }         // how long a pairing code lives
@@ -32,8 +34,11 @@ export interface HubConfig {
   health: Partial<HealthPolicy>;
   eventNamespace: string;
   devAuthNamespaces: string[];
+  memory: { root: string; device: string };
   devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
 }
+
+const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 const HEALTH_KEYS = new Set([
   "defaultIntervalMs", "intervalOverrideMs", "failureThreshold", "startupGraceMs", "retryBaseMs",
@@ -70,13 +75,18 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   if (typeof ns !== "string") problems.push("eventNamespace must be a string");
   const devNs = o["devAuthNamespaces"] ?? [ns];
   if (!Array.isArray(devNs) || devNs.some((n) => typeof n !== "string")) problems.push("devAuthNamespaces must be a list of namespaces");
+  const memory = (o["memory"] ?? {}) as Record<string, unknown>;
+  if (memory["root"] !== undefined && (typeof memory["root"] !== "string" || memory["root"] === "")) problems.push("memory.root must be a path");
+  const device = memory["device"] ?? "hub";
+  if (typeof device !== "string" || !IDENTIFIER.test(device)) problems.push("memory.device must be an identifier like \"beelink\"");
+  for (const k of Object.keys(memory)) if (!["root", "device"].includes(k)) problems.push(`unknown setting "memory.${k}"`);
   const devices = (o["devices"] ?? {}) as Record<string, unknown>;
   for (const [k, v] of Object.entries(devices)) {
     if (!["heartbeatMs", "offlineAfterMs", "pairingTtlMs"].includes(k)) problems.push(`unknown setting "devices.${k}"`);
     else if (typeof v !== "number" || !Number.isInteger(v) || v < 100) problems.push(`devices.${k} must be a whole number of milliseconds, at least 100`);
   }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "devices"].includes(k)) {
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "devices"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
@@ -94,6 +104,10 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     health: health as Partial<HealthPolicy>,
     eventNamespace: ns as string,
     devAuthNamespaces: devNs as string[],
+    memory: {
+      root: typeof memory["root"] === "string" ? resolve(baseDir, memory["root"]) : resolve(baseDir, o["dataDir"] as string, "memory"),
+      device: device as string,
+    },
     devices: devices as HubConfig["devices"],
   };
 }

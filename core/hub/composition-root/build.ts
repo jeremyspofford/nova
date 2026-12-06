@@ -12,6 +12,8 @@
 //   request auth     -> DenyAllRequestAuth, or DevTokenRequestAuth with --dev-auth
 //                       (a random token per start, in <dataDir>/dev-auth-token, 0600)
 //                       (Authentik, #27, will be wired here behind the same port)
+//   memory           -> core/memory FileMemoryStore on config.memory.root, with the
+//                       grep index (vector and Graphiti indexes join the indexes map)
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -25,6 +27,9 @@ import { FileDeviceRegistry } from "../../devices/registry.ts";
 import { deviceValidators } from "@nova/shared/device-validator";
 import { validateEvent } from "@nova/shared/event-validator";
 import { createHubServer } from "../server.ts";
+import { FileMemoryStore } from "../../memory/file-store.ts";
+import { GrepIndex } from "../../memory/grep-index.ts";
+import { memoryValidators } from "@nova/shared/memory-validator";
 import type { HubConfig } from "./config.ts";
 
 export interface BuildOptions {
@@ -52,6 +57,7 @@ export interface Hub {
   readonly bus: InProcessEventBus;
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
+  readonly memory: FileMemoryStore;
   readonly devices: FileDeviceRegistry;
   /** The dev sign-in token, when --dev-auth is on. */
   readonly devToken?: string;
@@ -110,12 +116,23 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log(`event: ${e.type} ${JSON.stringify(e.payload)}`);
   });
 
+  const memory = await FileMemoryStore.open({
+    root: config.memory.root,
+    indexes: { grep: new GrepIndex() },
+    bus,
+    validate: memoryValidators,
+    journal: { device: config.memory.device, agent: "hub", project: "memory", sessionId: `hub-${Date.now().toString(36)}` },
+    log: (l) => log(l),
+  });
+  log(`hub: memory at ${config.memory.root} (${(await memory.health()).message})`);
+
   const server = createHubServer({
     services: manager,
     auth,
     bus,
+    memory,
     devices,
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth, devices },
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, devices },
     version: options.version ?? "0.0.0",
     publicHosts: config.listen.publicHosts,
     allowedOrigins: config.allowedOrigins,
@@ -127,6 +144,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     bus,
     manager,
     runtime,
+    memory,
     devices,
     ...(devToken !== undefined ? { devToken } : {}),
     listen: () =>
