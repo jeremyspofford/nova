@@ -64,14 +64,28 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   by sequence number. A coordinator's step without a slot waits for the
   slot. `maxDurationSeconds` counts running time only (`runningMs`). A
   runtime write error is never recorded as the worker failing.
+- PR #6 fourth review fixes (2026-12-06): one run never has two calls of
+  worker.run() at work: a run holds its abandoned call (`Live.previous`)
+  until the worker's call has really ended, also past `abortDrainMs` (the
+  machine/seat slot is still freed at `abortDrainMs`; documented in the
+  port); pause+resume, preempt+end and a failed-write re-queue all wait. A
+  worker's raw exception is recorded by class only (no message reaches
+  `GET /api/agents/:id`). `POST /api/agents/:id/pause|resume|stop|answer`
+  are owner-only (403 otherwise); reading stays namespace-scoped. A slotless
+  coordinator's spend counts toward its envelope and the daily cap when it
+  is reported. `writeJsonAtomic` fsyncs the directory after the rename.
+  `#blocker` no longer mutates the run; the seat/machine are written with
+  the start.
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
   `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
   third review: read-only runs/ repros, port Results, live work and budget
   stops under a failing disk, slot holds, handoff seq, slotless steps,
-  running time), `crash.test.ts` (2:
+  running time), `review4.test.ts` (9, fourth review), `run-files.test.ts`
+  (4, directory fsync), `crash.test.ts` (2:
   a crash after every write, spend exact, no duplicate subagent), API e2e,
-  `tests/contract/agent-runtime/` (runtime port suite, 11 incl. "no run
-  running without a worker, also when writes fail", + 4 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
+  `tests/contract/agent-runtime/` (runtime port suite, 12 incl. "no run
+  running without a worker, also when writes fail" and "one run never has
+  two calls of run() at work", + 5 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
   count-files, counter, paidCalls, fakeSeatWorker + broken workers),
   workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
   (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from

@@ -7,7 +7,7 @@ import { ok } from "@nova/contracts/errors/result";
 import type { AgentRuntimePort, HandoffHandler } from "@nova/contracts/ports/agent-runtime.port";
 import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
 import { openCoreRuntime } from "./core-runtime.ts";
-import { checkDailyCapLateSpend, checkHandoffs, checkNoStrandedRuns, checkSlots, type MakeRuntime } from "./suite.ts";
+import { checkDailyCapLateSpend, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, type MakeRuntime } from "./suite.ts";
 
 /** Wraps every worker's run(); the runtime underneath is the real one. */
 function withWorkers(wrap: (w: AgentWorker, rt: () => AgentRuntimePort) => AgentWorker): MakeRuntime {
@@ -100,5 +100,28 @@ describe("the agent runtime contract suite fails broken runtimes", () => {
       },
     }));
     expect(await checkNoStrandedRuns(make)).toContainEqual(expect.stringMatching(/is running with no worker call at work and no subagent wait/));
+  });
+
+  it("a runtime that takes an aborted call for ended while its worker is still at work (the fourth review's double call)", async () => {
+    // Once the signal aborts, the call reports itself done at once, while
+    // the worker underneath goes on with the request it already sent.
+    const make = withWorkers((w) => ({
+      ...w,
+      run: (ctx: WorkContext) => {
+        const inner = w.run(ctx)[Symbol.asyncIterator]();
+        const aborted = new Promise<IteratorResult<WorkStep>>((resolve) => {
+          ctx.signal.addEventListener("abort", () => resolve({ done: true, value: undefined }), { once: true });
+        });
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: () => (ctx.signal.aborted ? Promise.resolve({ done: true as const, value: undefined }) : Promise.race([inner.next(), aborted])),
+              return: async (): Promise<IteratorResult<WorkStep>> => ({ done: true, value: undefined }),
+            };
+          },
+        };
+      },
+    }));
+    expect(await checkOneCallPerRun(make)).toContainEqual(expect.stringMatching(/had 2 calls of run\(\) at work at once/));
   });
 });

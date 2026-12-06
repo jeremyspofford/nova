@@ -16,7 +16,9 @@ import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { processFixtures as fx } from "../contract/service-runtime/process-fixtures.ts";
 import { waitFor } from "../contract/wait.ts";
-import { counter, Pacer } from "../agents/support.ts";
+import { counter, harness, Pacer, settle, spawnReq, worker } from "../agents/support.ts";
+import { ok } from "@nova/contracts/errors/result";
+import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 
 let dataDir: string;
 let hub: Hub | undefined;
@@ -471,6 +473,101 @@ describe("hub API: background agents", () => {
     await startWithAgents();
     const body = (await (await api("/health")).json()) as { components: Record<string, { status: string }> };
     expect(body.components["agents"]?.status).toBe("healthy");
+  });
+});
+
+describe("hub API: only the owner controls and answers background runs (fourth review)", () => {
+  /** A hub server whose every caller is the given principal kind, over a real agent runtime. */
+  async function serve(kind: Principal["kind"]) {
+    const h = harness();
+    const pacer = new Pacer();
+    const asker = worker("asker", async function* (ctx) {
+      if (ctx.answers.length === 0) {
+        yield { type: "park", question: "Which folder?" };
+        return;
+      }
+      yield { type: "result", summary: "ok" };
+    });
+    const rt = await h.open({ workers: [counter("count", pacer).worker, asker] });
+    const auth: RequestAuthPort = {
+      authenticate: async () => ok({ id: `${kind}-1`, kind, via: "test", namespaces: ["personal"] }),
+      health: async () => ({ status: "healthy", checkedAt: new Date().toISOString() }),
+    };
+    const services = { list: async () => ({ ok: true, value: [] }) } as unknown as ServiceManagerPort;
+    const server = createHubServer({ services, auth, bus: h.bus, agents: rt, components: {}, version: "test", log: () => {} });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const call = (path: string, method = "GET", body?: unknown) =>
+      fetch(base + path, { method, ...(body !== undefined ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) });
+    const close = async () => {
+      await new Promise<void>((r) => server.close(() => r()));
+      await rt.close();
+      rmSync(h.dir, { recursive: true, force: true });
+    };
+    return { rt, call, close };
+  }
+
+  for (const kind of ["user", "service", "device"] as const) {
+    it(`a ${kind} principal may read runs in its namespaces but not pause, resume, stop or answer them (403)`, async () => {
+      const { rt, call, close } = await serve(kind);
+      try {
+        const counting = await rt.spawn(spawnReq("count", { input: { total: 3 } }));
+        const parked = await rt.spawn(spawnReq("asker"));
+        if (!counting.ok || !parked.ok) throw new Error("spawn failed");
+        await settle();
+        expect((await call("/api/agents")).status).toBe(200);
+        expect((await call(`/api/agents/${counting.value.id}`)).status).toBe(200);
+        for (const action of ["pause", "resume", "stop"]) {
+          const r = await call(`/api/agents/${counting.value.id}/${action}`, "POST", {});
+          expect(r.status).toBe(403);
+          expect(((await r.json()) as { error: { code: string } }).error.code).toBe("permission-denied");
+        }
+        const a = await call(`/api/agents/${parked.value.id}/answer`, "POST", { answer: "docs" });
+        expect(a.status).toBe(403);
+        expect((await rt.get(counting.value.id)).ok && ((await rt.get(counting.value.id)) as { value: { run: { status: string } } }).value.run.status).toBe("running");
+        expect(((await rt.get(parked.value.id)) as { value: { run: { status: string } } }).value.run.status).toBe("parked");
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  it("the owner may pause, resume, stop and answer", async () => {
+    const { rt, call, close } = await serve("owner");
+    try {
+      const counting = await rt.spawn(spawnReq("count", { input: { total: 3 } }));
+      const parked = await rt.spawn(spawnReq("asker"));
+      if (!counting.ok || !parked.ok) throw new Error("spawn failed");
+      await settle();
+      expect((await call(`/api/agents/${counting.value.id}/pause`, "POST", {})).status).toBe(200);
+      expect((await call(`/api/agents/${counting.value.id}/resume`, "POST", {})).status).toBe(200);
+      expect((await call(`/api/agents/${counting.value.id}/stop`, "POST", {})).status).toBe(200);
+      expect((await call(`/api/agents/${parked.value.id}/answer`, "POST", { answer: "docs" })).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("hub API: a worker's exception text never reaches GET /api/agents/:id (fourth review)", () => {
+  it("a worker that throws an error quoting a path: the run's error carries the class only", async () => {
+    const thrower = worker("thrower", async function* () {
+      yield { type: "progress", note: "reading" };
+      throw new Error(`EACCES: permission denied, open '${dataDir}/secret/plan.md'`);
+    });
+    hub = await buildHub(config({ devAuthNamespaces: ["personal"] }), { devAuth: true, version: "0.1.0-test", log: () => {}, workers: [thrower] });
+    await hub.listen();
+    const r = await hub.agents.spawn({
+      kind: "worker", worker: "thrower", goal: "read the plan", spawnedBy: { kind: "session", ref: "chat-1" },
+      authority: { approvalTier: 1, namespaces: ["personal"] }, budget: { limitCents: 10 },
+    });
+    if (!r.ok) throw r.error;
+    await waitFor("failed", async () => ((await (await api(`/api/agents/${r.value.id}`)).json()) as { run: { status: string } }).run.status === "failed");
+    const text = await (await api(`/api/agents/${r.value.id}`)).text();
+    expect(text).not.toContain(dataDir);
+    expect(text).not.toMatch(/secret|EACCES/);
+    const list = await (await api("/api/agents")).text();
+    expect(list).not.toContain(dataDir);
   });
 });
 

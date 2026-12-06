@@ -219,7 +219,8 @@ describe("an abandoned call keeps its slot while it drains (finding 2)", () => {
     must(await rt.resume(run.id));
     await settle();
     expect(p.inFlight).toBe(1);
-    expect(must(await rt.get(run.id)).waiting?.code).toBe("seat-full");
+    // The run waits for its own abandoned call first (fourth review), the seat after.
+    expect(must(await rt.get(run.id)).doing).toMatch(/previous call/);
     let maxInFlight = p.inFlight;
     for (let i = 0; i < 3; i++) {
       p.finishCall();
@@ -234,7 +235,7 @@ describe("an abandoned call keeps its slot while it drains (finding 2)", () => {
     await settle();
   });
 
-  it("the slot is held at most abortDrainMs when the abandoned call never ends", async () => {
+  it("the slot is held at most abortDrainMs when the abandoned call never ends (the run itself waits for its call)", async () => {
     h = harness();
     const p = paidCalls("paid", { seat: {} });
     const rt = await open(h, { workers: [p.worker], seats: [{ id: "s1", provider: "x", machine: "hub", maxConcurrent: 1 }], abortDrainMs: 30 });
@@ -246,8 +247,15 @@ describe("an abandoned call keeps its slot while it drains (finding 2)", () => {
     expect(p.state.started).toBe(1);
     await new Promise((r) => setTimeout(r, 60));
     await settle();
-    expect(p.state.started).toBe(2); // the hung call gave the slot up after 30 ms
+    // The hung call gave the seat up after 30 ms: another run takes it. The
+    // paused-and-resumed run does not: its own call has not ended.
+    const other = must(await rt.spawn(spawnReq("paid", { budget: { limitCents: 1000 } })));
+    await settle();
+    expect(p.state.started).toBe(2);
+    expect((await view(rt, other.id)).run.status).toBe("running");
+    expect((await view(rt, run.id)).run.status).toBe("queued");
     must(await rt.stop(run.id));
+    must(await rt.stop(other.id));
     while (p.finishCall()) await settle();
   });
 });

@@ -29,17 +29,29 @@
 //   A coordinator waiting on its subagents holds no slot and takes one back
 //   before it continues: every awaitSubagent outcome, also for a subagent
 //   that had already finished, is delivered only once the coordinator holds
-//   a slot, so it never works without one. A run's
+//   a slot, so it never works without one. A step it yields while it holds
+//   no slot is applied once it has one back, but the step's spend counts
+//   toward the run's envelope and the day's cap as soon as it is reported.
+//   A run's
 //   spend past its budget envelope stops it with NovaBudgetExceededError.
 //   Background work is paced: once the day's background spend reaches the
 //   daily cap, new runs wait (or are refused, by configuration) and running
 //   runs pause until the next day. Limits apply between steps: the step that
 //   crosses one is kept (its checkpoint saved, its result delivered). Every
 //   cent a worker reports is charged, also spend it reports after its run was
-//   paused, preempted, paced, moved or stopped. A call abandoned while it
-//   held a slot keeps that slot until it has ended (or a bounded drain time
-//   has passed), so a run paused and resumed at once never has two calls of
-//   run() at work on one slot.
+//   paused, preempted, paced, moved or stopped.
+// - One run, one call. A run never has two calls of AgentWorker.run() at
+//   work at once. A call is abandoned when its run is paused, preempted,
+//   paced, moved, re-queued after a failed write or stopped: its signal
+//   aborts, and the run starts no new call until the abandoned one has
+//   really ended (its pending step answered and its iterator returned),
+//   however long that takes; meanwhile the run is queued and says so in
+//   RunView.doing. So two calls never share the run's workspace lease or
+//   checkpoint. The machine/seat slot the abandoned call held stays taken
+//   until it has ended or a bounded drain time (the runtime's abortDrainMs)
+//   has passed, whichever comes first; after that the slot is free for
+//   other runs, so a worker that ignores its abort costs its own run time,
+//   never the whole machine's.
 // - budget.maxDurationSeconds counts only time the run spends running
 //   (including waiting on its subagents); time queued, paused or parked, and
 //   time the hub is down, does not count. A run past it fails with

@@ -23,9 +23,12 @@
 //   checkpoint. What the old call still yields is drained for its spend only
 //   (charged to the run and the day; a bounded wait), never for its effects,
 //   and the slot it held stays taken (a Hold) until that drain ends or
-//   abortDrainMs passes. A step a run yields while it holds no slot (it gave
-//   the slot up in awaitSubagent and did not wait) is applied only once the
-//   pump gives the slot back.
+//   abortDrainMs passes. The run itself starts no new call until the
+//   abandoned one has really ended (Live.previous), also past abortDrainMs:
+//   one run never has two calls at work. A step a run yields while it holds
+//   no slot (it gave the slot up in awaitSubagent and did not wait) is
+//   applied only once the pump gives the slot back; its spend is charged
+//   and checked against the limits at once.
 // - Limits apply between steps: a step is applied (and its spend charged)
 //   first, then the run's envelope and the day's cap are checked.
 // - A checkpoint step commits with one write: the new checkpoint file first
@@ -170,10 +173,23 @@ interface Waiter {
 interface Call {
   machine: string;
   seat?: string;
-  /** The call has ended (and an abandoned call has been drained). */
+  /** The runtime is done with the call (an abandoned one drained, or its drain time passed). */
   settled: boolean;
   /** Set when the call was abandoned holding a slot: gives the slot back. */
   onSettle?: () => void;
+  /**
+   * Resolves when the worker's own call has ended: its last pull answered and
+   * return() done. Unset when it had ended by the time the call settled. An
+   * abandoned call may outlive its drain time; its run starts no new call
+   * until this resolves.
+   */
+  workerEnd?: Promise<void>;
+}
+
+/** Where a queued run starts: the machine, and the seat for a worker that needs one. */
+interface Placement {
+  machine: string;
+  seat?: string;
 }
 
 /** A slot an abandoned call keeps until it has drained (at most abortDrainMs). */
@@ -189,6 +205,13 @@ interface Live {
   abort?: AbortController;
   /** The current call of worker.run(), until it is abandoned or ends. */
   call?: Call;
+  /**
+   * The call abandoned last, until the worker's call has really ended (it
+   * may outlive abortDrainMs). The run starts no new call while it is set:
+   * one run never has two calls of worker.run() at work, nor two holders of
+   * its workspace.
+   */
+  previous?: Call;
   /** Holds a slot (running and not waiting on subagents). */
   active: boolean;
   /** Subagent id -> the coordinator's pending awaitSubagent. */
@@ -287,9 +310,18 @@ function isHandoff(e: BaseEvent): e is AgentHandoffEvent {
   return e.type === "agent.handoff";
 }
 
+/**
+ * A worker's failure as a NovaError. A NovaError is the worker's own,
+ * deliberate report and is kept. Anything else (a raw exception) is recorded
+ * by its kind only, the class name or the value's type: its message may
+ * quote a path, a file's contents or a credential, and the run record is
+ * read back over the hub API.
+ */
 function toNovaError(e: unknown): NovaError {
   if (e instanceof NovaError) return e;
-  return new NovaUpstreamError("the worker failed", { service: "agent-worker", summary: e instanceof Error ? e.message : String(e) });
+  const name = e instanceof Error ? e.constructor.name || e.name : e === null ? "null" : typeof e;
+  const kind = /^[A-Za-z0-9_$]{1,64}$/.test(name) ? name : "Error";
+  return new NovaUpstreamError("the worker failed", { service: "agent-worker", summary: kind });
 }
 
 function dollars(cents: number): string {
@@ -993,48 +1025,50 @@ export class AgentRuntime implements AgentRuntimePort {
     // Queued runs, oldest first.
     for (const live of this.#sorted()) {
       if (live.file.run.status !== "queued") continue;
-      const blocked = this.#blocker(live);
-      if (blocked !== undefined) {
-        live.waiting = blocked;
+      // Its previous call of worker.run() is still at work (abandoned, and
+      // not ended yet, also past the drain time): one call per run at a time.
+      if (live.previous !== undefined) {
+        delete live.waiting;
+        continue;
+      }
+      const b = this.#blocker(live);
+      if ("waiting" in b) {
+        live.waiting = b.waiting;
         continue;
       }
       delete live.waiting;
-      this.#tryRun(live, "starting it", () => this.#start(live));
+      this.#tryRun(live, "starting it", () => this.#start(live, b.place));
     }
   }
 
   /**
-   * Why a queued run cannot start now, or undefined (and its seat chosen)
-   * when it can. Configuration drift (a worker, machine or seat the run
-   * names that this hub no longer has) is a reason to wait, never a crash.
+   * Why a queued run cannot start now, or where it starts (its seat chosen)
+   * when it can. Changes nothing: #start writes the place with the start.
+   * Configuration drift (a worker, machine or seat the run names that this
+   * hub no longer has) is a reason to wait, never a crash.
    */
-  #blocker(live: Live): RunWaiting | undefined {
+  #blocker(live: Live): { waiting: RunWaiting } | { place: Placement | undefined } {
     const run = live.file.run;
+    const wait = (w: RunWaiting | undefined, place: Placement | undefined) => (w !== undefined ? { waiting: w } : { place });
     const worker = this.#workers.get(live.file.worker);
-    if (!worker) return { code: "worker-unregistered", worker: live.file.worker };
-    if (this.#pacing.overCap()) return { code: "daily-budget" };
-    if (!worker.requires?.seat) return this.#blockedBySlots(run.machine, undefined);
+    if (!worker) return { waiting: { code: "worker-unregistered", worker: live.file.worker } };
+    if (this.#pacing.overCap()) return { waiting: { code: "daily-budget" } };
+    if (!worker.requires?.seat) return wait(this.#blockedBySlots(run.machine, undefined), undefined);
     if (run.seat !== undefined) {
       const seat = this.#seats.get(run.seat);
-      if (!seat) return { code: "seat-unknown", seat: run.seat };
+      if (!seat) return { waiting: { code: "seat-unknown", seat: run.seat } };
       const resting = this.#restingUntil(run.seat);
-      if (resting !== undefined) return { code: "seat-resting", seat: run.seat, until: new Date(resting).toISOString() };
-      const b = this.#blockedBySlots(seat.machine, run.seat);
-      if (b === undefined) run.machine = seat.machine;
-      return b;
+      if (resting !== undefined) return { waiting: { code: "seat-resting", seat: run.seat, until: new Date(resting).toISOString() } };
+      return wait(this.#blockedBySlots(seat.machine, run.seat), { machine: seat.machine, seat: seat.id });
     }
     let why: RunWaiting | undefined;
     for (const s of this.#eligibleSeats(worker)) {
       if (this.#restingUntil(s.id) !== undefined) continue;
       const b = this.#blockedBySlots(s.machine, s.id);
-      if (b === undefined) {
-        run.seat = s.id;
-        run.machine = s.machine;
-        return undefined;
-      }
+      if (b === undefined) return { place: { machine: s.machine, seat: s.id } };
       why ??= b;
     }
-    return why ?? { code: "seat-resting" };
+    return { waiting: why ?? { code: "seat-resting" } };
   }
 
   /** Why a slot on this machine/seat is not free, or undefined. */
@@ -1111,20 +1145,31 @@ export class AgentRuntime implements AgentRuntimePort {
     return [...this.#seats.values()].filter((s) => !providers || providers.includes(s.provider));
   }
 
-  #start(live: Live): void {
-    // Written first: when the write fails the run stays queued.
-    this.#transition(live, { status: "running" }, live.checkpointSeq > 0 ? "resuming from the last checkpoint" : "started");
+  #start(live: Live, place: Placement | undefined): void {
+    // Written first, with the seat and machine it starts on: when the write
+    // fails the run stays queued, where it was.
+    this.#transition(live, { status: "running" }, live.checkpointSeq > 0 ? "resuming from the last checkpoint" : "started", place && ((f) => {
+      f.run.machine = place.machine;
+      if (place.seat !== undefined) f.run.seat = place.seat;
+    }));
     live.active = true;
     live.generation++;
     const gen = live.generation;
     const call: Call = { machine: live.file.run.machine ?? this.#defaultMachine, ...(live.file.run.seat !== undefined ? { seat: live.file.run.seat } : {}), settled: false };
     live.call = call;
-    this.#execute(live, gen)
-      .catch((e: unknown) => this.#storageFault(live, gen, e))
+    this.#execute(live, gen, call)
+      .catch((e: unknown) => this.#storageFault(live, gen, e, call))
       .finally(() => {
         call.settled = true;
         if (live.call === call) delete live.call;
         call.onSettle?.();
+        // The run may start its next call once the worker's own call has
+        // ended too (an abandoned call may outlive the drain).
+        void (call.workerEnd ?? Promise.resolve()).then(() => {
+          if (live.previous !== call) return;
+          delete live.previous;
+          this.#pump();
+        });
       });
   }
 
@@ -1136,14 +1181,14 @@ export class AgentRuntime implements AgentRuntimePort {
    * run once the disk takes writes again. Nothing about the failure goes
    * into the run record. Resolves when the abandoned call has drained.
    */
-  async #storageFault(live: Live, gen: number, e: unknown, iterator?: AsyncIterator<WorkStep>): Promise<void> {
+  async #storageFault(live: Live, gen: number, e: unknown, call: Call, iterator?: AsyncIterator<WorkStep>): Promise<void> {
     this.#dirty.add(live.file.run.id);
     this.#noteFault(`${live.file.run.id}: recording a step`, e);
     if (live.generation !== gen) return;
     this.#deactivate(live);
     this.#requeueOrphan(live);
     this.#pump();
-    if (iterator) await this.#drainAbandoned(live, iterator, undefined);
+    if (iterator) await this.#drainAbandoned(live, call, iterator, undefined);
   }
 
   /**
@@ -1157,7 +1202,7 @@ export class AgentRuntime implements AgentRuntimePort {
     if (this.#orphaned(live)) this.#transition(live, { status: "queued" }, "recovering from a failed write; resuming from the last checkpoint", undefined, true);
   }
 
-  async #execute(live: Live, gen: number): Promise<void> {
+  async #execute(live: Live, gen: number, call: Call): Promise<void> {
     const worker = this.#workers.get(live.file.worker)!;
     const abort = new AbortController();
     live.abort = abort;
@@ -1214,34 +1259,54 @@ export class AgentRuntime implements AgentRuntimePort {
       }
       if (stale()) {
         // Abandoned while this step was in flight: charge what it spent.
-        await this.#drainAbandoned(live, iterator, next);
+        await this.#drainAbandoned(live, call, iterator, next);
         return;
       }
       if (next.done) {
         this.#finish(live, { status: "failed", error: new NovaUpstreamError("the worker stopped without a result", { service: worker.id }) });
         break;
       }
+      let step = next.value;
       if (!live.active) {
         // A step from a run that gave its slot up (it called awaitSubagent
-        // and did not wait): applied only once it has a slot again.
+        // and did not wait): applied only once it has a slot again. Its
+        // spend counts now, toward the run's envelope and the day's cap
+        // (written with the run record), so waiting for a slot never lets a
+        // run spend past either.
+        const cents = step.spentCents;
+        if (cents !== undefined && Number.isInteger(cents) && cents > 0) {
+          try {
+            this.#addSpend(live, cents);
+            this.#write(live);
+            this.#enforce(live);
+          } catch (e) {
+            await this.#storageFault(live, gen, e, call, iterator);
+            return;
+          }
+          step = { ...step, spentCents: 0 };
+          if (stale()) {
+            await this.#drainAbandoned(live, call, iterator, undefined);
+            return;
+          }
+        }
         await new Promise<void>((resolve) => {
           live.slotWaiter = resolve;
           queueMicrotask(() => this.#pump());
         });
         if (stale()) {
-          await this.#drainAbandoned(live, iterator, next);
+          await this.#drainAbandoned(live, call, iterator, { done: false, value: step });
           return;
         }
       }
       let done: boolean;
       try {
-        done = this.#handle(live, gen, next.value);
+        done = this.#handle(live, gen, step);
       } catch (e) {
-        await this.#storageFault(live, gen, e, iterator);
+        await this.#storageFault(live, gen, e, call, iterator);
         return;
       }
       if (done) {
-        void Promise.resolve(iterator.return?.()).catch(() => {});
+        call.workerEnd = Promise.resolve(iterator.return?.()).then(() => {}, () => {});
         break;
       }
     }
@@ -1310,7 +1375,7 @@ export class AgentRuntime implements AgentRuntimePort {
    * most abortDrainMs, and is ended. Spend it reports after that wait is
    * still charged when it arrives.
    */
-  #drainAbandoned(live: Live, iterator: AsyncIterator<WorkStep>, first: IteratorResult<WorkStep> | undefined): Promise<void> {
+  #drainAbandoned(live: Live, call: Call, iterator: AsyncIterator<WorkStep>, first: IteratorResult<WorkStep> | undefined): Promise<void> {
     const id = live.file.run.id;
     const take = (r: IteratorResult<WorkStep>): void => {
       if (!r.done) this.#chargeLate(live, r.value);
@@ -1321,6 +1386,9 @@ export class AgentRuntime implements AgentRuntimePort {
       if (first?.done) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const more = iterator.next().then(take, () => {});
+      // The worker's call has ended once its last pull is answered and
+      // return() is done, which may be long after the drain time.
+      call.workerEnd = more.then(() => Promise.resolve(iterator.return?.())).then(() => {}, () => {});
       const timedOut = await Promise.race([
         more.then(() => false),
         new Promise<boolean>((r) => {
@@ -1329,7 +1397,7 @@ export class AgentRuntime implements AgentRuntimePort {
         }),
       ]);
       clearTimeout(timer);
-      if (timedOut) this.#log(`${id}: an abandoned worker call did not end within ${this.#abortDrainMs} ms of its abort; spend it reports later is still charged`);
+      if (timedOut) this.#log(`${id}: an abandoned worker call did not end within ${this.#abortDrainMs} ms of its abort; spend it reports later is still charged, and the run starts no new call until it ends`);
       void Promise.resolve(iterator.return?.()).catch(() => {});
     })();
     this.#drains.add(drain);
@@ -1611,12 +1679,15 @@ export class AgentRuntime implements AgentRuntimePort {
    * Abandons the current call of worker.run(): ignore what it yields, abort
    * its signal, give its slot up. Called only after the state change that
    * stops it was written. A call that held a slot keeps it (as a hold) until
-   * it has drained, at most abortDrainMs, so a run paused and resumed at once
-   * never has two calls in flight on one slot.
+   * it has drained, at most abortDrainMs; after that the machine/seat slot
+   * is free for other runs. The run itself (live.previous) starts no new
+   * call until the abandoned one has really ended, however long that takes.
    */
   #deactivate(live: Live): void {
     const call = live.call;
     delete live.call;
+    // The run's own hold: it starts no new call until this one has ended.
+    if (call && !call.settled) live.previous = call;
     if (call && !call.settled && live.active) {
       const hold: Hold = { machine: call.machine, ...(call.seat !== undefined ? { seat: call.seat } : {}) };
       this.#holds.add(hold);
@@ -1794,7 +1865,9 @@ export class AgentRuntime implements AgentRuntimePort {
         doing = `waiting for the owner: ${run.parkedQuestion}`;
         break;
       case "queued":
-        doing = live.waiting ? this.#waitingWords(live.waiting) : "queued";
+        doing = live.previous !== undefined
+          ? "waiting for its previous call to end"
+          : live.waiting ? this.#waitingWords(live.waiting) : "queued";
         break;
       case "paused":
         doing = `paused (${run.pauseReason})${run.progress ? `: ${run.progress}` : ""}`;

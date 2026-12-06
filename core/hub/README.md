@@ -25,8 +25,8 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
 | `GET /api/agents?status=running,queued` | background agent runs in the caller's namespaces: `RunView[]` (run, worker, what it is doing, elapsed ms, spend) |
 | `GET /api/agents/:id` | one run (404 when outside the caller's namespaces) |
-| `POST /api/agents/:id/pause` / `resume` / `stop` | owner pause (subagents too) / undo it / cancel (subagents too) |
-| `POST /api/agents/:id/answer` | answer a parked run; body `{ "answer": "..." }` |
+| `POST /api/agents/:id/pause` / `resume` / `stop` | owner pause (subagents too) / undo it / cancel (subagents too); the owner only (403 for any other principal) |
+| `POST /api/agents/:id/answer` | answer a parked run; body `{ "answer": "..." }`; the owner only (403 for any other principal) |
 | `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
 | `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
 | `GET /api/pairings/:id` | owner: one pairing, with the claimed key's fingerprint to compare |

@@ -25,6 +25,9 @@
 // - checkpoint / resume over the same files, spend neither lost nor doubled;
 // - interactive work preempts and refuses unknown machines;
 // - retention deletes finished runs past the window;
+// - one run, one call: a run paused and resumed, or preempted, at once, or
+//   resumed after its abandoned call's drain time, starts no new call of
+//   worker.run() until the old one has ended;
 // - no run is left running without a worker: after every pump, also while
 //   the data directory is read-only and after it is writable again, every
 //   run the runtime says is running has a call of worker.run() at work
@@ -594,6 +597,82 @@ export async function checkNoStrandedRuns(make: MakeRuntime): Promise<string[]> 
   return env.dispose([...violations]);
 }
 
+/**
+ * One run, one call of worker.run() at a time: a run paused and resumed at
+ * once, preempted by live work that ends at once, or resumed long after its
+ * abandoned call's drain time, starts no new call until the old one has
+ * ended. The worker's paid calls ignore the abort (a request already sent),
+ * so the old call ends only when the test finishes its call. Every cent of
+ * both calls is charged.
+ */
+export async function checkOneCallPerRun(make: MakeRuntime): Promise<string[]> {
+  const violations = new Set<string>();
+  const scenarios: Array<[string, (rt: AgentRuntimePort, id: string) => Promise<void>]> = [
+    ["paused and resumed at once", async (rt, id) => {
+      await rt.pause(id);
+      await rt.resume(id);
+    }],
+    ["preempted by live work that ended at once", async (rt) => {
+      const lease = rt.beginInteractive({ machine: "hub" });
+      if (lease.ok) lease.value.end();
+    }],
+    ["resumed after its abandoned call's drain time", async (rt, id) => {
+      await rt.pause(id);
+      await new Promise((r) => setTimeout(r, 250)); // real time: past any drain bound the suite configures
+      await rt.resume(id);
+    }],
+  ];
+  for (const [label, act] of scenarios) {
+    const env = new Env(make);
+    const paid = paidCalls("paid");
+    const live = new Map<string, number>();
+    let max = 0;
+    const counted: AgentWorker = {
+      ...paid.worker,
+      run: (ctx) => (async function* () {
+        const id = ctx.run.id;
+        live.set(id, (live.get(id) ?? 0) + 1);
+        max = Math.max(max, live.get(id)!);
+        try {
+          yield* paid.worker.run(ctx);
+        } finally {
+          live.set(id, live.get(id)! - 1);
+        }
+      })(),
+    };
+    const s = await env.open([counted]);
+    const a = await s.runtime.spawn(spawnReq("paid", { input: { centsPerCall: 30 }, budget: { limitCents: 1000 } }));
+    if (!a.ok) {
+      violations.add(`spawn failed: ${a.error.code}`);
+      await env.dispose([]);
+      continue;
+    }
+    await settle();
+    await act(s.runtime, a.value.id);
+    for (let i = 0; i < 5; i++) {
+      s.tick();
+      await settle(5);
+    }
+    if (max > 1) violations.add(`a run ${label} had ${max} calls of run() at work at once`);
+    paid.finishCall(); // the old call's request ends; it stops
+    for (let i = 0; i < 5; i++) {
+      s.tick();
+      await settle(5);
+    }
+    const v = await view(s.runtime, a.value.id);
+    if (v?.run.status !== "running") violations.add(`a run ${label} is ${v?.run.status} once its old call ended, not running again`);
+    paid.finishCall();
+    await settle(10);
+    if (max > 1) violations.add(`a run ${label} had ${max} calls of run() at work at once`);
+    const after = await view(s.runtime, a.value.id);
+    if (after?.spentCents !== 60) violations.add(`a run ${label} shows ${after?.spentCents} spent; its calls cost 60`);
+    await s.runtime.stop(a.value.id);
+    while (paid.finishCall()) await settle(5);
+    await env.dispose([]);
+  }
+  return [...violations];
+}
+
 export function agentRuntimeContract(name: string, make: MakeRuntime): void {
   describe(`agent runtime contract: ${name}`, () => {
     it("never more working runs than slots, also when coordinators race their waits", async () => expect(await checkSlots(make)).toEqual([]));
@@ -607,5 +686,6 @@ export function agentRuntimeContract(name: string, make: MakeRuntime): void {
     it("interactive work preempts", async () => expect(await checkInteractive(make)).toEqual([]));
     it("retention", async () => expect(await checkRetention(make)).toEqual([]));
     it("no run is left running without a worker, also when writes fail", async () => expect(await checkNoStrandedRuns(make)).toEqual([]));
+    it("one run never has two calls of run() at work", async () => expect(await checkOneCallPerRun(make)).toEqual([]));
   });
 }

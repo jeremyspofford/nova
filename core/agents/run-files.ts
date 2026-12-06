@@ -23,8 +23,8 @@
 // everything from these files.
 
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { JsonValue } from "@nova/contracts/errors/errors";
 import type { Result } from "@nova/contracts/errors/result";
 import type { OwnerAnswer } from "@nova/contracts/ports/agent-worker.port";
@@ -83,10 +83,31 @@ const CHECKPOINT_NAME = /^([A-Za-z0-9_-]+)\.(\d+)\.json$/;
 /** What reading a checkpoint found. */
 export type CheckpointRead = { ok: true; checkpoint: CheckpointFile } | { ok: false; why: "missing" | "not valid JSON" | "not a checkpoint" };
 
+/**
+ * Writes a JSON file so that a crash leaves either the old file or the new
+ * one: the content goes to a temporary file, flushed, which is renamed over
+ * the target; then the directory is synced, so the rename itself survives a
+ * power loss. A platform that cannot sync a directory (EINVAL, EISDIR) skips
+ * that step. Any other failure throws (the caller treats the write as
+ * failed and writes again), also when it comes after the rename.
+ */
 export function writeJsonAtomic(path: string, value: unknown): void {
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flush: true });
   renameSync(tmp, path);
+  syncDir(dirname(path));
+}
+
+function syncDir(dir: string): void {
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    if (code !== "EINVAL" && code !== "EISDIR") throw e;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function readJson(path: string): unknown {

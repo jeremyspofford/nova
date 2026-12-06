@@ -330,6 +330,10 @@ export function createHubServer(options: HubServerOptions): Server {
       return sendError(res, found.ok ? new NovaNotFoundError(`no run "${id}"`) : found.error);
     }
     if (parts.length === 3 && method === "GET") return send(res, 200, found.value);
+    // Reading is namespace-scoped; controlling a run and answering its
+    // question are the owner's (spec 13: "a question only the owner can
+    // answer"), the same way pairing is.
+    if (method === "POST" && principal.kind !== "owner") throw refused(403, "only the owner can pause, resume, stop or answer a background run");
     if (parts.length === 4 && method === "POST" && (action === "pause" || action === "resume" || action === "stop")) {
       const r = await agents[action](id);
       if (r.ok && r.value.status !== found.value.run.status) log(`${principal.id} ${action === "stop" ? "stopped" : `${action}d`} run ${id}`);
