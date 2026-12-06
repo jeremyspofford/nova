@@ -29,5 +29,40 @@ async (page) => {
       }
     }
   }
+  // The composer after a refused send: the text stays, with a "Not sent" line.
+  for (const [device, width, height] of devices) {
+    await page.setViewportSize({ width, height });
+    for (const theme of themes) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.goto(`${base}?screen=chat`);
+      await page.waitForLoadState("networkidle");
+      await page.click(".nova-composer textarea");
+      await page.keyboard.type("Merge #3 once Codex approves.");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".nova-composer-feedback");
+      await page.screenshot({ path: `${out}/states/chat-not-sent-${device}-${theme}.png` });
+      written.push(`states/chat-not-sent-${device}-${theme}.png`);
+    }
+  }
+
+  // The desktop sidebar fitting: loaded fresh at a small size, and resized
+  // live (no reload) from 1440x900 down and back up.
+  for (const theme of themes) {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    for (const [w, h] of [[1100, 600], [1100, 480], [1024, 400]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await shoot("screen=chat", `graphite/chat-desktop-${w}x${h}-${theme}.png`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${base}?screen=chat`);
+    await page.waitForLoadState("networkidle");
+    for (const [w, h] of [[1100, 480], [1024, 400], [1440, 900]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.waitForTimeout(200);
+      const path = `graphite/resize-chat-from-1440x900-to-${w}x${h}-${theme}.png`;
+      await page.screenshot({ path: `${out}/${path}` });
+      written.push(path);
+    }
+  }
   return written.length;
 }

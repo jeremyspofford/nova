@@ -163,12 +163,18 @@ export function SessionList({ groups, selectedId, empty, onOpen, fit }: SessionL
     if (box.scrollHeight > box.clientHeight + 0.5 && count > 0) setCount(count - 1);
   });
 
-  // When the box changes size, start again from the full list.
+  // When the box changes size, start again from the full list. The pass
+  // counter forces a render (and so a fitting pass) even when count already
+  // equals total -- otherwise React skips the render and a shrinking box is
+  // left overflowing.
+  const [, setPass] = useState(0);
   useEffect(() => {
     const box = ref.current?.parentElement;
     if (!fit || !box || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (box.clientHeight !== measured.current) setCount(total);
+      if (box.clientHeight === measured.current) return;
+      setCount(total);
+      setPass((p) => p + 1);
     });
     ro.observe(box);
     return () => ro.disconnect();

@@ -10,7 +10,7 @@ import "../src/styles/index.css";
 import { AppShell, SessionList, StatusText } from "../src/index.ts";
 import type { Destination, SessionGroupData } from "../src/index.ts";
 import { ChatScreen, SessionsScreen } from "./Chat.tsx";
-import { conversationSessionId, hubFooter, sessionGroups } from "./data.ts";
+import { conversationSessionId, hubFooter, lastSeen, sessionGroups } from "./data.ts";
 import { HomeScreen } from "./Home.tsx";
 
 export type GalleryState = "ready" | "loading" | "empty" | "error" | "hub-offline" | "service-down";
@@ -37,15 +37,13 @@ function groupsFor(s: GalleryState): SessionGroupData[] {
     ...g,
     machineState: s === "hub-offline" ? ("off" as const) : g.machineState,
     machineStatus: s === "hub-offline" ? "Unknown" : g.machineStatus,
-    sessions: g.sessions.map((x) => ({
-      ...x,
-      status:
-        s === "hub-offline" && x.status === "live"
-          ? ("off" as const)
-          : s === "service-down" && x.agent === "Claude" && x.status === "live"
-            ? ("down" as const)
-            : x.status,
-    })),
+    sessions: g.sessions.map((x) => {
+      const unknown = s === "hub-offline" && x.status === "live";
+      const notResponding = s === "service-down" && x.agent === "Claude" && x.status === "live";
+      if (!unknown && !notResponding) return x;
+      // Not known to be running now: show when it was last seen, not "now".
+      return { ...x, status: unknown ? ("off" as const) : ("down" as const), meta: lastSeen(x.updated) };
+    }),
   }));
 }
 

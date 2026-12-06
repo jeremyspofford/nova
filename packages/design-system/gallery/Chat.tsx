@@ -15,8 +15,8 @@ import type { OrbState, SessionGroupData } from "../src/index.ts";
 import { conversationSessionId, sessionGroups } from "./data.ts";
 import type { GalleryState } from "./main.tsx";
 
-/** The gallery has nowhere to send to: Send is enabled, but the draft is kept. */
-const nowhere = () => false;
+/** The gallery has nowhere to send to: Send is enabled, the draft is kept, and the composer says why. */
+const nowhere = () => ({ notSent: "the gallery is not connected to a hub" });
 
 function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: string; onBack: () => void }) {
   const s = sessionGroups.flatMap((g) => g.sessions.map((x) => ({ ...x, machine: g.machine }))).find((x) => x.id === sessionId);
@@ -70,7 +70,7 @@ function Conversation() {
         <p>Codex reviewed PRs #1, #2 and #3 and asked for changes on all three.</p>
       </Message>
       <Message from="nova" time="22:56" dateTime="2026-12-05T22:56">
-        <p>Working through the review findings on #3. The design system now has 92 passing tests.</p>
+        <p>Working through the review findings on #3. The repo now has 92 passing tests.</p>
       </Message>
     </MessageList>
   );

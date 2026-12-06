@@ -25,3 +25,9 @@ export const sessionGroups: SessionGroupData[] = [
 export const conversationSessionId = "dell-claude-design";
 
 export const hubFooter = { live: "Hub: Beelink · online", offline: "Hub: Beelink · not answering" };
+
+/**
+ * Quiet metadata for a session whose state is unknown or not responding: the
+ * last time it was seen to change (from `updated`), never "now".
+ */
+export const lastSeen = (updated: string): string => `last seen ${updated.slice(11, 16)}`;

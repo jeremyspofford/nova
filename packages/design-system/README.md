@@ -17,7 +17,7 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 | `Orb` | The Nova mark: the owner's artwork, once per view. Glows (accent) only while listening/working. |
 | `SessionList`, `SessionRow` | Sessions grouped machine → agent → project, small live-status dot, quiet metadata on the right. With `fit`, as in the desktop sidebar, it never scrolls: it shows the selected and most recent sessions that fit, then an "All sessions" row that opens the full list as a page in the main surface. |
 | `MessageList`, `Message` | The conversation. No avatars: the owner's messages are right-aligned bubbles, Nova's are left-aligned text. Every message has a time. Code and file lists go in the quiet `panel`. |
-| `Composer` | The message field. The placeholder says who receives it; the hint says the seat or why sending is queued. Without `onSend`, Send is disabled. The draft clears only when `onSend` returns or resolves `true` (sent or queued); on `false` or an error the text stays. |
+| `Composer` | The message field. The placeholder says who receives it; the hint says the seat or why sending is queued. Enter sends, Shift+Enter is a new line (Enter while an input method is composing does not send). Without `onSend`, Send is disabled. `onSend` returns `"sent"`, `{ queued: note }` or `{ notSent: reason }`. On sent or queued only the text that was sent leaves the field, so anything typed while the send was pending stays; queued shows its note under the field. On `notSent` or an error the text stays and a "Not sent — <reason>" line says why. |
 | `Page`, `Section` | The scroll container for a non-chat page; a titled group (a room, scenes). One scroll container per view. |
 | `Tile`, `TileGrid` | One device, one tile (Apple Home). Status in plain words. `on` uses the accent; `unavailable` says "No response". |
 | `Button` | `primary` (one per surface at most), `secondary`, `quiet`. Text says what happens. Icon-only buttons need `label`. |
@@ -29,8 +29,12 @@ Every screen designs five states besides the happy path: loading, empty,
 error, hub-offline, service-down (Chat, Sessions and Home in `gallery/`).
 
 One scroll container per view: the desktop sidebar never scrolls; the view's
-`MessageList` or `Page` is the only thing that does. `gallery/check-gates.js`
-checks this at several viewports, along with CLS and INP (`screenshots/perf.md`).
+`MessageList` or `Page` is the only thing that does. One allowed exception: the
+composer's own field scrolls a long draft once it reaches its maximum height
+(200px), as every chat app's does; `gallery/check-gates.js` skips form fields
+explicitly. It checks this at several viewports and in every state, while
+resizing the window live (large to small and back), along with CLS and INP
+(`screenshots/perf.md`).
 
 Icons come from one set only: `lucide-react`. No emoji, no sparkles, no
 hand-drawn SVG, no gradients, no glass (`src/test/slop.test.ts` enforces this).
@@ -74,9 +78,13 @@ glass, inline SVG or raw colours.
 
 Graphite, light and dark: `screenshots/graphite/<screen>-<device>-<theme>.png`
 (Chat, Sessions and Home, phone 390x844 and desktop 1440x900; plus the desktop
-Chat at 1100x600 and 1100x480 showing the sidebar fitting) and
+Chat loaded at 1100x600, 1100x480 and 1024x400, and
+`resize-chat-from-1440x900-to-<size>-<theme>.png` showing the sidebar re-fitting
+when the window is resized live, down and back up) and
 `screenshots/graphite/composite.png`. The five designed states for Chat,
-Sessions and Home: `screenshots/states/<screen>-<state>-<device>-<theme>.png`.
+Sessions and Home: `screenshots/states/<screen>-<state>-<device>-<theme>.png`,
+plus `states/chat-not-sent-<device>-<theme>.png` (the composer after a refused
+send).
 Before/after for the review fixes: `screenshots/before-after/`. Gate
 measurements: `screenshots/perf.md`.
 
@@ -100,17 +108,24 @@ Chat, Home, the session rows and "All sessions" navigate in place.
 **Content.** Machines are the owner's real machines. Sessions and the
 conversation are real work from this build, with times (ET, 2026-12-05) taken
 from git and GitHub: PR numbers, the CI run time, Codex's review times, the
-test count. Nothing shows an invented duration, latency or result. Two
-exceptions for the owner to rule on:
+test count (92 tests in the repo at the 23:00 commit). Nothing shows an
+invented duration, latency or result. One exception for the owner to rule on:
 
 - The owner's "Graphite." message is shown at 22:27, when the choice landed
   in git; the minute he actually sent it was not recorded.
-- Home is not connected to a real home yet, so its devices and their states
-  (Locked, On · 60%, Heating to 70°) are plausible, not read from his house.
-  They carry no times.
+
+Home shows what is true today: Nova has no home system connected, so its
+default (and empty) state is "No home connected yet". There are no rooms,
+devices or device states in the gallery. The populated Home (rooms, device
+tiles, scenes) will be designed against real device data once the
+home-automation adapter exists. `Tile` and `TileGrid` stay approved for that.
 
 The designed degraded states (hub offline, service down, errors) are
-hypothetical by nature; their wording is real copy, with no invented times.
+hypothetical by nature; their wording is real copy, with no invented times. A
+session whose state is unknown (hub offline) or not responding never says
+"now": it shows when it was last seen, from its last update ("last seen 22:51").
+In the gallery, Send always answers "Not sent — the gallery is not connected to
+a hub": there is nowhere to send to.
 
 Screenshots are taken with the Playwright MCP: run
 `gallery/take-screenshots.js` through `browser_run_code_unsafe` (filename)

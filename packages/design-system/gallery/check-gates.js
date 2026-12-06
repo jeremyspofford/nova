@@ -5,17 +5,49 @@
 // 1. One scroll container per view: at each viewport, for each screen and
 //    state, count the elements whose content overflows vertically and that
 //    scroll (overflow-y auto/scroll), plus the document itself. Must be <= 1.
+//    Form fields are excluded on purpose: the composer's textarea scrolls its
+//    own long draft (max-height 200px), the one allowed exception (README).
+// 1b. Live resizing: load at 1440x900, then resize without reloading to each
+//    smaller viewport and back up (large -> small -> large). After every
+//    resize the sidebar must fit (no clipped rows, "All sessions" fully
+//    visible) and the view must still have at most one scroll container.
 // 2. CLS (layout-shift entries without recent input) <= 0.1 and INP (the
 //    slowest interaction's event duration) <= 200ms, for Chat and Home on
 //    phone and desktop, while clicking tabs and session rows and typing.
 async (page) => {
   const base = "http://127.0.0.1:5199/";
-  const result = { overflow: [], overflowFailures: 0, perf: [] };
+  const result = { overflow: [], overflowFailures: 0, resize: [], resizeFailures: 0, perf: [] };
+
+  // Runs in the page. Form fields (textarea, input, select) are not counted:
+  // the composer's own long draft is the one allowed inner scroll.
+  const measure = () => {
+    const scrolling = [];
+    for (const el of document.querySelectorAll("*")) {
+      if (el.matches("textarea, input, select")) continue;
+      const oy = getComputedStyle(el).overflowY;
+      if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 1) {
+        scrolling.push(el.className || el.tagName.toLowerCase());
+      }
+    }
+    const doc = document.scrollingElement;
+    if (doc && doc.scrollHeight > window.innerHeight + 1) scrolling.push("document");
+    const sidebarRows = document.querySelectorAll(".nova-sidebar .nova-session-row").length;
+    const extra = document.querySelector(".nova-sidebar-extra");
+    let sidebarClipped = extra ? extra.scrollHeight > extra.clientHeight + 1 : false;
+    // "All sessions" must sit fully inside the sidebar box.
+    const all = document.querySelector(".nova-sidebar .nova-session-all");
+    if (extra && all) {
+      const a = all.getBoundingClientRect();
+      const b = extra.getBoundingClientRect();
+      if (a.bottom > b.bottom + 1 || a.top < b.top - 1) sidebarClipped = true;
+    }
+    return { scrolling, sidebarRows, sidebarClipped };
+  };
 
   // ---------- 1. scroll containers ----------
-  const viewports = [[1440, 900], [1280, 720], [1100, 600], [1100, 480], [390, 844]];
+  const viewports = [[1440, 900], [1280, 720], [1100, 600], [1100, 480], [1024, 400], [390, 844]];
   const screens = ["chat", "sessions", "home"];
-  const states = ["ready", "hub-offline", "service-down"];
+  const states = ["ready", "loading", "empty", "error", "hub-offline", "service-down"];
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   for (const [w, h] of viewports) {
     await page.setViewportSize({ width: w, height: h });
@@ -23,21 +55,7 @@ async (page) => {
       for (const state of states) {
         await page.goto(`${base}?screen=${screen}&state=${state}`);
         await page.waitForLoadState("networkidle");
-        const r = await page.evaluate(() => {
-          const scrolling = [];
-          for (const el of document.querySelectorAll("*")) {
-            const oy = getComputedStyle(el).overflowY;
-            if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 1) {
-              scrolling.push(el.className || el.tagName.toLowerCase());
-            }
-          }
-          const doc = document.scrollingElement;
-          if (doc && doc.scrollHeight > window.innerHeight + 1) scrolling.push("document");
-          const sidebarRows = document.querySelectorAll(".nova-sidebar .nova-session-row").length;
-          const extra = document.querySelector(".nova-sidebar-extra");
-          const sidebarClipped = extra ? extra.scrollHeight > extra.clientHeight + 1 : false;
-          return { scrolling, sidebarRows, sidebarClipped };
-        });
+        const r = await page.evaluate(measure);
         const ok = r.scrolling.length <= 1 && !r.sidebarClipped;
         if (!ok) result.overflowFailures++;
         result.overflow.push(
@@ -45,6 +63,24 @@ async (page) => {
             (w > 760 ? ` · sidebar rows ${r.sidebarRows}${r.sidebarClipped ? " CLIPPED" : ""}` : ""),
         );
       }
+    }
+  }
+
+  // ---------- 1b. live resizing, no reload ----------
+  const resizeSteps = [[1440, 900], [1280, 720], [1100, 600], [1100, 480], [1024, 400], [1100, 480], [1100, 600], [1280, 720], [1440, 900]];
+  for (const screen of ["chat", "sessions"]) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${base}?screen=${screen}`);
+    await page.waitForLoadState("networkidle");
+    for (const [w, h] of resizeSteps) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.waitForTimeout(150);
+      const r = await page.evaluate(measure);
+      const ok = r.scrolling.length <= 1 && !r.sidebarClipped;
+      if (!ok) result.resizeFailures++;
+      result.resize.push(
+        `${ok ? "ok  " : "FAIL"} ${screen} resized to ${w}x${h}: ${r.scrolling.length} scrolling [${r.scrolling.join(", ")}] · sidebar rows ${r.sidebarRows}${r.sidebarClipped ? " CLIPPED" : ""}`,
+      );
     }
   }
 
@@ -80,24 +116,24 @@ async (page) => {
       await page.click(".nova-main .nova-session-row:has-text('Design system')"); await settle();
       await page.click(".nova-composer textarea");
       await page.keyboard.type("Merge #3 once Codex approves.", { delay: 30 }); await settle();
+      await page.keyboard.press("Enter"); await settle();
     },
     "chat-phone": async () => {
       await page.click(".nova-composer textarea");
       await page.keyboard.type("Merge #3 once Codex approves.", { delay: 30 }); await settle();
+      await page.click(".nova-composer button[aria-label='Send']"); await settle();
       await page.click(".nova-header-back a"); await settle();
       await page.click(".nova-main .nova-session-row:has-text('Hub skeleton')"); await settle();
       await page.click(".nova-tab:has-text('Home')"); await settle();
       await page.click(".nova-tab:has-text('Chat')"); await settle();
     },
     "home-desktop": async () => {
-      await page.click(".nova-tile:has-text('Porch light')"); await settle();
-      await page.click(".nova-tile:has-text('Good night')"); await settle();
+      await page.click(".nova-button:has-text('Connect a home')"); await settle();
       await page.click(".nova-nav-item:has-text('Chat')"); await settle();
       await page.click(".nova-nav-item:has-text('Home')"); await settle();
     },
     "home-phone": async () => {
-      await page.click(".nova-tile:has-text('Porch light')"); await settle();
-      await page.click(".nova-tile:has-text('Good night')"); await settle();
+      await page.click(".nova-button:has-text('Connect a home')"); await settle();
       await page.click(".nova-tab:has-text('Chat')"); await settle();
       await page.click(".nova-tab:has-text('Home')"); await settle();
     },

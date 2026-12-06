@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { Composer, trySend } from "../components/Composer.tsx";
+import { afterAccepted, Composer, trySend } from "../components/Composer.tsx";
 
 const sendButton = (html: string): string => /<button[^>]*aria-label="Send"[^>]*>/.exec(html)?.[0] ?? "";
 
@@ -12,51 +12,63 @@ describe("Composer send button", () => {
   });
 
   it("is enabled when a send handler is given", () => {
-    const html = renderToStaticMarkup(createElement(Composer, { placeholder: "Message Claude on the Dell", onSend: () => true }));
+    const html = renderToStaticMarkup(createElement(Composer, { placeholder: "Message Claude on the Dell", onSend: () => "sent" as const }));
     expect(sendButton(html)).not.toBe("");
     expect(sendButton(html)).not.toMatch(/disabled=""/);
   });
 
   it("is disabled when the composer is disabled, even with a handler", () => {
-    const html = renderToStaticMarkup(createElement(Composer, { placeholder: "x", disabled: true, onSend: () => true }));
+    const html = renderToStaticMarkup(createElement(Composer, { placeholder: "x", disabled: true, onSend: () => "sent" as const }));
     expect(sendButton(html)).toMatch(/disabled=""/);
   });
 });
 
-describe("trySend: the draft is cleared only when the handler accepts", () => {
-  it("clears when the handler returns true", async () => {
-    expect(await trySend("hello", () => true)).toBe(true);
+describe("trySend: what happened to a message", () => {
+  it("sent when the handler returns sent", async () => {
+    expect(await trySend("hello", () => "sent")).toEqual({ status: "sent" });
   });
-  it("clears when the handler resolves true", async () => {
-    expect(await trySend("hello", async () => true)).toBe(true);
+  it("sent when the handler resolves sent", async () => {
+    expect(await trySend("hello", async () => "sent" as const)).toEqual({ status: "sent" });
   });
-  it("keeps the draft when the handler returns false", async () => {
-    expect(await trySend("hello", () => false)).toBe(false);
+  it("queued, with the handler's note", async () => {
+    expect(await trySend("hello", () => ({ queued: "Queued until the hub is back" }))).toEqual({ status: "queued", note: "Queued until the hub is back" });
   });
-  it("keeps the draft when the handler resolves false", async () => {
-    expect(await trySend("hello", async () => false)).toBe(false);
+  it("not sent, with the handler's reason", async () => {
+    expect(await trySend("hello", async () => ({ notSent: "no seat" }))).toEqual({ status: "not-sent", reason: "no seat" });
   });
-  it("keeps the draft when the handler throws", async () => {
+  it("not sent when the handler throws, with the error as the reason", async () => {
     expect(
       await trySend("hello", () => {
         throw new Error("hub offline");
       }),
-    ).toBe(false);
+    ).toEqual({ status: "not-sent", reason: "hub offline" });
   });
-  it("keeps the draft when the handler rejects", async () => {
-    expect(await trySend("hello", () => Promise.reject(new Error("seat at its limit")))).toBe(false);
+  it("not sent when the handler rejects", async () => {
+    expect(await trySend("hello", () => Promise.reject(new Error("seat at its limit")))).toEqual({ status: "not-sent", reason: "seat at its limit" });
   });
-  it("keeps the draft when there is no handler", async () => {
-    expect(await trySend("hello", undefined)).toBe(false);
+  it("nothing to send when there is no handler", async () => {
+    expect(await trySend("hello", undefined)).toBeNull();
   });
   it("does not call the handler for an empty draft", async () => {
     let called = false;
     expect(
       await trySend("   ", () => {
         called = true;
-        return true;
+        return "sent";
       }),
-    ).toBe(false);
+    ).toBeNull();
     expect(called).toBe(false);
+  });
+});
+
+describe("afterAccepted: only the sent text leaves the field", () => {
+  it("empties the field when nothing else was typed", () => {
+    expect(afterAccepted("hello", "hello")).toBe("");
+  });
+  it("keeps what was typed after the send", () => {
+    expect(afterAccepted("first part plus more", "first part")).toBe("plus more");
+  });
+  it("leaves a rewritten field alone", () => {
+    expect(afterAccepted("something else", "first part")).toBe("something else");
   });
 });

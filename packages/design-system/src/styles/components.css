@@ -446,6 +446,12 @@ html, body {
 .nova-composer textarea::placeholder { color: var(--nova-color-text-muted); opacity: 1; }
 .nova-composer-actions { display: flex; gap: var(--nova-space-1); }
 .nova-composer-actions .nova-button { border-radius: var(--nova-radius-full); }
+.nova-composer-feedback {
+  margin: var(--nova-space-1-5) 0 0;
+  padding: 0 var(--nova-space-4);
+  font-size: var(--nova-text-xs-size);
+  line-height: var(--nova-text-xs-line);
+}
 .nova-composer-hint {
   margin: var(--nova-space-1-5) 0 0;
   padding: 0 var(--nova-space-4);
