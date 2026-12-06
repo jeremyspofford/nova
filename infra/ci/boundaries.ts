@@ -1,9 +1,10 @@
 // Rule 1 and rule 5 of docs/architecture/14-repo-structure-and-contracts.md,
 // enforced on every import in the repo:
 //
-//   1. Dependency direction is inward only. Core -> contracts. Adapters ->
-//      contracts. Nothing -> a concrete adapter except the hub's composition
-//      root (core/hub/composition-root/), the one place adapters are wired.
+//   1. Dependency direction is inward only. Core -> contracts (and other
+//      core files). Adapters -> contracts. Nothing -> a concrete adapter
+//      except the hub's composition root (core/hub/composition-root/), the
+//      one place adapters (and packages/shared helpers) are wired into core.
 //   5. Services never talk to each other directly. No adapter imports another
 //      adapter; no service imports another service.
 //
@@ -65,7 +66,9 @@ export function violation(from: Zone, to: Zone): string | null {
       case "shared":
         return to.kind === "contracts";
       case "core":
-        return to.kind === "contracts" || to.kind === "core" || to.kind === "shared";
+        // Rule 1: Core -> contracts. Shared helpers and adapters reach core
+        // only through the composition root, which wires them in.
+        return to.kind === "contracts" || to.kind === "core";
       case "composition-root":
         return (
           to.kind === "contracts" || to.kind === "core" || to.kind === "shared" || to.kind === "adapter"

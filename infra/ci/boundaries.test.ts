@@ -23,8 +23,13 @@ describe("violation", () => {
     expect(violation(z("core/a.ts"), z("contracts/ports/x.ts"))).toBeNull();
     expect(violation(z("core/a.ts"), z("adapters/x/src/a.ts"))).toMatch(/composition-root/);
   });
-  it("lets only the composition root wire adapters", () => {
+  it("keeps ordinary core off packages/shared (core -> contracts only)", () => {
+    expect(violation(z("core/a.ts"), z("packages/shared/x.ts"))).toMatch(/rule 1/);
+    expect(violation(z("core/a.ts"), z("core/b.ts"))).toBeNull();
+  });
+  it("lets only the composition root wire adapters and shared helpers", () => {
     expect(violation(z("core/hub/composition-root/w.ts"), z("adapters/x/src/a.ts"))).toBeNull();
+    expect(violation(z("core/hub/composition-root/w.ts"), z("packages/shared/x.ts"))).toBeNull();
   });
   it("forbids adapter -> adapter and service -> service", () => {
     expect(violation(z("adapters/a/i.ts"), z("adapters/b/i.ts"))).toMatch(/another adapter/);
@@ -51,6 +56,7 @@ describe("checkRepo on a repo with planted violations", () => {
         "contracts/ports/bad.port.ts:1", // contracts -> core
         "core/memory/bad.ts:1", // core -> adapter (package name)
         "core/memory/bad.ts:2", // core -> adapter (relative, type-only)
+        "core/memory/uses-shared.ts:1", // core -> packages/shared
         "services/svc-a/index.ts:1", // service -> service
       ].sort(),
     );
