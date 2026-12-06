@@ -11,6 +11,12 @@
 //                       (Authentik, #27, will be wired here behind the same port)
 //   memory           -> core/memory FileMemoryStore on config.memory.root, with the
 //                       grep index (vector and Graphiti indexes join the indexes map)
+//   seats            -> core/seats SeatRegistry from config.seats / config.namespaces
+//   chat             -> core/chat ChatStore on config.chat.root + ChatService
+//   LLM providers    -> NONE yet. No LLMProviderPort adapter exists in this build
+//                       (adapters/llm-litellm/ is Track B's); every seat resolves to
+//                       "not connected" and chat answers with an honest error, never
+//                       a made-up reply. The adapter is wired here, from config.
 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -25,6 +31,13 @@ import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
 import { memoryValidators } from "@nova/shared/memory-validator";
 import type { HubConfig } from "./config.ts";
+import { readFile } from "node:fs/promises";
+import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
+import { validateJournalEntry } from "@nova/shared/memory-validator";
+import { ChatService } from "../../chat/service.ts";
+import { ChatStore } from "../../chat/store.ts";
+import { SeatRegistry } from "../../seats/registry.ts";
+import type { Seat } from "../../seats/seat.ts";
 
 export interface BuildOptions {
   /** Switch on dev sign-in. Only honoured when the hub listens on a loopback address. */
@@ -43,6 +56,8 @@ export interface Hub {
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
   readonly memory: FileMemoryStore;
+  readonly seats: SeatRegistry;
+  readonly chat: ChatService;
 }
 
 export async function buildHub(config: HubConfig, options: BuildOptions = {}): Promise<Hub> {
@@ -91,11 +106,36 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
   });
   log(`hub: memory at ${config.memory.root} (${(await memory.health()).message})`);
 
+  const seats = new SeatRegistry(config.seats);
+  const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry });
+  // No provider adapter exists yet; this is where adapters/llm-litellm/ is wired from config.
+  const providers = (_seat: Seat): LlmProviderPort | undefined => undefined;
+  const soulFile = config.chat.soulFile;
+  const chat = new ChatService({
+    store: chatStore,
+    seats,
+    providers,
+    memory,
+    ...(soulFile ? { soul: async () => {
+      // Read fresh for each reply, so a hand edit applies at once. A missing or unreadable file is left out (the context report says so), never fatal.
+      const text = await readFile(soulFile, "utf8").catch((e: unknown) => {
+        log(`hub: SOUL file ${soulFile} could not be read: ${e instanceof Error ? e.message : String(e)}`);
+        return undefined;
+      });
+      return text === undefined ? undefined : { path: soulFile, text };
+    } } : {}),
+    ...(config.chat.contextBudgetTokens !== undefined ? { contextBudgetTokens: config.chat.contextBudgetTokens } : {}),
+    ...(config.chat.recentMessages !== undefined ? { recentMessages: config.chat.recentMessages } : {}),
+  });
+  const connected = seats.list().filter((s) => providers(s) !== undefined).length;
+  log(`hub: chat at ${config.chat.root}; ${seats.list().length} seat(s), default ${seats.defaultSeatId ?? "none"}, ${connected} connected to a model provider`);
+
   const server = createHubServer({
     services: manager,
     auth,
     bus,
     memory,
+    chat: { chat, store: chatStore, seats, connected: (s) => providers(s) !== undefined },
     components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory },
     version: options.version ?? "0.0.0",
     log: (l) => log(`hub: ${l}`),
@@ -107,6 +147,8 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     manager,
     runtime,
     memory,
+    seats,
+    chat,
     listen: () =>
       new Promise((resolve, reject) => {
         server.once("error", reject);

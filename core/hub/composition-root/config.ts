@@ -9,8 +9,17 @@
 //   "eventNamespace": "system",                   // namespace of service health events
 //   "devAuthNamespaces": ["system"],              // what the dev principal may see
 //   "memory": { "root": "../../../.tmp/memory",   // memory files; default <dataDir>/memory
-//               "device": "dev" }                 // journal shard device id; default "hub"
+//               "device": "dev" },                // journal shard device id; default "hub"
+//   "chat": { "root": "...",                      // sessions + message files; default <dataDir>/chat
+//             "soulFile": "SOUL.md",              // optional SOUL/rules file, read for every reply
+//             "contextBudgetTokens": 8000, "recentMessages": 12 },
+//   "seats": { "default": "claude-sub", "list": [ ... ] },   // see core/seats/config.ts
+//   "namespaces": { "personal/health": { "localOnly": true } }
 // }
+//
+// No LLM provider is configured here yet: the first adapter
+// (adapters/llm-litellm/, Track B) brings its own "llm" setting. Until then
+// every seat is "not connected" and chat says so.
 //
 // Dev sign-in is deliberately NOT a config setting: it is switched on only by
 // the --dev-auth command-line flag, so a config file can never ship it on.
@@ -18,6 +27,8 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { HealthPolicy } from "@nova/service-manager/health-policy";
+import { parseSeatsConfig } from "../../seats/config.ts";
+import type { SeatRegistryOptions } from "../../seats/registry.ts";
 
 export interface HubConfig {
   listen: { host: string; port: number };
@@ -27,6 +38,8 @@ export interface HubConfig {
   eventNamespace: string;
   devAuthNamespaces: string[];
   memory: { root: string; device: string };
+  chat: { root: string; soulFile?: string; contextBudgetTokens?: number; recentMessages?: number };
+  seats: SeatRegistryOptions;
 }
 
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -62,8 +75,16 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   const device = memory["device"] ?? "hub";
   if (typeof device !== "string" || !IDENTIFIER.test(device)) problems.push("memory.device must be an identifier like \"beelink\"");
   for (const k of Object.keys(memory)) if (!["root", "device"].includes(k)) problems.push(`unknown setting "memory.${k}"`);
+  const chat = (o["chat"] ?? {}) as Record<string, unknown>;
+  for (const k of Object.keys(chat)) if (!["root", "soulFile", "contextBudgetTokens", "recentMessages"].includes(k)) problems.push(`unknown setting "chat.${k}"`);
+  for (const k of ["root", "soulFile"]) if (chat[k] !== undefined && (typeof chat[k] !== "string" || chat[k] === "")) problems.push(`chat.${k} must be a path`);
+  for (const k of ["contextBudgetTokens", "recentMessages"]) {
+    if (chat[k] !== undefined && (typeof chat[k] !== "number" || !Number.isInteger(chat[k]) || (chat[k] as number) < 1)) problems.push(`chat.${k} must be a whole number above 0`);
+  }
+  const seats = parseSeatsConfig(o["seats"], o["namespaces"], problems);
+  if (o["llm"] !== undefined) problems.push('"llm": no LLM provider adapter exists in this build yet (the first, adapters/llm-litellm/, is coming); remove the setting');
   for (const k of Object.keys(o)) {
-    if (!["listen", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory"].includes(k)) problems.push(`unknown setting "${k}"`);
+    if (!["listen", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "chat", "seats", "namespaces", "llm"].includes(k)) problems.push(`unknown setting "${k}"`);
   }
   if (problems.length > 0) throw new Error(`hub config is invalid:\n  - ${problems.join("\n  - ")}`);
 
@@ -82,6 +103,13 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
       root: typeof memory["root"] === "string" ? resolve(baseDir, memory["root"]) : resolve(baseDir, o["dataDir"] as string, "memory"),
       device: device as string,
     },
+    chat: {
+      root: typeof chat["root"] === "string" ? resolve(baseDir, chat["root"]) : resolve(baseDir, o["dataDir"] as string, "chat"),
+      ...(typeof chat["soulFile"] === "string" ? { soulFile: resolve(baseDir, chat["soulFile"]) } : {}),
+      ...(typeof chat["contextBudgetTokens"] === "number" ? { contextBudgetTokens: chat["contextBudgetTokens"] } : {}),
+      ...(typeof chat["recentMessages"] === "number" ? { recentMessages: chat["recentMessages"] } : {}),
+    },
+    seats,
   };
 }
 

@@ -16,6 +16,7 @@
 //   POST   /api/memory                               write; body { namespace, body, title?, tags?,
 //                                                    id? (update), source?, observedAt? }
 //   DELETE /api/memory/:id                           real deletion; returns the tombstone
+//   /api/seats, /api/sessions...                     chat and seats: see chat-routes.ts
 //
 // Memory is scoped to the signed-in principal's namespaces: a record outside
 // them does not exist for the caller. Provenance is stamped here: the author
@@ -24,12 +25,14 @@
 // Errors are the shared taxonomy's wire form: { "error": { code, message, retryable, details? } }.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { NovaInvalidInputError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
+import { NovaInvalidInputError } from "@nova/contracts/errors/errors";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
-import type { Actor, HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
+import { actorOf, HttpError, readJson, send, sendError } from "./http.ts";
+import { seatsRoute, sessionsRoute, type ChatRoutesOptions } from "./chat-routes.ts";
 
 export interface HealthReporter {
   health(): Promise<ServiceHealth>;
@@ -41,6 +44,8 @@ export interface HubServerOptions {
   bus: EventBusPort;
   /** Memory; the /api/memory routes exist only when it is given. */
   memory?: MemoryPort;
+  /** Chat and seats; the /api/sessions and /api/seats routes exist only when it is given. */
+  chat?: Omit<ChatRoutesOptions, "maxBodyBytes" | "log">;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
   components: Record<string, HealthReporter>;
   version: string;
@@ -51,76 +56,10 @@ export interface HubServerOptions {
   log?: (line: string) => void;
 }
 
-const STATUS_BY_CODE: Record<string, number> = {
-  "invalid-input": 400,
-  "permission-denied": 401,
-  "not-found": 404,
-  conflict: 409,
-  "rate-limited": 429,
-  "budget-exceeded": 402,
-  "not-supported": 501,
-  "upstream-error": 502,
-  unavailable: 503,
-  timeout: 504,
-};
-
-class HttpError {
-  readonly status: number;
-  readonly error: NovaError;
-  constructor(status: number, error: NovaError) {
-    this.status = status;
-    this.error = error;
-  }
-}
-
-function send(res: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(text),
-    "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
-  });
-  res.end(text);
-}
-
-function sendError(res: ServerResponse, error: NovaError, status = STATUS_BY_CODE[error.code] ?? 500): void {
-  send(res, status, { error: error.toWire() });
-}
-
-async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
-  const type = req.headers["content-type"];
-  if (type !== undefined && !/^application\/json\b/i.test(type)) {
-    throw new HttpError(415, new NovaInvalidInputError("request body must be application/json"));
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > limit) throw new HttpError(413, new NovaInvalidInputError(`request body is larger than ${limit} bytes`));
-    chunks.push(chunk as Buffer);
-  }
-  if (size === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw new HttpError(400, new NovaInvalidInputError("request body is not valid JSON"));
-  }
-}
-
 /** Worst of several statuses: unhealthy > degraded > unknown > healthy. */
 export function worst(statuses: HealthStatus[]): HealthStatus {
   const rank: Record<HealthStatus, number> = { healthy: 0, unknown: 1, degraded: 2, unhealthy: 3 };
   return statuses.reduce<HealthStatus>((w, s) => (rank[s] > rank[w] ? s : w), "healthy");
-}
-
-/** Who a principal is, as the author or requester of a memory change. */
-function actorOf(p: Principal): Actor {
-  if (p.kind === "user") {
-    // Actor has no "user" kind; attributing a user's change to the owner would be a false provenance.
-    throw new HttpError(401, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
-  }
-  return { kind: p.kind, id: p.id };
 }
 
 export function createHubServer(options: HubServerOptions): Server {
@@ -258,6 +197,11 @@ export function createHubServer(options: HubServerOptions): Server {
     if (url.pathname === "/health" && method === "GET") return health(res);
     if (parts[0] === "api" && parts[1] === "events" && parts.length === 2 && method === "GET") return events(req, res, url, principal);
     if (parts[0] === "api" && parts[1] === "memory" && options.memory) return memoryRoute(req, res, url, parts.slice(2), method, principal, options.memory);
+    if (parts[0] === "api" && options.chat) {
+      const chat: ChatRoutesOptions = { ...options.chat, maxBodyBytes: maxBody, log };
+      if (parts[1] === "seats" && parts.length === 2 && method === "GET") return seatsRoute(res, url, principal, chat);
+      if (parts[1] === "sessions") return sessionsRoute(req, res, parts.slice(2), method, principal, chat);
+    }
     if (parts[0] === "api" && parts[1] === "services") {
       const id = parts[2];
       const action = parts[3];

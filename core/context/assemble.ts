@@ -1,0 +1,160 @@
+// Context assembly (#18): what a model sees for one reply.
+//
+//   working context = SOUL/rules + small recent window + retrieved slices
+//
+// Old conversation beyond the recent window is not carried raw (it is
+// compacted into memory files by a later step and comes back, if relevant,
+// as a retrieved slice). Everything is fitted to a token budget, and the
+// result says exactly what was included and what was left out and why, so
+// the owner can see why Nova knew (or did not know) something.
+//
+// Priority when the budget is tight: the new message (always), then SOUL,
+// then retrieved slices (up to sliceShare of the budget), then the recent
+// window, newest first. Tokens are estimated (about 4 characters a token);
+// the provider's own count comes back in the reply's usage.
+
+import { ok, type Result } from "@nova/contracts/errors/result";
+import type { ChatMessage } from "@nova/contracts/ports/llm-provider.port";
+import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
+import type { Namespace } from "@nova/contracts/schemas/common";
+import { retrieve, type RetrievedSlice } from "./retrieve.ts";
+
+export const estimateTokens = (text: string): number => Math.ceil(text.length / 4);
+
+export interface HistoryMessage {
+  id: string;
+  role: "owner" | "agent";
+  text: string;
+}
+
+export interface AssembleInput {
+  /** The SOUL/rules file, if one is set. */
+  soul?: { path: string; text: string };
+  /** The conversation so far, oldest first, without the new message. */
+  history: HistoryMessage[];
+  message: { id: string; text: string };
+  /** Memory to retrieve slices from; absent means no retrieval. */
+  memory?: MemoryPort;
+  /** The namespaces retrieval may reach (the session's namespace). */
+  scope: MemoryScope;
+  /** Default 8000. */
+  budgetTokens?: number;
+  /** Most recent messages carried raw. Default 12. */
+  recentMessages?: number;
+  /** Most slices asked for. Default 5. */
+  sliceLimit?: number;
+  /** Largest share of the budget slices may take. Default 0.3. */
+  sliceShare?: number;
+}
+
+export interface ContextItem {
+  kind: "soul" | "message" | "slice";
+  /** Message id, memory record id, or the SOUL file path. */
+  id: string;
+  tokens: number;
+  /** Plain words: why it is in, or why it was left out. */
+  reason: string;
+  /** For slices: where it came from. */
+  namespace?: Namespace;
+  path?: string;
+  score?: number;
+}
+
+export interface ContextReport {
+  budgetTokens: number;
+  usedTokens: number;
+  included: ContextItem[];
+  left: ContextItem[];
+  notes: string[];
+}
+
+export interface AssembledContext {
+  messages: ChatMessage[];
+  report: ContextReport;
+}
+
+function sliceBlock(s: RetrievedSlice): string {
+  return `[memory ${s.recordId}, ${s.namespace}/${s.path}${s.title ? `, "${s.title}"` : ""}]\n${s.text}`;
+}
+
+export async function assembleContext(input: AssembleInput): Promise<Result<AssembledContext>> {
+  const budget = input.budgetTokens ?? 8000;
+  const recentMax = input.recentMessages ?? 12;
+  const included: ContextItem[] = [];
+  const left: ContextItem[] = [];
+  const notes: string[] = [];
+  let used = 0;
+
+  const msgTokens = estimateTokens(input.message.text);
+  used += msgTokens;
+  included.push({ kind: "message", id: input.message.id, tokens: msgTokens, reason: "the new message" });
+  if (used > budget) notes.push("The new message alone is over the context budget; it is sent whole anyway.");
+
+  let soulText = "";
+  if (input.soul) {
+    const t = estimateTokens(input.soul.text);
+    if (used + t <= budget) {
+      soulText = input.soul.text;
+      used += t;
+      included.push({ kind: "soul", id: input.soul.path, tokens: t, reason: "SOUL/rules: always first" });
+    } else {
+      left.push({ kind: "soul", id: input.soul.path, tokens: t, reason: "the SOUL/rules file does not fit the context budget next to the new message" });
+      notes.push("SOUL/rules was left out: it does not fit the budget. Raise the budget or shorten the file.");
+    }
+  } else {
+    notes.push("No SOUL/rules file is set.");
+  }
+
+  const slices: RetrievedSlice[] = [];
+  if (input.memory) {
+    const r = await retrieve(input.memory, input.scope, input.message.text, { limit: input.sliceLimit ?? 5 });
+    if (!r.ok) return r;
+    const cap = Math.floor(budget * (input.sliceShare ?? 0.3));
+    let sliceUsed = 0;
+    for (const s of r.value) {
+      const t = estimateTokens(sliceBlock(s));
+      const base = { kind: "slice" as const, id: s.recordId, tokens: t, namespace: s.namespace, path: s.path, score: s.score };
+      if (sliceUsed + t <= cap && used + t <= budget) {
+        slices.push(s);
+        sliceUsed += t;
+        used += t;
+        included.push({ ...base, reason: `memory relevant to the new message (score ${s.score.toFixed(3)})` });
+      } else {
+        left.push({ ...base, reason: "relevant, but over the share of the budget kept for memory" });
+      }
+    }
+    if (r.value.length === 0) notes.push(`No memory in ${input.scope.namespaces.join(", ") || "no namespace"} matched the new message.`);
+  } else {
+    notes.push("Memory is not connected; no slices were retrieved.");
+  }
+
+  // Recent window, newest first, then put back in order. The window has no
+  // holes: once one message is out (window size or budget), every older one is too.
+  const recent: HistoryMessage[] = [];
+  const history = input.history;
+  let cut: string | undefined;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i]!;
+    const t = estimateTokens(m.text);
+    if (cut === undefined && history.length - i > recentMax) {
+      cut = `older than the recent window (last ${recentMax} messages); old conversation reaches the model only through memory`;
+    } else if (cut === undefined && used + t > budget) {
+      cut = "over the context budget (the window is kept without holes, so older messages are out too)";
+    }
+    if (cut !== undefined) {
+      left.push({ kind: "message", id: m.id, tokens: t, reason: cut });
+      continue;
+    }
+    used += t;
+    recent.unshift(m);
+    included.push({ kind: "message", id: m.id, tokens: t, reason: "recent conversation" });
+  }
+
+  const system = [soulText, slices.length > 0 ? `Relevant memory (cite the memory id when you use it):\n\n${slices.map(sliceBlock).join("\n\n")}` : ""].filter(Boolean).join("\n\n");
+  const messages: ChatMessage[] = [
+    ...(system ? [{ role: "system" as const, content: system }] : []),
+    ...recent.map((m) => ({ role: m.role === "owner" ? ("user" as const) : ("assistant" as const), content: m.text })),
+    { role: "user", content: input.message.text },
+  ];
+  return ok({ messages, report: { budgetTokens: budget, usedTokens: used, included, left, notes } });
+}

@@ -34,7 +34,11 @@ export interface JournalOptions {
   now?: () => Date;
 }
 
-export type JournalAppend = Pick<JournalEntry, "namespace" | "role" | "kind"> & Partial<Pick<JournalEntry, "ref" | "runId" | "corrects">>;
+export type JournalAppend = Pick<JournalEntry, "namespace" | "role" | "kind"> &
+  Partial<Pick<JournalEntry, "ref" | "runId" | "corrects">> & {
+    /** The session this line belongs to; default the journal's own sessionId. One journal (one shard writer) serves many chat sessions. */
+    sessionId?: string;
+  };
 
 export class Journal {
   readonly #o: JournalOptions;
@@ -74,7 +78,7 @@ export class Journal {
       seq,
       time: now.toISOString(),
       namespace: input.namespace,
-      sessionId: this.#o.sessionId,
+      sessionId: input.sessionId ?? this.#o.sessionId,
       role: input.role,
       kind: input.kind,
       ...(input.ref !== undefined ? { ref: input.ref } : {}),

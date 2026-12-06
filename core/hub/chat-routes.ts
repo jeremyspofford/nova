@@ -1,0 +1,142 @@
+// The hub's chat and seat routes. Behind request auth like every route;
+// sessions are scoped to the signed-in principal's namespaces (a session
+// outside them does not exist for the caller).
+//
+//   GET    /api/seats[?task=chat&namespace=&machine=&seat=]
+//            every seat with its availability and whether a provider is connected;
+//            with namespace: the picker's choice for that task, with its reason
+//   GET    /api/sessions                         sessions, newest first
+//   POST   /api/sessions                         body { namespace, project, machine?, seat?, task? }
+//                                                -> 201 { session, pick }
+//   GET    /api/sessions/:id                     one session
+//   GET    /api/sessions/:id/messages            its messages, oldest first
+//   POST   /api/sessions/:id/messages            body { text }; the owner's message is stored, then
+//                                                the reply streams as server-sent events:
+//                                                  owner-message, seat, context, text*, then reply | error
+//   DELETE /api/sessions/:id/messages/:mid       real deletion of one message
+//
+// Errors before the stream starts (bad input, unknown session, outside the
+// namespaces) are JSON with an HTTP status, like every hub route. Once the
+// owner's message is stored the status is 200 and a failure arrives as the
+// stream's final "error" event, carrying the same error wire form.
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { NovaInvalidInputError, NovaPermissionDeniedError } from "@nova/contracts/errors/errors";
+import type { Principal } from "@nova/contracts/ports/request-auth.port";
+import type { ChatEvent, ChatService } from "../chat/service.ts";
+import type { ChatStore } from "../chat/store.ts";
+import type { SeatRegistry } from "../seats/registry.ts";
+import type { Seat } from "../seats/seat.ts";
+import { actorOf, readJson, send, sendError } from "./http.ts";
+
+export interface ChatRoutesOptions {
+  chat: ChatService;
+  store: ChatStore;
+  seats: SeatRegistry;
+  /** Whether a provider is connected for the seat. */
+  connected: (seat: Seat) => boolean;
+  maxBodyBytes: number;
+  log: (line: string) => void;
+}
+
+const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
+const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const inScope = (ns: string, scope: readonly string[]) => scope.some((a) => ns === a || ns.startsWith(`${a}/`));
+
+function object(body: unknown, allowed: string[]): Record<string, unknown> {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw new NovaInvalidInputError("body must be a JSON object");
+  const o = body as Record<string, unknown>;
+  const unknown = Object.keys(o).filter((k) => !allowed.includes(k));
+  if (unknown.length > 0) throw new NovaInvalidInputError("unknown fields", unknown.map((k) => ({ path: `/${k}`, message: "is not allowed" })));
+  return o;
+}
+
+export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, o: ChatRoutesOptions): void {
+  const q = url.searchParams;
+  const seats = o.seats.status().map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: o.connected(s.seat) }));
+  const namespace = q.get("namespace");
+  if (namespace === null) return send(res, 200, { defaultSeat: o.seats.defaultSeatId ?? null, seats, pick: null, note: "add ?namespace= (and optionally task, machine, seat) to see which seat Nova would pick and why" });
+  if (!NAMESPACE.test(namespace)) return sendError(res, new NovaInvalidInputError("namespace is not a namespace, e.g. personal or client/acme"));
+  if (!inScope(namespace, principal.namespaces)) return sendError(res, new NovaPermissionDeniedError(`namespace "${namespace}" is outside what you may reach`, { reason: "namespace", namespace }));
+  const machine = q.get("machine");
+  const override = q.get("seat");
+  const pick = o.seats.pick({
+    task: { kind: q.get("task") ?? "chat", pace: "interactive" },
+    namespace,
+    ...(machine ? { machine } : {}),
+    ...(override ? { override } : {}),
+  });
+  send(res, 200, {
+    defaultSeat: o.seats.defaultSeatId ?? null,
+    seats,
+    pick: { seatId: pick.chosen?.id ?? null, reason: pick.reason, considered: pick.considered, ...(pick.override ? { override: pick.override } : {}), localOnly: o.seats.isLocalOnly(namespace) },
+  });
+}
+
+export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, rest: string[], method: string, principal: Principal, o: ChatRoutesOptions): Promise<void> {
+  const scope = principal.namespaces;
+  try {
+    if (rest.length === 0 && method === "GET") return send(res, 200, { sessions: o.store.listSessions(scope) });
+    if (rest.length === 0 && method === "POST") {
+      const actor = actorOf(principal);
+      const b = object(await readJson(req, o.maxBodyBytes), ["namespace", "project", "machine", "seat", "task"]);
+      const issues: { path: string; message: string }[] = [];
+      if (typeof b["namespace"] !== "string" || !NAMESPACE.test(b["namespace"])) issues.push({ path: "/namespace", message: "must be a namespace, e.g. personal" });
+      if (typeof b["project"] !== "string" || !IDENTIFIER.test(b["project"])) issues.push({ path: "/project", message: 'must be an identifier, e.g. "general"' });
+      for (const k of ["machine", "seat", "task"]) if (b[k] !== undefined && (typeof b[k] !== "string" || !IDENTIFIER.test(b[k] as string))) issues.push({ path: `/${k}`, message: "must be an identifier" });
+      if (issues.length > 0) return sendError(res, new NovaInvalidInputError("the session request is not valid", issues));
+      const r = await o.chat.createSession(scope, actor, {
+        namespace: b["namespace"] as string,
+        project: b["project"] as string,
+        ...(b["machine"] !== undefined ? { machine: b["machine"] as string } : {}),
+        ...(b["seat"] !== undefined ? { seat: b["seat"] as string } : {}),
+        ...(b["task"] !== undefined ? { task: b["task"] as string } : {}),
+      });
+      if (!r.ok) return sendError(res, r.error);
+      o.log(`${principal.id} started session ${r.value.session.id} on ${r.value.session.seatId} in ${r.value.session.namespace}`);
+      const p = r.value.pick;
+      return send(res, 201, { session: r.value.session, pick: { seatId: p.chosen?.id ?? null, reason: p.reason, considered: p.considered, ...(p.override ? { override: p.override } : {}) } });
+    }
+    const id = rest[0]!;
+    const s = o.store.getSession(scope, id);
+    if (!s.ok) return sendError(res, s.error);
+    if (rest.length === 1 && method === "GET") return send(res, 200, s.value);
+    if (rest.length === 2 && rest[1] === "messages" && method === "GET") {
+      const r = await o.store.listMessages(s.value);
+      return r.ok ? send(res, 200, { messages: r.value }) : sendError(res, r.error);
+    }
+    if (rest.length === 2 && rest[1] === "messages" && method === "POST") {
+      const actor = actorOf(principal);
+      const b = object(await readJson(req, o.maxBodyBytes), ["text"]);
+      const ac = new AbortController();
+      res.on("close", () => {
+        if (!res.writableFinished) ac.abort();
+      });
+      const r = await o.chat.post(scope, actor, id, b["text"], ac.signal);
+      if (!r.ok) return sendError(res, r.error);
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store",
+        connection: "keep-alive",
+        "x-content-type-options": "nosniff",
+      });
+      for await (const e of r.value) writeEvent(res, e);
+      res.end();
+      return;
+    }
+    if (rest.length === 3 && rest[1] === "messages" && method === "DELETE") {
+      const r = await o.store.deleteMessage(s.value, rest[2]!);
+      if (r.ok) o.log(`${principal.id} deleted message ${rest[2]} in session ${id}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    send(res, 404, { error: { code: "not-found", message: `no route for ${method} /api/sessions/${rest.join("/")}`, retryable: false } });
+  } catch (e) {
+    if (e instanceof NovaInvalidInputError) return sendError(res, e);
+    throw e;
+  }
+}
+
+function writeEvent(res: ServerResponse, e: ChatEvent): void {
+  const data = e.type === "error" ? { error: e.error.toWire() } : (({ type: _t, ...rest }) => rest)(e);
+  res.write(`event: ${e.type}\ndata: ${JSON.stringify(data)}\n\n`);
+}

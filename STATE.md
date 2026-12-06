@@ -1,8 +1,56 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-05
+Updated: 2026-12-06
 
 ## Current milestone
+
+Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
+step). Branch `phase1/chat-core` (stacked on `phase1/memory-files`), worktree
+`.worktrees/p1-3-chat`. Built by a subagent; committed, not pushed, no PR.
+
+### Done in this milestone
+
+- Contract: `ports/llm-provider.port` 1.0.0 (models, complete, stream as an async
+  iterable of text deltas ending in exactly one done|error event, usage per call
+  with cost in cents when the gateway reports it; taxonomy errors only:
+  rate-limited with retryAfterMs, budget-exceeded from the gateway).
+- Suite: `tests/contract/llm-provider/` (scripted OpenAI/LiteLLM-shaped upstream
+  inside the test; a test-only reference client proves it passable). First real
+  adapter `adapters/llm-litellm/` is Track B's.
+- `core/seats/`: seat model, registry (availability, usage limits that lift by
+  themselves, local-only namespaces inherited downward), picker with plain-words
+  reasons, override refusal, budget/pacing rules, config parser.
+- `core/chat/`: sessions fixed to machine/seat/project/namespace, one Markdown file
+  per message, content-free journal lines (`message.appended` with ref,
+  `message.deleted` by id, `message.reply-failed`), real deletion; ChatService
+  (honest "no model seat is connected yet", local-only re-checked at post time,
+  rate limit marks the seat usage-limited, no auto-migration).
+- `core/context/assemble.ts`: SOUL + recent window + memory slices in a token
+  budget, with a report of what was included/left out and why.
+- Hub: `/api/seats`, `/api/sessions...` (SSE replies), config `chat`, `seats`,
+  `namespaces`; composition root wires NO provider (none exists yet).
+- Live demo done (session, honest no-seat error, seat reasons, delete + grep).
+
+### Owner questions from this milestone (conservative reading in code)
+
+1. Session fixed to its seat vs "on a usage-limit hit, work migrates": chat does
+   NOT auto-move a session; it reports the limit and names the seat that could take
+   over (start a new session). Migration left to Runs/background work.
+2. How does chat reach a *subscription* seat (Claude Code CLI on a machine)? It is
+   an agent, not an LLM API; LLMProviderPort covers API/local models via the
+   gateway. Needs an agent-seat seam (novad?) — not built.
+3. Which override rules are "hard": built as local-only, usage-limited/offline,
+   budget used up, wrong machine. A seat not set up for the task kind is honoured
+   with a note.
+4. Budget caps apply only to metered (API) seats; subscription and local seats
+   never count. Budget state is unknown until the gateway is connected (not checked).
+5. A reply that fails part-way is not stored (the owner saw partial text).
+6. Retrieval for a session is limited to the session's own namespace (and below).
+7. Seat and session shapes are TS types in core, not JSON Schemas; they cross to the
+   console over HTTP. Make them schemas when the console/novad need them.
+8. Session deletion is not built (only message deletion).
+
+## Previous milestone
 
 Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
 with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
