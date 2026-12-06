@@ -76,6 +76,13 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
   backup; NB5 config/SOUL put back after typed "put back"; NB6 lock records host, machine id,
   pid ns, container, no takeover without proof; NB7 `--clear-lock` asks for "clear" on an
   unreadable or uncheckable lock; NB8 no duplicate memory.deleted lines.
+- PR 2 brought up to date with review 2 (merge of origin/phase1/backup-restore): the
+  recovery page reads hardLinks, schemaChecked, newerSnapshots/unreadNewerSnapshots,
+  hubConfig/soulFile; the restore row is honest (no "stays deleted" when a newer backup was
+  not read; attention status); a refused `newer-unread` restore; proof codes
+  symbolic-link/special-file with advice; the static notes no longer promise deletions
+  unconditionally and name `put back` and `--accept-unread-newer`. Screenshots: 9 states
+  (new: restored-unread), full page.
 
 ### Next
 

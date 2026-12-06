@@ -103,6 +103,7 @@ type BackupRun struct {
 	ChangedDuringBackup *int      `json:"changedDuringBackup,omitempty"`
 	RemovedSnapshots    *int      `json:"removedSnapshots,omitempty"`
 	Links               *int      `json:"links,omitempty"`
+	HardLinks           *int      `json:"hardLinks,omitempty"`
 }
 
 type ProofRun struct {
@@ -115,6 +116,7 @@ type ProofRun struct {
 	Mismatched     *int      `json:"mismatched,omitempty"`
 	Missing        *int      `json:"missing,omitempty"`
 	SkippedChanged *int      `json:"skippedChanged,omitempty"`
+	SchemaChecked  *int      `json:"schemaChecked,omitempty"`
 }
 
 type RestoreRun struct {
@@ -126,6 +128,13 @@ type RestoreRun struct {
 	DroppedMessages *int      `json:"droppedMessages,omitempty"`
 	RemovedDevices  *int      `json:"removedDevices,omitempty"`
 	Unverified      *int      `json:"unverified,omitempty"`
+	// Snapshots newer than the one restored, whose deletion records were read; of those, the ones
+	// that could not be read (restored anyway with --accept-unread-newer).
+	NewerSnapshots       *int `json:"newerSnapshots,omitempty"`
+	UnreadNewerSnapshots *int `json:"unreadNewerSnapshots,omitempty"`
+	// What became of the hub config and the SOUL file the snapshot held: put-back, kept, same.
+	HubConfig string `json:"hubConfig,omitempty"`
+	SoulFile  string `json:"soulFile,omitempty"`
 }
 
 // ErrNoStatus means the status file does not exist.
@@ -191,7 +200,7 @@ func (s *Status) check() error {
 	if p := s.LastProof; p != nil && (!oneOf(p.Outcome, "passed", "failed") || !okSnap(p.SnapshotID) || !okCode(p.Code)) {
 		return bad
 	}
-	if r := s.LastRestore; r != nil && (!oneOf(r.Outcome, "ok", "failed") || !okSnap(r.SnapshotID) || !okCode(r.Code)) {
+	if r := s.LastRestore; r != nil && (!oneOf(r.Outcome, "ok", "failed") || !okSnap(r.SnapshotID) || !okCode(r.Code) || !oneOf(r.HubConfig, "", "put-back", "kept", "same") || !oneOf(r.SoulFile, "", "put-back", "kept", "same")) {
 		return bad
 	}
 	if p := s.ProvenSnapshot; p != nil && !snapRe.MatchString(p.ID) {
@@ -376,6 +385,12 @@ func backupRows(st *Status, now time.Time, at, ago func(time.Time) string) ([]Ro
 				detail += ", " + size(*b.Bytes)
 			}
 		}
+		if b.HardLinks != nil && *b.HardLinks > 0 {
+			if detail != "" {
+				detail += "; "
+			}
+			detail += plural(*b.HardLinks, "hard-linked file", "hard-linked files") + ": a restore brings each name back as its own copy"
+		}
 		status := "live"
 		if now.Sub(b.FinishedAt) > 26*time.Hour {
 			status = "attention"
@@ -418,8 +433,13 @@ func backupRows(st *Status, now time.Time, at, ago func(time.Time) string) ([]Ro
 			bad += *p.Missing
 		}
 		detail := "it could not run (" + p.Code + ")"
-		if p.Code == "mismatch" {
+		switch p.Code {
+		case "mismatch":
 			detail = plural(bad, "file", "files") + " did not come back as they were"
+		case "symbolic-link":
+			detail = "the newest backup holds a symbolic link, which a restore refuses: replace each link in the backed-up folders with the file it points at, then back up again"
+		case "special-file":
+			detail = "the newest backup holds a special file (a pipe, socket or device), which a restore refuses: remove it from the backed-up folders, then back up again"
 		}
 		rows = append(rows, Row{"Restore-proof", "down", "Failed " + ago(p.FinishedAt), detail})
 		if notice == "" {
@@ -466,23 +486,59 @@ func backupRows(st *Status, now time.Time, at, ago func(time.Time) string) ([]Ro
 		switch {
 		case r.Outcome == "ok":
 			parts := []string{}
-			if r.HiddenMemories != nil && *r.HiddenMemories > 0 {
-				parts = append(parts, plural(*r.HiddenMemories, "memory deleted since stays", "memories deleted since stay")+" deleted")
+			status := "live"
+			newer, unread := 0, 0
+			if r.NewerSnapshots != nil {
+				newer = *r.NewerSnapshots
 			}
-			if r.DroppedMessages != nil && *r.DroppedMessages > 0 {
-				parts = append(parts, plural(*r.DroppedMessages, "message deleted since was", "messages deleted since were")+" left out")
+			if r.UnreadNewerSnapshots != nil {
+				unread = *r.UnreadNewerSnapshots
 			}
-			if r.RemovedDevices != nil && *r.RemovedDevices > 0 {
-				parts = append(parts, plural(*r.RemovedDevices, "machine unpaired since stays", "machines unpaired since stay")+" unpaired")
+			if unread > 0 {
+				// Not every newer backup was read: no promise that a deletion stays deleted.
+				status = "attention"
+				parts = append(parts, fmt.Sprintf("%d of %s could not be read (--accept-unread-newer): anything deleted or unpaired that only %s recorded may have come back; check, and delete or unpair it again", unread, plural(newer, "newer backup", "newer backups"), map[bool]string{true: "it", false: "they"}[unread == 1]))
+				if r.HiddenMemories != nil && *r.HiddenMemories > 0 {
+					parts = append(parts, plural(*r.HiddenMemories, "memory", "memories")+" deleted since left hidden")
+				}
+				if r.DroppedMessages != nil && *r.DroppedMessages > 0 {
+					parts = append(parts, plural(*r.DroppedMessages, "message", "messages")+" deleted since left out")
+				}
+				if r.RemovedDevices != nil && *r.RemovedDevices > 0 {
+					parts = append(parts, plural(*r.RemovedDevices, "machine", "machines")+" unpaired since left out")
+				}
+			} else {
+				if newer > 0 {
+					parts = append(parts, "deletions read from all "+plural(newer, "newer backup", "newer backups"))
+				}
+				if r.HiddenMemories != nil && *r.HiddenMemories > 0 {
+					parts = append(parts, plural(*r.HiddenMemories, "memory deleted since stays", "memories deleted since stay")+" deleted")
+				}
+				if r.DroppedMessages != nil && *r.DroppedMessages > 0 {
+					parts = append(parts, plural(*r.DroppedMessages, "message deleted since was", "messages deleted since were")+" left out")
+				}
+				if r.RemovedDevices != nil && *r.RemovedDevices > 0 {
+					parts = append(parts, plural(*r.RemovedDevices, "machine unpaired since stays", "machines unpaired since stay")+" unpaired")
+				}
+			}
+			for _, f := range []struct{ what, state string }{{"hub config", r.HubConfig}, {"SOUL file", r.SoulFile}} {
+				switch f.state {
+				case "put-back":
+					parts = append(parts, "the "+f.what+" from that backup was put back (yours kept beside it)")
+				case "kept":
+					parts = append(parts, "the "+f.what+" from that backup was not put back: it is in the backup state folder (restored/) to compare")
+				}
 			}
 			if r.Unverified != nil && *r.Unverified > 0 {
 				parts = append(parts, plural(*r.Unverified, "file", "files")+" restored unchecked (--accept-unverified)")
 			} else if r.Code == "unverified-manifest" {
 				parts = append(parts, "restored unchecked: that backup carried no list of its files (--accept-unverified)")
 			}
-			rows = append(rows, Row{"Last restore", "live", "Done " + ago(r.At), strings.Join(parts, "; ")})
+			rows = append(rows, Row{"Last restore", status, "Done " + ago(r.At), strings.Join(parts, "; ")})
 		case r.Code == "interrupted":
 			rows = append(rows, Row{"Last restore", "attention", "Interrupted, then put back as it was", ago(r.At)})
+		case r.Code == "newer-unread":
+			rows = append(rows, Row{"Last restore", "down", "Refused " + ago(r.At), "a newer backup could not be read, so something deleted could come back; nothing was changed. To restore anyway, knowing that: --accept-unread-newer"})
 		default:
 			rows = append(rows, Row{"Last restore", "down", "Failed " + ago(r.At), "reason: " + r.Code + "; nothing was changed"})
 		}
@@ -590,10 +646,11 @@ var page = template.Must(template.New("recovery").Parse(`<!doctype html>
         <li>Restore the newest one, and type <code>restore</code> when asked:
           <pre><code>npm run hub:restore -- --config &lt;your hub config&gt;</code></pre>
           For an older one, add <code>--snapshot &lt;id&gt;</code>.</li>
+        <li>If the backup's hub config or SOUL file differs from yours, type <code>put back</code> to put it in place (yours is kept beside it), or press Enter to keep yours.</li>
         <li>Start the hub again. Your machines reconnect by themselves.</li>
       </ol>
-      <p class="recovery-note">Anything you deleted after a backup stays deleted. Machines you unpaired stay unpaired. The data a restore replaces is kept beside it, named <code>&lt;folder&gt;.replaced-&lt;time&gt;</code>; deleting does not reach it, so remove it once you are sure: <code>--remove-replaced</code>.</p>
-      <p class="recovery-note">If a restore was interrupted, the hub does not start until it is put back: <code>--recover</code>. On a new machine whose backup state folder is gone, the newest backup cannot be fully checked; <code>--accept-unverified</code> restores it anyway.</p>
+      <p class="recovery-note">Deletions and unpairings made after a backup are carried over: a restore reads the deletion records of every newer backup and stops if one cannot be read (<code>--accept-unread-newer</code> goes on anyway and says what may come back). The data a restore replaces is kept beside it, named <code>&lt;folder&gt;.replaced-&lt;time&gt;</code>; deleting does not reach it, so remove it once you are sure: <code>--remove-replaced</code>.</p>
+      <p class="recovery-note">If a restore was interrupted, the hub does not start until it is put back: <code>--recover</code>. Files the hub rewrites as it runs are checked by their format; if a memory or message file differs from the backup's own list, <code>--accept-unverified</code> restores it anyway.</p>
     </section>
     {{if .UpdatedText}}<p class="recovery-updated">{{.UpdatedText}} This page refreshes every minute.</p>{{end}}
   </div>

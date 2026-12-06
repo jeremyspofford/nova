@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { BackupService } from "@nova/core/backup/service";
+import { restoreFromBackup } from "@nova/core/backup/restore";
 import { referenceFixture } from "../contract/backup/reference-repo.ts";
 
 const repo = join(import.meta.dirname, "../..");
@@ -89,6 +90,35 @@ describe("the recovery page (novad), with no hub running", () => {
     expect(html).toContain("1 backup");
     expect(html).toContain("npm run hub:restore");
     expect(html).not.toContain(work); // no path
+  });
+
+  it("reads what a real restore writes (review 2: newer backups read, the SOUL file and config kept to compare)", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory-r2");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "a.md"), "---\nid: a\n---\nsomething\n");
+    const soul = join(work, "SOUL-r2.md");
+    writeFileSync(soul, "soul\n");
+    const stateDir = join(work, "state-r2");
+    const schedule = { backupAt: "03:00", proofAt: "03:30", timeZone: "America/New_York" };
+    const svc = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: src }], stateDir, schedule, soulFile: soul, validateStatus: validateBackupStatus });
+    await svc.start();
+    const first = await svc.backupNow("manual");
+    expect(first.ok).toBe(true);
+    expect((await svc.backupNow("manual")).ok).toBe(true);
+    svc.close();
+    const r = await restoreFromBackup({ engine: f.port, sources: [{ name: "memory", path: src }], stateDir, snapshotId: (first.ok && first.value.snapshotId) || "", validateStatus: validateBackupStatus, schedule });
+    expect(r.ok).toBe(true);
+    const statusFile = join(stateDir, "backup-status.json");
+    const status = JSON.parse(readFileSync(statusFile, "utf8")) as { lastRestore: Record<string, unknown> };
+    expect(status.lastRestore).toMatchObject({ outcome: "ok", newerSnapshots: 1, soulFile: "kept" });
+
+    const base = await startRecovery(statusFile);
+    const html = await (await fetch(`${base}/recovery`)).text();
+    expect(html).not.toContain("not in the format this novad knows");
+    expect(html).toContain("deletions read from all 1 newer backup");
+    expect(html).toContain("the SOUL file from that backup was not put back");
+    expect(html).not.toContain(work);
   });
 
   it("says plainly when there is no status yet", async () => {

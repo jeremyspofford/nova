@@ -56,7 +56,7 @@ func TestHealthyBackupsInPlainWords(t *testing.T) {
 		"14 backups",
 		"backup Mon 7 Dec, 03:00, restore-proof Mon 7 Dec, 03:30",
 		"npm run hub:restore -- --config &lt;your hub config&gt; --list",
-		"Anything you deleted after a backup stays deleted.",
+		"Deletions and unpairings made after a backup are carried over: a restore reads the deletion records of every newer backup and stops if one cannot be read",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
@@ -200,5 +200,50 @@ func TestRestoreInProgressOrInterrupted(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("a done restore: page lacks %q", want)
 		}
+	}
+}
+
+// Review 2 of #26: the honest restore report, the hard links, the proof's own codes, and
+// what became of the hub config and the SOUL file.
+func TestReview2StatusFieldsAreSaid(t *testing.T) {
+	unread := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "code": "newer-unread", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "droppedMessages": 0, "removedDevices": 0, "newerSnapshots": 3, "unreadNewerSnapshots": 1, "hubConfig": "kept", "soulFile": "put-back" }, "lastProof"`, 1)
+	_, body := get(t, &Page{StatusFile: write(t, unread), Now: now})
+	for _, want := range []string{
+		"1 of 3 newer backups could not be read (--accept-unread-newer)",
+		"anything deleted or unpaired that only it recorded may have come back",
+		"the hub config from that backup was not put back",
+		"the SOUL file from that backup was put back",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a restore with an unread newer backup: page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "stays deleted") {
+		t.Error("the page promises a deletion stays deleted although a newer backup was not read")
+	}
+	full := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "newerSnapshots": 2, "hubConfig": "same" }, "lastProof"`, 1)
+	_, body = get(t, &Page{StatusFile: write(t, full), Now: now})
+	for _, want := range []string{"deletions read from all 2 newer backups", "1 memory deleted since stays deleted"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a full restore: page lacks %q", want)
+		}
+	}
+	refused := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "failed", "code": "newer-unread", "snapshotId": "3f9a1c0e5b7d2a4f" }, "lastProof"`, 1)
+	_, body = get(t, &Page{StatusFile: write(t, refused), Now: now})
+	if !strings.Contains(body, "a newer backup could not be read, so something deleted could come back; nothing was changed") || !strings.Contains(body, "--accept-unread-newer") {
+		t.Error("a restore refused for an unread newer backup is not said")
+	}
+	linkProof := strings.Replace(goodStatus, `"outcome": "passed"`, `"outcome": "failed", "code": "symbolic-link"`, 1)
+	linkProof = strings.Replace(linkProof, `"files": 412,`, `"files": 412, "hardLinks": 2,`, 1)
+	linkProof = strings.Replace(linkProof, `"skippedChanged": 1`, `"skippedChanged": 0, "schemaChecked": 1`, 1)
+	_, body = get(t, &Page{StatusFile: write(t, linkProof), Now: now})
+	for _, want := range []string{"the newest backup holds a symbolic link, which a restore refuses", "replace each link in the backed-up folders with the file it points at", "2 hard-linked files"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("proof codes and hard links: page lacks %q", want)
+		}
+	}
+	bad := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "hubConfig": "elsewhere" }, "lastProof"`, 1)
+	if _, err := ReadStatus(write(t, bad)); err == nil {
+		t.Error("a hubConfig outside put-back|kept|same is accepted")
 	}
 }
