@@ -5,8 +5,15 @@ Updated: 2026-12-06
 ## Current milestone
 
 Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
-step). Branch `phase1/chat-core` (PR #7, base `main`: #5 merged), worktree
+step). Branch `phase1/chat-core` (PR #7, base `main`: #5 and #6 merged), worktree
 `.worktrees/p1-3-chat`.
+
+Status (2026-12-06): origin/main at 0af57ac (#6 background agent runtime) merged
+in: agents and chat sit side by side in the hub (routes: `/api/agents` and
+`/api/seats` + `/api/sessions`, helpers in `core/hub/http.ts`; config: `agents`
+and `chat`/`seats`/`namespaces`; components and /health list agents, chat,
+seats, memory, devices). `agents.seats` (runtime scheduling slots) and top-level
+`seats` (the chat seat registry) are separate settings for now.
 
 Status (2026-12-06): main (487ebce: #5, #16, #18) merged in; chat adapted to the
 merged memory API (YAML frontmatter ExtraKeys for message files; namespace refusal
@@ -98,9 +105,53 @@ the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
 
 ## Previous milestone
 
+Phase 1 item 4 — background agent runtime (core). PR #6 (`phase1/agent-runtime`,
+worktree `.worktrees/p1-4-agents`) MERGED to main as 0af57ac (2026-12-06).
+Its full record (nine review rounds, per-file test counts) is in STATE.md at
+0af57ac; the summary:
+
+### Phase 1 item 4: NOT done yet: runtime + API done, Activity view pending
+
+Item 4 is done only when the console's Activity view lands (spec 15). What
+is done on this branch: the runtime and its hub API. Pending: the Activity
+view in the console (PR #8 line), which reads `GET /api/agents`.
+
+- Contracts: `ports/agent-runtime.port` 1.0.0, `ports/agent-worker.port` 1.0.0,
+  `ports/workspace-provider.port` 1.0.0, `schemas/run` 1.0.0 -> 2.0.0
+  (optional `progress`, `pauseReason`; each status carries exactly its own
+  fields; spawner, machine and seat are identifiers; ADR 0003). The agent events (`agent.status-changed`,
+  `agent.parked`, `agent.handoff`) are core events in the `BaseEvent` union
+  (`events/base-events` -> 3.0.0, ADR 0002; main's 2.0.0 is the device
+  events of ADR 0004, so this branch's further breaking change takes 3.0.0), so the bus knows their
+  schemas and fails closed on anything else (ADR 0001). The separate
+  `events/agent-events` module is gone.
+- `core/agents/`: runtime (spawn/list/pause/resume/stop/answer, handoff,
+  limits per machine/seat/provider, budget envelopes, $10/day pacing,
+  preemption leases, workspace isolation hook, inherited authority, parking,
+  file checkpoints + restart resume, seat usage-limit migration).
+- `packages/shared/src/run-validator.ts`. A subagent's `agent.spawned` carries
+  its `parentRunId`; a run's question exists only while it is parked.
+- Hub: composition root builds the runtime (`agents` config section);
+- Tests: `tests/agents/` (runtime, limits, durability, recovery, disk, crash,
+  review4-9), `tests/contract/agent-runtime/`, `tests/contract/agent-worker/`,
+  workspace-provider suite, API e2e. Live demo done.
+
+  (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from
+  checkpoint 3 of 6 and finishes; owner pause survives restart).
+
+### Phase 1 item 4: next
+
+- Console Activity view (closes item 4). LLM seat workers (Track B adapters
+  behind `agent-worker.port`, each runs `tests/contract/agent-worker/`), a git
+  worktree `WorkspaceProvider` adapter, spawn from sessions/scheduler.
+- Owner questions from this milestone: see "Blockers / owner items" (4-11).
+
+## Earlier milestone
+
 Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
-with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
-(PR #5), worktree `.worktrees/p1-2-memory`. MERGED to main as 487ebce.
+with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`,
+PR #5 MERGED to main as 487ebce (2026-12-06). Its record (done, owner questions,
+review fixes) follows "Merged to main".
 
 ## Merged to main
 
@@ -108,13 +159,16 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
 - #2 phase0/contracts-scaffolding — merge commit ed5d79e. Includes ADR 0001
   "Unknown event types fail closed" (`contracts/events/known.ts`), closed
   per-code error details, content-free event payloads.
-- #5 phase1/memory-files — merge commit 487ebce (memory as files, journal,
-  grep retrieval; per-namespace ids, YAML frontmatter, `.links`/`.deleting`/
-  `.tombstones/<key>` layouts).
-- #16 phase1/novad (base-events 2.0.0, ADR 0004) and #18 (novad e2e fix) — on
-  main before 487ebce.
+- #3 phase0/design-system — 7e0b651. #13 docs/pwa-interim — ec3a76d.
+- #4 phase0/hub-skeleton — 4a21837.
+- #16 phase1/novad — 3ff6a54 (device pairing, device events, ADR 0004,
+  base-events 2.0.0). #18 fix/novad-e2e-health-event — b3b657b.
+- #5 phase1/memory-files — 487ebce (memory files, journal, grep retrieval;
+  per-namespace ids, YAML frontmatter, `.links`/`.deleting`/`.tombstones/<key>`).
+- #6 phase1/agent-runtime — 0af57ac (background agent runtime, base-events
+  3.0.0, schemas/run 2.0.0, ADRs 0002/0003, `/api/agents`).
 
-### Done in this milestone
+### #5 memory files: done
 
 - Contracts: `ports/memory.port` 1.0.0, `ports/memory-index.port` 1.0.0 (+ snapshots).
 - Suites: `tests/contract/memory/`, `tests/contract/memory-index/` (rebuild equivalence,
@@ -126,7 +180,7 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
 - Hub: `/api/memory` routes, `memory` config (root, device), memory in `/health`.
 - Live demo done (write, search, hand edit, delete, journal).
 
-### Owner questions from this milestone (conservative reading in code)
+### #5 owner questions (conservative reading in code)
 
 1. Journal vs real deletion: RULED 2026-12-06 ("Journal holds no text"), ADR 0001.
    Journal lines carry `kind` + `ref`, never content; content lives in its own
@@ -294,10 +348,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Open PRs (stack)
 
-- #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
-- #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #6 phase1/agent-runtime (on #4). Background agent runtime.
-- #7 phase1/chat-core -> main (was on #5; main 487ebce merged in). LLM provider port, seat picker, chat sessions. Review 2 fixed; ready for review 3.
+- #3, #4, #5 (487ebce) and #6 (0af57ac): MERGED.
+- #7 phase1/chat-core -> main (main 0af57ac merged in). LLM provider port, seat picker, chat sessions. Review 2 fixed; ready for review 3.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
@@ -323,6 +375,26 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 - Decision items raised 2026-12-05: approval-tier rulebook location, unsigned packages policy, where skill permissions live, deletion tombstone; variant pick for #3.
 - Docker: working since 2026-12-06 (docker 29.6.1, Compose v5.3.0).
 - Go not installed — needed for novad (Phase 1 item 1).
+  4. Agent runs carry ONE namespace (schemas/run); "inherits namespaces" read as: the run's
+     namespace equals or lies below one of the spawner's.
+  5. Daily pacing past the cap: default "defer" (new runs wait; running runs pause until the
+     next day); "refuse" is configurable. Day = calendar day in a configured time zone.
+  6. A subagent's budget is reserved out of its coordinator's remaining envelope; its spend
+     is charged to the coordinator when it finishes.
+  7. A coordinator finishing (any outcome) cancels its unfinished subagents; owner pause/stop
+     cascade to subagents.
+  8. Seat usage limit with no other eligible seat: parks with a question (per the brief);
+     auto-resume after the seat's retry time could replace the question.
+  9. Workspace leases ARE released when a run finishes and its last call has ended (changed
+     in the fifth PR #6 review; retention waits for the release). The workspace port says
+     release() keeps changes nobody took, so the Runs engine #19 accept/reject still decides
+     what happens to them. A run holding a workspace stays on its machine until it is
+     released (sixth review). Default max concurrent per machine = 4.
+  12. Handoffs are at-least-once (a handler may see one twice; dedupe by runId + kind). A result
+     whose own spend crosses the run's envelope or the daily cap is kept (succeeds); the limit
+     applies from the next step.
+  10. maxDurationSeconds counts running time only (not queued, paused, parked, or hub down); changed in the third PR #6 review.
+  11. No limit on concurrent idle-loop runs (spec says "the" idle loop; not enforced).
 
 ## Phase 1 item 1 — novad + pairing + mesh (branch `phase1/novad`, worktree `.worktrees/p1-1-novad`)
 
@@ -332,7 +404,7 @@ Done:
 - Contracts: `schemas/device` 1.0.0, `schemas/pairing` 1.0.0, `ports/device-registry.port` 1.0.0
   (pairing, signed device requests, presence, peers); `events/base-events` 2.0.0 with five
   content-free device events (ADR 0004; #6 also bumps base-events: whichever merges second
-  regenerates and takes 3.0.0). Cross-language vectors: `tests/fixtures/device-identity/vectors.json`.
+  regenerates and takes 3.0.0; done: #6 merged main in 2026-12-06 and took 3.0.0). Cross-language vectors: `tests/fixtures/device-identity/vectors.json`.
 - Contract suite `tests/contract/device-registry/` (14 cases + restart case), run against
   `core/devices/registry.ts` (FileDeviceRegistry: 0600 JSON, code digests only until claimed,
   5 wrong codes cancel open pairings, replay/skew checks, offline sweep).

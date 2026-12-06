@@ -9,6 +9,12 @@
 //   POST /api/services/:id/rollback    one-click rollback to the previous version
 //   GET  /api/events[?types=a.b,c.*]   server-sent events from the event bus,
 //                                      limited to the caller's namespaces
+//   GET  /api/agents[?status=a,b]      background agent runs (RunView[]) in the caller's namespaces
+//   GET  /api/agents/:id               one run
+//   POST /api/agents/:id/pause         owner pause (subagents too)
+//   POST /api/agents/:id/resume        undo an owner pause
+//   POST /api/agents/:id/stop          cancel (subagents too)
+//   POST /api/agents/:id/answer        answer a parked run; body { "answer": "..." }
 //   GET    /api/memory[?namespace=&limit=&offset=]   memory records, newest first (no bodies)
 //   GET    /api/memory/search?q=[&namespace=&limit=] search, with snippets and provenance
 //   POST   /api/memory/scan                          pick up files edited by hand; report broken ones
@@ -75,21 +81,29 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { TLSSocket } from "node:tls";
-import { NovaInvalidInputError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
+import { NovaInvalidInputError, NovaNotFoundError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
 import {
   HUB_ANSWER_SIGNATURE_HEADER,
   parseDeviceSignatureHeader,
   type DeviceRegistryPort,
 } from "@nova/contracts/ports/device-registry.port";
+import type { AgentRuntimePort } from "@nova/contracts/ports/agent-runtime.port";
 import { isLoopback } from "./auth.ts";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
 import type { HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { RunStatus } from "@nova/contracts/schemas/run";
+import { namespaceMatches } from "./event-bus.ts";
 import { actorOf, HttpError, parseJson, readBody, readJson, send, sendError, STATUS_BY_CODE } from "./http.ts";
 import { seatsRoute, sessionsRoute, type ChatRoutesOptions } from "./chat-routes.ts";
 import type { ServiceRecord } from "@nova/contracts/schemas/service-record";
+
+/** Every run status (schemas/run RunStatus); the satisfies check keeps the list in step with the type. */
+const RUN_STATUSES: ReadonlySet<string> = new Set(
+  ["queued", "running", "paused", "parked", "succeeded", "failed", "cancelled"] as const satisfies readonly RunStatus[],
+);
 
 export interface HealthReporter {
   health(): Promise<ServiceHealth>;
@@ -97,6 +111,8 @@ export interface HealthReporter {
 
 export interface HubServerOptions {
   services: ServiceManagerPort;
+  /** Background agents; absent means the /api/agents routes answer 404. */
+  agents?: AgentRuntimePort;
   auth: RequestAuthPort;
   bus: EventBusPort;
   /** Memory; the /api/memory routes exist only when it is given. */
@@ -282,6 +298,48 @@ export function createHubServer(options: HubServerOptions): Server {
     res.on("close", end);
   }
 
+  async function agentsRoute(
+    req: IncomingMessage, res: ServerResponse, url: URL, method: string, parts: string[], principal: Principal, agents: AgentRuntimePort,
+  ): Promise<void> {
+    const id = parts[2];
+    const action = parts[3];
+    if (parts.length === 2 && method === "GET") {
+      const statusParam = url.searchParams.get("status");
+      const asked = statusParam ? statusParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const unknown = asked?.findIndex((s) => !RUN_STATUSES.has(s)) ?? -1;
+      if (unknown >= 0) {
+        return sendError(res, new NovaInvalidInputError(`status must be one of ${[...RUN_STATUSES].join(", ")}`, [{ path: `/status/${unknown}`, message: "unknown status" }]));
+      }
+      const statuses = asked as RunStatus[] | undefined;
+      const r = await agents.list({ namespaces: principal.namespaces, ...(statuses ? { statuses } : {}) });
+      return r.ok ? send(res, 200, { agents: r.value }) : sendError(res, r.error);
+    }
+    if (id === undefined) return send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
+    // A run outside the caller's namespaces does not exist, as far as the caller can tell.
+    const found = await agents.get(id);
+    if (!found.ok || !namespaceMatches(found.value.run.namespace, principal.namespaces)) {
+      return sendError(res, found.ok ? new NovaNotFoundError(`no run "${id}"`) : found.error);
+    }
+    if (parts.length === 3 && method === "GET") return send(res, 200, found.value);
+    // Reading is namespace-scoped; controlling a run and answering its
+    // question are the owner's (spec 13: "a question only the owner can
+    // answer"), the same way pairing is.
+    if (method === "POST" && principal.kind !== "owner") throw refused(403, "only the owner can pause, resume, stop or answer a background run");
+    if (parts.length === 4 && method === "POST" && (action === "pause" || action === "resume" || action === "stop")) {
+      const r = await agents[action](id);
+      if (r.ok && r.value.status !== found.value.run.status) log(`${principal.id} ${action === "stop" ? "stopped" : `${action}d`} run ${id}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    if (parts.length === 4 && method === "POST" && action === "answer") {
+      const body = (await readJson(req, maxBody)) as { answer?: unknown };
+      if (typeof body?.answer !== "string") return sendError(res, new NovaInvalidInputError('body must be { "answer": "..." }'));
+      const r = await agents.answer(id, body.answer);
+      if (r.ok) log(`${principal.id} answered run ${id}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
+  }
+
   async function memoryRoute(req: IncomingMessage, res: ServerResponse, url: URL, rest: string[], method: string, principal: Principal, memory: MemoryPort): Promise<void> {
     const scope: MemoryScope = { namespaces: principal.namespaces };
     const q = url.searchParams;
@@ -389,6 +447,7 @@ export function createHubServer(options: HubServerOptions): Server {
 
     if (url.pathname === "/health" && method === "GET") return health(res);
     if (parts[0] === "api" && parts[1] === "events" && parts.length === 2 && method === "GET") return events(req, res, url, principal);
+    if (parts[0] === "api" && parts[1] === "agents" && options.agents) return agentsRoute(req, res, url, method, parts, principal, options.agents);
     if (parts[0] === "api" && parts[1] === "memory" && options.memory) return memoryRoute(req, res, url, parts.slice(2), method, principal, options.memory);
     if (parts[0] === "api" && options.chat) {
       const chat: ChatRoutesOptions = { ...options.chat, maxBodyBytes: maxBody, log };

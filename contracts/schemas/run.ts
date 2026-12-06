@@ -10,6 +10,7 @@ export type RunId = string;
 /** What started the run; results hand off back here. */
 export interface RunOrigin {
   kind: "session" | "schedule" | "proactive-loop" | "run";
+  /** The spawner's id (session, schedule, loop or run id). An identifier, never text: it rides in agent events. */
   ref: string;
 }
 
@@ -18,7 +19,7 @@ export type Run = {
   id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "subagent";
-  status: "queued" | "running" | "paused";
+  status: "queued" | "running";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
@@ -30,17 +31,18 @@ export type Run = {
   /** Highest tier this run may act at. Inherited from the spawner, never higher. */
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
-  /** Machine the run executes on. */
+  /** Machine the run executes on (its id). */
   machine?: string;
-  /** Agent seat (provider/account) the run uses. */
+  /** Agent seat (provider/account) the run uses (its id). */
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
-  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
-  summary?: string;
-  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
-  error?: NovaErrorWire;
+  summary?: never;
+  error?: never;
   parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
@@ -48,11 +50,10 @@ export type Run = {
   id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "worker" | "scheduled" | "idle";
-  status: "queued" | "running" | "paused";
+  status: "queued" | "running";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
-  /** The coordinator run, for a subagent. */
-  parentRunId?: RunId;
+  parentRunId?: never;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -60,17 +61,81 @@ export type Run = {
   /** Highest tier this run may act at. Inherited from the spawner, never higher. */
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
-  /** Machine the run executes on. */
+  /** Machine the run executes on (its id). */
   machine?: string;
-  /** Agent seat (provider/account) the run uses. */
+  /** Agent seat (provider/account) the run uses (its id). */
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
-  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
-  summary?: string;
-  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
-  error?: NovaErrorWire;
+  summary?: never;
+  error?: never;
   parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt?: never;
+} | {
+  id: RunId;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "subagent";
+  status: "paused";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId: RunId;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on (its id). */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses (its id). */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  summary?: never;
+  error?: never;
+  parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  /** Why a paused run is paused; only a paused run has one. owner: the owner paused it (stays paused until the owner resumes it). preempted: the owner started live work on its machine or seat (resumes when that ends). paced: the daily background budget is used up (resumes when the day rolls over). */
+  pauseReason: "owner" | "preempted" | "paced";
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt?: never;
+} | {
+  id: RunId;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "worker" | "scheduled" | "idle";
+  status: "paused";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  parentRunId?: never;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on (its id). */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses (its id). */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  summary?: never;
+  error?: never;
+  parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  /** Why a paused run is paused; only a paused run has one. owner: the owner paused it (stays paused until the owner resumes it). preempted: the owner started live work on its machine or seat (resumes when that ends). paced: the daily background budget is used up (resumes when the day rolls over). */
+  pauseReason: "owner" | "preempted" | "paced";
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
@@ -90,18 +155,19 @@ export type Run = {
   /** Highest tier this run may act at. Inherited from the spawner, never higher. */
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
-  /** Machine the run executes on. */
+  /** Machine the run executes on (its id). */
   machine?: string;
-  /** Agent seat (provider/account) the run uses. */
+  /** Agent seat (provider/account) the run uses (its id). */
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
-  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
-  summary?: string;
-  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
-  error?: NovaErrorWire;
-  /** The question for the owner; present only while status is 'parked'. */
+  summary?: never;
+  error?: never;
+  /** The question for the owner. Only a parked run has one. */
   parkedQuestion: string;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
@@ -112,8 +178,7 @@ export type Run = {
   status: "parked";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
-  /** The coordinator run, for a subagent. */
-  parentRunId?: RunId;
+  parentRunId?: never;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -121,18 +186,19 @@ export type Run = {
   /** Highest tier this run may act at. Inherited from the spawner, never higher. */
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
-  /** Machine the run executes on. */
+  /** Machine the run executes on (its id). */
   machine?: string;
-  /** Agent seat (provider/account) the run uses. */
+  /** Agent seat (provider/account) the run uses (its id). */
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
-  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
-  summary?: string;
-  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
-  error?: NovaErrorWire;
-  /** The question for the owner; present only while status is 'parked'. */
+  summary?: never;
+  error?: never;
+  /** The question for the owner. Only a parked run has one. */
   parkedQuestion: string;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: never;
@@ -140,7 +206,7 @@ export type Run = {
   id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "subagent";
-  status: "succeeded" | "failed" | "cancelled";
+  status: "succeeded" | "cancelled";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
   /** The coordinator run, for a subagent. */
@@ -152,17 +218,19 @@ export type Run = {
   /** Highest tier this run may act at. Inherited from the spawner, never higher. */
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
-  /** Machine the run executes on. */
+  /** Machine the run executes on (its id). */
   machine?: string;
-  /** Agent seat (provider/account) the run uses. */
+  /** Agent seat (provider/account) the run uses (its id). */
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
-  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  /** Plain-words result of a finished run, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
   summary?: string;
-  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
-  error?: NovaErrorWire;
+  error?: never;
   parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt: Timestamp;
@@ -170,11 +238,10 @@ export type Run = {
   id: RunId;
   /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
   kind: "worker" | "scheduled" | "idle";
-  status: "succeeded" | "failed" | "cancelled";
+  status: "succeeded" | "cancelled";
   /** What the run is doing, in plain words, as shown in the Activity view. */
   goal: string;
-  /** The coordinator run, for a subagent. */
-  parentRunId?: RunId;
+  parentRunId?: never;
   /** What started the run; results hand off back here. */
   spawnedBy: RunOrigin;
   /** Inherited from the spawner. */
@@ -182,17 +249,84 @@ export type Run = {
   /** Highest tier this run may act at. Inherited from the spawner, never higher. */
   approvalTier: ApprovalTier;
   budget: BudgetEnvelope;
-  /** Machine the run executes on. */
+  /** Machine the run executes on (its id). */
   machine?: string;
-  /** Agent seat (provider/account) the run uses. */
+  /** Agent seat (provider/account) the run uses (its id). */
   seat?: string;
   /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
   checkpointRef?: string;
-  /** Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  /** Plain-words result of a finished run, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
   summary?: string;
-  /** Why the run failed. The full error lives here; agent.finished carries only its code and retryability. */
-  error?: NovaErrorWire;
+  error?: never;
   parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt: Timestamp;
+} | {
+  id: RunId;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "subagent";
+  status: "failed";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId: RunId;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on (its id). */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses (its id). */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  /** Plain-words result of a finished run, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed; only a failed run has one, and it must. The full error lives here; agent.finished carries only its code and retryability. */
+  error: NovaErrorWire;
+  parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+  finishedAt: Timestamp;
+} | {
+  id: RunId;
+  /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+  kind: "worker" | "scheduled" | "idle";
+  status: "failed";
+  /** What the run is doing, in plain words, as shown in the Activity view. */
+  goal: string;
+  parentRunId?: never;
+  /** What started the run; results hand off back here. */
+  spawnedBy: RunOrigin;
+  /** Inherited from the spawner. */
+  namespace: Namespace;
+  /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+  approvalTier: ApprovalTier;
+  budget: BudgetEnvelope;
+  /** Machine the run executes on (its id). */
+  machine?: string;
+  /** Agent seat (provider/account) the run uses (its id). */
+  seat?: string;
+  /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+  checkpointRef?: string;
+  /** Plain-words result of a finished run, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001). */
+  summary?: string;
+  /** Why the run failed; only a failed run has one, and it must. The full error lives here; agent.finished carries only its code and retryability. */
+  error: NovaErrorWire;
+  parkedQuestion?: never;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  pauseReason?: never;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt: Timestamp;
@@ -268,9 +402,11 @@ export const runSchema = {
           ]
         },
         "ref": {
+          "description": "The spawner's id (session, schedule, loop or run id). An identifier, never text: it rides in agent events.",
           "type": "string",
           "minLength": 1,
-          "maxLength": 256
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:-]*$"
         }
       }
     },
@@ -286,16 +422,18 @@ export const runSchema = {
       "$ref": "common.schema.json#/$defs/BudgetEnvelope"
     },
     "machine": {
-      "description": "Machine the run executes on.",
+      "description": "Machine the run executes on (its id).",
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.-]+$"
     },
     "seat": {
-      "description": "Agent seat (provider/account) the run uses.",
+      "description": "Agent seat (provider/account) the run uses (its id).",
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.-]+$"
     },
     "checkpointRef": {
       "description": "Opaque reference to the latest checkpoint; absent until the first checkpoint.",
@@ -304,19 +442,34 @@ export const runSchema = {
       "maxLength": 1024
     },
     "summary": {
-      "description": "Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001).",
+      "description": "Plain-words result of a finished run, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001).",
       "type": "string",
       "maxLength": 4096
     },
     "error": {
-      "description": "Why the run failed. The full error lives here; agent.finished carries only its code and retryability.",
+      "description": "Why the run failed; only a failed run has one, and it must. The full error lives here; agent.finished carries only its code and retryability.",
       "$ref": "nova-error.schema.json"
     },
     "parkedQuestion": {
-      "description": "The question for the owner; present only while status is 'parked'.",
+      "description": "The question for the owner. Only a parked run has one.",
       "type": "string",
       "minLength": 1,
       "maxLength": 4096
+    },
+    "progress": {
+      "description": "What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "pauseReason": {
+      "description": "Why a paused run is paused; only a paused run has one. owner: the owner paused it (stays paused until the owner resumes it). preempted: the owner started live work on its machine or seat (resumes when that ends). paced: the daily background budget is used up (resumes when the day rolls over).",
+      "type": "string",
+      "enum": [
+        "owner",
+        "preempted",
+        "paced"
+      ]
     },
     "createdAt": {
       "$ref": "common.schema.json#/$defs/Timestamp"
@@ -330,19 +483,35 @@ export const runSchema = {
   },
   "allOf": [
     {
-      "description": "By status: only a finished run has a finish time, and only a parked run carries a question (it needs one).",
+      "description": "By status: each state carries exactly its own fields. Only a paused run has a pause reason, only a parked run a question, only a finished run a finish time and summary, and only a failed run (always) an error.",
       "oneOf": [
         {
           "properties": {
             "status": {
               "enum": [
                 "queued",
-                "running",
-                "paused"
+                "running"
               ]
             },
             "finishedAt": false,
-            "parkedQuestion": false
+            "parkedQuestion": false,
+            "pauseReason": false,
+            "summary": false,
+            "error": false
+          }
+        },
+        {
+          "required": [
+            "pauseReason"
+          ],
+          "properties": {
+            "status": {
+              "const": "paused"
+            },
+            "finishedAt": false,
+            "parkedQuestion": false,
+            "summary": false,
+            "error": false
           }
         },
         {
@@ -353,7 +522,10 @@ export const runSchema = {
             "status": {
               "const": "parked"
             },
-            "finishedAt": false
+            "finishedAt": false,
+            "pauseReason": false,
+            "summary": false,
+            "error": false
           }
         },
         {
@@ -364,17 +536,31 @@ export const runSchema = {
             "status": {
               "enum": [
                 "succeeded",
-                "failed",
                 "cancelled"
               ]
             },
-            "parkedQuestion": false
+            "parkedQuestion": false,
+            "pauseReason": false,
+            "error": false
+          }
+        },
+        {
+          "required": [
+            "finishedAt",
+            "error"
+          ],
+          "properties": {
+            "status": {
+              "const": "failed"
+            },
+            "parkedQuestion": false,
+            "pauseReason": false
           }
         }
       ]
     },
     {
-      "description": "By kind: a subagent names the coordinator run it reports to.",
+      "description": "By kind: a subagent names the coordinator run it reports to; no other kind has one.",
       "oneOf": [
         {
           "required": [
@@ -394,7 +580,8 @@ export const runSchema = {
                 "scheduled",
                 "idle"
               ]
-            }
+            },
+            "parentRunId": false
           }
         }
       ]

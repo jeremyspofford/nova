@@ -37,16 +37,9 @@ describe("validateEvent", () => {
   it("compiles a schema for every core event type", () => {
     expect([...KNOWN_EVENT_TYPES].sort()).toEqual(
       [
-        "agent.finished",
-        "agent.spawned",
-        "device.health-changed",
-        "device.paired",
-        "device.pairing-claimed",
-        "device.presence-changed",
-        "device.unpaired",
-        "memory.deleted",
-        "memory.written",
-        "service.health-changed",
+        "agent.finished", "agent.handoff", "agent.parked", "agent.spawned", "agent.status-changed",
+        "device.health-changed", "device.paired", "device.pairing-claimed", "device.presence-changed", "device.unpaired",
+        "memory.deleted", "memory.written", "service.health-changed",
       ],
     );
   });
@@ -104,6 +97,40 @@ describe("validateEvent", () => {
     }
     expect(validateEvent({ ...spawned, payload: { ...spawned.payload, goal: "the owner's words" } }).ok).toBe(false);
     expect(validateEvent({ ...spawned, payload: { ...spawned.payload, runId: "run 1" } }).ok).toBe(false);
+  });
+});
+
+describe("agent runtime events (core types)", () => {
+  const agentBase = { ...base, id: "evt-7", namespace: "personal", source: { kind: "core", id: "agent-runtime" } };
+
+  it("refuses to register an extension that would replace an agent event", () => {
+    const r = createEventValidator().register("agent.handoff", syncSchema({ properties: { type: { const: "agent.handoff" }, payload: { type: "object", additionalProperties: false } } }));
+    expect(!r.ok && r.error.code).toBe("conflict");
+  });
+
+  it("checks agent.handoff payloads, finished and parked forms", () => {
+    const e = { ...agentBase, type: "agent.handoff" };
+    const to = { kind: "session", ref: "chat-1" };
+    const failure = { code: "timeout", retryable: true };
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3 } }).ok).toBe(true);
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "finished", status: "failed", spentCents: 3, error: failure } }).ok).toBe(true);
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "parked", spentCents: 0 } }).ok).toBe(true);
+    // a parked handoff carries no status; a finished one needs its spend; a failed one its error code, and only a failed one
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "parked", status: "failed" } }).ok).toBe(false);
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "finished", status: "succeeded" } }).ok).toBe(false);
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "finished", status: "failed", spentCents: 3 } }).ok).toBe(false);
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3, error: failure } }).ok).toBe(false);
+    // no words: the summary and the question live in the run record (ADR 0001)
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3, summary: "done" } }).ok).toBe(false);
+    expect(validateEvent({ ...e, payload: { runId: "r1", to, kind: "parked", question: "Which repo?" } }).ok).toBe(false);
+    expect(validateEvent({ ...e, payload: { runId: "r1", to: { kind: "session", ref: "my secret chat" }, kind: "parked" } }).ok).toBe(false);
+  });
+
+  it("requires parentRunId on a subagent's agent.spawned", () => {
+    const e = { ...agentBase, type: "agent.spawned" };
+    const p = { runId: "run-2", kind: "subagent", approvalTier: 1, budget: { limitCents: 10, spentCents: 0 } };
+    expect(validateEvent({ ...e, payload: p }).ok).toBe(false);
+    expect(validateEvent({ ...e, payload: { ...p, parentRunId: "run-1" } }).ok).toBe(true);
   });
 });
 

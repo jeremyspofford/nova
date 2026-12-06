@@ -23,6 +23,10 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `POST /api/services/:id/update` | stage, health-check, promote or roll back; body: the new manifest |
 | `POST /api/services/:id/rollback` | one-click rollback to the previous version |
 | `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
+| `GET /api/agents?status=running,queued` | background agent runs in the caller's namespaces: `RunView[]` (run, worker, what it is doing, elapsed ms, spend) |
+| `GET /api/agents/:id` | one run (404 when outside the caller's namespaces) |
+| `POST /api/agents/:id/pause` / `resume` / `stop` | owner pause (subagents too) / undo it / cancel (subagents too); the owner only (403 for any other principal) |
+| `POST /api/agents/:id/answer` | answer a parked run; body `{ "answer": "..." }`; the owner only (403 for any other principal) |
 | `GET /api/seats[?namespace=&task=&machine=&seat=]` | the seats with availability, whether something serves them (`connected`), and the Default Seat. The owner sees every seat; any other principal only the seats usable in its namespaces (a cloud seat is not usable in a local-only namespace). With `namespace`, the seat Nova would pick, the plain-words reason, every seat considered, and whether an override (`seat=`) was honoured. The picker is given only the seats the caller can see, so no reason or list names another; `task`, `machine` and `seat` must be identifiers (400 otherwise, value not echoed), and a value that matches no visible seat is never named back. A seat that is not connected is never picked ("it is not connected yet"); a subscription seat is not connected until seat driving lands (it is not served through the LLM provider port) |
 | `GET /api/sessions` | `{ sessions, unreadable, unreadableIds? }`: chat sessions in the caller's namespaces, newest first. A session's `seatReason` that names a seat the caller cannot see is replaced by a neutral one; a caller who cannot see the session's own seat gets no `seatId`, `agent`, `account`, `machine` or `pinnedMachine` and `seatHidden: true`. A `session.json` that does not fit the session shape is logged (by code) and skipped, never a failed list, and counted in `unreadable` (the caller's namespaces only; a file whose namespace is unknown counts for the owner only); the owner also gets the skipped ids in `unreadableIds`. An unknown session id answers 404 "no session with that id (unknown-session)", naming the id only when it is a valid id |
 | `POST /api/sessions` | body `{ namespace, project, machine?, seat?, task? }`; the session keeps its `task` (default `chat`) and the machine it was limited to (`pinnedMachine`), and a move to another seat picks under both; the picker chooses the seat (owner override wins unless it breaks a hard rule) and the session is on that machine/seat/project/namespace (it moves only when its seat hits its usage limit, see below). The session records where its seat runs (`seatLocation`) and whether it has used a local-only scope (`localOnly`, sticky); 201 `{ session, pick }`. With no seat connected (none is in this build yet) 503 "No model seat is connected yet, so nothing can answer. ..." and no session |
@@ -42,6 +46,13 @@ Chat data lives under `<dataDir>/chat/` (`sessions/<id>/session.json`, one
 `<message id>.md` per message, `.journal/` with content-free lines, `.tmp/`
 for atomic writes, named by ids and emptied at start; see `core/chat/store.ts`). Seats and local-only namespaces are configured under
 `seats` and `namespaces` in the hub config (`core/seats/config.ts`); a seat label is plain text on one line, at most 64 characters. A reason that lists skipped seats names at most 8 and counts the rest, and a session's stored `seatReason` is cut at 2000 characters, so making or moving a session never fails on length.
+
+Spawning is not an API route yet: sessions, the scheduler and the proactive
+loop spawn in code through `AgentRuntimePort`. See `core/agents/README.md`.
+
+```sh
+npm run hub:agents-demo -- --spawn 3   # DEV ONLY: hub + a demo "count-files" worker, 3 runs
+```
 
 ### Device routes (novad)
 

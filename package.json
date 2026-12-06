@@ -25,6 +25,7 @@
     "check:contracts-semver": "node infra/ci/contract-semver.ts",
     "ci": "npm run typecheck && npm test && npm run test:novad && npm run check:boundaries && npm run check:contracts-gen && npm run check:contracts",
     "hub": "node core/hub/composition-root/main.ts",
+    "hub:agents-demo": "node core/hub/composition-root/agents-demo.dev.ts",
     "test:novad": "cd apps/novad && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./..."
   },
   "devDependencies": {
