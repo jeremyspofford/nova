@@ -29,9 +29,15 @@ worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
 - `npm run ci` green; live demo done (install -> green -> kill -9 -> red + event;
   default deny; restart restores from disk; SIGINT stops all children).
 
+## Open PRs (all waiting on Codex cross-review)
+
+- #1 phase0/foundation -> main: workspace + CI checks. CI green on GitHub.
+- #2 phase0/contracts-scaffolding (stacked on #1): schemas, errors, events, manifest validator. Worktree .worktrees/p0-3-contracts.
+- #3 phase0/design-system (stacked on #1): tokens, components, 3 variants (Graphite, Linen, Deep Field). Owner picks a variant before merge. Worktree .worktrees/p0-2-design-system.
+
 ## Next
 
-1. Builder session: review this branch, push, open the PR for cross-review.
+1. Cross-review of PR #4 (Codex); fixes from PRs #1/#2 reviews are merged in.
 2. Phase 0 item 3 remainder: Authentik SSO behind `RequestAuthPort` (needs Docker).
 3. Uptime Kuma (#37) feeding the Service Manager (needs Docker).
 
@@ -46,3 +52,5 @@ worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
   5. No automatic restart of a crashed service (it is reported unhealthy only); restart policy undecided.
   6. Update to a lower version is allowed (any different version); only "same version" is refused.
 - `main` has no contracts yet; this branch stacks on `phase0/contracts-scaffolding`.
+- Decision items raised 2026-12-05: approval-tier rulebook location, unsigned packages policy, where skill permissions live, deletion tombstone.
+- Go not installed — needed for novad (Phase 1 item 1).

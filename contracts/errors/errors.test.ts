@@ -14,6 +14,8 @@ import {
   NovaUnavailableError,
   NovaUpstreamError,
   redactSecrets,
+  sanitizeDetails,
+  type NovaErrorWire,
 } from "./errors.ts";
 import { err, ok, type Result } from "./result.ts";
 import { novaErrorSchema } from "../schemas/nova-error.ts";
@@ -93,6 +95,110 @@ describe("error taxonomy", () => {
     ["search for cats returned 0 hits", "search for cats returned 0 hits"],
   ])("redactSecrets(%j)", (input, expected) => {
     expect(redactSecrets(input)).toBe(expected);
+  });
+
+  it("redacts a credential nested in details passed to the constructor", () => {
+    const e = new NovaUnavailableError("down", {
+      details: {
+        request: {
+          headers: { Authorization: "Bearer abcdef1234567890", "X-Api-Key": "k-111222333444" },
+          attempts: [{ url: "https://bob:hunter2@api.example.com/x" }, { note: "retry with password=swordfish" }],
+        },
+        db: { PASSWORD: { nested: "still-secret-value" } },
+        session_cookie: "s%3Aabc",
+        hits: 3,
+      },
+    });
+    const text = JSON.stringify(e.toWire());
+    for (const leak of ["abcdef1234567890", "k-111222333444", "hunter2", "swordfish", "still-secret-value", "s%3Aabc"]) {
+      expect(text).not.toContain(leak);
+    }
+    expect(e.toWire().details).toEqual({
+      request: {
+        headers: { Authorization: "[redacted]", "X-Api-Key": "[redacted]" },
+        attempts: [{ url: "https://bob:[redacted]@api.example.com/x" }, { note: "retry with password=[redacted]" }],
+      },
+      db: { PASSWORD: "[redacted]" },
+      session_cookie: "[redacted]",
+      hits: 3,
+    });
+  });
+
+  it("sanitises details mutated after construction when serialising", () => {
+    const e = new NovaConflictError("clash");
+    (e.details as Record<string, unknown>)["apiKey"] = "late-leak-0001";
+    expect(JSON.stringify(e)).not.toContain("late-leak-0001");
+  });
+
+  it("redacts credentials in a received wire error, in the parsed error and its re-serialisation", () => {
+    const received = {
+      code: "upstream-error",
+      message: "failed: token=abc123secret",
+      retryable: false,
+      details: {
+        cause: { service: "tavily", status: 401, summary: "Authorization: Bearer zzzzzzzz99999999" },
+        echo: { client_secret: "cs-777", nested: [{ refresh_token: "rt-888" }, "Bearer yyyyyyyy88888888"] },
+      },
+    } as NovaErrorWire;
+    const back = fromWire(received);
+    const leaks = ["abc123secret", "zzzzzzzz99999999", "cs-777", "rt-888", "yyyyyyyy88888888"];
+    for (const text of [JSON.stringify(back.details), JSON.stringify(back.toWire()), back.message, JSON.stringify(back)]) {
+      for (const leak of leaks) expect(text).not.toContain(leak);
+    }
+    expect(back).toBeInstanceOf(NovaUpstreamError);
+    expect((back as NovaUpstreamError).upstream.summary).toBe("Authorization: [redacted] [redacted]");
+    expect(back.toWire().details).toEqual({
+      cause: { service: "tavily", status: 401, summary: "Authorization: [redacted] [redacted]" },
+      echo: { client_secret: "[redacted]", nested: [{ refresh_token: "[redacted]" }, "Bearer [redacted]"] },
+    });
+  });
+
+  it("a received capability or namespace field is sanitised before it becomes a typed field", () => {
+    const back = fromWire({ code: "not-supported", message: "no", retryable: false, details: { capability: "ghp_0123456789abcdefghij" } });
+    expect((back as NovaNotSupportedError).capability).toBe("[redacted]");
+  });
+
+  it.each(["password", "Passwd", "client_secret", "accessToken", "API_KEY", "apiKey", "authorization", "Set-Cookie", "credentials", "private_key", "sessionId"])(
+    "redacts the value under key %j",
+    (key) => {
+      expect(sanitizeDetails({ [key]: "plain words" })).toEqual({ [key]: "[redacted]" });
+    },
+  );
+
+  it.each(["timeoutMs", "reason", "namespace", "limitCents", "retryAfterMs", "capability", "author"])("keeps the value under key %j", (key) => {
+    expect(sanitizeDetails({ [key]: "plain words" })).toEqual({ [key]: "plain words" });
+  });
+
+  it("caps depth, breadth, total size and string length, and stays idempotent", () => {
+    let deep: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 20; i++) deep = { down: deep };
+    const wide = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`k${i}`, i]));
+    const long = Array.from({ length: 200 }, (_, i) => i);
+    const huge = Array.from({ length: 49 }, () => Array.from({ length: 49 }, () => "x"));
+    const d = sanitizeDetails({ text: "y".repeat(10_000), deep, wide, long, huge, after: "cut by the node budget" });
+    const text = JSON.stringify(d);
+    expect(text).not.toContain('"leaf"');
+    expect(text).toContain("[truncated]");
+    expect(Object.keys(d["wide"] as object)).toHaveLength(50);
+    expect((d["long"] as unknown[]).at(-1)).toBe("[truncated]");
+    expect((d["long"] as unknown[]).length).toBe(50);
+    expect((d["text"] as string).length).toBe(1024);
+    expect(d["huge"]).toContainEqual("[truncated]");
+    expect(d["after"]).toBeUndefined();
+    expect(d["[truncated]"]).toBe(true);
+    expect(text.length).toBeLessThan(20_000);
+    expect(sanitizeDetails(d)).toEqual(d);
+  });
+
+  it("drops what is not JSON and ignores non-object details", () => {
+    expect(sanitizeDetails({ a: undefined, b: () => 1, c: Number.NaN, d: 1n })).toEqual({ c: null, d: null });
+    expect(sanitizeDetails("nope")).toEqual({});
+    expect(sanitizeDetails([1, 2])).toEqual({});
+    expect(fromWire({ code: "conflict", message: "x", retryable: false, details: "junk" as never }).toWire()).toEqual({
+      code: "conflict",
+      message: "x",
+      retryable: false,
+    });
   });
 
   it("caps message length", () => {

@@ -19,14 +19,26 @@ export interface LiveMemoryRecord {
 }
 /** A place a deletion must reach before it is complete. */
 export type DeletionTarget = "store" | "index" | "graph" | "sync" | "backups";
-/** 'deleting': requested, still propagating to 'pending' targets. 'deleted': gone from every target. */
-export interface DeletionState {
-    state: "deleting" | "deleted";
+/** Requested, still propagating to the 'pending' targets. Not complete, so no completion time. */
+export interface DeletingState {
+    state: "deleting";
     requestedAt: Timestamp;
     requestedBy: Actor;
-    completedAt?: Timestamp;
+    completedAt?: never;
+    /** Targets the deletion has not reached yet. */
     pending: DeletionTarget[];
 }
+/** Gone from every target: nothing pending, and a completion time. */
+export interface DeletedState {
+    state: "deleted";
+    requestedAt: Timestamp;
+    requestedBy: Actor;
+    completedAt: Timestamp;
+    /** Targets the deletion has not reached yet. */
+    pending: [];
+}
+/** Where a deletion is. One of two states, told apart by 'state'. */
+export type DeletionState = DeletingState | DeletedState;
 /** Tombstone. No content survives deletion. */
 export interface DeletedMemoryRecord {
     id: MemoryRecordId;
@@ -139,7 +151,7 @@ export declare const memoryRecordSchema: {
         };
         readonly DeletionState: {
             readonly title: "DeletionState";
-            readonly description: "'deleting': requested, still propagating to 'pending' targets. 'deleted': gone from every target.";
+            readonly description: "Where a deletion is. One of two states, told apart by 'state'.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["state", "requestedAt", "requestedBy", "pending"];
@@ -158,6 +170,7 @@ export declare const memoryRecordSchema: {
                     readonly $ref: "common.schema.json#/$defs/Timestamp";
                 };
                 readonly pending: {
+                    readonly description: "Targets the deletion has not reached yet.";
                     readonly type: "array";
                     readonly items: {
                         readonly $ref: "#/$defs/DeletionTarget";
@@ -165,29 +178,31 @@ export declare const memoryRecordSchema: {
                     readonly uniqueItems: true;
                 };
             };
-            readonly if: {
+            readonly oneOf: readonly [{
+                readonly title: "DeletingState";
+                readonly description: "Requested, still propagating to the 'pending' targets. Not complete, so no completion time.";
                 readonly properties: {
                     readonly state: {
-                        readonly const: "deleted";
+                        readonly const: "deleting";
                     };
-                };
-            };
-            readonly then: {
-                readonly required: readonly ["completedAt"];
-                readonly properties: {
-                    readonly pending: {
-                        readonly maxItems: 0;
-                    };
-                };
-            };
-            readonly else: {
-                readonly properties: {
                     readonly pending: {
                         readonly minItems: 1;
                     };
                     readonly completedAt: false;
                 };
-            };
+            }, {
+                readonly title: "DeletedState";
+                readonly description: "Gone from every target: nothing pending, and a completion time.";
+                readonly required: readonly ["completedAt"];
+                readonly properties: {
+                    readonly state: {
+                        readonly const: "deleted";
+                    };
+                    readonly pending: {
+                        readonly maxItems: 0;
+                    };
+                };
+            }];
         };
     };
 };

@@ -7,7 +7,9 @@
 // the same errors. These classes add nothing a wire error cannot carry.
 //
 // No error here ever holds a raw vendor error, response body, header or
-// secret. Adapters translate; they do not wrap.
+// secret. Adapters translate; they do not wrap. As a backstop, details are
+// sanitised (see sanitizeDetails) when an error is built, when it is
+// serialised, and when one is received off the wire.
 
 import type { ApprovalTier, Namespace } from "../schemas/common.ts";
 import type { NovaErrorCode, NovaErrorWire } from "../schemas/nova-error.ts";
@@ -35,7 +37,7 @@ export abstract class NovaError extends Error {
   constructor(message: string, retryable: boolean, options: NovaErrorOptions = {}) {
     super(redactSecrets(message).slice(0, MAX_MESSAGE));
     this.retryable = options.retryable ?? retryable;
-    this.details = options.details ?? {};
+    this.details = sanitizeDetails(options.details ?? {});
   }
 
   override get name(): string {
@@ -45,7 +47,10 @@ export abstract class NovaError extends Error {
   /** The wire form, safe to log, store, or send to another service. */
   toWire(): NovaErrorWire {
     const wire: NovaErrorWire = { code: this.code, message: this.message, retryable: this.retryable };
-    if (Object.keys(this.details).length > 0) wire.details = this.details;
+    // Sanitised again: `details` is a plain object and could have been
+    // mutated after construction.
+    const details = sanitizeDetails(this.details);
+    if (Object.keys(details).length > 0) wire.details = details;
     return wire;
   }
 
@@ -214,12 +219,115 @@ export function redactSecrets(text: string): string {
     .replace(SECRET_PATTERNS[4]!, "$1:[redacted]@");
 }
 
+/**
+ * Keys whose values are never kept, whatever they hold. Matched
+ * case-insensitively on the key with "_" and "-" removed, as a substring,
+ * so "api_key", "X-Api-Key", "sessionToken" and "private_key" all match.
+ */
+const SECRET_KEY = /pass(word|wd)|pwd|secret|token|apikey|authorization|cookie|credential|privatekey|session/;
+
+export const isSecretKey = (key: string): boolean => SECRET_KEY.test(key.toLowerCase().replace(/[_-]/g, ""));
+
+export const REDACTED = "[redacted]";
+export const TRUNCATED = "[truncated]";
+
+/** Size caps on error details, so an error cannot carry a payload. */
+export const DETAILS_LIMITS = {
+  /** Nesting below the top-level details object. */
+  maxDepth: 6,
+  /** Keys per object / items per array (one slot is the truncation marker). */
+  maxEntries: 50,
+  /** Values in the whole details tree. */
+  maxNodes: 500,
+  /** Characters per string. */
+  maxString: 1024,
+  /** Characters per key. */
+  maxKey: 128,
+} as const;
+
+/**
+ * Makes arbitrary error details safe to log, store and send: plain JSON only,
+ * every string passed through redactSecrets, every value under a
+ * secret-looking key replaced by "[redacted]", and depth, breadth, total size
+ * and string length capped ("[truncated]" marks what was cut). Idempotent.
+ * Anything that is not a plain object returns {}.
+ */
+export function sanitizeDetails(details: unknown): ErrorDetails {
+  if (!isPlainRecord(details)) return {};
+  const budget = { nodes: DETAILS_LIMITS.maxNodes };
+  return sanitizeObject(details, 0, budget);
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+// Budget accounting is chosen so a second pass gives the same result:
+// every value costs one node, except a truncation marker (and a container cut
+// for depth, which becomes one), which costs nothing.
+
+function sanitizeObject(o: Record<string, unknown>, depth: number, budget: { nodes: number }): ErrorDetails {
+  const out: ErrorDetails = {};
+  const keys = Object.keys(o);
+  const room = keys.length > DETAILS_LIMITS.maxEntries ? DETAILS_LIMITS.maxEntries - 1 : keys.length;
+  let kept = 0;
+  for (const rawKey of keys) {
+    if (rawKey === TRUNCATED) {
+      out[TRUNCATED] = true;
+      continue;
+    }
+    if (kept >= room || budget.nodes <= 0) {
+      out[TRUNCATED] = true;
+      break;
+    }
+    const raw = o[rawKey];
+    if (raw === undefined || typeof raw === "function" || typeof raw === "symbol") continue;
+    const key = redactSecrets(rawKey).slice(0, DETAILS_LIMITS.maxKey);
+    out[key] = isSecretKey(rawKey) || isSecretKey(key) ? spend(budget, REDACTED) : sanitizeValue(raw, depth + 1, budget);
+    kept++;
+  }
+  return out;
+}
+
+function spend<T extends JsonValue>(budget: { nodes: number }, v: T): T {
+  budget.nodes--;
+  return v;
+}
+
+function sanitizeValue(v: unknown, depth: number, budget: { nodes: number }): JsonValue {
+  if (v === TRUNCATED) return TRUNCATED;
+  if (v === null || typeof v === "boolean") return spend(budget, v);
+  if (typeof v === "number") return spend(budget, Number.isFinite(v) ? v : null);
+  if (typeof v === "string") {
+    return spend(budget, redactSecrets(v.slice(0, DETAILS_LIMITS.maxString * 2)).slice(0, DETAILS_LIMITS.maxString));
+  }
+  if (typeof v !== "object") return spend(budget, null); // bigint, function, undefined: not JSON
+  if (depth > DETAILS_LIMITS.maxDepth) return TRUNCATED;
+  budget.nodes--;
+  if (Array.isArray(v)) {
+    const room = v.length > DETAILS_LIMITS.maxEntries ? DETAILS_LIMITS.maxEntries - 1 : v.length;
+    const out: JsonValue[] = [];
+    for (let i = 0; i < v.length; i++) {
+      if (i >= room || budget.nodes <= 0) {
+        out.push(TRUNCATED);
+        break;
+      }
+      out.push(sanitizeValue(v[i], depth + 1, budget));
+    }
+    return out;
+  }
+  return sanitizeObject(v as Record<string, unknown>, depth, budget);
+}
+
 const n = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
 const s = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
 /** Rebuilds a typed error from its wire form (e.g. received from a Python sidecar). */
 export function fromWire(wire: NovaErrorWire): NovaError {
-  const d = (wire.details ?? {}) as ErrorDetails;
+  // Received data is untrusted: sanitise before any field is read from it,
+  // so the typed fields (capability, namespace, upstream summary...) are as
+  // clean as the details.
+  const d = sanitizeDetails(wire.details);
   const opts: NovaErrorOptions = { retryable: wire.retryable, details: d };
   switch (wire.code) {
     case "timeout":

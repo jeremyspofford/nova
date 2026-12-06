@@ -71,6 +71,51 @@ describe("contracts-gen", () => {
     expect(() => generate(root)).toThrow(/unsupported keyword "patternProperties"/);
   });
 
+  const job = (oneOf: object[], extra: object = {}): object => ({
+    $schema: DRAFT,
+    title: "Job",
+    type: "object",
+    additionalProperties: false,
+    required: ["state", "items"],
+    properties: {
+      state: { type: "string", enum: ["running", "done"] },
+      finishedAt: { type: "string", description: "When it finished." },
+      items: { type: "array", items: { type: "string" } },
+    },
+    oneOf,
+    ...extra,
+  });
+  const running = { title: "RunningJob", properties: { state: { const: "running" }, finishedAt: false, items: { minItems: 1 } } };
+  const done = { properties: { state: { const: "done" }, items: { maxItems: 0 } }, required: ["finishedAt"] };
+  const gen = (schema: object): string => {
+    const root = repo({ "contracts/schemas/job.schema.json": schema });
+    return generate(root).get(join(root, "contracts/schemas/job.ts"))!;
+  };
+
+  it("emits a discriminated union for an object with oneOf branches on a const", () => {
+    const out = gen(job([running, done]));
+    expect(out).toContain(
+      'export interface RunningJob {\n  state: "running";\n  finishedAt?: never;\n  items: string[];\n}',
+    );
+    expect(out).toContain(
+      'export type Job = RunningJob | {\n  state: "done";\n  /** When it finished. */\n  finishedAt: string;\n  items: [];\n};',
+    );
+  });
+
+  it.each<[string, object, RegExp]>([
+    ["no discriminant", job([{ properties: { finishedAt: false } }, { required: ["finishedAt"] }]), /need a discriminant/],
+    ["a repeated discriminant value", job([{ properties: { state: { const: "done" } } }, { properties: { state: { const: "done" } } }]), /need a discriminant/],
+    ["a const outside the base enum", job([running, { properties: { state: { const: "lost" } } }]), /not in the base enum/],
+    ["a branch adding a property", job([running, { properties: { state: { const: "done" }, extra: { type: "string" } } }]), /only narrow a property the base declares/],
+    ["a branch reshaping a property", job([running, { properties: { state: { const: "done" }, items: { type: "string" } } }]), /not "type"/],
+    ["a branch with its own type", job([running, { type: "object", properties: { state: { const: "done" } } }]), /unsupported keyword "type" in a discriminated union branch/],
+    ["open additionalProperties", job([running, done], { additionalProperties: true }), /needs "additionalProperties": false/],
+    ["anyOf next to type", { $schema: DRAFT, title: "X", type: "object", properties: {}, anyOf: [{}, {}] }, /only supported as a discriminated object union/],
+    ["oneOf next to a non-object type", { $schema: DRAFT, title: "X", type: "string", oneOf: [{ const: "a" }, { const: "b" }] }, /only supported as a discriminated object union/],
+  ])("throws on a oneOf object union with %s", (_name, schema, message) => {
+    expect(() => gen(schema)).toThrow(message);
+  });
+
   it("throws on a $ref to a schema with no title", () => {
     const root = repo({
       "contracts/schemas/x.schema.json": {
