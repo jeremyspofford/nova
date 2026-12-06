@@ -75,10 +75,12 @@ html, body {
 .nova-nav-item:hover { background: var(--nova-color-surface-hover); color: var(--nova-color-text); }
 .nova-nav-item[aria-current="page"] { background: var(--nova-color-surface-selected); color: var(--nova-color-text); }
 
+/* The sidebar never scrolls (one scroll container per view): the session
+   list in it shows only what fits, then "All sessions". */
 .nova-sidebar-extra {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   margin-top: var(--nova-space-4);
 }
 
@@ -302,10 +304,33 @@ html, body {
   white-space: nowrap;
 }
 .nova-session-empty { padding: var(--nova-space-2); color: var(--nova-color-text-muted); }
+.nova-session-none {
+  margin: 0;
+  padding: 0 var(--nova-space-2);
+  color: var(--nova-color-text-muted);
+  font-size: var(--nova-text-sm-size);
+  line-height: var(--nova-text-sm-line);
+}
+.nova-session-list[data-fit] { gap: var(--nova-space-3); }
+.nova-session-all {
+  display: flex;
+  align-items: center;
+  gap: var(--nova-space-1-5);
+  min-height: var(--nova-size-row);
+  padding: 0 var(--nova-space-2);
+  border-radius: var(--nova-radius-md);
+  color: var(--nova-color-text-muted);
+  text-decoration: none;
+  font-weight: var(--nova-weight-medium);
+}
+.nova-session-all > span:first-child { flex: 1; }
+.nova-session-all .nova-session-meta { align-self: center; line-height: inherit; }
+.nova-session-all:hover { background: var(--nova-color-surface-hover); color: var(--nova-color-text); }
 
 @media (max-width: 760px) {
   .nova-session-list { gap: var(--nova-space-6); }
   .nova-session-machine { padding: 0 var(--nova-space-4); margin-bottom: var(--nova-space-1); }
+  .nova-session-none { padding: var(--nova-space-1) var(--nova-space-4); }
   .nova-session-row { min-height: 60px; padding: var(--nova-space-2) var(--nova-space-4); border-radius: 0; column-gap: var(--nova-space-3); }
   .nova-session-row .nova-dot { margin-top: 7px; }
 }

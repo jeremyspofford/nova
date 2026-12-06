@@ -1,3 +1,5 @@
+import { ChevronRight } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { StatusDot } from "./StatusText.tsx";
 import type { Status } from "./StatusText.tsx";
@@ -10,8 +12,10 @@ export interface SessionRowData {
   title: string;
   namespace: string;
   status: Status;
-  /** Quiet right-hand metadata: "now", "10:04", "until 14:00". */
+  /** Quiet right-hand metadata: "now", "22:47". */
   meta: string;
+  /** When the session last changed (ISO 8601). Orders "recent" in the sidebar. */
+  updated: string;
 }
 
 export interface SessionGroupData {
@@ -30,9 +34,26 @@ const STATUS_WORDS: Record<Status, string> = {
   off: "Machine offline",
 };
 
-export function SessionRow({ s, selected, href }: { s: SessionRowData; selected?: boolean; href?: string }) {
+export interface SessionRowProps {
+  s: SessionRowData;
+  selected?: boolean;
+  href?: string;
+  onOpen?: (id: string) => void;
+}
+
+export function SessionRow({ s, selected, href, onOpen }: SessionRowProps) {
   return (
-    <a className="nova-session-row" href={href ?? `#session/${s.id}`} aria-current={selected ? "page" : undefined}>
+    <a
+      className="nova-session-row"
+      href={href ?? `#session/${s.id}`}
+      aria-current={selected ? "page" : undefined}
+      onClick={(e) => {
+        if (onOpen) {
+          e.preventDefault();
+          onOpen(s.id);
+        }
+      }}
+    >
       <StatusDot status={s.status} label={STATUS_WORDS[s.status]} />
       <span className="nova-session-main">
         <span className="nova-session-line">
@@ -46,31 +67,142 @@ export function SessionRow({ s, selected, href }: { s: SessionRowData; selected?
   );
 }
 
+/**
+ * The sessions to show when only `count` fit: the selected one, then the most
+ * recently updated, kept in their machine groups and original order. Groups
+ * left with no sessions are dropped.
+ */
+export function recentSessions(
+  groups: readonly SessionGroupData[],
+  count: number,
+  selectedId?: string,
+): SessionGroupData[] {
+  const all = groups.flatMap((g) => g.sessions);
+  const ranked = [...all].sort((a, b) => {
+    if (a.id === selectedId) return -1;
+    if (b.id === selectedId) return 1;
+    return b.updated.localeCompare(a.updated);
+  });
+  const keep = new Set(ranked.slice(0, Math.max(0, count)).map((s) => s.id));
+  return groups
+    .map((g) => ({ ...g, sessions: g.sessions.filter((s) => keep.has(s.id)) }))
+    .filter((g) => g.sessions.length > 0);
+}
+
 export interface SessionListProps {
   groups: readonly SessionGroupData[];
-  selectedId?: string;
-  /** Shown instead of the groups when there are none. */
+  selectedId?: string | undefined;
+  /** Shown instead of the groups when there are no sessions at all. */
   empty?: ReactNode;
+  onOpen?: (id: string) => void;
+  /**
+   * Sidebar mode: the list never scrolls. It shows only as many recent
+   * sessions as fit its container, then an "All sessions" row that opens the
+   * full list as a page in the main surface.
+   */
+  fit?: { allHref: string; onAll?: () => void };
+}
+
+function Groups({
+  groups,
+  selectedId,
+  onOpen,
+  showEmptyGroups,
+}: {
+  groups: readonly SessionGroupData[];
+  selectedId: string | undefined;
+  onOpen: ((id: string) => void) | undefined;
+  showEmptyGroups: boolean;
+}) {
+  return (
+    <>
+      {groups
+        .filter((g) => showEmptyGroups || g.sessions.length > 0)
+        .map((g) => (
+          <section key={g.machine} className="nova-session-group" aria-label={g.machine}>
+            <h2 className="nova-session-machine">
+              <span>{g.machine}</span>
+              <span className="nova-session-machine-status" data-status={g.machineState}>
+                {g.machineStatus}
+              </span>
+            </h2>
+            {g.sessions.length === 0 ? <p className="nova-session-none">No sessions</p> : null}
+            {g.sessions.map((s) =>
+              onOpen ? (
+                <SessionRow key={s.id} s={s} selected={s.id === selectedId} onOpen={onOpen} />
+              ) : (
+                <SessionRow key={s.id} s={s} selected={s.id === selectedId} />
+              ),
+            )}
+          </section>
+        ))}
+    </>
+  );
 }
 
 /** Sessions grouped machine -> agent -> project. */
-export function SessionList({ groups, selectedId, empty }: SessionListProps) {
-  if (groups.length === 0) return <div className="nova-session-empty">{empty ?? "No sessions"}</div>;
+export function SessionList({ groups, selectedId, empty, onOpen, fit }: SessionListProps) {
+  const total = groups.reduce((n, g) => n + g.sessions.length, 0);
+  const [count, setCount] = useState(total);
+  // A different number of sessions: start again from the full list. (Done
+  // during render, not in an effect, so it cannot undo the first shrink.)
+  const [seenTotal, setSeenTotal] = useState(total);
+  if (total !== seenTotal) {
+    setSeenTotal(total);
+    setCount(total);
+  }
+  const ref = useRef<HTMLDivElement>(null);
+  const measured = useRef<number>(-1);
+
+  // Sidebar mode: drop the least recent session until the list fits its box.
+  // Runs before paint, so no partial list is ever shown.
+  useLayoutEffect(() => {
+    const box = ref.current?.parentElement;
+    if (!fit || !box) return;
+    measured.current = box.clientHeight;
+    if (box.scrollHeight > box.clientHeight + 0.5 && count > 0) setCount(count - 1);
+  });
+
+  // When the box changes size, start again from the full list.
+  useEffect(() => {
+    const box = ref.current?.parentElement;
+    if (!fit || !box || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (box.clientHeight !== measured.current) setCount(total);
+    });
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [fit, total]);
+
+  if (total === 0 && !groups.some((g) => g.sessions.length === 0)) {
+    return <div className="nova-session-empty">{empty ?? "No sessions"}</div>;
+  }
+  if (!fit) {
+    return (
+      <div className="nova-session-list">
+        <Groups groups={groups} selectedId={selectedId} onOpen={onOpen} showEmptyGroups />
+      </div>
+    );
+  }
+  const shown = recentSessions(groups, count, selectedId);
   return (
-    <div className="nova-session-list">
-      {groups.map((g) => (
-        <section key={g.machine} className="nova-session-group" aria-label={g.machine}>
-          <h2 className="nova-session-machine">
-            <span>{g.machine}</span>
-            <span className="nova-session-machine-status" data-status={g.machineState}>
-              {g.machineStatus}
-            </span>
-          </h2>
-          {g.sessions.map((s) => (
-            <SessionRow key={s.id} s={s} selected={s.id === selectedId} />
-          ))}
-        </section>
-      ))}
+    <div ref={ref} className="nova-session-list" data-fit="">
+      {total === 0 ? <div className="nova-session-empty">{empty ?? "No sessions"}</div> : null}
+      <Groups groups={shown} selectedId={selectedId} onOpen={onOpen} showEmptyGroups={false} />
+      <a
+        className="nova-session-all"
+        href={fit.allHref}
+        onClick={(e) => {
+          if (fit.onAll) {
+            e.preventDefault();
+            fit.onAll();
+          }
+        }}
+      >
+        <span>All sessions</span>
+        <span className="nova-session-meta">{total}</span>
+        <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+      </a>
     </div>
   );
 }
