@@ -38,9 +38,12 @@
 //   several subagents at once (Promise.all) holds no slot while any wait is
 //   pending, so its subagents finish on a one-slot machine, on one shared
 //   seat, and after a restart in the middle of the fan-out;
-// - workspaces are released: once a run has finished (succeeded, failed,
-//   stopped, budget-stopped) and its last call of worker.run() has ended,
-//   never before; a release that fails degrades health and is retried, also
+// - Promise.race, then work: a coordinator that works after one outcome of
+//   several awaits ctx.resumeWork() first, and a one-slot seat shared with
+//   its subagents never has two calls in flight;
+// - workspaces are released (at least once): after a run has finished
+//   (succeeded, failed, stopped, budget-stopped) and its last call of
+//   worker.run() has ended, never before; a release that fails degrades health and is retried, also
 //   across a restart; retention deletes a run only after its release.
 //
 // Each guarantee is also exported as a check returning its violations, so
@@ -756,8 +759,67 @@ export async function checkFanOut(make: MakeRuntime): Promise<string[]> {
 }
 
 /**
- * A finished run's workspace is released once, after its last call of
- * worker.run() has really ended: for a run that succeeded, failed, was
+ * A coordinator that races its waits (Promise.race) and then works on a
+ * seat: it awaits ctx.resumeWork() first, which resolves only once it holds
+ * its slot again, so a one-slot seat shared by the coordinator and its
+ * subagents never has two calls in flight; and the run finishes. The worker
+ * makes its seat calls itself (the runtime cannot see them), which is why
+ * the port has resumeWork() at all.
+ */
+export async function checkRaceThenWork(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const env = new Env(make);
+  let inFlight = 0;
+  let max = 0;
+  const gates: Array<() => void> = [];
+  const seatCall = async () => {
+    inFlight++;
+    max = Math.max(max, inFlight);
+    try {
+      await new Promise<void>((r) => gates.push(r));
+    } finally {
+      inFlight--;
+    }
+  };
+  const sub = worker("sub", async function* (ctx) {
+    const calls = (ctx.input as { calls: number }).calls;
+    for (let i = 0; i < calls; i++) await seatCall();
+    yield { type: "result", summary: "sub", spentCents: 1 };
+  }, { seat: {} });
+  const coord = worker("coord", async function* (ctx) {
+    const a = await ctx.spawnSubagent({ key: "a", worker: "sub", goal: "a", input: { calls: 1 }, budget: { limitCents: 10 } });
+    const b = await ctx.spawnSubagent({ key: "b", worker: "sub", goal: "b", input: { calls: 3 }, budget: { limitCents: 10 } });
+    if (!a.ok || !b.ok) throw new Error("spawn failed");
+    const pa = ctx.awaitSubagent(a.value.id);
+    const pb = ctx.awaitSubagent(b.value.id);
+    await Promise.race([pa, pb]);
+    await ctx.resumeWork();
+    await seatCall(); // works on the first outcome, b still at work
+    yield { type: "progress", note: "first handled", spentCents: 1 };
+    await pb;
+    await pa;
+    yield { type: "result", summary: "both" };
+  }, { seat: {} });
+  try {
+    const s = await env.open([sub, coord], { seats: [{ id: "seat-1", provider: "acme", machine: "hub", maxConcurrent: 1 }] });
+    const run = await s.runtime.spawn(spawnReq("coord", { budget: { limitCents: 100 } }));
+    if (!run.ok) throw new Error(`spawn failed: ${run.error.code}`);
+    const done = await untilDone(s.runtime, [run.value.id], () => {
+      gates.shift()?.();
+    });
+    if (max > 1) violations.push(`${max} seat calls were in flight at once on a seat with one slot, after a coordinator's Promise.race`);
+    const v = await view(s.runtime, run.value.id);
+    if (!done || v?.run.status !== "succeeded") violations.push(`the coordinator that raced its waits ended ${v?.run.status ?? "unknown"} (${v?.doing ?? ""}), not succeeded`);
+  } catch (e) {
+    violations.push(String(e));
+  }
+  return env.dispose(violations);
+}
+
+/**
+ * A finished run's workspace is released after its last call of
+ * worker.run() has really ended (at least once; with no crash in between,
+ * one release() call is expected, and release() is idempotent anyway): for a run that succeeded, failed, was
  * stopped (its paid call still at work for a while) or was stopped at its
  * budget. A release that fails degrades health and is retried, also by the
  * next runtime opened over the same files; retention deletes a run only
@@ -847,6 +909,7 @@ export function agentRuntimeContract(name: string, make: MakeRuntime): void {
     it("no run is left running without a worker, also when writes fail", async () => expect(await checkNoStrandedRuns(make)).toEqual([]));
     it("one run never has two calls of run() at work", async () => expect(await checkOneCallPerRun(make)).toEqual([]));
     it("a coordinator waiting on several subagents at once never deadlocks on its own slot", async () => expect(await checkFanOut(make)).toEqual([]));
+    it("a coordinator that races its waits works only once it has its slot back (resumeWork)", async () => expect(await checkRaceThenWork(make)).toEqual([]));
     it("a finished run's workspace is released once its last call has ended", async () => expect(await checkWorkspaceRelease(make)).toEqual([]));
   });
 }

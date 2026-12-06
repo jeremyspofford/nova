@@ -30,14 +30,21 @@
 //   pending, so a coordinator waiting on several subagents at once
 //   (Promise.all) never keeps a slot they need. An outcome that leaves other
 //   waits pending is delivered without a slot; the last one only once the
-//   coordinator holds a slot again. A step it yields while it holds no slot
-//   is applied once none of its waits is pending and it has a slot back, but
-//   the step's spend counts toward the run's envelope and the day's cap as
-//   soon as it is reported.
-//   A run's workspace (WorkspaceProviderPort) is released once the run has
+//   coordinator holds a slot again. The runtime cannot see a worker's own
+//   model or tool calls, so a coordinator that works while a wait is
+//   pending (after Promise.race) first awaits WorkContext.resumeWork(),
+//   which resolves once it holds its slot again (agent-worker.port.ts). A
+//   step it yields while it holds no slot and did not resume is applied once
+//   none of its waits is pending and it has a slot back; its spend counts
+//   toward the run's envelope and the day's cap as soon as it is reported,
+//   and then fails the run (invalid-input): it is paid work done without
+//   the slot.
+//   A run's workspace (WorkspaceProviderPort) is released after the run has
 //   finished (succeeded, failed, stopped or stopped at its budget) and its
 //   last call of AgentWorker.run() has ended, also after a crash, and
-//   before retention deletes the run.
+//   before retention deletes the run. At least once, never exactly once: a
+//   crash or close() between a release and the record of it means the next
+//   open releases it again, which release() being idempotent makes safe.
 //   A run's
 //   spend past its budget envelope stops it with NovaBudgetExceededError.
 //   Background work is paced: once the day's background spend reaches the

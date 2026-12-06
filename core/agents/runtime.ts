@@ -20,7 +20,14 @@
 //   is pending (so Promise.all over its subagents never keeps a slot they
 //   need): an outcome that leaves other waits pending is handed over without
 //   a slot; the last one, and any step the run yields, only once it has a
-//   slot back.
+//   slot back. The worker makes its model and tool calls itself, so one
+//   that works while a wait is pending (after Promise.race) first awaits
+//   ctx.resumeWork(): the pump gives the slot back as soon as one is free,
+//   and the run keeps it up to its next step (or awaitSubagent on a
+//   subagent still at work), where it gives it up again while waits are
+//   pending. Spend a step reports while the run holds no slot and did not
+//   resume is charged, then fails the run (invalid-input): it is paid work
+//   done without the slot.
 // - A worker is pulled one step at a time. Pausing, preempting, pacing,
 //   parking, migrating and stopping all work the same way: bump the run's
 //   generation, abort its signal, and later call run() again from the last
@@ -33,11 +40,14 @@
 //   no slot (it gave the slot up in awaitSubagent and did not wait) is
 //   applied only once none of its waits is pending and the pump gives the
 //   slot back; its spend is charged and checked against the limits at once.
-// - A finished run's workspace is released once its last call of
+// - A finished run's workspace is released after its last call of
 //   worker.run() has really ended (Live.previous), and the record says so
-//   (workspaceReleased). A release that fails degrades health and is retried
-//   by the pump; one a crash cut short is done after the next open, and
-//   retention deletes a run only once its workspace is released.
+//   (workspaceReleased). At least once, not exactly once: a release that
+//   fails degrades health and is retried by the pump; one a crash (or a
+//   close() whose bounded wait ran out) cut short before its record is done
+//   again after the next open (release() is idempotent). close() waits for
+//   a release in flight like any other request, and records its result.
+//   Retention deletes a run only once its workspace is released.
 // - Every run record is checked against the run schema before it is written
 //   (run-files.ts). One that fails is a runtime bug, not a storage fault: the
 //   log gets the code, the run fails with invalid-input, nothing is retried.
@@ -76,6 +86,7 @@
 
 import { randomUUID } from "node:crypto";
 import {
+  ERROR_DETAIL_RULES,
   NovaBudgetExceededError,
   NovaConflictError,
   NovaError,
@@ -91,7 +102,7 @@ import {
   type JsonValue,
 } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
-import type { NovaErrorWire } from "@nova/contracts/errors/errors";
+import type { NovaErrorCode, NovaErrorWire } from "@nova/contracts/errors/errors";
 import type {
   AgentFinishedEvent,
   AgentHandoffPayload,
@@ -241,6 +252,8 @@ interface Live {
   awaiting: Map<string, Waiter>;
   /** A step the run yielded while it held no slot, waiting for the slot to come back. */
   slotWaiter?: () => void;
+  /** Pending ctx.resumeWork() calls: resolved once the run holds its slot again. */
+  resumers?: Array<() => void>;
   /** When the run last started running, or the time up to it was last counted (runningMs). */
   runningSince?: number;
   /** The id of the latest agent.handoff event published, and the handoff it carries. */
@@ -256,6 +269,8 @@ const TERMINAL: ReadonlySet<RunStatus> = new Set(["succeeded", "failed", "cancel
 const DAY_MS = 24 * 3600_000;
 const MIN_RETAIN_MS = 2 * DAY_MS;
 const SOURCE = { kind: "core", id: "agent-runtime" } as const;
+/** The fixed issue of a run failed for spend reported while it held no slot. */
+const SLOTLESS_SPEND = "reported while the run held no slot: await ctx.resumeWork() before working";
 
 export function namespaceWithin(ns: string, allowed: readonly string[]): boolean {
   return allowed.some((a) => ns === a || ns.startsWith(`${a}/`));
@@ -341,25 +356,53 @@ function isHandoff(e: BaseEvent): e is AgentHandoffEvent {
  * upstream summary, input issues, a namespace or capability are dropped:
  * they are the other side's words, may quote a path, a file or the owner's
  * text, and the run record is read back over the hub API.
+ *
+ * Its wire form is the other side's too (toWire can be overridden), so each
+ * kept value is checked against the error schema's rule for its code and
+ * key (type, range, enum: ERROR_DETAIL_RULES), and one that fails is
+ * dropped, never replaced by a default (fromWire fills a missing reason or
+ * limit in; those are taken out again). An unknown code is upstream-error.
  */
 function foreignError(e: NovaError, from: "agent-worker" | "workspace-provider"): NovaError {
-  const wire = e.toWire();
-  const d: { [key: string]: JsonValue | undefined } = { ...(wire.details ?? {}) };
-  const keep: Record<string, readonly string[]> = {
+  let wire: Partial<NovaErrorWire>;
+  try {
+    const w: unknown = e.toWire();
+    wire = w !== null && typeof w === "object" ? (w as Partial<NovaErrorWire>) : {};
+  } catch {
+    wire = {};
+  }
+  const known = typeof wire.code === "string" && Object.hasOwn(ERROR_DETAIL_RULES, wire.code);
+  const code: NovaErrorCode = known ? (wire.code as NovaErrorCode) : "upstream-error";
+  const raw = wire.details;
+  const d: { [key: string]: JsonValue } = known && raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const keep: Partial<Record<NovaErrorCode, readonly string[]>> = {
     timeout: ["timeoutMs"],
     "rate-limited": ["retryAfterMs"],
     "budget-exceeded": ["limitCents", "spentCents"],
     "permission-denied": ["reason", "requiredTier", "heldTier"],
   };
+  const rules = ERROR_DETAIL_RULES[code];
   const details: { [key: string]: JsonValue } = {};
-  for (const k of keep[wire.code] ?? []) if (d[k] !== undefined) details[k] = d[k]!;
-  if (wire.code === "upstream-error") {
-    const c = d["cause"];
-    const status = c !== null && typeof c === "object" && !Array.isArray(c) ? c["status"] : undefined;
-    details["cause"] = { service: from, ...(typeof status === "number" ? { status } : {}) };
+  for (const k of keep[code] ?? []) {
+    if (!Object.hasOwn(d, k)) continue;
+    const rule = rules[k];
+    const v = rule === undefined ? undefined : rule(d[k]!);
+    if (v !== undefined) details[k] = v;
+  }
+  if (code === "upstream-error") {
+    const c = Object.hasOwn(d, "cause") ? d["cause"] : undefined;
+    const rawStatus = c !== null && typeof c === "object" && !Array.isArray(c) && Object.hasOwn(c, "status") ? c["status"] : undefined;
+    const status = rawStatus === undefined ? undefined : ERROR_DETAIL_RULES["upstream-error"]["cause"]!({ status: rawStatus });
+    const s = status !== null && typeof status === "object" && !Array.isArray(status) ? status["status"] : undefined;
+    details["cause"] = { service: from, ...(s !== undefined ? { status: s } : {}) };
   }
   const who = from === "agent-worker" ? "the worker" : "the workspace provider";
-  return fromWire({ code: wire.code, message: `${who} failed (${wire.code})`, retryable: wire.retryable, details });
+  const retryable = typeof wire.retryable === "boolean" ? wire.retryable : undefined;
+  const out = fromWire({ code, message: `${who} failed (${code})`, ...(retryable !== undefined ? { retryable } : {}), details });
+  // fromWire builds the class, which fills in what its constructor needs (a
+  // limit of 0, reason "permission"): keep only what was checked here.
+  for (const k of Object.keys(out.details)) if (!Object.hasOwn(details, k)) delete out.details[k];
+  return out;
 }
 
 /**
@@ -800,9 +843,10 @@ export class AgentRuntime implements AgentRuntimePort {
   /**
    * Stops pulling work and timers. Run files keep their state, so the next
    * open() resumes. Every call in flight is aborted, and close() waits for
-   * all of them, and for every workspace request in flight, to settle, at
-   * most abortDrainMs (real time) in all: the final spend an aborted call
-   * reports in that time, and a lease a request returns in it, are written.
+   * all of them, and for every workspace request in flight (acquire or
+   * release), to settle, at most abortDrainMs (real time) in all: the final
+   * spend an aborted call reports in that time, a lease a request returns in
+   * it, and a release that went through in it, are written.
    * Then the run files are sealed: nothing this runtime does later (spend
    * reported after the wait, a lease returned after it) is written, and the
    * files are the next runtime's.
@@ -1059,7 +1103,7 @@ export class AgentRuntime implements AgentRuntimePort {
    * pump queues it to resume from its last checkpoint.
    */
   #orphaned(live: Live): boolean {
-    return live.file.run.status === "running" && !live.active && live.awaiting.size === 0 && live.slotWaiter === undefined;
+    return live.file.run.status === "running" && !live.active && live.awaiting.size === 0 && live.slotWaiter === undefined && !live.resumers?.length;
   }
 
   #pumpOnce(): void {
@@ -1129,30 +1173,34 @@ export class AgentRuntime implements AgentRuntimePort {
         this.#tryRun(live, "re-queueing it", () => this.#requeueOrphan(live));
       }
     }
-    // Subagent outcomes, and steps yielded without a slot. A coordinator
-    // holds no slot while any of its waits is pending: with Promise.all over
-    // several subagents, the ones still at work may need the very slot it
-    // held. So an outcome that leaves other waits pending is handed over
-    // without a slot. The last outcome, and a step the run yielded without a
-    // slot, wait until none of its waits is pending and a slot is free: a
-    // coordinator racing its waits gets no step applied without a slot.
+    // Subagent outcomes, steps yielded without a slot, and resumeWork()
+    // calls. A coordinator holds no slot while any of its waits is pending:
+    // with Promise.all over several subagents, the ones still at work may
+    // need the very slot it held. So an outcome that leaves other waits
+    // pending is handed over without a slot. The last outcome, and a step
+    // the run yielded without a slot, wait until none of its waits is
+    // pending and a slot is free: a coordinator racing its waits gets no
+    // step applied without a slot. A coordinator that asked to work again
+    // (ctx.resumeWork(), after Promise.race) gets its slot back as soon as
+    // one is free, waits pending or not: the worker does its model and tool
+    // calls itself, so this is how they stay inside the limits.
     for (const live of this.#sorted()) {
       if (live.file.run.status !== "running") continue;
       const ready = [...live.awaiting].filter(([, w]) => w.ready);
       const pending = live.awaiting.size - ready.length;
+      const resuming = (live.resumers?.length ?? 0) > 0;
       if (pending > 0) {
         this.#handOver(live, ready);
+        if (resuming && this.#takeSlot(live)) this.#resumed(live);
         continue;
       }
-      if (ready.length === 0 && live.slotWaiter === undefined) continue;
-      if (!live.active) {
-        if (this.#blockedBySlots(live.file.run.machine, live.file.run.seat) !== undefined) continue;
-        live.active = true;
-      }
+      if (ready.length === 0 && live.slotWaiter === undefined && !resuming) continue;
+      if (!this.#takeSlot(live)) continue;
       this.#handOver(live, ready);
       const step = live.slotWaiter;
       delete live.slotWaiter;
       step?.();
+      this.#resumed(live);
     }
     // Queued runs, oldest first.
     for (const live of this.#sorted()) {
@@ -1171,6 +1219,21 @@ export class AgentRuntime implements AgentRuntimePort {
       delete live.waiting;
       this.#tryRun(live, "starting it", () => this.#start(live, b.place));
     }
+  }
+
+  /** Gives a running run its slot back when it has none and one is free. False when none is. */
+  #takeSlot(live: Live): boolean {
+    if (live.active) return true;
+    if (this.#blockedBySlots(live.file.run.machine, live.file.run.seat) !== undefined) return false;
+    live.active = true;
+    return true;
+  }
+
+  /** Resolves the run's pending resumeWork() calls (it holds its slot, or stopped being worked). */
+  #resumed(live: Live): void {
+    const resumers = live.resumers;
+    delete live.resumers;
+    for (const r of resumers ?? []) r();
   }
 
   /** Hands finished subagents' outcomes to the coordinator's pending waits. */
@@ -1197,7 +1260,10 @@ export class AgentRuntime implements AgentRuntimePort {
     // No provider configured any more (configuration drift): kept until there is one.
     if (!lease || !provider || this.#releasing.has(id) || this.#closed) return;
     this.#releasing.add(id);
-    void (async () => {
+    // Tracked with the worker calls, so close() waits for it (bounded) and
+    // its result is recorded; one still out when close() returns is done
+    // again after the next open (at least once).
+    const releasing = (async () => {
       let r: Result<void>;
       try {
         r = await provider.release(lease.ref);
@@ -1205,7 +1271,12 @@ export class AgentRuntime implements AgentRuntimePort {
         r = err(e instanceof NovaError ? e : new NovaUpstreamError("the workspace provider failed", { service: "workspace-provider" }));
       }
       this.#releasing.delete(id);
-      if (this.#closed || this.#runs.get(id) !== live) return;
+      if (this.#runs.get(id) !== live) return;
+      if (this.#shut) {
+        // close() has returned: the files are the next runtime's, which releases it again.
+        this.#log(`${id}: a workspace release answered after close(); not written (after-close)`);
+        return;
+      }
       if (!r.ok) {
         this.#releaseFailed.add(id);
         this.#noteFault(`${id}: releasing its workspace`, r.error);
@@ -1215,8 +1286,10 @@ export class AgentRuntime implements AgentRuntimePort {
       live.file.workspaceReleased = true;
       this.#persist(live);
       this.#log(`${id}: workspace released`);
-      this.#pump();
+      if (!this.#closed) this.#pump();
     })();
+    this.#inflight.add(releasing);
+    void releasing.finally(() => this.#inflight.delete(releasing));
   }
 
   /**
@@ -1492,10 +1565,10 @@ export class AgentRuntime implements AgentRuntimePort {
       let step = next.value;
       if (!live.active) {
         // A step from a run that gave its slot up (it called awaitSubagent
-        // and did not wait): applied only once it has a slot again. Its
-        // spend counts now, toward the run's envelope and the day's cap
-        // (written with the run record), so waiting for a slot never lets a
-        // run spend past either.
+        // and did not wait, nor await resumeWork()): applied only once it
+        // has a slot again. Its spend counts now, toward the run's envelope
+        // and the day's cap (written with the run record), so waiting for a
+        // slot never lets a run spend past either.
         const cents = step.spentCents;
         if (cents !== undefined && Number.isInteger(cents) && cents > 0) {
           try {
@@ -1511,6 +1584,19 @@ export class AgentRuntime implements AgentRuntimePort {
             await this.#drainAbandoned(live, call, iterator, undefined);
             return;
           }
+          // Spend reported without the slot is paid work done without it:
+          // the worker broke the port (work while a wait is pending needs
+          // ctx.resumeWork() first), and the seat or machine limit may have
+          // been overrun. The run fails rather than go on overlapping.
+          try {
+            this.#finish(live, { status: "failed", error: new NovaInvalidInputError("the worker reported spend while the run held no slot", [{ path: "/spentCents", message: SLOTLESS_SPEND }]) });
+          } catch (e) {
+            await this.#storageFault(live, gen, e, call, iterator);
+            return;
+          }
+          this.#log(`${live.file.run.id}: the worker reported spend while the run held no slot (it did not await resumeWork()); failed`);
+          call.workerEnd = Promise.resolve(iterator.return?.()).then(() => {}, () => {});
+          break;
         }
         await new Promise<void>((resolve) => {
           live.slotWaiter = resolve;
@@ -1531,6 +1617,14 @@ export class AgentRuntime implements AgentRuntimePort {
       if (done) {
         call.workerEnd = Promise.resolve(iterator.return?.()).then(() => {}, () => {});
         break;
+      }
+      // A run that resumed work while waits are still pending holds its slot
+      // up to its next step: then it gives it up again, so a later await on
+      // a pending wait never keeps a slot its subagents need. More work
+      // needs resumeWork() again.
+      if (live.active && [...live.awaiting.values()].some((w) => !w.ready)) {
+        live.active = false;
+        this.#pump();
       }
     }
     this.#pump();
@@ -1557,6 +1651,7 @@ export class AgentRuntime implements AgentRuntimePort {
         return ok(structuredClone(r.value.file.run));
       },
       awaitSubagent: (childId: string) => this.#awaitSubagent(live, gen, childId),
+      resumeWork: () => this.#resumeWork(live, gen),
     };
   }
 
@@ -1589,6 +1684,20 @@ export class AgentRuntime implements AgentRuntimePort {
     if (!waiter.ready) live.active = false;
     queueMicrotask(() => this.#pump());
     return waiter.promise;
+  }
+
+  /**
+   * ctx.resumeWork(): resolves once the run holds its slot again (at once
+   * when it does). The pump gives it back as soon as one is free, also while
+   * waits are pending. A run that stopped being worked (this call abandoned,
+   * the runtime closed) resolves at once: its signal is aborted.
+   */
+  #resumeWork(live: Live, gen: number): Promise<void> {
+    if (live.generation !== gen || this.#closed || live.active) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      (live.resumers ??= []).push(resolve);
+      queueMicrotask(() => this.#pump());
+    });
   }
 
   /**
@@ -1946,6 +2055,7 @@ export class AgentRuntime implements AgentRuntimePort {
     const step = live.slotWaiter;
     delete live.slotWaiter;
     step?.();
+    this.#resumed(live);
   }
 
   // ---------------------------------------------------------------- helpers
@@ -2159,11 +2269,16 @@ export class AgentRuntime implements AgentRuntimePort {
       case "paused":
         doing = `paused (${run.pauseReason})${run.progress ? `: ${run.progress}` : ""}`;
         break;
-      case "running":
-        doing = live.slotWaiter !== undefined
+      case "running": {
+        // From the slot state, which the port ties to what the worker may
+        // do: holding its slot it is working; without it, it is waiting on
+        // the subagents still at work (work needs resumeWork() first).
+        const atWork = [...live.awaiting.values()].filter((w) => !w.ready).length;
+        doing = live.slotWaiter !== undefined || (live.resumers?.length ?? 0) > 0
           ? "waiting for a free slot to continue"
-          : live.awaiting.size > 0 && !live.active ? `waiting for ${live.awaiting.size} subagent(s)` : run.progress ?? run.goal;
+          : !live.active && atWork > 0 ? `waiting for ${atWork} subagent(s)` : run.progress ?? run.goal;
         break;
+      }
       case "failed":
         doing = run.summary ?? run.error.message;
         break;

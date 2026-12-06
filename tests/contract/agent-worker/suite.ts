@@ -82,6 +82,8 @@ function contextFor(subject: WorkerSubject, scenario: WorkerScenario, signal: Ab
     signal,
     spawnSubagent: async () => err(new NovaNotSupportedError("the worker contract suite runs no subagents", "agents.subagents")),
     awaitSubagent: async () => err(new NovaNotSupportedError("the worker contract suite runs no subagents", "agents.subagents")),
+    // No subagents, so the run always holds its slot.
+    resumeWork: async () => {},
   };
 }
 

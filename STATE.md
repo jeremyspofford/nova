@@ -101,18 +101,33 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   fixed-set/numeric details only (`foreignError`). Workspace `purpose` is
   `agent run <id>`. A run holding a workspace is pinned to its machine.
   Contract check `checkReleaseKeepsChanges` + broken provider.
+- PR #6 seventh review fixes (2026-12-06): workers make their seat/machine
+  calls themselves (ctx has no seat client), so option (b): new
+  `WorkContext.resumeWork()` (agent-worker port, still 1.0.0, snapshot
+  regenerated) resolves once the run holds its slot again, also while waits
+  are pending; the slot is kept to the next step / awaitSubagent on a
+  pending child, then given up while waits are pending. Spend reported
+  slotless without resuming is charged, then fails the run (invalid-input,
+  `/spentCents`). Resumed + stopped/paused/preempted keeps the slot as a
+  hold. Contract check `checkRaceThenWork` + broken runtime (resumeWork that
+  does not wait). Workspace release: at least once (ports + README say so);
+  `close()` waits for a release in flight and records it. `doing` follows
+  the slot state. `foreignError` checks each kept detail against
+  ERROR_DETAIL_RULES and removes fromWire's defaults.
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
   `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
   third review: read-only runs/ repros, port Results, live work and budget
   stops under a failing disk, slot holds, handoff seq, slotless steps,
   running time), `review4.test.ts` (9, fourth review), `review5.test.ts` (11,
-  fifth review), `review6.test.ts` (18, sixth review), `run-files.test.ts`
+  fifth review), `review6.test.ts` (18, sixth review), `review7.test.ts` (11, seventh
+  review), `run-files.test.ts`
   (4, directory fsync), `crash.test.ts` (2:
   a crash after every write, spend exact, no duplicate subagent), API e2e,
-  `tests/contract/agent-runtime/` (runtime port suite, 14 incl. "no run
+  `tests/contract/agent-runtime/` (runtime port suite, 15 incl. "no run
   running without a worker, also when writes fail", "one run never has
   two calls of run() at work", "Promise.all fan-out never deadlocks" and
-  "workspaces released once the last call ended", + 8 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
+  "workspaces released once the last call ended" and "Promise.race then
+  work via resumeWork", + 9 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
   count-files, counter, paidCalls, fakeSeatWorker + broken workers),
   workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
   (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from

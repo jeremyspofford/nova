@@ -111,15 +111,45 @@ export interface WorkContext {
    * any of its waits is pending (several at once, e.g. Promise.all over its
    * subagents), this run holds no machine or seat slot, so the subagents it
    * waits on can always get one. An outcome that leaves other waits pending
-   * is delivered without a slot; the last one only once the run has its slot
-   * back. A step the run yields while it holds no slot (e.g. after
-   * Promise.race, with the other waits still pending) is applied only once
-   * none of its waits is pending and it has its slot back; its spend counts
-   * at once. Waiting again for a subagent already being waited for returns
-   * the same outcome and gives up the slot again while it waits.
-   * NovaNotFoundError for a run that is not this run's subagent.
+   * (Promise.race, or one wait of several) is delivered WITHOUT a slot; the
+   * last one only once the run has its slot back. Waiting again for a
+   * subagent already being waited for returns the same outcome and gives up
+   * the slot again while it waits. NovaNotFoundError for a run that is not
+   * this run's subagent.
+   *
+   * The runtime does not see a worker's model or tool calls (a worker calls
+   * its seat or machine itself), so it cannot hold them back. A worker that
+   * works while any of its waits is pending (after Promise.race, after one
+   * outcome of several, or alongside a wait it did not await) MUST first
+   * await resumeWork(); see there.
    */
   awaitSubagent(runId: string): Promise<Result<RunOutcome>>;
+  /**
+   * Resolves once this run holds its machine and seat slot again: at once
+   * when it holds it, otherwise as soon as a slot is free, even while some
+   * of its waits are still pending. Any machine or seat work (a model call,
+   * a tool run) the worker does while a wait is pending, or after an
+   * outcome delivered without a slot (Promise.race), must first await this:
+   * the per-seat and per-machine concurrency limits (spec 13) hold only for
+   * work done with the slot. The slot it gets back is kept until the run's
+   * next step, or its next awaitSubagent call on a subagent still at work:
+   * while waits are still pending, either gives the slot up again (so a
+   * later `await` on a pending wait never keeps a slot its subagents need).
+   * Work after that step needs resumeWork() again.
+   *
+   * Enforced where the runtime can see it: a step the run yields while it
+   * holds no slot and did not resume is applied only once none of its waits
+   * is pending and it has its slot back, and a step that reports spend in
+   * that state (proof of paid work done without the slot) is charged, then
+   * fails the run with NovaInvalidInputError (issue path "/spentCents"),
+   * unless the spend already stopped or paused it.
+   *
+   * When the run stops being worked (paused, stopped, preempted, the hub
+   * closing), a pending resumeWork() resolves at once and ctx.signal is
+   * aborted: check the signal before working. A resumed run's call keeps its
+   * slot after the abort until it has drained, like any working run's.
+   */
+  resumeWork(): Promise<void>;
 }
 
 /** One step of work, reported to the runtime. spentCents is an increment. */

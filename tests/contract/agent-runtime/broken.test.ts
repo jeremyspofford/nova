@@ -9,7 +9,7 @@ import type { AgentRuntimePort, HandoffHandler } from "@nova/contracts/ports/age
 import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { openCoreRuntime } from "./core-runtime.ts";
-import { checkDailyCapLateSpend, checkFanOut, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, checkWorkspaceRelease, type MakeRuntime } from "./suite.ts";
+import { checkDailyCapLateSpend, checkFanOut, checkRaceThenWork, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, checkWorkspaceRelease, type MakeRuntime } from "./suite.ts";
 
 /** Wraps every worker's run(); the runtime underneath is the real one. */
 function withWorkers(wrap: (w: AgentWorker, rt: () => AgentRuntimePort) => AgentWorker): MakeRuntime {
@@ -69,6 +69,14 @@ describe("the agent runtime contract suite fails broken runtimes", () => {
     const v = await checkFanOut(make);
     expect(v).toContainEqual(expect.stringMatching(/on a one-slot machine: a coordinator waiting on two subagents with Promise.all did not finish/));
     expect(v).toContainEqual(expect.stringMatching(/on one shared seat: a coordinator waiting on two subagents with Promise.all did not finish/));
+  });
+
+  it("a runtime whose resumeWork() does not wait for the slot (the seventh review's overlap)", async () => {
+    const make = withWorkers((w) => ({
+      ...w,
+      run: (ctx: WorkContext) => w.run({ ...ctx, resumeWork: async () => {} }),
+    }));
+    expect(await checkRaceThenWork(make)).toContainEqual(expect.stringMatching(/2 seat calls were in flight at once on a seat with one slot/));
   });
 
   it("a runtime that never releases a finished run's workspace", async () => {

@@ -12,7 +12,10 @@
 //   the same lease (a resumed run keeps its files).
 // - Two different runs never get the same path.
 // - release() is idempotent; releasing an unknown ref is Ok. The runtime
-//   calls it once the run has finished and its last worker call has ended;
+//   calls it after the run has finished and its last worker call has ended,
+//   AT LEAST ONCE: a crash (or a close() whose bounded wait ran out) between
+//   a release and the runtime recording it means the same ref is released
+//   again after the next open, so a second release of a ref must be a no-op;
 //   it ends the run's hold on the workspace. It never throws away work the
 //   run left there that nobody took: a provider keeps such changes (a
 //   worktree's branch, a sandbox snapshot) for the owner to accept or
