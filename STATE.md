@@ -10,8 +10,9 @@ Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime
 ### Phase 1 item 4: done
 
 - Contracts: `ports/agent-runtime.port` 1.0.0, `ports/agent-worker.port` 1.0.0,
-  `ports/workspace-provider.port` 1.0.0, `schemas/run` 1.0.0 -> 1.1.0
-  (optional `progress`, `pauseReason`). The agent events (`agent.status-changed`,
+  `ports/workspace-provider.port` 1.0.0, `schemas/run` 1.0.0 -> 2.0.0
+  (optional `progress`, `pauseReason`; each status carries exactly its own
+  fields; spawner, machine and seat are identifiers; ADR 0003). The agent events (`agent.status-changed`,
   `agent.parked`, `agent.handoff`) are core events in the `BaseEvent` union
   (`events/base-events` 1.0.0 -> 2.0.0, ADR 0002), so the bus knows their
   schemas and fails closed on anything else (ADR 0001). The separate
