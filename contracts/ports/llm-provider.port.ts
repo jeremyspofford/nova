@@ -141,6 +141,8 @@ export interface LlmAttribution {
   seatId?: string;
   sessionId?: string;
   namespace?: string;
+  /** The project the call is for (a chat session's project id). A seat driven on a machine runs the turn in that project's folder. */
+  project?: string;
   /** "interactive" work is never paced; "background" work is (budget caps row). */
   pace?: "interactive" | "background";
 }

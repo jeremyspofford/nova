@@ -399,7 +399,7 @@ export class ChatService {
         model,
         placement,
         messages: ctx.value.messages,
-        attribution: { seatId: seat.id, sessionId: session.id, namespace: session.namespace, pace: "interactive" },
+        attribution: { seatId: seat.id, sessionId: session.id, namespace: session.namespace, project: session.project, pace: "interactive" },
         ...(signal ? { signal } : {}),
       });
       if (!stream.ok) {

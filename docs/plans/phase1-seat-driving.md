@@ -1,0 +1,203 @@
+# Phase 1 item 3 (part B): subscription seat driving
+
+Written 2026-12-06 (Track A). Spec rows: 13 #10 (seats), #13b (multi-machine
+driving: herdr underneath, console on top), #12 (local-only), #23 (gateway:
+API traffic only), #45 (CLI seats are driven directly), #48 (runtime).
+
+## What this milestone does
+
+A chat session on a subscription seat (Claude Code on the Beelink) gets real,
+streamed replies. The hub never runs the CLI itself and never holds its login:
+the machine's novad runs it, in an allowed project folder, and streams what it
+says back. When the CLI reports its usage limit, the session moves to another
+seat (spec 13 #10), as it already does for API seats.
+
+## 1. How the hub asks a machine to run a seat: novad pulls
+
+novad's trust model today: novad makes every request, signed with its device
+key; the hub answers, signed with the key novad pinned at pairing. The hub
+never connects to novad (only peers probe `/probe`, which signs a challenge
+and does nothing else). So the channel is a **pull**, over the same signed
+routes:
+
+- `POST /api/device/seats/poll` (signed, long-poll up to ~20 s): novad says
+  which seats it offers (from its own allow-list) and which turns it is
+  running; the hub answers with commands: `start-turn` (turn id, seat id,
+  project id, prompt) or `stop-turn`. A start is re-sent until novad lists the
+  turn as running or sends an event for it; novad ignores a turn id it has
+  seen. At least once, deduplicated.
+- `POST /api/device/seats/events` (signed): novad sends the turn's events
+  (text deltas, done with usage, usage-limited with the reset time, failed
+  with a code), numbered per turn. The answer lists turns the hub no longer
+  wants (the owner stopped it), which novad stops.
+
+Why pull: it adds no listening port and no inbound path to any machine, works
+from WSL and behind NAT, and reuses the replay, skew and answer-signature
+rules unchanged. A push channel (hub to novad) would need novad to accept
+signed hub requests on a port: a new attack surface for no gain at chat
+latency. The shapes are `contracts/schemas/seat-drive.schema.json`.
+
+**The hub cannot run arbitrary commands.** A command names a seat id and a
+project id, never a program, argument or path. novad maps them through its
+own allow-list (`<state-dir>/seats.json`, written by the owner on that
+machine; novad refuses a file others can write): per seat, the agent kind, the
+CLI's absolute path, the projects (id -> folder) and the permission mode. The
+arguments are fixed per agent kind in novad's code. The prompt goes to the
+CLI's standard input, never on its command line (so it is not in the process
+list). The CLI keeps its own login on that machine; novad never reads it,
+and nothing about it crosses to the hub.
+
+## 2. How herdr fits
+
+Finding (2026-12-06, sources below): herdr is real and active. Repo
+`herdrdev/herdr` (was `ogulcancelik/herdr`), Apache-2.0, Rust, ~54k stars,
+v0.9.5 (2026-10-14) with previews through 2026-12-05, so still pre-1.0. It is
+a terminal multiplexer that owns agent terminals (Claude Code, Codex,
+OpenCode, ...), marks each pane working / blocked / idle, survives detach and
+restarts (it relaunches supported agents with their own resume command), and
+has a local socket API: newline-delimited JSON over a Unix socket
+(`~/.config/herdr/herdr.sock`), methods such as `pane.split`, `agent.start`,
+`agent.prompt`, `agent.wait`, `pane.read`, `events.subscribe`, and a JSON
+Schema from `herdr api schema`. No authentication beyond the socket's file
+permissions. It does not detect usage limits. Output comes back as terminal
+text (`pane.read`), not as structured agent events.
+
+Verdict: herdr is viable for what #13b gives it, **interactive panes the
+owner can attach to**, but it is the wrong layer for a chat reply: reading a
+TUI screen loses the structured stream (text deltas, usage, the usage-limit
+event with its reset time) that the CLIs' own headless modes give. So:
+
+- novad runs a chat turn through a small **session host** seam
+  (`apps/novad/internal/seats`, `Host`): the default host starts the CLI as a
+  child process in headless mode and reads its JSON stream.
+- A herdr host can be added behind the same seam for long, visible sessions
+  (`agent.start` in a pane, `agent.prompt`, `agent.wait`, `pane.read`), once
+  the console can show a pane. Not built here.
+
+**Decision item D1 (herdr's role).** Plain words: herdr is good at keeping
+agent windows alive that you can look at and type into; it is not good at
+handing Nova a clean, streamed reply. Example: when you send "summarise the
+inbox" from your phone, Nova runs `claude -p` directly and streams the answer
+into chat; if you later want to watch Claude Code work in a real terminal pane
+on the Dell, that pane would be a herdr pane. Reversible default taken: chat
+turns run headless without herdr; herdr comes in for visible panes later,
+behind the same seam.
+
+## 3. How output streams back into chat
+
+novad parses the CLI's stream (Claude Code: `-p --output-format stream-json
+--verbose --include-partial-messages`; text from `stream_event` text deltas,
+usage from the `result` message) and posts events as they come. The hub's
+relay (`core/seats/relay.ts`, implementing the new
+`contracts/ports/seat-driver.port.ts`) turns them into a stream with the same
+guarantees as the LLM provider port: a failure before the first word is an
+error result (so chat can move seats without showing anything), then text,
+then exactly one done or error. A bridge (`core/seats/driven-provider.ts`)
+presents a driven seat to chat as an `LlmProviderPort`, so the chat service,
+its stream events, storage and migration are unchanged.
+
+Context: Nova owns the context (#18). Each turn sends the assembled context
+(SOUL, recent window, memory slices) as one prompt to a fresh headless run.
+The CLI's own session is not resumed.
+
+**Decision item D2 (fresh run per message, or resume the CLI's own
+session).** Plain words: Nova can either hand Claude Code the whole working
+context every message, or keep Claude Code's own conversation going and send
+only the new message. Example: with a fresh run, a session that moves from
+Claude to Codex mid-conversation carries on with the same context, and
+Claude's own history never holds anything Nova would have left out (a
+local-only note); with resume, long conversations start faster and Claude
+keeps its own tool history. Reversible default taken: fresh run per message.
+
+## 4. Usage limits feed the existing migration
+
+Claude Code reports a plan limit as a `rate_limit_event` with status
+`rejected` and `resetsAt` (Unix seconds); an assistant message can also carry
+`error: "rate_limit"`, and the result `api_error_status: 429`. novad turns
+any of them into a `usage-limited` event with the reset time and marks the
+seat usage-limited in its offers until then. The relay turns that into
+`NovaRateLimitedError` with `retryAfterMs`. The chat service already handles
+that error: the seat is marked usage-limited in the registry and the session
+moves to another seat the poster can see (a local-only session only to a
+local seat). A limit offered in a poll also marks the registry, so the picker
+skips the seat before anyone posts.
+
+Codex (`codex exec --json`: `thread.started`, `item.completed` with
+`agent_message`, `turn.completed` with usage, `turn.failed`, `error`) and
+Gemini CLI (`-p --output-format stream-json`: `init`, `message`, `result`,
+`error`) do not document a usage-limit event; their parsers will read the
+error events and exit codes. Not built here (next step). Note: Gemini CLI was
+replaced by Antigravity CLI for unpaid and Google One users on 2026-06-18;
+the owner's AI Pro seat needs checking on his machine.
+
+## 5. Local-only (#12)
+
+A subscription seat is a cloud seat: its configured `location` is `cloud`,
+and the bridge reports its models as not local. So a local-only namespace or
+session never reaches it, by the picker, by a move, or by the placement check
+(a `local-only` request to a driven seat is refused before anything is sent).
+A local CLI seat (OpenCode on Ollama) would need the machine to vouch that
+its CLI only talks to a local model; not built.
+
+**Decision item D3 (local CLI seats).** Plain words: a CLI like OpenCode can
+be pointed at a local model, but Nova can only see what novad's allow-list
+says, not where the CLI really sends text. Example: an "OpenCode (local)" seat
+on the Dell set to Ollama, later switched by hand to a cloud model, would leak
+a health note. Reversible default taken: every driven seat is treated as
+cloud; no local CLI seats until a check exists.
+
+## 6. One seat list
+
+Issue #21 item 7: `agents.seats` (runtime slots) and `seats` (chat) were two
+registries. Now there is one list, `seats.list` in the hub config. The
+runtime's seats are derived from it (`provider` = the seat's agent, its
+machine, an optional `maxConcurrent`), and `agents.seats` is gone (no users
+yet, so a clean break; the config parser says what to do). A seat's machine
+that is not in `agents.machines` is added with the runtime's default limit.
+Still two places hold usage-limit state (the chat registry and the runtime's
+cooldown); joining them is a follow-up.
+
+## 7. Runtime seat workers call through a runtime-provided client
+
+Issue #20 item 3: today a worker calls its seat itself, so the runtime cannot
+hold a seat call to the slot. Design (not built here): the worker context gets
+a `seat` client from the runtime (`ctx.seatClient.turn(...)`, the
+`SeatDriverPort` shape, bound to the run's assigned seat). The runtime
+implements it by taking the slot for the call (as `withSlot` does), calling
+the relay, charging nothing for subscription seats, and turning a usage limit
+into the run's migration. A seat worker then never touches a provider or the
+relay directly. Adding the member is an additive (minor) change to
+`agent-worker.port`; it lands with the first seat worker.
+
+## Owner decision items
+
+- **D1** herdr's role (above). Default: headless runs for chat; herdr later
+  for visible panes.
+- **D2** fresh run vs resume (above). Default: fresh run.
+- **D3** local CLI seats (above). Default: none; driven seats are cloud.
+- **D4 (what a chat turn may do on the machine).** Plain words: Claude Code in
+  a chat turn can read files in the project folder; should it also edit them?
+  Example: "fix the typo in README" from your phone would edit the file on the
+  Beelink with no tap from you. Default taken: novad's allow-list permits only
+  Claude Code's `dontAsk` (deny anything that would ask) and `plan` modes;
+  editing waits for approval tiers.
+
+## Sources
+
+- herdr repo (licence, release, activity): https://github.com/herdrdev/herdr
+  (`gh repo view`, 2026-12-06)
+- herdr socket API: https://herdr.dev/docs/socket-api/
+- herdr session state: https://herdr.dev/docs/session-state/
+- Claude Code headless / stream-json: https://code.claude.com/docs/en/headless
+- Claude Agent SDK types (`SDKRateLimitEvent`, `SDKResultMessage`,
+  assistant `error` values): https://code.claude.com/docs/en/agent-sdk/typescript
+- Codex non-interactive mode: https://learn.chatgpt.com/docs/non-interactive-mode
+- Gemini CLI headless mode: https://geminicli.com/docs/cli/headless/
+
+## Built here vs next
+
+Built: the contracts (seat-drive schema, seat-driver port, suite), novad's
+seat runner with the Claude Code driver, the hub relay and routes, the chat
+bridge, plain-words "not connected" reasons, one seat list, and an end-to-end
+test with a fake Claude CLI. Next: Codex and Gemini drivers in novad, the
+runtime seat client (#20 item 3), a herdr host, and one usage-limit state.

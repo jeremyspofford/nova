@@ -34,6 +34,8 @@ export interface Seat {
   costClass: CostClass;
   /** Where the data goes: "local" stays on the owner's machines; "cloud" leaves them. */
   location: "local" | "cloud";
+  /** Most background runs at once on this seat (the agent runtime's slot limit). Default 1. */
+  maxConcurrent?: number;
 }
 
 /** Metered seats spend money through the gateway and count against the budget caps; subscription and local seats do not. */

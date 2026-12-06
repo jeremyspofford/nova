@@ -25,9 +25,15 @@
 //                       "not connected", the picker picks none, and chat says so
 //                       honestly, never with a made-up reply. The adapter is wired
 //                       here, from config (BuildOptions.providers hands one in until then).
-//   seat connectivity-> a seat is connected when a provider serves it. A subscription
-//                       seat never is yet: it is driven as an agent (Claude Code, Codex),
-//                       not served through LLMProviderPort, and seat driving has not landed.
+//   seat driving     -> core/seats SeatRelay (SeatDriverPort): subscription seats are run by
+//                       the novad of the paired machine whose name is the seat's machine,
+//                       over its signed /api/device/seats/* routes; validators from
+//                       packages/shared/src/seat-drive-validator.ts. Chat reaches a driven
+//                       seat through DrivenSeatProvider (an LLMProviderPort over the relay).
+//   seat connectivity-> an API or local seat is connected when a provider serves it; a
+//                       subscription seat when its machine's novad is polling and offers it.
+//                       What the machine reports (CLI missing, usage limit) is the seat's
+//                       availability, and the picker says why in plain words.
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -48,7 +54,7 @@ import { createHubServer } from "../server.ts";
 import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
 import { memoryValidators } from "@nova/shared/memory-validator";
-import type { HubConfig } from "./config.ts";
+import { runtimeSeats, type HubConfig } from "./config.ts";
 import { realpath } from "node:fs/promises";
 import { readSoulFile } from "./soul.ts";
 import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
@@ -56,7 +62,10 @@ import { validateJournalEntry } from "@nova/shared/memory-validator";
 import { ChatService, type ProviderResolver } from "../../chat/service.ts";
 import { ChatStore } from "../../chat/store.ts";
 import { SeatRegistry } from "../../seats/registry.ts";
-import type { Seat } from "../../seats/seat.ts";
+import type { Seat, SeatAvailability } from "../../seats/seat.ts";
+import { problemWords, SeatRelay } from "../../seats/relay.ts";
+import { DrivenSeatProvider } from "../../seats/driven-provider.ts";
+import { seatDriveValidators } from "@nova/shared/seat-drive-validator";
 
 export interface BuildOptions {
   /** Switch on dev sign-in. Only honoured when the hub listens on a loopback address. */
@@ -97,6 +106,7 @@ export interface Hub {
   readonly seats: SeatRegistry;
   readonly chat: ChatService;
   readonly devices: FileDeviceRegistry;
+  readonly seatRelay: SeatRelay;
   /** The dev sign-in token, when --dev-auth is on. */
   readonly devToken?: string;
 }
@@ -144,8 +154,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     dataDir: join(config.dataDir, "agents"),
     bus,
     workers: options.workers ?? [],
-    machines: config.agents.machines,
-    seats: config.agents.seats,
+    ...runtimeSeats(config.agents, config.seats.seats),
     providerLimits: config.agents.providerLimits,
     pacing: {
       dailyBackgroundCents: config.agents.dailyBackgroundBudgetCents,
@@ -183,9 +192,35 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
 
   // No provider adapter exists yet; this is where adapters/llm-litellm/ is wired from config.
   const provided = options.providers ?? ((_seat: Seat): LlmProviderPort | undefined => undefined);
-  // A subscription seat is not served through the provider port (it is driven as an agent), so it is not connected until seat driving lands.
-  const providers = (seat: Seat): LlmProviderPort | undefined => (seat.kind === "subscription" ? undefined : provided(seat));
-  const seats = new SeatRegistry({ ...config.seats, connected: (s) => providers(s) !== undefined });
+  // Subscription seats are agents run by their machine's novad (the relay), never served by an LLM provider.
+  let seatsRef: SeatRegistry | undefined;
+  const seatRelay = new SeatRelay({
+    seats: config.seats.seats.filter((s) => s.kind === "subscription").map((s) => ({ id: s.id, agent: s.agent, machine: s.machine })),
+    deviceName: async (id) => {
+      const r = await devices.getDevice(id);
+      return r.ok ? r.value.name : undefined;
+    },
+    validate: seatDriveValidators,
+    ...config.seatDriving,
+    onUsageLimit: (id, until) => seatsRef?.markUsageLimited(id, until),
+    log: (l) => log(`hub: ${l}`),
+  });
+  const driven = new Map(
+    config.seats.seats.filter((s) => s.kind === "subscription").map((s) => [s.id, new DrivenSeatProvider({ driver: seatRelay, seatId: s.id, models: s.models })]),
+  );
+  const providers = (seat: Seat): LlmProviderPort | undefined => (seat.kind === "subscription" ? driven.get(seat.id) : provided(seat));
+  const reportedAvailability = (seat: Seat): SeatAvailability | undefined => {
+    if (seat.kind !== "subscription") return undefined;
+    const st = seatRelay.status(seat.id);
+    return st?.state === "unavailable" ? { state: "offline", reason: problemWords(st.problem) } : undefined;
+  };
+  const seats = new SeatRegistry({
+    ...config.seats,
+    connected: (s) => (s.kind === "subscription" ? seatRelay.isConnected(s.id) : provided(s) !== undefined),
+    whyNotConnected: (s) => (s.kind === "subscription" ? seatRelay.whyNotConnected(s.id) : undefined),
+    reportedAvailability,
+  });
+  seatsRef = seats;
   const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry, log: (l) => log(l) });
   const soulFile = config.chat.soulFile;
   // Both sides through realpath: a SOUL file reached by a symlink, or a memory root that is one, is still found in its namespace.
@@ -213,7 +248,8 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     memory,
     chat: { chat, store: chatStore, seats },
     devices,
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, agents, devices },
+    seatRelay,
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, agents, devices, seats: seatRelay },
     version: options.version ?? "0.0.0",
     publicHosts: config.listen.publicHosts,
     allowedOrigins: config.allowedOrigins,
@@ -230,6 +266,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     seats,
     chat,
     devices,
+    seatRelay,
     ...(devToken !== undefined ? { devToken } : {}),
     listen: () =>
       new Promise((resolve, reject) => {

@@ -189,11 +189,22 @@ type Client struct {
 	// signed requests must be signed with it. Claim sets it.
 	HubPublicKey string
 	HTTP         *http.Client
-	Now          func() time.Time
+	// PollHTTP is used for the seat poll, which the hub holds open (up to ~20 s).
+	PollHTTP *http.Client
+	Now      func() time.Time
 }
 
+// noRedirects: a hub answer is never followed elsewhere (a 307 would resend a signed body to another host).
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func New(baseURL, hubPublicKey string) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), HubPublicKey: hubPublicKey, HTTP: &http.Client{Timeout: 10 * time.Second}, Now: time.Now}
+	return &Client{
+		BaseURL:      strings.TrimRight(baseURL, "/"),
+		HubPublicKey: hubPublicKey,
+		HTTP:         &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirects},
+		PollHTTP:     &http.Client{Timeout: 75 * time.Second, CheckRedirect: noRedirects},
+		Now:          time.Now,
+	}
 }
 
 // Claim presents the pairing code and the device's public key. It checks the
@@ -240,7 +251,26 @@ func (c *Client) Unpair(ctx context.Context, key identity.Key, deviceID string) 
 	return c.do(ctx, http.MethodPost, "/api/device/unpair", nil, &key, "device:"+deviceID, nil)
 }
 
+// SeatPoll sends what this machine offers and runs, and gets the hub's
+// commands back (contracts/schemas/seat-drive.schema.json). The hub holds the
+// poll open while it has nothing to send.
+func (c *Client) SeatPoll(ctx context.Context, key identity.Key, deviceID string, req any, out any) error {
+	return c.doWith(ctx, c.PollHTTP, http.MethodPost, "/api/device/seats/poll", req, &key, "device:"+deviceID, out)
+}
+
+// SeatEvents posts turn events and gets back the turns to stop.
+func (c *Client) SeatEvents(ctx context.Context, key identity.Key, deviceID string, req any, out any) error {
+	return c.do(ctx, http.MethodPost, "/api/device/seats/events", req, &key, "device:"+deviceID, out)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body any, key *identity.Key, keyID string, out any) error {
+	return c.doWith(ctx, c.HTTP, method, path, body, key, keyID, out)
+}
+
+func (c *Client) doWith(ctx context.Context, client *http.Client, method, path string, body any, key *identity.Key, keyID string, out any) error {
+	if client == nil {
+		client = c.HTTP
+	}
 	var raw []byte
 	if body != nil {
 		var err error
@@ -262,7 +292,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, key *ide
 		header, nonce = key.AuthorizationHeader(keyID, method, path, raw, c.Now())
 		req.Header.Set("Authorization", header)
 	}
-	res, err := c.HTTP.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("hub unreachable at %s: %w", c.BaseURL, unwrapURLError(err))
 	}

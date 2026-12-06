@@ -152,7 +152,8 @@ exported for other structured logs.
 
 | Port | Contract suite | First adapter |
 |---|---|---|
-| `llm-provider.port` 1.0.0 | `tests/contract/llm-provider/` (scripted OpenAI-compatible upstream in the test; a test-only reference client proves it passable) | `adapters/llm-litellm/`, **Track B's** (the LiteLLM gateway, #23). No LLM adapter exists yet; the hub runs with none and chat says so honestly. |
+| `llm-provider.port` 1.1.0 (adds optional `attribution.project`) | `tests/contract/llm-provider/` (scripted OpenAI-compatible upstream in the test; a test-only reference client proves it passable) | `adapters/llm-litellm/`, **Track B's** (the LiteLLM gateway, #23). No LLM adapter exists yet; the hub runs with none and chat says so honestly. |
+| `seat-driver.port` 1.0.0 (wire shapes: `schemas/seat-drive` 1.0.0) | `tests/contract/seat-driver/` (a scripted machine; broken variants prove it fails) | `core/seats/relay.ts` (`SeatRelay`: the hub side of the novad channel; novad drives the CLI). |
 
 ## Adding a port
 

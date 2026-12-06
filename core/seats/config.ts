@@ -8,7 +8,13 @@
 //         "agent": "claude-code", "machine": "beelink", "account": "owner-claude",
 //         "models": ["claude-sonnet"], "capabilities": ["chat", "code"],
 //         "costClass": "front", "location": "cloud",
-//         "usageLimitedUntil": "2027-01-01T00:00:00Z" }        // optional: a limit known at start
+//         "usageLimitedUntil": "2027-01-01T00:00:00Z",         // optional: a limit known at start
+//         "maxConcurrent": 1 }                                 // optional: background runs at once (default 1)
+//
+// One seat list for chat and the background-agent runtime: the runtime's
+// seats are derived from it (provider = the seat's agent). A subscription
+// seat is driven by the novad of the paired machine whose name is the
+// seat's "machine" (docs/plans/phase1-seat-driving.md).
 //     ]
 //   },
 //   "namespaces": { "personal/health": { "localOnly": true } }
@@ -21,7 +27,7 @@ export type SeatsConfig = Omit<SeatRegistryOptions, "connected">;
 
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
-const SEAT_KEYS = ["id", "label", "kind", "agent", "machine", "account", "models", "capabilities", "costClass", "location", "usageLimitedUntil"];
+const SEAT_KEYS = ["id", "label", "kind", "agent", "machine", "account", "models", "capabilities", "costClass", "location", "usageLimitedUntil", "maxConcurrent"];
 
 /** Longest seat label: it is named in reasons the owner reads. */
 export const MAX_LABEL_CHARS = 64;
@@ -61,6 +67,8 @@ export function parseSeatsConfig(seatsRaw: unknown, namespacesRaw: unknown, prob
       if (s["kind"] === "local" && s["location"] === "cloud") problems.push(`${at}: a local seat cannot have location cloud`);
       const until = s["usageLimitedUntil"];
       if (until !== undefined && (typeof until !== "string" || Number.isNaN(new Date(until).getTime()))) problems.push(`${at}.usageLimitedUntil must be a date-time`);
+      const max = s["maxConcurrent"];
+      if (max !== undefined && (typeof max !== "number" || !Number.isInteger(max) || max < 0)) problems.push(`${at}.maxConcurrent must be a whole number >= 0`);
       if (problems.length > before) return;
       seats.push({
         id: id as string,
@@ -73,6 +81,7 @@ export function parseSeatsConfig(seatsRaw: unknown, namespacesRaw: unknown, prob
         capabilities: s["capabilities"] as string[],
         costClass: s["costClass"] as Seat["costClass"],
         location: s["location"] as Seat["location"],
+        ...(typeof max === "number" ? { maxConcurrent: max } : {}),
       });
       if (typeof until === "string") usageLimitedUntil[id as string] = new Date(until).toISOString();
     });

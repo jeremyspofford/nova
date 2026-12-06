@@ -1,0 +1,52 @@
+// A fake Claude Code CLI for tests: it acts like `claude -p --output-format
+// stream-json --verbose --include-partial-messages`, never calls any model
+// and never needs a login.
+//
+// - Reads the prompt from standard input.
+// - Records how it was run (arguments, folder, whether the prompt was on the
+//   command line) as one JSON line in $FAKE_CLAUDE_LOG, when set. Never the prompt.
+// - When $FAKE_CLAUDE_NAME is "limited" and the prompt's last owner message
+//   holds "[[usage-limit]]", reports a plan usage limit (rate_limit_event
+//   rejected, resetsAt $FAKE_CLAUDE_RESETS_AT) and an error result, as Claude
+//   Code does.
+// - Otherwise streams "Fake Claude (<name>) heard: <the new message>" in
+//   pieces, then a success result with usage.
+
+import { appendFileSync } from "node:fs";
+
+const name = process.env.FAKE_CLAUDE_NAME ?? "fake";
+const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let prompt = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) prompt += chunk;
+
+const marker = "The owner's new message (answer this):";
+const message = (prompt.includes(marker) ? prompt.slice(prompt.lastIndexOf(marker) + marker.length) : prompt).trim();
+
+if (process.env.FAKE_CLAUDE_LOG) {
+  appendFileSync(
+    process.env.FAKE_CLAUDE_LOG,
+    `${JSON.stringify({ name, args: process.argv.slice(2), cwd: process.cwd(), promptInArgs: process.argv.some((a) => prompt.length > 0 && a.includes(message.slice(0, 20))), promptChars: prompt.length })}\n`,
+  );
+}
+
+const session = `fake-${process.pid}`;
+out({ type: "system", subtype: "init", model: "claude-fake-1", session_id: session });
+
+if (name === "limited" && message.includes("[[usage-limit]]")) {
+  const resetsAt = Number(process.env.FAKE_CLAUDE_RESETS_AT ?? Math.floor(Date.now() / 1000) + 3600);
+  out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt }, session_id: session });
+  out({ type: "result", subtype: "success", is_error: true, api_error_status: 429, result: "You've hit your limit", session_id: session });
+  process.exit(1);
+}
+
+const reply = `Fake Claude (${name}) heard: ${message}`;
+const pieces = reply.match(/.{1,12}/gs) ?? [];
+for (const text of pieces) {
+  out({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
+  await sleep(5);
+}
+out({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { content: [{ type: "text", text: reply }] } });
+out({ type: "result", subtype: "success", is_error: false, result: reply, session_id: session, usage: { input_tokens: prompt.length, output_tokens: reply.length }, total_cost_usd: 0, modelUsage: { "claude-fake-1": {} } });

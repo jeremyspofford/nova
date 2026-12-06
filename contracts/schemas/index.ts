@@ -9,3 +9,4 @@ export * from "./skill-manifest.ts";
 export * from "./service-record.ts";
 export * from "./device.ts";
 export * from "./pairing.ts";
+export * from "./seat-drive.ts";

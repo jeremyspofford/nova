@@ -44,6 +44,8 @@ export interface PickContext {
   localOnly: (namespace: Namespace) => boolean;
   /** Whether something actually serves the seat (a provider is connected). */
   connected: (seat: Seat) => boolean;
+  /** Why a seat is not connected, in plain words, when more is known than "not connected yet". */
+  whyNotConnected?: (seat: Seat) => string | undefined;
 }
 
 /** "2027-01-01 09:30 UTC" */
@@ -65,7 +67,10 @@ function hardBlock(seat: Seat, req: PickRequest, ctx: PickContext): string | und
   if (seat.location === "cloud" && req.localOnly === true) {
     return `this session has used local-only content and ${seat.label} runs in the cloud; it never goes to a cloud seat`;
   }
-  if (!ctx.connected(seat)) return "it is not connected yet";
+  if (!ctx.connected(seat)) {
+    const why = ctx.whyNotConnected?.(seat);
+    return why ? `it is not connected: ${why}` : "it is not connected yet";
+  }
   const a = ctx.availability(seat.id);
   if (a.state === "usage-limited") return `it hit its usage limit and is free again at ${plainTime(a.until)}`;
   if (a.state === "offline") return `it is offline (${a.reason})`;

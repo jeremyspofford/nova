@@ -9,6 +9,9 @@ Go, standard library only, one static binary. This first slice does three things
 3. **Lets machines see each other**: the hub introduces the other paired
    machines, and novad checks it can reach each one directly over the mesh.
 
+4. **Drives the subscription seats it is allowed to**: Claude Code on this
+   machine answers chat through the hub (see "Seat driving" below).
+
 Wake-on-LAN, self-heal and the recovery page are later slices.
 
 ## Pairing a machine
@@ -84,12 +87,59 @@ once why the hub refused, keeps its pending key, and keeps waiting.
   only, the mesh state and addresses, uptime, the local status port, and which
   peers it reached directly. No file names, no content.
 
+- Seat driving (only with a seat list): which allowed seats it offers and
+  their state (available, usage-limited until a time, or unavailable with a
+  code), the turns running; then each turn's reply text, usage counts and an
+  end code. The prompt comes from the hub. Never the CLI's credentials, its
+  standard error, the project folders' paths, or anything else on disk.
+
 The state file (`$XDG_STATE_HOME/nova-novad/novad-state.json`, or
 `~/.local/state/nova-novad/`) holds the key seed: file 0600, directory 0700.
 The default is deliberately not `~/.local/state/nova/`, where an older daemon
 keeps its own `identity.json`; novad refuses to start in any state directory
 that holds an `identity.json` (another daemon's key), whatever `--state-dir`
 says.
+
+## Seat driving
+
+Design: `docs/plans/phase1-seat-driving.md`. novad drives a seat only when the
+machine's own allow-list names it: `--seats <file>`, by default
+`<state-dir>/seats.json` when that file exists (no file: no seat driving).
+
+```json
+{
+  "seats": [
+    {
+      "id": "claude-sub",
+      "agent": "claude-code",
+      "command": "/home/me/.local/bin/claude",
+      "projects": { "general": "/home/me/nova-chat", "nova": "/home/me/code/nova" },
+      "permissionMode": "dontAsk",
+      "turnTimeoutSeconds": 1800
+    }
+  ]
+}
+```
+
+- `id` is the seat's id in the hub's `seats.list`; the hub binds it here when
+  this machine's paired name equals the seat's `machine` (case does not matter).
+- `command` is an absolute path to the CLI; `projects` maps project ids to
+  absolute folders that exist. The hub names a seat and a project, never a
+  command, an argument or a path: anything not in this file is refused.
+- `permissionMode` is `dontAsk` (default: tools that would need approval are
+  denied) or `plan` (read-only). Editing modes wait for approval tiers.
+- The file must not be writable by group or others; unknown fields are refused.
+- Only `claude-code` has a driver in this slice (`claude -p --output-format
+  stream-json`, the prompt on standard input); another agent is offered as
+  unavailable (`unsupported-agent`).
+
+The CLI uses its own sign-in on this machine; novad never reads or sends it,
+and runs it without `NOVA*` variables in its environment. One turn per seat at
+a time. A usage limit the CLI reports is sent to the hub with its reset time,
+and the seat is offered as usage-limited until then; the hub moves the chat to
+another seat. novad pulls: it long-polls `POST /api/device/seats/poll` (signed)
+and posts each turn's events to `POST /api/device/seats/events`; the hub never
+connects to the machine.
 
 ## The mesh
 
@@ -128,4 +178,5 @@ reachability between machines it must listen on the mesh address (e.g.
 ```sh
 npm run test:novad                       # gofmt, go vet, go test
 npm test -- tests/e2e/novad.test.ts      # a real hub + two real novad processes
+npm test -- tests/e2e/seat-driving.test.ts  # a real hub + novad + a fake Claude CLI
 ```

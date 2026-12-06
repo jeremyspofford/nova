@@ -128,7 +128,7 @@ describe("chat core", () => {
     // What reached the model: the owner's message, attributed to the seat and session.
     const sent = upstream.requests.at(-1)!.body;
     expect(sent["messages"]).toEqual([{ role: "user", content: "Which machine is the always-on hub?" }]);
-    expect(sent["metadata"]).toEqual({ seatId: "claude-api", sessionId: session.id, namespace: "personal", pace: "interactive" });
+    expect(sent["metadata"]).toEqual({ seatId: "claude-api", sessionId: session.id, namespace: "personal", project: "general", pace: "interactive" });
 
     // Both messages are files; the reply file holds the text and its usage.
     const listed = await store.listMessages(session);
