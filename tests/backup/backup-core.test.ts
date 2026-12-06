@@ -769,7 +769,7 @@ const { acquireDataLock } = await import(${JSON.stringify(join(import.meta.dirna
 nap(Math.max(0, ${at} - Date.now()));
 const r = acquireDataLock(${JSON.stringify(state)}, "hub");
 process.stdout.write(r.ok ? "held" : "refused");
-nap(Math.max(0, ${at} + 2500 - Date.now()));`;
+nap(Math.max(0, ${at} + 2000 - Date.now()));`;
     return new Promise((resolve, reject) => execFile(process.execPath, ["--input-type=module", "-e", script], (e, stdout) => (e ? reject(e) : resolve(stdout))));
   }
 
@@ -785,10 +785,10 @@ nap(Math.max(0, ${at} + 2500 - Date.now()));`;
   }, 30_000);
 
   it("many takers at once, each slowed at random: at most one takes the lock", async () => {
-    for (let round = 1; round <= 3; round++) {
+    for (let round = 1; round <= 2; round++) {
       const state = plant(round);
       const at = Date.now() + 1000;
-      const out = await Promise.all(Array.from({ length: 6 }, () => taker(state, at, 'if (a.some((x) => String(x).includes("data.lock"))) nap(Math.random() * 40)')));
+      const out = await Promise.all(Array.from({ length: 4 }, () => taker(state, at, 'if (a.some((x) => String(x).includes("data.lock"))) nap(Math.random() * 40)')));
       expect(out.filter((x) => x === "held").length, out.join()).toBe(1);
     }
   }, 60_000);

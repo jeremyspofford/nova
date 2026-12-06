@@ -18,7 +18,7 @@ import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NovaUnavailableError } from "@nova/contracts/errors/errors";
 import { err } from "@nova/contracts/errors/result";
 import type { DeviceRequest } from "@nova/contracts/ports/device-registry.port";
@@ -33,6 +33,10 @@ import { readTree } from "../contract/backup/suite.ts";
 import { newTestDevice, report, signedRequest, type TestDevice } from "../contract/device-registry/suite.ts";
 import { ReferenceOpenAiClient } from "../contract/llm-provider/reference-client.ts";
 import { ScriptedUpstream, UPSTREAM_KEY } from "../contract/llm-provider/scripted-upstream.ts";
+
+// Some of these start a hub a dozen times; on CI one took 4.6 s of vitest's 5 s. A test that times out
+// keeps running and spoils the next one's folders.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 let work: string;
 let dataDir: string;
