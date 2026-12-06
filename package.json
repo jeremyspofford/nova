@@ -1,0 +1,31 @@
+{
+  "name": "nova",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "workspaces": [
+    "contracts",
+    "core",
+    "adapters/*",
+    "services/*",
+    "apps/*",
+    "packages/*",
+    "tools/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "check:boundaries": "node infra/ci/check-boundaries.ts",
+    "contracts:api": "node infra/ci/contract-api.ts --write",
+    "check:contracts": "node infra/ci/contract-api.ts --check",
+    "check:contracts-semver": "node infra/ci/contract-semver.ts",
+    "ci": "npm run typecheck && npm test && npm run check:boundaries && npm run check:contracts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.tmp/
+.worktrees/
+.playwright-mcp/
+*:Zone.Identifier
+.claude/settings.local.json
+.env
+.env.*
