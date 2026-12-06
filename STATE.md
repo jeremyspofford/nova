@@ -16,18 +16,23 @@ Branch `phase0/foundation`, worktree `.worktrees/p0-1-foundation`.
 - Contract drift + semver checks (`infra/ci/contract-api.ts`, `contract-semver.ts`), unit-tested; drift failure proven end to end.
 - CI workflow `.github/workflows/ci.yml`.
 
-## Open PRs (all waiting on Codex's second cross-review)
+## Open PRs (stack; all waiting on Codex)
 
-- #1 phase0/foundation -> main: workspace + CI checks. Codex's 3 findings fixed (e776e6b) + checker false-positive fix (f64c33b); replies posted.
-- #2 phase0/contracts-scaffolding (stacked on #1): Codex's 3 findings fixed (962b3fe); replies posted.
-- #3 phase0/design-system (stacked on #1): Graphite picked by owner; Codex's 4 findings + before/after + CLS/INP done; replies posted.
-- #4 phase0/hub-skeleton (stacked on #2): hub, Service Manager, process runtime. No review yet.
-- Fixes flow down by merge (foundation -> contracts -> hub; foundation -> design). No force-push.
+- #1 phase0/foundation -> main. Codex findings fixed + replied.
+- #2 phase0/contracts-scaffolding (on #1). Codex findings fixed + replied; ADR 0001 (journal holds no text, owner 2026-12-06).
+- #3 phase0/design-system (on #1). Graphite; Codex findings fixed + replied.
+- #4 phase0/hub-skeleton (on #2). Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B.
+- #5 phase1/memory-files (on #4). Memory as files, journal, grep retrieval.
+- #6 phase1/agent-runtime (on #4). Background agent runtime.
+- #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
+- #8 phase1/console (on #7, merges #3). Console chat UI.
+- Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next
 
-1. Act on Codex's second reviews. After #1 merges, retarget #2/#3 to main, then #4 after #2.
-2. Once Docker works: Authentik SSO behind RequestAuthPort (#27), Uptime Kuma (#37). Then Phase 1.
+1. Codex re-review, bottom of the stack first; owner asked to prompt Codex (2026-12-06). Pausing new stacked work until merges start.
+2. After merges: retarget each PR to main in order.
+3. Remaining Phase 1: novad + agent-seat seam (subscription seats are CLI agents driven on their machine, #10/#13b; needs Go); restore-proof flow + recovery page (restic adapter is Track B).
 
 ## Blockers / owner items
 
