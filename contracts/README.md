@@ -153,6 +153,7 @@ exported for other structured logs.
 | Port | Contract suite | First adapter |
 |---|---|---|
 | `llm-provider.port` 1.1.0 (adds optional `attribution.project`) | `tests/contract/llm-provider/` (scripted OpenAI-compatible upstream in the test; a test-only reference client proves it passable) | `adapters/llm-litellm/`, **Track B's** (the LiteLLM gateway, #23). No LLM adapter exists yet; the hub runs with none and chat says so honestly. |
+| `backup.port` 1.0.0 (status file: `schemas/backup-status` 1.0.0, read by novad's recovery page) | `tests/contract/backup/` (12 cases; it reads every byte of the repository for plain text and damages one file; broken variants prove it fails); a test-only reference repository proves it passable | `adapters/backup-restic/`, **Track B's**. No engine is wired yet: with `backup` set in the hub config, health says nothing is being backed up. |
 | `seat-driver.port` 1.0.0 (wire shapes: `schemas/seat-drive` 1.0.0) | `tests/contract/seat-driver/` (a scripted machine; broken variants prove it fails) | `core/seats/relay.ts` (`SeatRelay`: the hub side of the novad channel; novad drives the CLI). |
 
 ## Adding a port

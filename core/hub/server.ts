@@ -32,6 +32,7 @@
 // /api/memory/search and /api/memory/scan can never shadow a record.
 //   DELETE /api/memory/:id[?namespace=]              real deletion; returns the tombstone
 //   /api/seats, /api/sessions...                     chat and seats: see chat-routes.ts
+//   GET /api/backup, POST /api/backup/run|proof      backups, the owner only: see backup-routes.ts
 //
 // Memory is scoped to the signed-in principal's namespaces: a record outside
 // them does not exist for the caller, and naming a namespace outside them is
@@ -103,6 +104,8 @@ import type { RunStatus } from "@nova/contracts/schemas/run";
 import { namespaceMatches } from "./event-bus.ts";
 import { actorOf, HttpError, parseJson, readBody, readJson, send, sendError, STATUS_BY_CODE } from "./http.ts";
 import { seatsRoute, sessionsRoute, type ChatRoutesOptions } from "./chat-routes.ts";
+import { backupRoute } from "./backup-routes.ts";
+import type { BackupService } from "../backup/service.ts";
 import type { ServiceRecord } from "@nova/contracts/schemas/service-record";
 import type { Result } from "@nova/contracts/errors/result";
 import type { SeatEventsResponse, SeatPollResponse } from "@nova/contracts/schemas/seat-drive";
@@ -134,6 +137,10 @@ export interface HubServerOptions {
   chat?: Omit<ChatRoutesOptions, "maxBodyBytes" | "log">;
   /** Device registry; without it the pairing and device routes answer 404. */
   devices?: DeviceRegistryPort;
+  /** Backups; without it the /api/backup routes answer 404. */
+  backup?: BackupService;
+  /** Called after a memory or a chat message was deleted, or a machine unpaired, through the API (backups use it to back up soon after). */
+  onDeleted?: () => void;
   /** Seat driving (novad's side): without it the /api/device/seats/* routes answer 404. */
   seatRelay?: SeatRelayRoutes;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
@@ -416,7 +423,10 @@ export function createHubServer(options: HubServerOptions): Server {
     }
     if (id !== undefined && rest.length === 1 && method === "DELETE") {
       const r = await memory.delete(scope, id, actorOf(principal), namespace ? { namespace } : {});
-      if (r.ok) log(`${principal.id} deleted memory ${id}: ${r.value.deletion.state}`);
+      if (r.ok) {
+        log(`${principal.id} deleted memory ${id}: ${r.value.deletion.state}`);
+        options.onDeleted?.();
+      }
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }
     send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
@@ -463,9 +473,12 @@ export function createHubServer(options: HubServerOptions): Server {
     if (url.pathname === "/health" && method === "GET") return health(res);
     if (parts[0] === "api" && parts[1] === "events" && parts.length === 2 && method === "GET") return events(req, res, url, principal);
     if (parts[0] === "api" && parts[1] === "agents" && options.agents) return agentsRoute(req, res, url, method, parts, principal, options.agents);
+    if (parts[0] === "api" && parts[1] === "backup" && options.backup) {
+      if (await backupRoute(req, res, parts.slice(2), method, principal, options.backup, maxBody)) return;
+    }
     if (parts[0] === "api" && parts[1] === "memory" && options.memory) return memoryRoute(req, res, url, parts.slice(2), method, principal, options.memory);
     if (parts[0] === "api" && options.chat) {
-      const chat: ChatRoutesOptions = { ...options.chat, maxBodyBytes: maxBody, log };
+      const chat: ChatRoutesOptions = { ...options.chat, maxBodyBytes: maxBody, log, ...(options.onDeleted ? { onDeleted: options.onDeleted } : {}) };
       if (parts[1] === "seats" && parts.length === 2 && method === "GET") return seatsRoute(res, url, principal, chat);
       if (parts[1] === "sessions") return sessionsRoute(req, res, parts.slice(2), method, principal, chat);
     }
@@ -551,7 +564,10 @@ export function createHubServer(options: HubServerOptions): Server {
       if (id !== undefined && parts.length === 3 && method === "GET") return reply(await devices.getDevice(id));
       if (id !== undefined && parts.length === 4 && method === "POST" && action === "unpair") {
         const r = await devices.unpair(id, "owner");
-        if (r.ok) log(`${principal.id} unpaired device ${id}`);
+        if (r.ok) {
+          log(`${principal.id} unpaired device ${id}`);
+          options.onDeleted?.();
+        }
         return reply(r, 200, () => ({ deviceId: id, unpaired: true }));
       }
     }
@@ -610,7 +626,10 @@ export function createHubServer(options: HubServerOptions): Server {
       }
       if (url.pathname === "/api/device/unpair" && method === "POST") {
         const r = await devices.unpair(caller.deviceId, "device");
-        if (r.ok) log(`device ${caller.deviceId} unpaired itself`);
+        if (r.ok) {
+          log(`device ${caller.deviceId} unpaired itself`);
+          options.onDeleted?.();
+        }
         return r.ok ? reply(200, { deviceId: caller.deviceId, unpaired: true }) : fail(r.error);
       }
       reply(404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname.slice(0, 200)}`, retryable: false } });

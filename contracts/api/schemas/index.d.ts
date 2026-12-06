@@ -10,3 +10,4 @@ export * from "./service-record.ts";
 export * from "./device.ts";
 export * from "./pairing.ts";
 export * from "./seat-drive.ts";
+export * from "./backup-status.ts";

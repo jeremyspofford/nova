@@ -52,6 +52,8 @@ export interface ChatRoutesOptions {
   seats: SeatRegistry;
   maxBodyBytes: number;
   log: (line: string) => void;
+  /** Called after a message was deleted (backups back up soon after). */
+  onDeleted?: () => void;
 }
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
@@ -174,7 +176,10 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     if (rest.length === 3 && rest[1] === "messages" && method === "DELETE") {
       const actor = actorOf(principal); // the same principals as posting; a "user" is refused (403) before anything is removed
       const r = await o.store.deleteMessage(s.value, rest[2]!, actor);
-      if (r.ok) o.log(`${principal.id} deleted message ${rest[2]} in session ${id}`);
+      if (r.ok) {
+        o.log(`${principal.id} deleted message ${rest[2]} in session ${id}`);
+        o.onDeleted?.();
+      }
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }
     send(res, 404, { error: { code: "not-found", message: `no route for ${method} /api/sessions/${rest.join("/")}`, retryable: false } });
