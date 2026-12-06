@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["id", "kind", "status", "goal", "namespace", "approvalTier", "budget", "spawnedBy", "createdAt", "updatedAt"],
   "properties": {
-    "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "id": { "$ref": "#/$defs/RunId" },
     "kind": {
       "description": "subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop.",
       "type": "string",
@@ -15,7 +15,7 @@
     },
     "status": { "$ref": "#/$defs/RunStatus" },
     "goal": { "description": "What the run is doing, in plain words, as shown in the Activity view.", "type": "string", "minLength": 1, "maxLength": 2048 },
-    "parentRunId": { "description": "The coordinator run, for a subagent.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "parentRunId": { "description": "The coordinator run, for a subagent.", "$ref": "#/$defs/RunId" },
     "spawnedBy": {
       "title": "RunOrigin",
       "description": "What started the run; results hand off back here.",
@@ -33,6 +33,8 @@
     "machine": { "description": "Machine the run executes on.", "type": "string", "minLength": 1, "maxLength": 128 },
     "seat": { "description": "Agent seat (provider/account) the run uses.", "type": "string", "minLength": 1, "maxLength": 128 },
     "checkpointRef": { "description": "Opaque reference to the latest checkpoint; absent until the first checkpoint.", "type": "string", "minLength": 1, "maxLength": 1024 },
+    "summary": { "description": "Plain-words result, handed off to the session that asked. Lives here, not in agent.finished: deleting the run deletes it (ADR 0001).", "type": "string", "maxLength": 4096 },
+    "error": { "description": "Why the run failed. The full error lives here; agent.finished carries only its code and retryability.", "$ref": "nova-error.schema.json" },
     "parkedQuestion": { "description": "The question for the owner while status is 'parked'.", "type": "string", "minLength": 1, "maxLength": 4096 },
     "createdAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
     "updatedAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
@@ -40,20 +42,30 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "kind": { "const": "subagent" } } },
-      "then": { "required": ["parentRunId"] }
+      "description": "By status: only a finished run has a finish time, and a parked run carries its question.",
+      "oneOf": [
+        { "properties": { "status": { "enum": ["queued", "running", "paused"] }, "finishedAt": false } },
+        { "required": ["parkedQuestion"], "properties": { "status": { "const": "parked" }, "finishedAt": false } },
+        { "required": ["finishedAt"], "properties": { "status": { "enum": ["succeeded", "failed", "cancelled"] } } }
+      ]
     },
     {
-      "if": { "properties": { "status": { "const": "parked" } } },
-      "then": { "required": ["parkedQuestion"] }
-    },
-    {
-      "if": { "properties": { "status": { "enum": ["succeeded", "failed", "cancelled"] } } },
-      "then": { "required": ["finishedAt"] },
-      "else": { "properties": { "finishedAt": false } }
+      "description": "By kind: a subagent names the coordinator run it reports to.",
+      "oneOf": [
+        { "required": ["parentRunId"], "properties": { "kind": { "const": "subagent" } } },
+        { "properties": { "kind": { "enum": ["worker", "scheduled", "idle"] } } }
+      ]
     }
   ],
   "$defs": {
+    "RunId": {
+      "title": "RunId",
+      "description": "A run's id. An identifier, never text: events carry it in place of the run's goal, summary or error.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
     "RunStatus": {
       "title": "RunStatus",
       "description": "queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished.",

@@ -34,10 +34,30 @@ JSON Schema and fails on anything else. Every schema a `$ref` points at needs a
 
 A state machine in a schema is written as a discriminated object union: an
 object with the shared `properties` plus a `oneOf` whose branches only narrow
-them (each fixes a shared required property with a distinct `const`, may
-forbid a property with `false` or require more). The generator emits one TS
-union member per branch, so the TS type rejects the same states the schema
-does (`DeletionState` in `memory-record.schema.json` is the example).
+them (fix a property with `const` or an `enum` subset, forbid one with
+`false`, narrow a nested object's properties, require more). The branches
+must exclude each other: they differ on a required property's values, or one
+requires a property another forbids. The generator emits one TS union member
+per branch, so the TS type rejects the same states the schema does
+(`DeletionState` in `memory-record.schema.json` is the example). Independent
+rules go in `allOf` as several `oneOf` groups, and the TS type is their
+product (`Run` in `run.schema.json`: one group by status, one by kind).
+
+A union of closed objects (a `oneOf` of `$ref`s to objects with
+`additionalProperties: false`, like `MemoryRecord`) must name every property
+of every member in every member, `false` where a member forbids it; `false`
+generates `?: never`. TS checks excess properties loosely across a union, so
+without it `{ ...live, deletion: deleted }` would typecheck as a tombstone.
+The generator throws if a member leaves a property out.
+
+An object that composes a base with `allOf: [{ "$ref": base }]` and
+redeclares some of its properties replaces them (`Omit<Base, "type" |
+"payload"> & { ... }`), so the envelope's open `payload` cannot widen an
+event's closed one. A redeclared property must narrow the base one.
+
+`if` / `then` / `else` are not supported: a TS type cannot follow a
+conditional, so the schema would reject values its type accepts. Write the
+rule as a union instead.
 
 Manifests are validated at runtime by `packages/shared/src/manifest-validator.ts`
 (it needs Ajv, so it cannot live here).
@@ -56,12 +76,31 @@ unsigned at all is a pending owner decision.
 
 ## Error details
 
-`NovaError` details are sanitised when an error is built, when it is
-serialised (`toWire()`), and when one is received (`fromWire()`): every string
-goes through `redactSecrets`, values under secret-looking keys (password,
-secret, token, api key, authorization, cookie, credential, private key,
-session) become `"[redacted]"`, and depth, size and string length are capped.
-This is a backstop; adapters must still never put credentials in an error.
+Details **fail closed**. Each error code names the detail keys it may carry
+and the type of each (`ERROR_DETAIL_RULES` / `ERROR_DETAIL_KEYS` in
+`errors/errors.ts`, e.g. `timeout` -> `timeoutMs`, `upstream-error` -> `cause:
+{ service, status, summary }`, `unavailable` -> nothing). Every other key is
+dropped, whatever it holds, when an error is built, when it is serialised
+(`toWire()`) and when one is received (`fromWire()`); the constructors take
+no free-form details at all. Adding a key is a contract change.
+
+Why an allow-list: pattern redaction can never recognise every credential,
+and it cannot recognise the owner's text at all, so it is not what keeps
+details clean. It is still applied on top: allowed strings go through
+`redactSecrets` and a length cap, and the typed fields (`info.namespace`,
+`issues[].path`, `upstream.service`, `capability`) are read back from the
+cleaned details. Messages are free text and only pattern-redacted
+(`redactSecrets`: PEM/PGP keys, auth headers, `name=value` secrets including
+JSON-escaped ones, PINs, multi-word passwords, well-known token prefixes,
+Telegram bot tokens, webhook URLs, URL passwords); every pattern is
+linear-time. `fromWire()` never throws on malformed input and maps an
+unknown code to `NovaUpstreamError` with no details. Adapters must never put
+credentials or content in an error message.
+
+`sanitizeDetails` (generic: plain JSON, size caps, secret-looking keys such as
+`apiKeys`, `pinCode`, `seedPhrase`, `webhookUrl`, `dsn` redacted, `__proto__`
+/ `constructor` / `prototype` keys skipped) runs before the allow-list and is
+exported for other structured logs.
 
 ## Ports and their first adapters
 

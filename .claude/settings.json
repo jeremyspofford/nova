@@ -12,6 +12,7 @@
       "Bash(git push origin *)",
       "Bash(gh pr create *)",
       "Bash(gh pr view *)",
+      "Bash(gh pr merge * --merge*)",
       "Bash(gh pr checks *)",
       "Bash(npm test*)",
       "Bash(npm run *)",
@@ -29,7 +30,7 @@
       "Bash(git push --force*)",
       "Bash(rm -rf *)",
       "Bash(gh repo delete*)",
-      "Bash(gh pr merge*)",
+      "Bash(gh pr merge*--admin*)",
       "Read(.env*)",
       "Read(**/secrets/**)"
     ]

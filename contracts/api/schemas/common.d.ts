@@ -46,7 +46,7 @@ export interface NetworkPermissions {
     egress: string[];
 }
 export interface SecretPermissions {
-    /** Secret references it may ask the secrets broker for. References only; values never appear in a manifest. */
+    /** Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest, and the pattern makes a pasted credential (no '/', upper case, '_' or spaces) fail. */
     scope: string[];
 }
 /** What an installed thing may touch. Default deny: every list is required, and an empty list means none. */
@@ -257,12 +257,13 @@ export declare const commonSchema: {
                     readonly required: readonly ["scope"];
                     readonly properties: {
                         readonly scope: {
-                            readonly description: "Secret references it may ask the secrets broker for. References only; values never appear in a manifest.";
+                            readonly description: "Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest, and the pattern makes a pasted credential (no '/', upper case, '_' or spaces) fail.";
                             readonly type: "array";
                             readonly items: {
                                 readonly type: "string";
-                                readonly minLength: 1;
-                                readonly maxLength: 256;
+                                readonly minLength: 3;
+                                readonly maxLength: 128;
+                                readonly pattern: "^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)+$";
                             };
                             readonly uniqueItems: true;
                         };

@@ -165,7 +165,11 @@ describe("memory store on disk", () => {
     failRemove = false;
     const second = await store.delete(PERSONAL, id, OWNER);
     expect(second.ok && second.value.deletion.state).toBe("deleted");
-    expect(bus.events.filter((e) => e.type === "memory.deleted").map((e) => e.payload["state"])).toEqual(["deleting", "deleted"]);
+    expect(bus.events.filter((e) => e.type === "memory.deleted").map((e) => e.payload)).toEqual([
+      { recordId: id, state: "deleting" },
+      { recordId: id, state: "deleted" },
+    ]);
+    expect(bus.rejected).toEqual([]);
   });
 
   it("picks up a hand edit on the next search and read, by content hash", async () => {

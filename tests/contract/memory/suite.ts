@@ -4,27 +4,36 @@
 //   memoryContract("file store", (bus) => FileMemoryStore.open({ ..., bus }));
 //
 // The factory gets a recording event bus so the suite can check the
-// memory.written / memory.deleted events. What an implementation keeps on
+// memory.written / memory.deleted events. The recorder publishes through the
+// real validating bus (core/hub InProcessEventBus + the contract event
+// validator), so an event that breaks its schema is caught here: a validating
+// bus refuses it and nothing is delivered, which would otherwise go unseen. What an implementation keeps on
 // disk is checked by its own tests (e.g. tests/e2e/memory-store.test.ts).
 
 import { describe, expect, it } from "vitest";
-import { ok } from "@nova/contracts/errors/result";
-import type { EventEnvelope } from "@nova/contracts/events/envelope";
-import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import type { BusEvent, EventBusPort, EventFilter, EventHandler } from "@nova/contracts/ports/event-bus.port";
+import { InProcessEventBus } from "@nova/core/hub/event-bus";
+import { validateEvent } from "@nova/shared/event-validator";
 import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
 import { provenance } from "../../fixtures/memory/records.ts";
 
+/** The real validating bus, recording what it accepted and what it refused. */
 export class RecordingBus implements EventBusPort {
-  readonly events: EventEnvelope[] = [];
-  async publish(event: EventEnvelope) {
-    this.events.push(structuredClone(event));
-    return ok(undefined);
+  readonly events: BusEvent[] = [];
+  readonly rejected: { type: string; message: string }[] = [];
+  readonly #bus = new InProcessEventBus({ validate: validateEvent });
+
+  async publish(event: BusEvent) {
+    const r = await this.#bus.publish(event);
+    if (r.ok) this.events.push(structuredClone(event));
+    else this.rejected.push({ type: event.type, message: `${r.error.message} ${JSON.stringify(r.error.details)}` });
+    return r;
   }
-  subscribe() {
-    return ok({ unsubscribe() {} });
+  subscribe(filter: EventFilter, handler: EventHandler) {
+    return this.#bus.subscribe(filter, handler);
   }
-  async health() {
-    return { status: "healthy" as const, checkedAt: new Date().toISOString() };
+  health() {
+    return this.#bus.health();
   }
 }
 
@@ -57,7 +66,7 @@ export function memoryContract(name: string, makeMemory: (bus: EventBusPort) => 
       expect(back.ok && back.value.provenance).toEqual(provenance("personal"));
       const ev = bus.events.find((e) => e.type === "memory.written");
       expect(ev?.namespace).toBe("personal");
-      expect(ev?.payload).toEqual({ recordId: rec.id, path: rec.path, provenance: rec.provenance });
+      expect(ev?.payload).toEqual({ recordId: rec.id });
       expect(JSON.stringify(ev)).not.toContain("mini PC");
     });
 
@@ -170,6 +179,21 @@ export function memoryContract(name: string, makeMemory: (bus: EventBusPort) => 
       expect(!unknown.ok && unknown.error.code).toBe("not-found");
       const revive = await memory.write(PERSONAL, { id: rec.id, namespace: "personal", body: "back", provenance: provenance("personal") });
       expect(!revive.ok && revive.error.code).toBe("not-found");
+    });
+
+    it("every event it publishes passes the real event validator and carries ids only", async () => {
+      const { memory, write, bus } = await setup();
+      const rec = await write("personal", "Bank PIN", "My bank PIN is 4921.");
+      const changed = await memory.write(PERSONAL, { id: rec.id, namespace: "personal", body: "My bank PIN is 4922.", provenance: provenance("personal") });
+      expect(changed.ok).toBe(true);
+      const del = await memory.delete(PERSONAL, rec.id, OWNER);
+      expect(del.ok).toBe(true);
+      expect(bus.rejected).toEqual([]);
+      expect(bus.events.map((e) => e.type)).toEqual(expect.arrayContaining(["memory.written", "memory.deleted"]));
+      for (const e of bus.events) {
+        expect(Object.keys(e.payload).sort()).toEqual(e.type === "memory.deleted" ? ["recordId", "state"] : ["recordId"]);
+      }
+      expect(JSON.stringify(bus.events)).not.toMatch(/PIN|4921|4922|Bank/);
     });
 
     it("scan reports on the scope and health answers", async () => {
