@@ -37,7 +37,7 @@ type Runner struct {
 	// AuthProbeEvery is how often a not-signed-in seat's sign-in probe runs. Default 60 s.
 	AuthProbeEvery time.Duration
 	// CLIProbe runs a CLI's sign-in probe; a nil error means signed in.
-	// Default RunVersion (the same child-process runner as the version check).
+	// Default RunCLI in ProbeDir (the same child-process runner as the version check).
 	CLIProbe func(ctx context.Context, command string, args []string) (string, error)
 	// OutputGrace is how long a CLI that has closed its output may keep
 	// running before its group is killed and the turn ends (cli-failed). Default 5 s.
@@ -48,8 +48,15 @@ type Runner struct {
 	// (output-too-long). Default 64 MiB.
 	MaxLine int
 	// CLIVersion runs a CLI's version command and returns its output. Default
-	// RunVersion (a child process with ChildEnv, 10 s at most).
+	// RunCLI in ProbeDir (a child process with ChildEnv, 10 s at most).
 	CLIVersion func(ctx context.Context, command string, args []string) (string, error)
+	// ProbeDir is the folder the version check and the sign-in probe run in:
+	// novad's own <state dir>/cli-probe, never a shared folder such as /tmp,
+	// where anyone could plant a .claude/settings.json the CLI would read.
+	// RunCLI creates it 0700 and refuses it unless it is a folder (not a
+	// link) only this user can write. Empty: neither runs, so every seat is
+	// offered as cli-unsupported.
+	ProbeDir string
 
 	mu       sync.Mutex
 	turns    map[string]*turn
@@ -98,10 +105,10 @@ func (r *Runner) init() {
 		r.MaxLine = 64 << 20
 	}
 	if r.CLIVersion == nil {
-		r.CLIVersion = RunVersion
+		r.CLIVersion = r.runInProbeDir
 	}
 	if r.CLIProbe == nil {
-		r.CLIProbe = RunVersion
+		r.CLIProbe = r.runInProbeDir
 	}
 	if r.AuthProbeEvery == 0 {
 		r.AuthProbeEvery = time.Minute
@@ -250,13 +257,20 @@ func fileKey(path string) string {
 	return fmt.Sprintf("%s|%d|%d", real, st.Size(), st.ModTime().UnixNano())
 }
 
-// RunVersion runs command with args (a version query) and returns the first
-// 4 KiB of its standard output. Same environment and process group as a turn;
-// killed after ctx ends.
-func RunVersion(ctx context.Context, command string, args []string) (string, error) {
+func (r *Runner) runInProbeDir(ctx context.Context, command string, args []string) (string, error) {
+	return RunCLI(ctx, r.ProbeDir, command, args)
+}
+
+// RunCLI runs command with args (a version query or a sign-in probe) in dir
+// and returns the first 4 KiB of its standard output. Same environment and
+// process group as a turn; killed after ctx ends. dir must pass privateDir.
+func RunCLI(ctx context.Context, dir, command string, args []string) (string, error) {
+	if err := privateDir(dir); err != nil {
+		return "", err
+	}
 	cmd := exec.Command(command, args...)
 	cmd.Env = ChildEnv(os.Environ())
-	cmd.Dir = os.TempDir()
+	cmd.Dir = dir
 	cmd.WaitDelay = time.Second
 	setGroup(cmd)
 	var out limitedBuffer
@@ -276,6 +290,37 @@ func RunVersion(ctx context.Context, command string, args []string) (string, err
 		<-done
 		return "", ctx.Err()
 	}
+}
+
+// privateDir creates dir (0700) if it is missing and checks that it is an
+// absolute path to a folder, not a link, owned by this user and not open to
+// group or others, in a folder (after links) that only this user or root can
+// write: a CLI run there reads no settings file anyone else planted.
+func privateDir(dir string) error {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return fmt.Errorf("no private folder to run the CLI in (%q)", dir)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	st, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	if !ownedBySelf(st, false) || st.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s is not private to this user (mode %o)", dir, st.Mode().Perm())
+	}
+	parent, err := os.Stat(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	if !ownedBySelf(parent, true) || parent.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s can be written by group or others", filepath.Dir(dir))
+	}
+	return nil
 }
 
 type limitedBuffer struct {

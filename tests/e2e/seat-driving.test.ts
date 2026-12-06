@@ -199,7 +199,7 @@ describe("subscription seat driving: hub + novad + a fake Claude CLI", () => {
       "--tools", "Read,Grep,Glob",
       "--disallowedTools", "mcp__*",
       "--setting-sources", "user",
-      "--settings", '{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}',
+      "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockReadsOutsideWorkingDirectories":true}}',
       "--no-session-persistence",
       "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--disable-slash-commands",

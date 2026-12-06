@@ -97,7 +97,7 @@ func newRunner(t *testing.T, cli string) (*Runner, *collector, string) {
 		t.Fatal(err)
 	}
 	c := &collector{}
-	return &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: 200 * time.Millisecond}, c, project
+	return &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: 200 * time.Millisecond, ProbeDir: filepath.Join(t.TempDir(), "cli-probe")}, c, project
 }
 
 const (

@@ -24,7 +24,7 @@ type Driver interface {
 	// NewParser reads one turn's output.
 	NewParser() Parser
 	// AuthProbeArgs ask the CLI whether it is signed in: a zero exit status
-	// says it is. Run (with ChildEnv, outside any project) while a seat is
+	// says it is. Run (with ChildEnv, in Runner.ProbeDir) while a seat is
 	// offered as not-signed-in, until it succeeds.
 	AuthProbeArgs() []string
 }
@@ -63,8 +63,17 @@ var Drivers = map[string]Driver{
 //     nor its settings.local.json (their permissions, hooks, env, apiKeyHelper)
 //     nor its .mcp.json (https://code.claude.com/docs/en/permissions, "What
 //     runs before you trust a folder").
-//   - --settings {"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}:
-//     no hooks from any settings file (https://code.claude.com/docs/en/hooks);
+//   - --settings {"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockReadsOutsideWorkingDirectories":true}}:
+//     no hooks from any settings file (https://code.claude.com/docs/en/hooks),
+//     and no mods the owner installed: disableAllHooks outside managed
+//     settings also stops the user's own mods, which could otherwise approve
+//     a call past dontAsk and the read block
+//     (https://code.claude.com/docs/en/settings-reference, disableAllHooks;
+//     https://code.claude.com/docs/en/permissions, "Precedence among rules,
+//     hooks, and mods"); auto memory off, so the turn neither reads nor writes
+//     the auto memory folder (settings-reference, autoMemoryEnabled: "When
+//     false, Claude doesn't read from or write to the auto memory directory";
+//     CLAUDE_CODE_DISABLE_AUTO_MEMORY, which outranks it, is not in ChildEnv);
 //     and Read, Grep and Glob refuse paths outside the working directories in
 //     every permission mode, so a bare Read allow rule in the user's settings
 //     cannot widen reads past the project. A true in any file applies, so no
@@ -74,7 +83,13 @@ var Drivers = map[string]Driver{
 //     (https://code.claude.com/docs/en/settings). Not covered: directories
 //     the user's own settings add with permissions.additionalDirectories
 //     count as working directories for the block (settings-reference); that
-//     list merges across files and --settings cannot remove entries.
+//     list merges across files and --settings cannot remove entries. Nor
+//     mods from managed settings (the organization's) or built into Claude
+//     Code: disableAllHooks outside managed settings leaves them running, and
+//     no flag or --settings key turns them off for one run. --safe-mode does
+//     not either (managed mods stay on) and it also drops CLAUDE.md; plugin
+//     skills, agents and MCP servers are already out (--disable-slash-commands,
+//     --tools, --strict-mcp-config); enabledPlugins only takes named plugins.
 //   - --no-session-persistence: the session (the assembled context and the
 //     reply) is not saved to disk and cannot be resumed; print mode only
 //     (https://code.claude.com/docs/en/cli-reference).
@@ -107,7 +122,7 @@ var ClaudeReadOnlyArgs = []string{
 	"--tools", "Read,Grep,Glob",
 	"--disallowedTools", "mcp__*",
 	"--setting-sources", "user",
-	"--settings", `{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}`,
+	"--settings", `{"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockReadsOutsideWorkingDirectories":true}}`,
 	"--no-session-persistence",
 	"--strict-mcp-config",
 	"--mcp-config", `{"mcpServers":{}}`,
@@ -122,8 +137,15 @@ func (ClaudeCode) VersionArgs() []string { return []string{"--version"} }
 func (ClaudeCode) MinVersion() Version { return Version{2, 1, 323} }
 
 // AuthProbeArgs: `claude auth status` exits 0 when signed in, 1 when not
-// (https://code.claude.com/docs/en/cli-reference). It sends no prompt.
-func (ClaudeCode) AuthProbeArgs() []string { return []string{"auth", "status"} }
+// (https://code.claude.com/docs/en/cli-reference). It sends no prompt. The
+// settings flags go before the verb: `auth status` itself rejects them
+// ("unknown option"), while the top-level parser takes them and applies them
+// (checked with 2.1.337: a project .claude/settings.json with an apiKeyHelper
+// makes a bare `auth status` report api_key_helper and exit 0; with these
+// flags it is ignored). It also runs in novad's private folder (Runner.ProbeDir).
+func (ClaudeCode) AuthProbeArgs() []string {
+	return []string{"--setting-sources", "user", "--settings", `{"disableAllHooks":true}`, "auth", "status"}
+}
 
 func (ClaudeCode) NewParser() Parser { return &claudeParser{} }
 

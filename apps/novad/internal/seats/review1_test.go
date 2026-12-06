@@ -38,7 +38,7 @@ func runOne(t *testing.T, cli string, timeoutS int, stopAfter, wait time.Duratio
 		t.Fatal(err)
 	}
 	c := &collector{}
-	r := &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: 200 * time.Millisecond}
+	r := &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: 200 * time.Millisecond, ProbeDir: filepath.Join(t.TempDir(), "cli-probe")}
 	r.Handle(context.Background(), Command{Kind: "start-turn", TurnID: "turn-zzzzzzzzzz", SeatID: "claude-sub", Project: "nova", Prompt: "hi"})
 	if stopAfter > 0 {
 		time.Sleep(stopAfter)
@@ -74,7 +74,7 @@ func TestClaudeTurnRunsWithTheFixedReadOnlyArgv(t *testing.T) {
 		"--tools", "Read,Grep,Glob",
 		"--disallowedTools", "mcp__*",
 		"--setting-sources", "user",
-		"--settings", `{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}`,
+		"--settings", `{"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockReadsOutsideWorkingDirectories":true}}`,
 		"--no-session-persistence",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--disable-slash-commands",
@@ -139,7 +139,7 @@ func TestTheVersionIsAskedOncePerCLIFile(t *testing.T) {
 		if strings.Join(args, " ") != "--version" {
 			t.Errorf("version args %q", args)
 		}
-		return RunVersion(ctx, command, args)
+		return RunCLI(ctx, r.ProbeDir, command, args)
 	}
 	r.Offers()
 	r.Offers()

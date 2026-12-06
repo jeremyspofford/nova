@@ -105,7 +105,12 @@ The CLI's own session is not resumed, and it is not saved either: every run
 has `--no-session-persistence` (print mode only), so Claude Code writes no
 transcript of the assembled context (which can hold memory slices) to
 `~/.claude/projects/` on the seat's machine. From 2.1.323 that also removes
-long tool results the run kept on disk.
+long tool results the run kept on disk. Auto memory is off for every run
+(`"autoMemoryEnabled":false` in the pinned `--settings`): the run neither
+reads the owner's auto memory notes into its context nor writes new ones
+from Nova's context, so Nova's own memory stays the only memory
+(`CLAUDE_CODE_DISABLE_AUTO_MEMORY`, which outranks the key, is not in the
+CLI's allow-listed environment).
 
 **Decision item D2 (fresh run per message, or resume the CLI's own
 session).** Plain words: Nova can either hand Claude Code the whole working
@@ -116,9 +121,10 @@ Claude's own history never holds anything Nova would have left out (a
 local-only note); with resume, long conversations start faster and Claude
 keeps its own tool history. Reversible default taken: fresh run per message,
 with nothing kept on the seat's machine (`--no-session-persistence`): Nova's
-own message files are the only copy of the conversation. Choosing resume
-later means dropping that flag, so the machine would then keep Claude's
-transcripts.
+own message files are the only copy of the conversation, and auto memory is
+off (`autoMemoryEnabled: false`), so Claude keeps no notes of its own from it
+either. Choosing resume later means dropping `--no-session-persistence`, so
+the machine would then keep Claude's transcripts.
 
 ## 4. Usage limits feed the existing migration
 
@@ -203,7 +209,7 @@ relay directly. Adding the member is an additive (minor) change to
   claude -p --output-format stream-json --verbose --include-partial-messages
          --tools Read,Grep,Glob --disallowedTools mcp__*
          --setting-sources user
-         --settings {"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}
+         --settings {"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockReadsOutsideWorkingDirectories":true}}
          --no-session-persistence
          --strict-mcp-config --mcp-config {"mcpServers":{}}
          --disable-slash-commands --permission-mode dontAsk
@@ -213,14 +219,28 @@ relay directly. Adding the member is an additive (minor) change to
   denies MCP tools, which `--tools` does not cover; `--setting-sources user`
   skips the project's and local settings files and `.mcp.json`;
   `disableAllHooks` given through `--settings` (above user, project and local
-  settings) turns hooks off; `blockReadsOutsideWorkingDirectories` (review 2
+  settings) turns hooks off, and with them the mods the owner installed (a
+  mod could otherwise approve a call past `dontAsk` and the read block);
+  `autoMemoryEnabled: false` keeps auto memory out of the turn (D2);
+  `blockReadsOutsideWorkingDirectories` (review 2
   of PR #22) makes Read, Grep and Glob refuse paths outside the working
   directories in every mode, so a bare `Read` allow rule in the user's
   settings cannot widen reads (a `true` in any file applies; none can lift
   it). Not covered: `permissions.additionalDirectories` in the user's own
   settings count as working directories for the block, and that list merges,
-  so `--settings` cannot take entries out. novad refuses a project folder that
-  is `/`, a top-level folder, `$HOME` or an ancestor of it.
+  so `--settings` cannot take entries out. Also not covered: mods from
+  managed settings (an organization's) and mods built into Claude Code keep
+  running under `disableAllHooks` outside managed settings, and no flag or
+  `--settings` key turns them off for one run (`--safe-mode` leaves managed
+  mods on and also drops CLAUDE.md; `enabledPlugins` only names plugins one
+  by one); plugin skills, agents and MCP servers are already out
+  (`--disable-slash-commands`, `--tools`, `--strict-mcp-config`). novad
+  refuses a project folder that is `/`, a top-level folder, `$HOME` or an
+  ancestor of it, and refuses the seat list when `HOME` is unset or empty.
+  The sign-in probe (`--setting-sources user --settings
+  {"disableAllHooks":true} auth status`; the flags go before the verb, which
+  rejects them itself) and the version check run in novad's own
+  `<state dir>/cli-probe` (0700) with the turn's environment, never in `/tmp`.
   `--no-session-persistence` keeps no transcript (D2); the strict empty MCP
   config loads no servers; `--disable-slash-commands` loads no skills or
   commands. novad drives Claude Code 2.1.323 or later only (the first release
@@ -255,7 +275,28 @@ relay directly. Adding the member is an additive (minor) change to
   and local; lists merge) (read 2026-12-06)
 - What a `-p` run in an untrusted folder reads, `--setting-sources user`:
   https://code.claude.com/docs/en/permissions
-- `disableAllHooks` through `--settings`: https://code.claude.com/docs/en/hooks
+- `disableAllHooks` through `--settings`: https://code.claude.com/docs/en/hooks;
+  outside managed settings it also stops the user's own mods, not the
+  organization's or built-in ones: https://code.claude.com/docs/en/settings-reference
+  (`disableAllHooks`), https://code.claude.com/docs/en/plugins/mods/admin
+  (read 2026-12-06)
+- A mod can approve a call past an ask rule, a `PreToolUse` hook or
+  `blockReadsOutsideWorkingDirectories`; `dontAsk` does not stop it:
+  https://code.claude.com/docs/en/permissions ("Precedence among rules,
+  hooks, and mods"), https://code.claude.com/docs/en/permission-modes
+- `autoMemoryEnabled` ("When `false`, Claude doesn't read from or write to the
+  auto memory directory"; any file; `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
+  outranks it): https://code.claude.com/docs/en/settings-reference,
+  https://code.claude.com/docs/en/memory, https://code.claude.com/docs/en/env-vars
+  (read 2026-12-06)
+- `--safe-mode` (drops CLAUDE.md, plugins, auto memory; managed mods stay
+  on), `enabledPlugins` (per plugin, no wildcard):
+  https://code.claude.com/docs/en/debug-your-config,
+  https://code.claude.com/docs/en/settings-reference (read 2026-12-06)
+- `claude auth status` options (`--json`, `--text` only): `claude auth status
+  --help`, 2.1.337; top-level `--setting-sources`/`--settings` before the
+  verb are applied (a planted project `apiKeyHelper` stops counting), checked
+  with an empty throwaway config folder, no account
 - `ANTHROPIC_API_KEY` wins over the subscription in `-p`; `CLAUDE_CONFIG_DIR`
   holds the login: https://code.claude.com/docs/en/env-vars,
   https://code.claude.com/docs/en/authentication

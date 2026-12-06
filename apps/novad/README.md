@@ -145,7 +145,7 @@ this file or from the hub can change (design note, D4):
 claude -p --output-format stream-json --verbose --include-partial-messages \
   --tools Read,Grep,Glob --disallowedTools 'mcp__*' \
   --setting-sources user \
-  --settings '{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}' \
+  --settings '{"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockReadsOutsideWorkingDirectories":true}}' \
   --no-session-persistence \
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
   --disable-slash-commands --permission-mode dontAsk
@@ -156,19 +156,32 @@ the project folder (`blockReadsOutsideWorkingDirectories`; a `Read` allow rule
 in your own `~/.claude/settings.json` cannot widen that, but a folder you list
 there under `permissions.additionalDirectories` counts as a working directory
 and stays readable). The project's and local settings files, `.mcp.json`,
-hooks, MCP servers and skills are not loaded. The session is not saved to
+hooks, MCP servers and skills are not loaded. Mods you installed yourself are
+stopped too (`disableAllHooks` stops a user's own mods; a mod could otherwise
+approve a call past `dontAsk` and the read block). **Not covered:** mods from
+your organization's managed settings and mods built into Claude Code keep
+running; no flag or `--settings` key turns them off for one run. Auto memory
+is off (`autoMemoryEnabled: false`): a turn neither reads nor writes the auto
+memory folder. The session is not saved to
 disk (`--no-session-persistence`): no transcript of the assembled context
 stays on the machine. The prompt goes on standard input.
 
 A project folder must be the project's own folder: `/`, a top-level folder
 (`/home`, `/usr`, `/tmp`...), your home folder or one of its ancestors are
-refused (also when reached through a link). Every link on the way to the seat
-list and to the CLI is checked: each folder holding a link must be yours (or
-root's, for the CLI) and not writable by group or others.
+refused (also when reached through a link). With `HOME` unset or empty the
+seat list is refused, since novad cannot tell what the home folder is. Every
+link on the way to the seat list and to the CLI is checked, including a link
+to a folder anywhere along the path: each folder holding a link must be
+yours or root's, the file and its own folder must be yours (or root's, for
+the CLI), and none may be writable by group or others.
 
 A CLI that reports it is not signed in is offered as unavailable
-(`not-signed-in`) until `<command> auth status` exits 0; novad asks once a
-minute and never sends a prompt to ask. On Linux the CLI gets SIGKILL if
+(`not-signed-in`) until `<command> --setting-sources user --settings
+'{"disableAllHooks":true}' auth status` exits 0; novad asks once a minute and
+never sends a prompt to ask. That probe and the `--version` check run with the
+same allow-listed environment as a turn, in `<state dir>/cli-probe` (created
+0700; refused if group or others can write it), never in `/tmp`, where a
+planted `.claude/settings.json` (an `apiKeyHelper`, hooks) could run code. On Linux the CLI gets SIGKILL if
 novad itself dies (`Pdeathsig`); on macOS and Windows a novad killed hard
 leaves the CLI running until it writes again (its output pipe is gone) or its
 turn ends. A normal shutdown stops every turn first, on every system.

@@ -33,7 +33,7 @@ func TestTheArgvBlocksOutsideReadsAndSessionPersistence(t *testing.T) {
 			persist = true
 		}
 	}
-	if settings != `{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}` {
+	if settings != `{"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"blockReadsOutsideWorkingDirectories":true}}` {
 		t.Fatalf("--settings %q", settings)
 	}
 	if !persist {
@@ -97,7 +97,7 @@ sleep 5
 		t.Fatal(err)
 	}
 	c := &collector{}
-	r := &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: time.Second}
+	r := &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: time.Second, ProbeDir: filepath.Join(t.TempDir(), "cli-probe")}
 	r.Handle(context.Background(), Command{Kind: "start-turn", TurnID: "turn-aaaaaaaaaa", SeatID: "claude-sub", Project: "nova", Prompt: "hi"})
 	if ev := c.wait(t, "turn-aaaaaaaaaa"); ev[len(ev)-1].Type != "done" {
 		t.Fatalf("first turn %+v", ev)
@@ -132,7 +132,7 @@ func TestClosedOutputAndAliveIsEndedAfterTheGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &collector{}
-	r := &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: 200 * time.Millisecond, OutputGrace: 300 * time.Millisecond}
+	r := &Runner{Config: cfg, Host: ProcessHost{}, Emit: c.emit, StopGrace: 200 * time.Millisecond, OutputGrace: 300 * time.Millisecond, ProbeDir: filepath.Join(t.TempDir(), "cli-probe")}
 	start := time.Now()
 	r.Handle(context.Background(), Command{Kind: "start-turn", TurnID: "turn-cccccccccc", SeatID: "claude-sub", Project: "nova", Prompt: "hi"})
 	ev := c.wait(t, "turn-cccccccccc")
@@ -242,7 +242,7 @@ func TestNotSignedInLastsUntilAProbeSucceeds(t *testing.T) {
 	_ = offer() // the probe is not run again right away
 	mu.Lock()
 	n := len(probes)
-	if n != 1 || strings.Join(probes[0], " ") != "auth status" {
+	if n != 1 || strings.Join(probes[0], " ") != strings.Join((ClaudeCode{}).AuthProbeArgs(), " ") {
 		t.Fatalf("probes %q", probes)
 	}
 	signedIn = true

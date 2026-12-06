@@ -111,7 +111,11 @@ func (c *Config) check() error {
 			if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 				return fmt.Errorf("%s.projects.%s: %s is not a folder", at, id, dir)
 			}
-			if why := tooWide(dir); why != "" {
+			homes, err := homeFolders()
+			if err != nil {
+				return fmt.Errorf("%s.projects.%s: %v", at, id, err)
+			}
+			if why := tooWide(dir, homes); why != "" {
 				return fmt.Errorf("%s.projects.%s: %s is too wide for a project folder (%s); name the project's own folder", at, id, dir, why)
 			}
 		}
@@ -151,15 +155,9 @@ func (s SeatConfig) ProjectIDs() []string {
 // tooWide says why a project folder would open too much of the machine to a
 // turn ("" when it does not): the root, a top-level folder (/home, /usr,
 // /etc, /tmp, C:\Users...), the home folder or one of its ancestors. The
-// folder is judged as written and after links.
-func tooWide(dir string) string {
-	var homes []string
-	if h, err := os.UserHomeDir(); err == nil && filepath.IsAbs(h) {
-		homes = append(homes, filepath.Clean(h))
-		if real, err := filepath.EvalSymlinks(h); err == nil {
-			homes = append(homes, real)
-		}
-	}
+// folder is judged as written and after links. homes is the home folder as
+// written and after links (homeFolders).
+func tooWide(dir string, homes []string) string {
 	cands := []string{filepath.Clean(dir)}
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		cands = append(cands, real)
@@ -184,63 +182,111 @@ func tooWide(dir string) string {
 	return ""
 }
 
-// maxLinkHops bounds a link chain novad follows by hand.
-const maxLinkHops = 40
-
-// linkHops is path and every link it leads through, in order, each as an
-// absolute path whose folder has no links (the last is the file itself).
-func linkHops(path string) ([]string, error) {
-	hops := []string{path}
-	p := path
-	for range maxLinkHops {
-		st, err := os.Lstat(p)
-		if err != nil {
-			return nil, err
-		}
-		if st.Mode()&os.ModeSymlink == 0 {
-			return hops, nil
-		}
-		target, err := os.Readlink(p)
-		if err != nil {
-			return nil, err
-		}
-		if !filepath.IsAbs(target) {
-			dir, err := filepath.EvalSymlinks(filepath.Dir(p))
-			if err != nil {
-				return nil, err
-			}
-			target = filepath.Join(dir, target)
-		}
-		p = filepath.Clean(target)
-		hops = append(hops, p)
+// homeFolders is the home folder as written and after links. An unset,
+// empty or relative HOME is an error: without it novad cannot tell whether a
+// project folder holds the home folder, so it refuses rather than accepts.
+func homeFolders() ([]string, error) {
+	h, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(h) {
+		return nil, errors.New("HOME is unset, empty or not absolute, so novad cannot check that the project folder does not hold the home folder")
 	}
-	return nil, fmt.Errorf("is a chain of more than %d links", maxLinkHops)
+	homes := []string{filepath.Clean(h)}
+	if real, err := filepath.EvalSymlinks(h); err == nil {
+		homes = append(homes, real)
+	}
+	return homes, nil
 }
 
-// privateFile checks that path (after links), the folder holding it, and the
-// folder holding every link on the way (each hop of a chain, not only the
-// first) are owned by this user (or root, when allowRoot) and not writable
-// by group or others: whoever can write one of those folders can swap what
-// novad reads. The error says what is wrong.
+// maxLinkHops bounds the links novad follows by hand for one path.
+const maxLinkHops = 40
+
+// linkWalk resolves path one component at a time, as the kernel does, and
+// returns the path after links and the folder holding each link it met: a
+// link to the file, a link in a chain, or a link to a folder anywhere along
+// the way (also inside a link's target). Each folder is itself free of
+// links. More than maxLinkHops links (a loop, say) is an error.
+func linkWalk(path string) (real string, holders []string, err error) {
+	sep := string(filepath.Separator)
+	if !filepath.IsAbs(path) {
+		// Not filepath.Abs: it cleans "link/.." away before the link is read.
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", nil, err
+		}
+		path = wd + sep + path
+	}
+	vol := filepath.VolumeName(path)
+	cur := vol + sep
+	rest := strings.Split(path[len(vol):], sep)
+	hops := 0
+	for len(rest) > 0 {
+		c := rest[0]
+		rest = rest[1:]
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, c)
+		st, err := os.Lstat(next)
+		if err != nil {
+			return "", nil, err
+		}
+		if st.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		if hops++; hops > maxLinkHops {
+			return "", nil, fmt.Errorf("leads through more than %d links", maxLinkHops)
+		}
+		holders = append(holders, cur)
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", nil, err
+		}
+		if filepath.IsAbs(target) {
+			tv := filepath.VolumeName(target)
+			cur = tv + sep
+			target = target[len(tv):]
+		}
+		rest = append(strings.Split(target, sep), rest...)
+	}
+	return cur, holders, nil
+}
+
+// privateFile checks that path (after links) and the folder holding it are
+// owned by this user (or root, when allowRoot), and that the folder holding
+// every link met on the way (a link to the file, each hop of a chain, and a
+// link to a folder anywhere along the path) is owned by this user or root;
+// none of them may be writable by group or others: whoever can write one of
+// those folders can swap what novad reads. The error says what is wrong.
 func privateFile(path string, allowRoot bool) error {
-	real, err := filepath.EvalSymlinks(path)
+	real, holders, err := linkWalk(path)
 	if err != nil {
 		return fmt.Errorf("cannot be read: %w", err)
 	}
-	hops, err := linkHops(path)
-	if err != nil {
-		return fmt.Errorf("cannot be read: %w", err)
+	type item struct {
+		path string
+		root bool
 	}
-	check := []string{real, filepath.Dir(real)}
-	for _, h := range hops {
-		check = append(check, filepath.Dir(h))
+	check := []item{{real, allowRoot}, {filepath.Dir(real), allowRoot}}
+	for _, h := range holders {
+		check = append(check, item{h, true})
 	}
-	for _, p := range uniq(check...) {
+	seen := map[string]bool{}
+	for _, c := range check {
+		if seen[c.path] {
+			continue
+		}
+		seen[c.path] = true
+		p := c.path
 		st, err := os.Stat(p)
 		if err != nil {
 			return fmt.Errorf("cannot be read: %w", err)
 		}
-		if !ownedBySelf(st, allowRoot) {
+		if !ownedBySelf(st, c.root) {
 			return fmt.Errorf("is not owned by you (%s)", p)
 		}
 		if st.Mode().Perm()&0o022 != 0 {

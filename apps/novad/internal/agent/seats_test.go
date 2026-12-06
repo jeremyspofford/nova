@@ -147,7 +147,7 @@ func TestShutdownPostsTheStoppedTurnsEnd(t *testing.T) {
 	}
 	cfg := &seats.Config{Seats: []seats.SeatConfig{{ID: "claude-sub", Agent: "claude-code", Command: cli, Projects: map[string]string{"nova": t.TempDir()}, TurnTimeoutSeconds: 60}}}
 	a, posted, mu := fakeHubAgent(t, func(seats.EventsRequest) error { return nil })
-	a.Seats = &seats.Runner{Config: cfg, Host: seats.ProcessHost{}, Log: t.Logf, StopGrace: 200 * time.Millisecond}
+	a.Seats = &seats.Runner{Config: cfg, Host: seats.ProcessHost{}, Log: t.Logf, StopGrace: 200 * time.Millisecond, ProbeDir: filepath.Join(t.TempDir(), "cli-probe")}
 	sentStart := false
 	a.pollSeats = func(ctx context.Context, req seats.PollRequest, res *seats.PollResponse) error {
 		if !sentStart {
