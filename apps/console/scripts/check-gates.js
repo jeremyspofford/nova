@@ -24,6 +24,20 @@
 //    size above, send in the open chat (the hub stores it and answers that no
 //    seat is connected), then the list must be at its bottom and the saved
 //    message above the composer. The message is deleted again afterwards.
+// 5. The composer stays whole with every notice combination (review 2, B2):
+//    at every size above, with each combination of the chat's notices
+//    showing (nothing connected, a refused delete, the failure after a real
+//    send, the hub offline, two seat moves), the composer is not squeezed
+//    (its content fits: height >= scrollHeight), its field is at least one
+//    control tall, inside the window, and unobscured: the element at its
+//    centre and at both ends of its middle line is the field itself (not
+//    the tab bar or anything else). A refused delete and the moves are
+//    simulated with page.route (today's hub refuses no owner's delete and
+//    has no seat to move to); the offline notice is the hub's routes
+//    aborted, then the console's own refresh.
+// 6. Single line breaks show (review 2, B3): a list message and a code-like
+//    message render one line per line of text, indentation kept, at
+//    1440x900 and 390x844. The run posts both and deletes them afterwards.
 async (page) => {
   const base = "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
@@ -38,7 +52,7 @@ async (page) => {
   const other = sessions.find((s) => s.id !== withMessages.id);
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
   const initial = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [] };
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [] };
   const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375]];
 
   const views = { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
@@ -142,6 +156,111 @@ async (page) => {
     const added = await lastId();
     if (added && added !== before) await del(added);
   }
+
+  // ---- 5. The composer stays whole with every notice combination.
+  const hubErr = (status, code, message) => ({ status, contentType: "application/json", body: JSON.stringify({ error: { code, message, retryable: false } }) });
+  const refuseDelete = () =>
+    page.route("**/api/sessions/*/messages/*", (r) => (r.request().method() === "DELETE" ? r.fulfill(hubErr(403, "permission-denied", "a user principal may not delete messages in this namespace")) : r.continue()));
+  const deleteFirst = async () => {
+    const first = page.locator("article.nova-message").first();
+    await first.getByRole("button", { name: /^Delete your message/ }).click({ force: true });
+    await first.getByRole("button", { name: /for good$/ }).click({ force: true });
+    await page.waitForTimeout(400);
+  };
+  const realSend = async (label) => {
+    await page.fill("textarea[name=message]", `Composer check: ${label}.`);
+    await page.click("button[aria-label=Send]");
+    await page.waitForTimeout(1000);
+  };
+  const goOffline = async () => {
+    await page.route("**/api/**", (r) => r.abort());
+    await page.route("**/health", (r) => r.abort());
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.waitForTimeout(800);
+  };
+  const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const simulatedMoves = () =>
+    page.route("**/api/sessions/*/messages", (r) => {
+      if (r.request().method() !== "POST") return r.continue();
+      const m = { id: "msg-simulated", sessionId: withMessages.id, role: "owner", text: "Composer check: every notice.", createdAt: new Date().toISOString() };
+      const move = (from, to, reason) => ({ seatHidden: false, from, to, reason });
+      return r.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body:
+          sse("owner-message", { message: m }) +
+          sse("seat-changed", move("claude-sub", "local-qwen", "Moved from Claude (subscription) to Qwen (local): Claude (subscription) hit its usage limit and is free again at 14:00. Qwen (local) is the cheapest available seat.")) +
+          sse("seat-changed", move("local-qwen", "codex-sub", "Moved from Qwen (local) to Codex (subscription): Qwen (local) hit its usage limit. Codex (subscription) can take this session.")) +
+          sse("error", { error: { code: "rate-limited", message: "Codex (subscription) hit its usage limit too. Your message is saved. No other seat can take this session right now.", retryable: false } }),
+      });
+    });
+  const combos = {
+    "not connected": async () => {},
+    "not connected + delete refused": async () => { await refuseDelete(); await deleteFirst(); },
+    "failure": async () => realSend("failure"),
+    "failure + delete refused": async () => { await realSend("failure and a refused delete"); await refuseDelete(); await deleteFirst(); },
+    "failure + offline": async () => { await realSend("failure then offline"); await goOffline(); },
+    "delete refused + offline": async () => { await refuseDelete(); await deleteFirst(); await goOffline(); },
+    "moves x2 + failure + delete refused + offline": async () => { await simulatedMoves(); await realSend("every notice"); await page.unroute("**/api/sessions/*/messages"); await refuseDelete(); await deleteFirst(); await goOffline(); },
+  };
+  for (const [w, h] of sizes) {
+    await page.setViewportSize({ width: w, height: h });
+    for (const [name, make] of Object.entries(combos)) {
+      const before = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
+      await page.goto(base + views.chat);
+      await page.reload();
+      await page.waitForTimeout(900);
+      await make();
+      const r = await page.evaluate(() => {
+        const c = document.querySelector(".nova-composer");
+        const f = c.querySelector("textarea");
+        const field = c.querySelector(".nova-composer-field");
+        const cr = c.getBoundingClientRect();
+        const fr = f.getBoundingClientRect();
+        const mid = fr.top + fr.height / 2;
+        const points = [[fr.left + 4, mid], [fr.left + fr.width / 2, mid], [fr.right - 4, mid]];
+        const hits = points.map(([x, y]) => { const el = document.elementFromPoint(x, y); return el === f || f.contains(el); });
+        const minField = parseFloat(getComputedStyle(field).minHeight) || 0;
+        return {
+          notices: document.querySelectorAll(".nova-notice").length,
+          squeezed: Math.round(c.scrollHeight - cr.height),
+          fieldH: Math.round(field.getBoundingClientRect().height),
+          minField: Math.round(minField),
+          inside: fr.top >= 0 && fr.bottom <= innerHeight && fr.left >= 0 && fr.right <= innerWidth,
+          hits,
+        };
+      });
+      const ok = r.squeezed <= 1 && r.fieldH >= r.minField - 1 && r.inside && r.hits.every(Boolean);
+      if (!ok) result.composerFailures++;
+      result.composer.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: ${r.notices} notices, field ${r.fieldH}px (min ${r.minField}), ${r.squeezed > 1 ? `SQUEEZED by ${r.squeezed}px` : "not squeezed"}, ${r.inside ? "inside the window" : "OUTSIDE the window"}, ${r.hits.every(Boolean) ? "unobscured" : `OBSCURED at ${r.hits.map((x) => (x ? "-" : "X")).join("")}`}`);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!before.has(m.id)) await del(m.id);
+    }
+  }
+
+  // ---- 6. Single line breaks show.
+  const post = (text) => page.evaluate(async ([u, t, text]) => (await fetch(u, { method: "POST", headers: { authorization: `Bearer ${t}`, "content-type": "application/json" }, body: JSON.stringify({ text }) })).text(), [`${base}api/sessions/${withMessages.id}/messages`, token, text]);
+  const LIST = "Line-break check:\n- one\n- two\n- three";
+  const CODE = "Line-break check, code:\n\n    if (ready) {\n      start();\n    }";
+  const beforeLines = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
+  await post(LIST);
+  await post(CODE);
+  for (const [w, h] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(base + views.chat);
+    await page.reload();
+    await page.waitForTimeout(900);
+    const r = await page.evaluate(() => {
+      const ps = [...document.querySelectorAll(".nova-message-body > p")];
+      const lines = (p) => { const lh = parseFloat(getComputedStyle(p).lineHeight); return Math.round(p.getBoundingClientRect().height / lh); };
+      const list = ps.find((p) => p.textContent.startsWith("Line-break check:\n"));
+      const code = ps.find((p) => p.textContent.startsWith("    if (ready)"));
+      return { list: list ? lines(list) : 0, code: code ? lines(code) : 0, indent: code ? code.innerText.split("\n")[1]?.match(/^ */)[0].length : -1 };
+    });
+    const ok = r.list >= 4 && r.code >= 3 && r.indent === 6;
+    result.lineBreaks.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}: list ${r.list} lines (4 written), code ${r.code} lines (3 written), second code line indented ${r.indent} spaces (6 written)`);
+  }
+  for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!beforeLines.has(m.id)) await del(m.id);
 
   await page.addInitScript(() => {
     window.__cls = 0;
