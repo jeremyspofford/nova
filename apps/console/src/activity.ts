@@ -210,35 +210,73 @@ export function groupRuns(views: readonly RunView[]): Groups {
 
 const GROUPS = ["answer", "live", "finished"] as const;
 
-/** Where each row was put: family by its first run's id, and the order of every run. */
+/** Where each row was put, when the list was last sorted. */
 export interface Places {
   group: ReadonlyMap<string, keyof Groups>;
+  /** Every run placed, in order. */
   order: ReadonlyMap<string, number>;
+  /** Rows that came since: each on its own, after everything else, in order of coming. */
+  added: readonly string[];
+  /** Each placed run as last seen, for one that leaves the hub. */
+  seen: ReadonlyMap<string, RunView>;
+  /** The room each row has: it keeps it when its run ends or starts waiting, so the rows below stay put. */
+  room: ReadonlyMap<string, { wrap: boolean; controls: boolean }>;
+  /** The subagents each coordinator had. */
+  parent: ReadonlyMap<string, string>;
+}
+
+export interface HeldGroups extends Groups {
+  added: Family[];
 }
 
 /**
  * The groups with every row kept where it was, so nothing moves under the
- * owner's finger while they look: rows change their words in place. A family
- * not seen before goes last in its group (under Now, when it has already
- * ended). `moved`: sorting would put something elsewhere.
+ * owner's finger while they look: rows change their words in place, a run that
+ * leaves the hub keeps its row (`gone`), and what is new comes after
+ * everything else. `moved`: sorting would put something elsewhere.
+ * `now`: where each run's family would go.
  */
-export function holdPlaces(now: Groups, held: Places | null): { groups: Groups; places: Places; moved: boolean } {
-  const group = new Map(held?.group);
-  const order = new Map(held?.order);
-  const place = (id: string) => order.has(id) || order.set(id, order.size);
-  for (const k of GROUPS)
-    for (const f of now[k]) {
-      const id = f.view.run.id;
-      if (!group.has(id)) group.set(id, held && k === "finished" ? "live" : k);
-      place(id);
-      f.children.forEach((c) => place(c.run.id));
-    }
-  const groups: Groups = { answer: [], live: [], finished: [] };
-  const at = (v: RunView) => order.get(v.run.id)!;
-  for (const k of GROUPS) for (const f of now[k]) groups[group.get(f.view.run.id)!].push({ view: f.view, children: [...f.children].sort((a, b) => at(a) - at(b)) });
-  for (const k of GROUPS) groups[k].sort((a, b) => at(a.view) - at(b.view));
+export function holdPlaces(views: readonly RunView[], held: Places | null): { groups: HeldGroups; places: Places; moved: boolean; gone: ReadonlySet<string>; now: ReadonlyMap<string, keyof Groups> } {
+  const natural = groupRuns(views);
+  const now = new Map<string, keyof Groups>();
+  for (const k of GROUPS) for (const f of natural[k]) for (const v of [f.view, ...f.children]) now.set(v.run.id, k);
+  const byId = new Map(views.map((v) => [v.run.id, v]));
+  const room = new Map(held?.room);
+  for (const { run } of views) if (!room.has(run.id)) room.set(run.id, { wrap: run.status !== "running", controls: allowedActions(run).length > 0 });
+  if (!held) {
+    const group = new Map<string, keyof Groups>();
+    const order = new Map<string, number>();
+    const parent = new Map<string, string>();
+    for (const k of GROUPS)
+      for (const f of natural[k]) {
+        group.set(f.view.run.id, k);
+        order.set(f.view.run.id, order.size);
+        for (const c of f.children) {
+          order.set(c.run.id, order.size);
+          parent.set(c.run.id, f.view.run.id);
+        }
+      }
+    return { groups: { ...natural, added: [] }, places: { group, order, added: [], seen: byId, room, parent }, moved: false, gone: new Set(), now };
+  }
+  const seen = new Map([...held.seen, ...byId]);
+  const gone = new Set([...seen.keys()].filter((id) => !byId.has(id)));
+  const family = (id: string): Family => ({ view: seen.get(id)!, children: [...held.order.keys()].filter((c) => held.parent.get(c) === id).map((c) => seen.get(c)!) });
+  const come = natural.answer.concat(natural.live, natural.finished).flatMap((f) => [f.view, ...f.children]).map((v) => v.run.id);
+  const added = [...held.added, ...come.filter((id) => !held.order.has(id) && !held.added.includes(id))];
+  const groups: HeldGroups = { answer: [], live: [], finished: [], added: added.map((id) => ({ view: seen.get(id)!, children: [] })) };
+  for (const id of held.order.keys()) {
+    const k = held.group.get(id);
+    if (k) groups[k].push(family(id));
+  }
   const ids = (g: Groups) => JSON.stringify(GROUPS.map((k) => g[k].map((f) => [f.view.run.id, f.children.map((c) => c.run.id)])));
-  return { groups, places: { group, order }, moved: ids(groups) !== ids(now) };
+  return { groups, places: { ...held, added, seen, room }, moved: added.length > 0 || ids(groups) !== ids(natural), gone, now };
+}
+
+/** A section's title that is true of the rows held in it. */
+export function heldTitle(section: "answer" | "live", families: readonly Family[], now: ReadonlyMap<string, keyof Groups>): string {
+  const at = families.map((f) => now.get(f.view.run.id) ?? "finished");
+  if (section === "answer") return at.every((k) => k === "answer") ? "Needs your answer" : at.some((k) => k === "answer") ? "Needs your answer, or just did" : "Needed your answer";
+  return at.every((k) => k !== "finished") ? "Now" : at.some((k) => k !== "finished") ? "Now, and just ended" : "Just ended";
 }
 
 /** How many runs need the owner's answer. */

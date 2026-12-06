@@ -256,7 +256,7 @@ html, body {
 .nova-button[data-variant="critical"] { border-color: var(--nova-color-critical); color: var(--nova-color-critical); }
 .nova-button[data-variant="critical"]:hover { background: var(--nova-color-critical-soft); }
 .nova-button[data-icon-only] { width: var(--nova-size-control); padding: 0; }
-.nova-button:disabled { cursor: default; opacity: 0.5; }
+.nova-button:disabled, .nova-button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 
 /* ---------- StatusText / StatusDot ---------- */
 
@@ -763,6 +763,13 @@ html, body {
   .nova-activity-rest { white-space: normal; overflow-wrap: anywhere; }
   .nova-activity-time { align-self: flex-end; }
   .nova-activity-actions { margin-right: calc(-1 * var(--nova-space-2)); }
+}
+
+/* A finger, whatever the window's width (a phone on its side is wider than the
+   phone layout): what acts on background work is 44px. Only here: the chat's
+   sizes stay with the width. */
+@media (pointer: coarse) {
+  .nova-activity-actions, .nova-confirm, .nova-actions, .nova-activity-below { --nova-size-control: calc(var(--nova-space-10) + var(--nova-space-1)); }
 }
 
 /* ---------- Tile ---------- */

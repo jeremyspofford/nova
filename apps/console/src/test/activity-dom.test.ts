@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityStore, ANSWER_NOT_TAKEN, POLL_MS, STALE_AFTER_MS } from "../activity-store.ts";
+import { discardDraft, keptDraftKeys } from "@nova/design-system";
 import { App } from "../App.tsx";
 import { HubRequestError } from "../api.ts";
 import type { HubClient, HubProblem } from "../api.ts";
@@ -68,8 +69,8 @@ class FakeHub {
     return structuredClone(this.runs.find((v) => v.run.id === id)!.run);
   }
   /** The run changes on the hub. */
-  change(id: string, run: Partial<Run>): void {
-    this.runs = this.runs.map((v) => (v.run.id === id ? { ...v, run: { ...v.run, updatedAt: "2026-12-06T22:00:00.000Z", ...run } } : v));
+  change(id: string, run: { [K in keyof Run]?: Run[K] | undefined }): void {
+    this.runs = this.runs.map((v) => (v.run.id === id ? { ...v, run: { ...v.run, updatedAt: "2026-12-06T22:00:00.000Z", ...run } as Run } : v));
   }
 }
 
@@ -92,6 +93,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  // Drafts outlive their Composer, and each test.
+  keptDraftKeys("").forEach(discardDraft);
   vi.useRealTimers();
 });
 
@@ -163,7 +166,7 @@ describe("the list", () => {
     hub.emit();
     await pass(200);
     expect(text()).toContain("Finished · 7 files");
-    expect(headings()).toEqual(["Now"]);
+    expect(headings()).toEqual(["Now, and just ended"]);
     expect(rows()).toEqual(before);
     await click("Sort");
     expect(headings()).toEqual(["Now", "Finished"]);
@@ -239,7 +242,7 @@ describe("what is shown is never stale without saying so", () => {
     await pass(POLL_MS + 10);
     expect(text()).toMatch(/Last known .* · hub not answering/);
     expect(text()).toContain("Last known: Running");
-    expect(button("Pause")!.disabled).toBe(true);
+    expect(off(button("Pause"))).toBe(true);
     expect(host.querySelector(".nova-badge")).toBeNull();
     const t = main().querySelector(".nova-activity-time")!.textContent;
     await pass(5_000);
@@ -247,7 +250,7 @@ describe("what is shown is never stale without saying so", () => {
     hub.down = null;
     await pass(POLL_MS + 10);
     expect(text()).not.toContain("ast known");
-    expect(button("Pause")!.disabled).toBe(false);
+    expect(off(button("Pause"))).toBe(false);
   });
   it("a list that got old (the hub hangs) is not called current", async () => {
     hub.runs = [runView(id)];
@@ -255,7 +258,7 @@ describe("what is shown is never stale without saying so", () => {
     hub.client.agents = () => new Promise(() => {});
     await pass(STALE_AFTER_MS + POLL_MS + 10);
     expect(text()).toContain("checking with the hub");
-    expect(button("Pause")!.disabled).toBe(true);
+    expect(off(button("Pause"))).toBe(true);
   });
 });
 
@@ -495,5 +498,364 @@ describe("the event stream", () => {
     await pass(1_500);
     expect(streams).toBeGreaterThan(1);
     expect(hub.lists).toBeGreaterThan(n);
+  });
+});
+
+// ---------------------------------------------------------------- PR #30, review 1
+
+const off = (b: HTMLButtonElement | undefined) => b!.disabled || b!.getAttribute("aria-disabled") === "true";
+const type = (words: string) =>
+  act(() => {
+    field()!.focus();
+    field()!.value = words;
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const sendButton = () => main().querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
+const enter = async () => {
+  await act(async () => void field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await pass(5);
+};
+const LATER = "2026-12-06T22:30:00.000Z";
+
+describe("an answer that was lost (B1)", () => {
+  /** The hub takes the answer, its response is lost, and the hub can't be asked. */
+  const lost = (then: Parameters<FakeHub["change"]>[1]) => {
+    hub.onAction = () => {
+      hub.change(id, then);
+      hub.down = OFFLINE;
+      throw new HubRequestError(OFFLINE);
+    };
+  };
+  const back = async () => {
+    hub.down = null;
+    await pass(POLL_MS + 10);
+  };
+  beforeEach(() => void (hub.runs = [parked(id)]));
+  for (const [name, then, words] of [
+    ["the run went on", { status: "running", parkedQuestion: undefined }, "most likely has your answer"],
+    ["the run finished", { status: "succeeded", parkedQuestion: undefined, finishedAt: LATER }, "most likely has your answer"],
+    ["the run was stopped", { status: "cancelled", parkedQuestion: undefined, finishedAt: LATER }, "stopped"],
+    ["the run asks something else", { status: "parked", parkedQuestion: "Delete them all?" }, "most likely has your answer"],
+  ] as [string, Parameters<FakeHub["change"]>[1], string][]) {
+    it(`${name}: says so once the hub is back, and promises no more checking`, async () => {
+      lost(then);
+      await open(`#activity/${id}`);
+      await answer("No, four.");
+      expect(feedback()).toContain("Nova checks when the hub is back");
+      await back();
+      expect(feedback()).toContain(words);
+      expect(feedback()).not.toContain("Nova checks");
+      expect(feedback()).not.toContain("Not sent");
+      expect(field()!.value).toBe("No, four.");
+    });
+  }
+  it("settles while another page is shown", async () => {
+    lost({ status: "running", parkedQuestion: undefined });
+    await open(`#activity/${id}`);
+    await answer("No, four.");
+    await act(async () => void ((location.hash = "#activity"), dispatchEvent(new HashChangeEvent("hashchange"))));
+    await back();
+    await act(async () => void ((location.hash = `#activity/${id}`), dispatchEvent(new HashChangeEvent("hashchange"))));
+    await pass(10);
+    expect(feedback()).toContain("most likely has your answer");
+  });
+  it("called not sent, then it lands after all: no longer called not sent", async () => {
+    hub.onAction = () => {
+      throw new HubRequestError(OFFLINE);
+    };
+    await open(`#activity/${id}`);
+    await answer("No, four.");
+    expect(feedback()).toContain("Not sent");
+    hub.change(id, { status: "running", parkedQuestion: undefined });
+    await pass(POLL_MS + 10);
+    expect(feedback()).not.toContain("Not sent");
+    expect(feedback()).toContain("most likely has your answer");
+  });
+  it("the run is gone from the hub: can't be told", async () => {
+    lost({});
+    await open(`#activity/${id}`);
+    await answer("No, four.");
+    hub.runs = [];
+    await back();
+    expect(text()).not.toContain("Nova checks");
+  });
+  it("'Your answer reached the run' is not said again for a later question answered elsewhere", async () => {
+    hub.onAction = () => hub.change(id, { status: "running", parkedQuestion: undefined });
+    await open(`#activity/${id}`);
+    await answer("No, four.");
+    await pass(10);
+    expect(text()).toContain("Your answer reached the run");
+    hub.change(id, { status: "parked", parkedQuestion: "Another?" });
+    await pass(POLL_MS + 10);
+    hub.change(id, { status: "running", parkedQuestion: undefined });
+    await pass(POLL_MS + 10);
+    expect(text()).not.toContain("Your answer reached the run");
+  });
+});
+
+describe("an answer belongs to the question it was typed under (B2)", () => {
+  beforeEach(() => void (hub.runs = [parked(id, { parkedQuestion: "Question ONE?" })]));
+  const changes = async (q: string) => {
+    hub.change(id, { status: "parked", parkedQuestion: q, updatedAt: LATER });
+    await pass(POLL_MS + 10);
+  };
+  for (const [name, q] of [["another question", "Question TWO?"], ["the same words asked again", "Question ONE?"]] as const) {
+    it(`${name}: the text stays and can't be sent until the owner says it fits`, async () => {
+      await open(`#activity/${id}`);
+      type("yes to ONE");
+      await changes(q);
+      expect(field()!.value).toBe("yes to ONE");
+      expect(sendButton().disabled).toBe(true);
+      await enter();
+      expect(hub.posts).toEqual([]);
+      type("yes to ONE, more");
+      await enter();
+      expect(hub.posts).toEqual([]);
+      hub.onAction = () => hub.change(id, { status: "running", parkedQuestion: undefined });
+      await click("It still fits");
+      expect(sendButton().disabled).toBe(false);
+      await enter();
+      expect(hub.posts).toEqual([`answer:yes to ONE, more ${id}`]);
+    });
+  }
+  it("the change arrives with the send itself: not posted, and not sendable by pressing again", async () => {
+    await open(`#activity/${id}`);
+    type("yes to ONE");
+    hub.change(id, { parkedQuestion: "Question ONE?", updatedAt: LATER });
+    await enter();
+    await pass(200);
+    expect(hub.posts).toEqual([]);
+    await enter();
+    await pass(200);
+    expect(hub.posts).toEqual([]);
+    expect(field()!.value).toBe("yes to ONE");
+  });
+  it("survives a reload of the tab", async () => {
+    await open(`#activity/${id}`);
+    type("yes to ONE");
+    act(() => root.unmount());
+    root = createRoot(host);
+    hub.change(id, { parkedQuestion: "Question TWO?", updatedAt: LATER });
+    await open(`#activity/${id}`);
+    expect(field()!.value).toBe("yes to ONE");
+    expect(sendButton().disabled).toBe(true);
+  });
+  it("a delivered answer whose response was lost is not ready to send under the next question", async () => {
+    hub.onAction = () => {
+      hub.change(id, { status: "parked", parkedQuestion: "Question TWO?", updatedAt: LATER });
+      hub.down = OFFLINE;
+      throw new HubRequestError(OFFLINE);
+    };
+    await open(`#activity/${id}`);
+    await answer("yes to ONE");
+    hub.down = null;
+    await pass(POLL_MS + 10);
+    expect(sendButton().disabled).toBe(true);
+    await enter();
+    expect(hub.posts).toEqual([`answer:yes to ONE ${id}`]);
+  });
+  it("an empty field is free to answer the new question", async () => {
+    await open(`#activity/${id}`);
+    type("yes");
+    type("");
+    await changes("Question TWO?");
+    type("no to TWO");
+    expect(sendButton().disabled).toBe(false);
+  });
+});
+
+describe("signing out (B3)", () => {
+  const signOut = async () => {
+    await act(async () => void ((location.hash = "#sessions"), dispatchEvent(new HashChangeEvent("hashchange"))));
+    await pass(10);
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Sign out of the hub"]')!.click());
+    await pass(10);
+  };
+  const signIn = async () => {
+    const t = main().querySelector<HTMLInputElement>('input[name="token"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(t, "new");
+      t.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => main().querySelector("form")!.requestSubmit());
+    await act(async () => void ((location.hash = `#activity/${id}`), dispatchEvent(new HashChangeEvent("hashchange"))));
+    await pass(300);
+  };
+  beforeEach(() => void (hub.runs = [parked(id)]));
+  it("warns that a typed answer will be lost, then forgets it", async () => {
+    await open(`#activity/${id}`);
+    type("No, four.");
+    await signOut();
+    expect(text()).toContain("isn't sent");
+    await click("Sign out");
+    expect(Object.keys(sessionStorage).filter((k) => k.includes(id))).toEqual([]);
+    await signIn();
+    expect(field()!.value).toBe("");
+  });
+  it("staying keeps it", async () => {
+    await open(`#activity/${id}`);
+    type("No, four.");
+    await signOut();
+    await click("Stay signed in");
+    await act(async () => void ((location.hash = `#activity/${id}`), dispatchEvent(new HashChangeEvent("hashchange"))));
+    await pass(10);
+    expect(field()!.value).toBe("No, four.");
+  });
+  it("nothing typed: signs out at once", async () => {
+    await open(`#activity/${id}`);
+    await signOut();
+    expect(text()).toContain("Sign in to the hub");
+  });
+  it("a run this sign-in can't see: its page doesn't show what was typed for it", async () => {
+    await open(`#activity/${id}`);
+    type("my private words");
+    hub.runs = [];
+    await pass(POLL_MS + 10);
+    expect(text()).toContain("isn't on the hub");
+    expect(text()).not.toContain("my private words");
+  });
+});
+
+describe("focus (B4, N1, N5)", () => {
+  const stopIt = async () => {
+    await click("Stop");
+    await click("Stop for good");
+  };
+  for (const refused of [false, true]) {
+    it(`after a ${refused ? "refused " : ""}stop, focus let go of is not taken back`, async () => {
+      hub.runs = [runView(id)];
+      hub.onAction = () => {
+        if (refused) throw new HubRequestError(err(403, "permission-denied"));
+        hub.change(id, { status: "cancelled", finishedAt: LATER, summary: "stopped by the owner" });
+      };
+      await open();
+      await stopIt();
+      act(() => (document.activeElement as HTMLElement).blur());
+      for (let i = 0; i < 3; i++) {
+        await pass(POLL_MS + 10);
+        expect(document.activeElement).toBe(document.body);
+      }
+    });
+  }
+  it("a hub blip while the stop question is open doesn't take focus from the owner", async () => {
+    hub.runs = [runView(id)];
+    await open();
+    await click("Stop");
+    const link = main().querySelector<HTMLElement>(".nova-activity-link")!;
+    act(() => link.focus());
+    hub.down = OFFLINE;
+    await pass(POLL_MS + 10);
+    hub.down = null;
+    await pass(POLL_MS + 10);
+    expect(document.activeElement).toBe(link);
+  });
+  it("the stop question can't be confirmed while the hub is away", async () => {
+    hub.runs = [runView(id)];
+    await open();
+    await click("Stop");
+    hub.down = OFFLINE;
+    await pass(POLL_MS + 10);
+    if (button("Stop for good")) await click("Stop for good");
+    expect(hub.posts).toEqual([]);
+  });
+  for (const where of ["", "/run"]) {
+    it(`pausing by keyboard keeps focus on the button (${where ? "run page" : "list"})`, async () => {
+      hub.runs = [runView(id)];
+      let release = () => {};
+      const real = hub.client.controlAgent;
+      hub.client.controlAgent = async (x, a) => (await new Promise<void>((r) => (release = r)), real(x, a));
+      hub.onAction = () => hub.change(id, { status: "paused", pauseReason: "owner" });
+      await open(where ? `#activity/${id}` : "#activity");
+      act(() => button("Pause")!.focus());
+      await click("Pause");
+      expect(off(document.activeElement as HTMLButtonElement)).toBe(true);
+      expect((document.activeElement as HTMLElement).id).toBe(`run-${id}-toggle`);
+      // A browser drops focus from a button that becomes disabled (happy-dom does not).
+      expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);
+      await act(async () => release());
+      await pass(10);
+      expect((document.activeElement as HTMLElement).id).toBe(`run-${id}-toggle`);
+      expect(document.activeElement).toBe(button("Resume"));
+    });
+  }
+});
+
+describe("why it was not paused (N2)", () => {
+  const unknown = (p: HubProblem, then: Partial<Run>) => {
+    hub.runs = [runView(id)];
+    hub.onAction = () => {
+      hub.change(id, then);
+      throw new HubRequestError(p);
+    };
+  };
+  it("the run ended meanwhile: says that, not try again", async () => {
+    unknown(OFFLINE, { status: "succeeded", finishedAt: LATER });
+    await open();
+    await click("Pause");
+    expect(text()).toContain("Not paused: the run had already ended");
+    expect(text()).not.toContain("Try again");
+  });
+  it("it ends after that was said: the words follow", async () => {
+    unknown(OFFLINE, {});
+    await open();
+    await click("Pause");
+    expect(text()).toContain("Try again");
+    hub.change(id, { status: "failed", finishedAt: LATER });
+    await pass(POLL_MS + 10);
+    expect(text()).not.toContain("Try again");
+  });
+  it("the hub said it couldn't: its words, not a broken connection", async () => {
+    unknown(err(503, "unavailable", "the run store is read-only"), {});
+    await open();
+    await click("Pause");
+    expect(text()).toMatch(/The hub said: .he run store is read-only/);
+    expect(text()).not.toContain("connection broke");
+  });
+});
+
+describe("rows (N3, N4, N6)", () => {
+  const rows = () => [...main().querySelectorAll(".nova-activity-link")].map((a) => a.id.replace("nova-activity-", ""));
+  const headings = () => [...main().querySelectorAll("h2")].map((h) => h.textContent);
+  it("new runs and new subagents come after everything, under New, until sorted", async () => {
+    hub.runs = [runView("a"), runView("z", { status: "succeeded", finishedAt: LATER })];
+    await open();
+    hub.runs = [...hub.runs, parked("new"), runView("kid", { kind: "subagent", parentRunId: "a" })];
+    await pass(POLL_MS + 10);
+    expect(rows().slice(0, 2)).toEqual(["a", "z"]);
+    expect([...rows().slice(2)].sort()).toEqual(["kid", "new"]);
+    expect(headings()).toEqual(["Now", "Finished", "New"]);
+    await click("Show new");
+    expect(rows()).toEqual(["new", "a", "kid", "z"]);
+  });
+  it("a run that leaves the hub keeps its row, saying so, until sorted", async () => {
+    hub.runs = [runView("a", { createdAt: "2026-12-06T21:38:34Z" }), runView("b")];
+    await open();
+    hub.runs = hub.runs.slice(1);
+    await pass(POLL_MS + 10);
+    expect(rows()).toEqual(["a", "b"]);
+    expect(text()).toContain("No longer on the hub");
+    expect(button("Stop: Goal of a")).toBeUndefined();
+    await click("Sort");
+    expect(rows()).toEqual(["b"]);
+  });
+  it("headings stay true of the rows held under them", async () => {
+    hub.runs = [parked("q"), runView("a"), runView("b")];
+    await open();
+    hub.change("a", { status: "succeeded", finishedAt: LATER });
+    await pass(POLL_MS + 10);
+    expect(headings()).toEqual(["Needs your answer", "Now, and just ended"]);
+    hub.change("b", { status: "succeeded", finishedAt: LATER });
+    hub.change("q", { status: "running", parkedQuestion: undefined });
+    await pass(POLL_MS + 10);
+    expect(headings()).toEqual(["Needed your answer", "Just ended"]);
+  });
+  it("a row's description holds its state, spend and time", async () => {
+    hub.runs = [runView(id)];
+    await open();
+    const ids = main().querySelector(".nova-activity-link")!.getAttribute("aria-describedby")!.split(" ");
+    const words = ids.map((x) => document.getElementById(x)?.textContent).join(" ");
+    expect(words).toContain("Running");
+    expect(words).toContain("$0.03 of $0.50");
+    expect(words).toContain("4s");
   });
 });

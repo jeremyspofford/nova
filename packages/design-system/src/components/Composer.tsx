@@ -275,13 +275,15 @@ export function clearNotSent(cause: string): void {
  * again and it is now known what happened. A string result is shown as the
  * "Saved" line and the sent text leaves the field (only if the owner has not
  * changed it since); { notSent } is shown as "Not sent — <reason>", the text
- * kept. Nothing happens while another send of that draft is pending, or when
+ * kept; { unconfirmed } when all that can be known is known and it is still
+ * not certain: shown as "Not confirmed — <reason>", the text kept. Nothing
+ * happens while another send of that draft is pending, or when
  * it has no unconfirmed send (it was sent again, or settled already), unless
  * `sentText` says what was sent: then the app vouches for it (the tab was
  * reloaded since, or the field holds other text by now), and the text leaves
  * the field only if the field holds exactly that.
  */
-export function settleSend(draftKey: string, result: { saved: string } | { notSent: string }, sentText?: string): void {
+export function settleSend(draftKey: string, result: { saved: string } | { notSent: string } | { unconfirmed: string }, sentText?: string): void {
   const slot = slots.get(draftKey) ?? (sentText !== undefined ? openSlot(draftKey, undefined, undefined) : undefined);
   if (!slot || slot.pending) return;
   const u = slot.unconfirmed ?? (sentText !== undefined ? { text: sentText, rewritten: slot.text !== sentText } : null);
@@ -291,6 +293,8 @@ export function settleSend(draftKey: string, result: { saved: string } | { notSe
     slot.feedback = { tone: "saved", text: result.saved };
     // removeSent clears `pending`, which is already null; it removes the text if untouched.
     removeSent(slot, u);
+  } else if ("unconfirmed" in result) {
+    slot.feedback = { tone: "unconfirmed", text: `Not confirmed — ${result.unconfirmed}` };
   } else {
     slot.feedback = { tone: "not-sent", text: `Not sent — ${result.notSent}` };
   }
@@ -300,6 +304,20 @@ export function settleSend(draftKey: string, result: { saved: string } | { notSe
 /** The text kept for a draft key, shown or not ("" when there is none): so a view can keep showing the field while it holds something the owner typed. */
 export function keptDraft(draftKey: string): string {
   return slots.get(draftKey)?.text ?? stored(draftKey) ?? "";
+}
+
+/** The draft keys starting with `prefix` that hold something the owner typed, shown or not. */
+export function keptDraftKeys(prefix: string): string[] {
+  const keys = new Set(slots.keys());
+  try {
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i)!;
+      if (k.startsWith(STORAGE_PREFIX)) keys.add(k.slice(STORAGE_PREFIX.length));
+    }
+  } catch {
+    // Storage blocked: the drafts are in memory.
+  }
+  return [...keys].filter((k) => k.startsWith(prefix) && keptDraft(k) !== "");
 }
 
 /** Throws a kept draft away, because the owner asked to. A send still pending is left to land. */

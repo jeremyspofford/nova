@@ -4,18 +4,18 @@
 // views of what they are given, assembled only from the design system.
 
 import { ArrowDownUp, CircleAlert, CircleHelp, CirclePause, CirclePlay, CircleStop, CloudOff, LockKeyhole, PowerOff, RefreshCw, SearchX, Waves } from "lucide-react";
-import { ActivityList, Actions, BackLink, Button, Composer, ConfirmBar, discardDraft, Facts, focusActivity, Header, keptDraft, Notice, Orb, Page, Prose, Section, StatePanel } from "@nova/design-system";
+import { ActivityList, Actions, BackLink, Button, Composer, ConfirmBar, Facts, focusActivity, Header, keptDraft, Notice, Orb, Page, Prose, Section, StatePanel } from "@nova/design-system";
 import type { ActivityRowData, Fact, SendResult } from "@nova/design-system";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import type { ReactNode } from "react";
-import { actionWords, allowedActions, childrenOf, duration, groupRuns, holdPlaces, isFinished, kindWords, questionWords, rowLine, runWords, spend, startedByWords, summary } from "./activity.ts";
+import type { FocusEvent, ReactNode } from "react";
+import { actionWords, allowedActions, childrenOf, duration, heldTitle, holdPlaces, isFinished, kindWords, questionWords, rowLine, runWords, spend, startedByWords, summary } from "./activity.ts";
 import type { Family, Places, SeatName } from "./activity.ts";
-import { answerKey } from "./activity-store.ts";
-import type { ActionNote, ActivityState } from "./activity-store.ts";
+import { answerKey, askedBy } from "./activity-store.ts";
+import type { ActionNote, ActivityState, ActivityStore } from "./activity-store.ts";
 import type { HubProblem } from "./api.ts";
 import { ProblemPanel, sentence } from "./screens.tsx";
 import { clock } from "./view.ts";
-import type { RunAction, RunView, Seat } from "./wire.ts";
+import type { Run, RunAction, RunView, Seat } from "./wire.ts";
 
 export interface ActivityProps {
   state: ActivityState;
@@ -52,9 +52,13 @@ const ASKED: Record<RunAction, string> = { pause: "Pause not confirmed yet", res
 const NOT: Record<RunAction, string> = { pause: "Not paused", resume: "Not resumed", stop: "Not stopped" };
 
 /** Why a pause, resume or stop did not happen. */
-export function noteWords(note: ActionNote): string {
+export function noteWords(note: ActionNote, run: Run): string {
   const not = NOT[note.action];
-  if ("notDone" in note) return `${not}: the connection broke, and the hub shows the run as it was. Try again.`;
+  if ("notDone" in note) {
+    if (isFinished(run)) return `${not}: the run had already ended.`;
+    const again = allowedActions(run).includes(note.action) ? "Try again." : "The run has changed since.";
+    return note.notDone.kind === "error" ? `${not}. The hub said: ${sentence(note.notDone.error.message)} ${again}` : `${not}: the connection broke before the hub did it. ${again}`;
+  }
   const p = note.problem;
   if (p.kind === "offline") return `${not}: the hub is not answering.`;
   if (p.kind === "signed-out") return `${not}: the hub didn't let this device in.`;
@@ -64,11 +68,11 @@ export function noteWords(note: ActionNote): string {
   return `${not}. The hub said: ${sentence(p.error.message)}`;
 }
 
-function NoteNotice({ note, onDismiss }: { note: ActionNote; onDismiss: () => void }) {
+function NoteNotice({ note, run, onDismiss }: { note: ActionNote; run: Run; onDismiss: () => void }) {
   const forbidden = "problem" in note && note.problem.kind === "error" && note.problem.status === 403;
   return (
     <Notice tone="critical" icon={forbidden ? LockKeyhole : CircleAlert} action={<Button onClick={onDismiss}>Dismiss</Button>}>
-      {noteWords(note)}
+      {noteWords(note, run)}
     </Notice>
   );
 }
@@ -148,24 +152,24 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     document.addEventListener("visibilitychange", hidden);
     return () => document.removeEventListener("visibilitychange", hidden);
   }, []);
-  const held = holdPlaces(groupRuns(views), places.current);
+  const held = holdPlaces(views, places.current);
   useLayoutEffect(() => {
     // Nothing is held before there is a list to look at.
-    places.current = views.length > 0 ? held.places : null;
+    places.current = state.views !== null && held.places.order.size > 0 ? held.places : null;
   });
 
-  // Keyboard focus stays with a run whose button goes away (stopped, so it moves to Finished).
-  const follow = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const id = follow.current;
-    if (id === null || (document.activeElement && document.activeElement !== document.body)) return;
-    if (!focusActivity(id) || views.some((v) => v.run.id === id && isFinished(v.run))) follow.current = null;
-  });
+  // A stop question whose run can't be stopped any more is over: it does not come back.
+  const stoppable = confirming !== null && !held.gone.has(confirming) && views.some((v) => v.run.id === confirming && allowedActions(v.run).includes("stop"));
+  useEffect(() => {
+    if (confirming !== null && !stoppable) setConfirming(null);
+  }, [confirming, stoppable]);
+
+  const lost = useLostFocus((id) => focusActivity(id));
 
   const other = instead(state, onRetry);
   const meta = noRuntime(state.problem) ? "Not on this hub" : state.views === null ? (state.problem ? "Couldn't load" : "Asking the hub") : stale ? capital(staleMeta(state, now)) : summary(views);
-  const sort = held.moved ? <Button variant="quiet" icon={ArrowDownUp} onClick={resort}>Sort</Button> : undefined;
-  const header = <Header actions={stale && views.length > 0 ? <RetryButton onRetry={onRetry} /> : sort} mark={<Orb state={offline ? "offline" : !stale && views.some((v) => v.run.status === "running") ? "working" : "idle"} />} title="Activity" meta={<span role="status">{meta}</span>} />;
+  const sort = held.moved ? <Button variant="quiet" icon={ArrowDownUp} onClick={resort}>{held.groups.added.length > 0 ? "Show new" : "Sort"}</Button> : undefined;
+  const header = <Header actions={stale && state.views !== null && held.places.order.size > 0 ? <RetryButton onRetry={onRetry} /> : sort} mark={<Orb state={offline ? "offline" : !stale && views.some((v) => v.run.status === "running") ? "working" : "idle"} />} title="Activity" meta={<span role="status">{meta}</span>} />;
   if (other) {
     return (
       <>
@@ -174,7 +178,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
       </>
     );
   }
-  if (views.length === 0) {
+  if (held.places.order.size === 0) {
     return (
       <>
         {header}
@@ -191,38 +195,40 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
 
   const row = (v: RunView, children: readonly RunView[], nested = false): ActivityRowData => {
     const { run } = v;
+    const gone = held.gone.has(run.id);
     const words = runWords(v, seat, now);
     const op = state.ops.get(run.id);
     const note = state.notes.get(run.id);
-    const allowed = allowedActions(run);
+    const allowed = gone ? [] : allowedActions(run);
     const toggle = allowed.find((a) => a !== "stop");
-    const liveChildren = children.filter((c) => !isFinished(c.run)).length;
-    const line = op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : stale && run.status === "running" ? `Last known: ${rowLine(words)}` : rowLine(words);
+    const room = held.places.room.get(run.id)!;
+    const liveChildren = views.filter((c) => c.run.parentRunId === run.id && !isFinished(c.run)).length;
+    const line = gone ? "No longer on the hub" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : stale && run.status === "running" ? `Last known: ${rowLine(words)}` : rowLine(words);
     const keep = () => {
       setConfirming(null);
       // After the bar is gone.
       setTimeout(() => document.getElementById(controlId(run.id, "stop"))?.focus(), 0);
     };
     const button = (action: RunAction, onClick: () => void) => (
-      <Button id={controlId(run.id, action === "stop" ? "stop" : "toggle")} variant="quiet" icon={ICON[action]} label={`${actionWords(run, action)}: ${shorten(run.goal)}`} disabled={op !== undefined || stale !== null} onClick={onClick} />
+      <Button id={controlId(run.id, action === "stop" ? "stop" : "toggle")} variant="quiet" icon={ICON[action]} label={`${actionWords(run, action)}: ${shorten(run.goal)}`} {...lost(run.id)} unavailable={op !== undefined || stale !== null} onClick={onClick} />
     );
-    const confirmingThis = confirming === run.id && allowed.includes("stop") && !stale && !op;
+    const confirmingThis = confirming === run.id && stoppable;
     return {
       id: run.id,
       title: run.goal,
       href: `#activity/${encodeURIComponent(run.id)}`,
-      status: stale && !isFinished(run) ? "off" : words.status,
+      status: gone || (stale && !isFinished(run)) ? "off" : words.status,
       line,
       // Why it waits, or what it asks, may take two lines; only a running run's words keep changing.
-      wrapLine: run.status !== "running",
-      time: <Elapsed view={v} fetchedAt={state.fetchedAt} frozen={stale !== null} />,
+      wrapLine: room.wrap,
+      time: <Elapsed view={v} fetchedAt={state.fetchedAt} frozen={stale !== null || gone} />,
       facts: rowFacts(v, seat, nested),
-      ...(allowed.length > 0
+      ...(allowed.length > 0 || room.controls
         ? {
             actions: (
               <>
                 {toggle ? button(toggle, () => void onControl(run.id, toggle)) : null}
-                {button("stop", () => setConfirming(run.id))}
+                {allowed.includes("stop") ? button("stop", () => setConfirming(run.id)) : null}
               </>
             ),
           }
@@ -235,9 +241,9 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
                 confirmLabel="Stop for good"
                 keepLabel="Keep it going"
                 onKeep={keep}
+                unavailable={op !== undefined || stale !== null}
                 onConfirm={() => {
                   setConfirming(null);
-                  follow.current = run.id;
                   focusActivity(run.id);
                   void onControl(run.id, "stop");
                 }}
@@ -245,7 +251,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
             ),
           }
         : note
-          ? { below: <NoteNotice note={note} onDismiss={() => onDismiss(run.id)} /> }
+          ? { below: <NoteNotice note={note} run={run} onDismiss={() => onDismiss(run.id)} /> }
           : {}),
       children: children.map((c) => row(c, [], true)),
     };
@@ -258,12 +264,12 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
       {header}
       <Page width="reading">
         {groups.answer.length > 0 ? (
-          <Section title={stale ? "Needed your answer" : "Needs your answer"}>
+          <Section title={stale ? "Needed your answer" : heldTitle("answer", groups.answer, held.now)}>
             <ActivityList label="Needs your answer" items={rows(groups.answer)} onOpen={onOpen} />
           </Section>
         ) : null}
         {groups.live.length > 0 ? (
-          <Section title={stale ? "Last known" : "Now"}>
+          <Section title={stale ? "Last known" : heldTitle("live", groups.live, held.now)}>
             <ActivityList label={stale ? "Last known" : "Now"} items={rows(groups.live)} onOpen={onOpen} />
           </Section>
         ) : null}
@@ -279,20 +285,51 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
             ) : null}
           </Section>
         ) : null}
+        {groups.added.length > 0 ? (
+          <Section title="New">
+            <ActivityList label="New" items={rows(groups.added)} onOpen={onOpen} />
+          </Section>
+        ) : null}
       </Page>
     </>
   );
+}
+
+/**
+ * Keyboard focus when a control that had it goes away (the run ended while it
+ * was being paused): `to` gets it, once. Focus the owner let go of, or moved,
+ * stays where they put it.
+ */
+function useLostFocus(to: (id: string) => void): (id: string) => { onFocus: (e: FocusEvent<HTMLElement>) => void; onBlur: (e: FocusEvent<HTMLElement>) => void } {
+  const had = useRef<{ id: string; el: HTMLElement } | null>(null);
+  useLayoutEffect(() => {
+    if (!had.current || had.current.el.isConnected) return;
+    const { id } = had.current;
+    had.current = null;
+    if (!document.activeElement || document.activeElement === document.body) to(id);
+  });
+  return (id) => ({
+    onFocus: (e) => void (had.current = { id, el: e.currentTarget }),
+    onBlur: (e) => {
+      const el = e.currentTarget;
+      // Later: a browser also says blur for a control it is taking out.
+      setTimeout(() => {
+        if (had.current?.el === el && el.isConnected && document.activeElement !== el) had.current = null;
+      }, 0);
+    },
+  });
 }
 
 // ---------------------------------------------------------------- One run
 
 export interface RunPageProps extends ActivityProps {
   id: string;
-  onAnswer: (id: string, question: string, text: string) => Promise<SendResult>;
+  /** What was typed, the question it belongs to, and sending it. */
+  answers: Pick<ActivityStore, "answer" | "draftChanged" | "fits" | "stillFits" | "discard">;
   onBack: () => void;
 }
 
-export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss, onRetry, onAnswer, onBack, now = new Date() }: RunPageProps) {
+export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss, onRetry, answers, onBack, now = new Date() }: RunPageProps) {
   const [confirming, setConfirming] = useState(false);
   const [answered, setAnswered] = useState(false);
   const [answering, setAnswering] = useState(false);
@@ -309,7 +346,12 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const key = answerKey(id);
   const parked = v?.run.status === "parked";
   // The field stays while it holds something the owner typed, whatever became of the run.
-  const draftKept = keptDraft(key) !== "";
+  const draft = keptDraft(key);
+  const draftKept = draft !== "";
+  const asked = v ? askedBy(v.run) : null;
+  /** The text was typed under another question: not sent unless the owner says it answers this one. */
+  const unfit = asked !== null && draftKept && !answering && !answers.fits(id, asked);
+  const discard = () => (answers.discard(id), rerender());
   const composer = parked || draftKept;
 
   // The field went away with focus in it (the answer was taken): focus goes to the page's first button, or its title.
@@ -321,6 +363,15 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
       if (!document.activeElement || document.activeElement === document.body) document.getElementById(controlId(id, "toggle"))?.focus();
     }
   }, [composer, id]);
+
+  // Said once, about the answer just sent: not again when the run asks and is answered elsewhere.
+  useEffect(() => {
+    if (parked) setAnswered(false);
+  }, [parked]);
+  const stoppable = v !== undefined && allowedActions(v.run).includes("stop");
+  useEffect(() => {
+    if (!stoppable) setConfirming(false);
+  }, [stoppable]);
 
   const other = instead(state, onRetry);
   if (other || !v || !words) {
@@ -334,7 +385,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
             title="This run isn't on the hub"
             body="Finished runs are removed after a while. It may also belong to a part of Nova this device can't see."
             action={<Button onClick={onBack}>See all activity</Button>}
-            notices={draftKept ? <KeptText text={keptDraft(key)} onDiscard={() => (discardDraft(key), rerender())} /> : undefined}
+            notices={draftKept ? <KeptText words="You had typed an answer for it. It is kept on this device until you discard it." onDiscard={discard} /> : undefined}
           />
         )}
       </>
@@ -350,11 +401,25 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const frozen = stale !== null;
 
   const notices = [
-    note ? <NoteNotice key="note" note={note} onDismiss={() => onDismiss(id)} /> : null,
+    note ? <NoteNotice key="note" note={note} run={run} onDismiss={() => onDismiss(id)} /> : null,
     answered && !parked && !draftKept ? (
       <Notice key="answered">Your answer reached the run.</Notice>
     ) : null,
-    !parked && draftKept && !answering ? <KeptText key="kept" onDiscard={() => (discardDraft(key), rerender())} /> : null,
+    !parked && draftKept && !answering ? <KeptText key="kept" words="This run isn't waiting for an answer any more. What you typed is kept below until you discard it." onDiscard={discard} /> : null,
+    unfit && asked ? (
+      <Notice
+        key="unfit"
+        icon={CircleHelp}
+        action={
+          <Actions>
+            <Button onClick={() => answers.stillFits(id, asked)}>It still fits</Button>
+            <Button onClick={discard}>Discard my text</Button>
+          </Actions>
+        }
+      >
+        This run may be asking something else than when you typed your answer. Read its question; send your text only if it still fits.
+      </Notice>
+    ) : null,
   ].filter((n) => n !== null);
 
   /** A related run: no controls here, its own page has them. */
@@ -403,8 +468,9 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
           </Section>
         ) : null}
         {allowed.length > 0 ? (
-          confirming && !frozen && !op ? (
+          confirming ? (
             <ConfirmBar
+              unavailable={op !== undefined || frozen}
               question={stopQuestion("this run", liveChildren)}
               confirmLabel="Stop for good"
               keepLabel="Keep it going"
@@ -414,17 +480,18 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
               }}
               onConfirm={() => {
                 setConfirming(false);
+                setTimeout(() => document.getElementById(controlId(id, "stop"))?.focus(), 0);
                 void onControl(id, "stop");
               }}
             />
           ) : (
             <Actions>
               {toggle ? (
-                <Button id={controlId(id, "toggle")} icon={ICON[toggle]} disabled={op !== undefined || frozen} onClick={() => void onControl(id, toggle)}>
+                <Button id={controlId(id, "toggle")} icon={ICON[toggle]} unavailable={op !== undefined || frozen} onClick={() => void onControl(id, toggle)}>
                   {actionWords(run, toggle)}
                 </Button>
               ) : null}
-              <Button id={controlId(id, "stop")} icon={CircleStop} disabled={op !== undefined || frozen} onClick={() => setConfirming(true)}>
+              <Button id={controlId(id, "stop")} icon={CircleStop} unavailable={op !== undefined || frozen} onClick={() => setConfirming(true)}>
                 Stop
               </Button>
             </Actions>
@@ -447,15 +514,18 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
       {composer ? (
         <Composer
           placeholder="Your answer"
-          hint={parked || answering ? "The run goes on once it has your answer" : "This run isn't waiting for an answer"}
+          hint={unfit ? "Read the question above, then say whether your text still fits" : parked || answering ? "The run goes on once it has your answer" : "This run isn't waiting for an answer"}
           draftKey={key}
-          onDraftChange={() => rerender()}
-          {...(parked && run.parkedQuestion !== undefined
+          onDraftChange={(text) => {
+            answers.draftChanged(id, draft, text, asked);
+            rerender();
+          }}
+          {...(asked !== null && !unfit
             ? {
                 onSend: async (text: string) => {
                   setAnswering(true);
                   try {
-                    const r = await onAnswer(id, run.parkedQuestion!, text);
+                    const r = await answers.answer(id, text);
                     setAnswered(r === "sent");
                     return r;
                   } finally {
@@ -472,10 +542,24 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
 }
 
 /** The run no longer takes an answer, and the owner had typed one: it is kept until they say otherwise. */
-function KeptText({ onDiscard, text }: { onDiscard: () => void; text?: string }) {
+function KeptText({ words, onDiscard }: { words: string; onDiscard: () => void }) {
   return (
     <Notice icon={CircleHelp} action={<Button onClick={onDiscard}>Discard my text</Button>}>
-      {text !== undefined ? `You had typed an answer for it: “${text}”` : "This run isn't waiting for an answer any more. What you typed is kept below until you discard it."}
+      {words}
     </Notice>
+  );
+}
+
+// ---------------------------------------------------------------- Signing out
+
+/** Before signing out throws typed answers away. */
+export function SignOutPage({ runs, onSignOut, onStay }: { runs: number; onSignOut: () => void; onStay: () => void }) {
+  return (
+    <>
+      <Header mark={<Orb state="idle" />} title="Sign out?" />
+      <Page width="reading">
+        <ConfirmBar question={`${runs === 1 ? "An answer you typed for a background run isn't sent" : `Answers you typed for ${runs} background runs aren't sent`}. Signing out throws ${runs === 1 ? "it" : "them"} away.`} confirmLabel="Sign out" keepLabel="Stay signed in" onConfirm={onSignOut} onKeep={onStay} />
+      </Page>
+    </>
   );
 }

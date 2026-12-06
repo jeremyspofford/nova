@@ -9,6 +9,8 @@ export interface ConfirmBarProps {
   /** The way out: "Keep it going". */
   keepLabel: string;
   onConfirm: () => void;
+  /** It can't be confirmed for now (the hub is away): the question stays, so nothing moves. */
+  unavailable?: boolean;
   onKeep: () => void;
 }
 
@@ -18,7 +20,7 @@ export interface ConfirmBarProps {
  * pressing Enter twice never confirms, and Escape keeps. Whoever shows it
  * puts focus back when it goes away.
  */
-export function ConfirmBar({ question, confirmLabel, keepLabel, onConfirm, onKeep }: ConfirmBarProps) {
+export function ConfirmBar({ question, confirmLabel, keepLabel, onConfirm, onKeep, unavailable = false }: ConfirmBarProps) {
   const id = useId();
   const keep = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => keep.current?.focus(), []);
@@ -37,7 +39,7 @@ export function ConfirmBar({ question, confirmLabel, keepLabel, onConfirm, onKee
         {question}
       </p>
       <div className="nova-actions">
-        <Button variant="critical" onClick={onConfirm}>
+        <Button variant="critical" unavailable={unavailable} onClick={onConfirm}>
           {confirmLabel}
         </Button>
         <Button ref={keep} aria-describedby={id} onClick={onKeep}>

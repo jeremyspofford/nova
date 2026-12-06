@@ -41,7 +41,8 @@ const linkId = (id: string) => `nova-activity-${id}`;
 /** Puts keyboard focus on a row's link (it moved to another list, or its button went away). False when it is not shown. */
 export function focusActivity(id: string): boolean {
   const el = document.getElementById(linkId(id));
-  el?.focus();
+  // Where focus goes is never a reason to scroll.
+  el?.focus({ preventScroll: true });
   return el !== null;
 }
 
@@ -55,7 +56,7 @@ function Row({ item, onOpen }: { item: ActivityRowData; onOpen: (id: string) => 
           className="nova-activity-link"
           href={item.href}
           aria-labelledby={`${base}-title`}
-          aria-describedby={`${base}-line`}
+          aria-describedby={`${base}-line ${base}-facts`}
           onClick={(e) => {
             // A modified click is the browser's (a new tab), as on BackLink.
             if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -71,8 +72,8 @@ function Row({ item, onOpen }: { item: ActivityRowData; onOpen: (id: string) => 
             <span id={`${base}-line`} className="nova-activity-line" data-status={item.status} data-wrap={item.wrapLine ? "" : undefined}>
               {item.line}
             </span>
-            <span className="nova-activity-facts">
-              <span className="nova-activity-rest">{item.facts}</span>
+            <span id={`${base}-facts`} className="nova-activity-facts">
+              <span className="nova-activity-rest">{item.facts}</span>{" "}
               <span className="nova-activity-time">{item.time}</span>
             </span>
           </span>

@@ -12,10 +12,13 @@
 //   hub's words); done only when the hub said so. Anything else is `unknown`
 //   until the next list says which state the run is in.
 // - An answer to a run's question, likewise, and its text leaves the field
-//   only when the hub said it took it.
+//   only when the hub said it took it. An answer the hub may or may not have
+//   is watched (#lost) until the run moves on from its question.
+// - A typed answer belongs to the question it was typed under (#typed): it is
+//   never sent to another one unless the owner says it still fits.
 
 import type { SendResult } from "@nova/design-system";
-import { settleSend } from "@nova/design-system";
+import { discardDraft, keptDraft, keptDraftKeys, settleSend } from "@nova/design-system";
 import { achieved } from "./activity.ts";
 import { problemOf } from "./api.ts";
 import type { HubClient, HubProblem } from "./api.ts";
@@ -30,7 +33,7 @@ const SOON_MS = 150;
 const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 20_000];
 
 /** Why an action on a run did not happen: the hub refused it, or the hub was asked afterwards and it had not. */
-export type ActionNote = { action: RunAction; problem: HubProblem } | { action: RunAction; notDone: true };
+export type ActionNote = { action: RunAction; problem: HubProblem } | { action: RunAction; notDone: HubProblem };
 
 export interface ActivityState {
   /** Null until the hub has answered once. */
@@ -40,17 +43,35 @@ export interface ActivityState {
   /** Why the last refresh failed. */
   problem: HubProblem | null;
   /** Actions on their way, or whose outcome is not known yet. By run. */
-  ops: ReadonlyMap<string, { action: RunAction; phase: "sending" | "unknown" }>;
+  ops: ReadonlyMap<string, { action: RunAction; phase: "sending" | "unknown"; problem?: HubProblem }>;
   notes: ReadonlyMap<string, ActionNote>;
 }
 
 const EMPTY: ActivityState = { views: null, fetchedAt: 0, problem: null, ops: new Map(), notes: new Map() };
 
-export const answerKey = (runId: string) => `run:${runId}`;
+/**
+ * A question a run asked. The words alone don't tell (the same ones may be
+ * asked twice), and the hub gives questions no id; a run that has not changed
+ * since still asks the same one. A run may change without asking anew (a
+ * subagent's spend added to it): then the owner is asked once too often.
+ */
+export interface Asked {
+  question: string;
+  updatedAt: string;
+}
+export const askedBy = (run: Run): Asked | null => (run.status === "parked" && run.parkedQuestion !== undefined ? { question: run.parkedQuestion, updatedAt: run.updatedAt } : null);
+const same = (a: Asked | null | undefined, b: Asked | null | undefined) => !!a && !!b && a.question === b.question && a.updatedAt === b.updatedAt;
+
+const DRAFTS = "run:";
+/** In sessionStorage, next to the Composer's draft: the question it was typed under. */
+const TYPED = "nova-asked:";
+export const answerKey = (runId: string) => `${DRAFTS}${runId}`;
 
 /** It is not known whether the hub took the answer. */
 export const ANSWER_UNKNOWN = "it may already have reached this run. Nova checks when the hub is back.";
-export const ANSWER_UNKNOWN_MOVED = "the connection broke, and this run has moved on since. It may have your answer.";
+export const ANSWER_UNKNOWN_MOVED = "the connection broke, but this run has moved on since. It most likely has your answer.";
+export const ANSWER_UNKNOWN_STOPPED = "the connection broke, and this run was stopped. It may not have seen your answer.";
+export const ANSWER_UNKNOWN_GONE = "the connection broke, and this run isn't on the hub any more.";
 export const ANSWER_NOT_TAKEN = "the connection broke before the hub took your answer. Your text is still here; send it again.";
 export const NOT_WAITING = "this run isn't waiting for an answer any more. Your text is still here.";
 export const QUESTION_CHANGED = "this run asks something else now. Read its question again; your text is still here.";
@@ -65,8 +86,16 @@ export class ActivityStore {
   #inflight: Promise<void> | null = null;
   #again = false;
   #soon: ReturnType<typeof setTimeout> | undefined;
-  /** Answers the hub could not be asked about: the run as it was when the answer went out. */
-  #unsettled = new Map<string, { updatedAt: string; question: string }>();
+  /** Answers the hub may or may not have: the question each went out for, and whether the owner was told "Not sent" meanwhile. */
+  #lost = new Map<string, { asked: Asked; told: boolean }>();
+  /** Answers being sent: their Composer is told by the send itself. */
+  #answering = new Set<string>();
+  /** The question each typed answer was typed under. */
+  #typed = new Map<string, Asked>();
+  /** Counts the times the owner signed out on purpose. */
+  #forgotten = 0;
+  /** Counts sign-outs of any kind: what was asked before one changes nothing after it. */
+  #session = 0;
 
   constructor(client: HubClient, onProblem: (p: HubProblem) => void, now: () => number = Date.now) {
     this.#client = client;
@@ -85,12 +114,69 @@ export class ActivityStore {
     for (const f of this.#listeners) f();
   }
 
-  /** Signed out: nothing is known. (Typed answers are the Composer's drafts, and stay.) */
+  /** Signed out: nothing is known. Typed answers stay, and so does what there is to find out about them. */
   readonly reset = (): void => {
     this.#epoch++;
+    this.#session++;
     clearTimeout(this.#soon);
     this.#soon = undefined;
     this.#state = EMPTY;
+    this.#set({});
+  };
+
+  /** The runs with a typed answer that is not sent. */
+  readonly unsent = (): string[] => keptDraftKeys(DRAFTS).map((k) => k.slice(DRAFTS.length));
+
+  /** The owner throws a typed answer away. */
+  readonly discard = (id: string): void => {
+    discardDraft(answerKey(id));
+    this.#lost.delete(id);
+    this.#setTyped(id, null);
+    this.#set({});
+  };
+
+  /** The owner signs out: what they typed does not wait for whoever signs in next. */
+  readonly forget = (): void => {
+    this.#forgotten++;
+    for (const id of new Set([...this.unsent(), ...this.#typed.keys(), ...this.#lost.keys()])) this.discard(id);
+    this.reset();
+  };
+
+  #setTyped(id: string, asked: Asked | null): void {
+    if (asked) this.#typed.set(id, asked);
+    else this.#typed.delete(id);
+    try {
+      if (asked) sessionStorage.setItem(TYPED + id, JSON.stringify(asked));
+      else sessionStorage.removeItem(TYPED + id);
+    } catch {
+      // Storage blocked: known while this page lives.
+    }
+  }
+
+  #typedFor(id: string): Asked | null {
+    const known = this.#typed.get(id);
+    if (known) return known;
+    try {
+      const a: unknown = JSON.parse(sessionStorage.getItem(TYPED + id) ?? "null");
+      if (typeof a !== "object" || a === null || typeof (a as Asked).question !== "string" || typeof (a as Asked).updatedAt !== "string") return null;
+      this.#typed.set(id, a as Asked);
+      return a as Asked;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The answer field went from `was` to `text`, under `shown` (what the run asks on screen). The first word typed ties the text to that question. */
+  readonly draftChanged = (id: string, was: string, text: string, shown: Asked | null): void => {
+    if (text === "") this.#setTyped(id, null);
+    else if (was === "") this.#setTyped(id, shown);
+  };
+
+  /** Whether the text in the field was typed under this question, so it can be sent as it is. */
+  readonly fits = (id: string, shown: Asked): boolean => same(this.#typedFor(id), shown);
+  /** The owner read the question on screen and says the text answers it. */
+  readonly stillFits = (id: string, shown: Asked): void => {
+    this.#setTyped(id, shown);
     this.#set({});
   };
 
@@ -142,19 +228,32 @@ export class ActivityStore {
       if (op.phase !== "unknown") continue;
       ops.delete(id);
       const run = byId.get(id);
-      if (run && !achieved(run, op.action)) notes.set(id, { action: op.action, notDone: true });
+      if (run && !achieved(run, op.action)) notes.set(id, { action: op.action, notDone: op.problem ?? { kind: "offline" } });
     }
     for (const [id, note] of notes) {
       const run = byId.get(id);
       if (!run || achieved(run, note.action)) notes.delete(id);
     }
-    for (const [id, was] of this.#unsettled) {
-      this.#unsettled.delete(id);
-      const run = byId.get(id);
-      // Still waiting, untouched since: the hub never took it. Otherwise it stays "Not confirmed".
-      if (run?.status === "parked" && run.updatedAt === was.updatedAt) settleSend(answerKey(id), { notSent: ANSWER_NOT_TAKEN });
+    for (const [id, lost] of this.#lost) {
+      if (this.#answering.has(id)) continue;
+      const r = this.#fate(lost.asked, byId.get(id));
+      if ("notSent" in r) {
+        // Watched on: it may be on its way yet.
+        if (!lost.told) settleSend(answerKey(id), r, keptDraft(answerKey(id)));
+        lost.told = true;
+      } else {
+        this.#lost.delete(id);
+        settleSend(answerKey(id), r, keptDraft(answerKey(id)));
+      }
     }
     this.#set({ ops, notes });
+  }
+
+  /** What became of a lost answer to `asked`, by the run as it is now. */
+  #fate(asked: Asked, run: Run | undefined): { notSent: string } | { unconfirmed: string } {
+    if (!run) return { unconfirmed: ANSWER_UNKNOWN_GONE };
+    if (same(askedBy(run), asked)) return { notSent: ANSWER_NOT_TAKEN };
+    return { unconfirmed: run.status === "cancelled" ? ANSWER_UNKNOWN_STOPPED : ANSWER_UNKNOWN_MOVED };
   }
 
   /** The hub said what a run is now. */
@@ -164,7 +263,7 @@ export class ActivityStore {
     this.#set({ views });
   }
 
-  #op(id: string, op: { action: RunAction; phase: "sending" | "unknown" } | null): void {
+  #op(id: string, op: { action: RunAction; phase: "sending" | "unknown"; problem?: HubProblem } | null): void {
     const ops = new Map(this.#state.ops);
     if (op) ops.set(id, op);
     else ops.delete(id);
@@ -182,26 +281,48 @@ export class ActivityStore {
 
   readonly control = async (id: string, action: RunAction): Promise<void> => {
     if (this.#state.ops.has(id)) return;
+    const session = this.#session;
     this.#note(id, null);
     this.#op(id, { action, phase: "sending" });
     try {
       const run = await this.#client.controlAgent(id, action);
+      if (session !== this.#session) return;
       this.#patch(run);
       this.#op(id, null);
     } catch (e) {
       const p = problemOf(e);
+      if (session !== this.#session) return;
       this.#epoch++;
       if (provenNotStored(p)) {
         this.#op(id, null);
         if (p.kind === "signed-out") return this.#onProblem(p);
         this.#note(id, { action, problem: p });
-      } else this.#op(id, { action, phase: "unknown" });
+      } else this.#op(id, { action, phase: "unknown", problem: p });
     }
     await this.refresh();
   };
 
-  /** Sends the owner's answer to the question they were shown. */
-  readonly answer = async (id: string, question: string, text: string): Promise<SendResult> => {
+  /** Sends the owner's answer, to the question it was typed under. */
+  readonly answer = async (id: string, text: string): Promise<SendResult> => {
+    const session = this.#session;
+    this.#answering.add(id);
+    try {
+      const r = await this.#answer(id, text);
+      // Signed out meanwhile, on purpose or not: what is shown next starts from the hub.
+      if (r === "sent" && session === this.#session) this.#setTyped(id, null);
+      return r;
+    } finally {
+      // After the Composer knows: from here on the list says what became of it.
+      setTimeout(() => {
+        this.#answering.delete(id);
+        if (session === this.#session) void this.refresh();
+      }, 0);
+    }
+  };
+
+  async #answer(id: string, text: string): Promise<SendResult> {
+    const forgotten = this.#forgotten;
+    const asked = this.#typedFor(id);
     let before: Run;
     try {
       before = (await this.#client.agent(id)).run;
@@ -209,39 +330,56 @@ export class ActivityStore {
       const p = problemOf(e);
       this.#onProblem(p);
       // Nothing went out this time; an earlier answer may have.
-      if (this.#unsettled.has(id)) return { unconfirmed: ANSWER_UNKNOWN };
+      if (this.#lost.has(id)) return { unconfirmed: ANSWER_UNKNOWN };
       return this.#notSent(p);
     }
-    if (before.status !== "parked" || before.parkedQuestion !== question) {
-      void this.refresh();
+    if (!asked || !same(askedBy(before), asked)) {
+      const lost = this.#lost.get(id);
+      if (lost) {
+        // The earlier one, then.
+        const r = this.#fate(lost.asked, before);
+        if ("unconfirmed" in r) {
+          this.#lost.delete(id);
+          return r;
+        }
+      }
       return { notSent: before.status !== "parked" ? NOT_WAITING : QUESTION_CHANGED };
     }
-    this.#unsettled.delete(id);
     try {
-      this.#patch(await this.#client.answerAgent(id, text));
-      void this.refresh();
+      const run = await this.#client.answerAgent(id, text);
+      this.#lost.delete(id);
+      this.#patch(run);
       return "sent";
     } catch (e) {
       const p = problemOf(e);
       if (provenNotStored(p)) {
         if (p.kind === "signed-out") this.#onProblem(p);
-        else void this.refresh();
+        // Refused because the run no longer waits, after an earlier answer was lost: that one, most likely.
+        if (p.kind === "error" && p.status === 409 && this.#lost.delete(id)) return { unconfirmed: ANSWER_UNKNOWN_MOVED };
         return this.#notSent(p);
       }
     }
-    // It may have arrived: ask.
+    // Thrown away on signing out: there is nothing left to say about it.
+    if (forgotten !== this.#forgotten) return "sent";
+    // It may have arrived: ask, and go on asking (#settle).
+    const lost = { asked, told: false };
+    this.#lost.set(id, lost);
+    this.#epoch++;
     try {
-      const now = (await this.#client.agent(id)).run;
-      void this.refresh();
-      return now.status === "parked" && now.updatedAt === before.updatedAt ? { notSent: ANSWER_NOT_TAKEN } : { unconfirmed: ANSWER_UNKNOWN_MOVED };
+      const r = this.#fate(asked, (await this.#client.agent(id)).run);
+      if ("notSent" in r) lost.told = true;
+      else this.#lost.delete(id);
+      return r;
     } catch (e) {
-      this.#epoch++;
-      this.#unsettled.set(id, { updatedAt: before.updatedAt, question });
-      this.#onProblem(problemOf(e));
-      void this.refresh();
+      const p = problemOf(e);
+      this.#onProblem(p);
+      if (p.kind === "error" && p.status === 404) {
+        this.#lost.delete(id);
+        return { unconfirmed: ANSWER_UNKNOWN_GONE };
+      }
       return { unconfirmed: ANSWER_UNKNOWN };
     }
-  };
+  }
 
   #notSent(p: HubProblem): SendResult {
     if (p.kind === "signed-out") return { notSent: notSentReason(p), cause: SIGNED_OUT };

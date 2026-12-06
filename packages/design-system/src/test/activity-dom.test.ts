@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Button } from "../components/Button.tsx";
 import { ActivityList, AppShell, Composer, ConfirmBar, discardDraft, keptDraft } from "../index.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,12 +22,12 @@ afterEach(() => {
   host.remove();
 });
 
-it("a row's link is named by its title and described by its line; its buttons are outside it", () => {
+it("a row's link is named by its title and described by its line, spend and time; its buttons are outside it", () => {
   const onOpen = vi.fn();
   act(() => root.render(createElement(ActivityList, { label: "Now", onOpen, items: [{ id: "a", title: "Count", href: "#a", status: "live", line: "Running", time: "4s", facts: "$0.03", actions: createElement("button", null, "Stop") }] })));
   const a = host.querySelector("a")!;
   expect(document.getElementById(a.getAttribute("aria-labelledby")!)?.textContent).toBe("Count");
-  expect(document.getElementById(a.getAttribute("aria-describedby")!)?.textContent).toBe("Running");
+  expect(a.getAttribute("aria-describedby")!.split(" ").map((x) => document.getElementById(x)?.textContent)).toEqual(["Running", "$0.03 4s"]);
   expect(a.querySelector("button")).toBeNull();
   act(() => void a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })));
   expect(onOpen).not.toHaveBeenCalled();
@@ -61,4 +62,19 @@ it("a kept draft can be read and thrown away, shown or not", () => {
   expect(host.querySelector("textarea")!.value).toBe("");
   expect(keptDraft("k1")).toBe("");
   expect(sessionStorage.getItem("nova-draft:k1")).toBeNull();
+});
+
+it("an unavailable button keeps focus and does nothing", () => {
+  const onClick = vi.fn();
+  const show = (unavailable: boolean) => act(() => root.render(createElement(Button, { unavailable, onClick }, "Pause")));
+  show(false);
+  const b = host.querySelector("button")!;
+  b.focus();
+  show(true);
+  act(() => b.click());
+  expect(onClick).not.toHaveBeenCalled();
+  expect([document.activeElement, b.disabled, b.getAttribute("aria-disabled")]).toEqual([b, false, "true"]);
+  show(false);
+  act(() => b.click());
+  expect(onClick).toHaveBeenCalledTimes(1);
 });

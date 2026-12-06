@@ -10,11 +10,17 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   icon?: LucideIcon;
   /** Button text. Say what happens: "Try again", "Continue with Gemini". */
   children?: ReactNode;
+  /**
+   * Can't be used for now (it is being done, the hub is away). Unlike
+   * `disabled` the button keeps keyboard focus, so nothing is lost when it
+   * can be used again.
+   */
+  unavailable?: boolean;
   /** Required when there is no visible text. */
   label?: string;
 }
 
-export function Button({ variant = "secondary", icon: Icon, children, label, className, ...rest }: ButtonProps) {
+export function Button({ variant = "secondary", icon: Icon, children, label, className, unavailable = false, ...rest }: ButtonProps) {
   const iconOnly = children === undefined;
   return (
     <button
@@ -24,7 +30,9 @@ export function Button({ variant = "secondary", icon: Icon, children, label, cla
       data-icon-only={iconOnly || undefined}
       aria-label={label}
       title={iconOnly ? label : undefined}
+      aria-disabled={unavailable || undefined}
       {...rest}
+      {...(unavailable ? { onClick: (e) => e.preventDefault() } : {})}
     >
       {Icon ? <Icon size={16} strokeWidth={1.75} aria-hidden="true" /> : null}
       {children}

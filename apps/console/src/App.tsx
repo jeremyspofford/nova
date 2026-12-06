@@ -7,7 +7,7 @@ import { AppShell, clearNotSent, SessionList, StatusText } from "@nova/design-sy
 import type { Destination, SendResult, Status } from "@nova/design-system";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { needAnswer, needAnswerWords } from "./activity.ts";
-import { ActivityView, RunPage } from "./activity-screens.tsx";
+import { ActivityView, RunPage, SignOutPage } from "./activity-screens.tsx";
 import type { HubClient, HubProblem } from "./api.ts";
 import { problemOf } from "./api.ts";
 import { cleanToken } from "./auth.ts";
@@ -336,6 +336,9 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   useEffect(() => {
     if (hub.problem) onProblem(hub.problem);
   }, [hub.problem, onProblem]);
+  /** The owner asked to sign out with typed answers unsent. */
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => setLeaving(false), [route.name]);
   const onActivity = route.name === "activity" || route.name === "run";
   const activity = useActivity(client, auth.signedIn, onActivity, onProblem);
   // Counted only while it is known: a badge is never a guess.
@@ -373,6 +376,13 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
 
   const sidebarEmpty = !auth.signedIn ? "Sign in to see sessions" : loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
 
+  const signOut = () => {
+    setLeaving(false);
+    session.forget();
+    activity.store.forget();
+    auth.signOut();
+  };
+
   let main;
   if (!auth.signedIn) {
     main = (
@@ -386,6 +396,8 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onSubmit={() => void auth.submit()}
       />
     );
+  } else if (leaving && route.name === "sessions") {
+    main = <SignOutPage runs={activity.store.unsent().length} onSignOut={signOut} onStay={() => setLeaving(false)} />;
   } else if (onActivity) {
     const common = {
       state: activity.state,
@@ -398,7 +410,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
     };
     main =
       route.name === "run" ? (
-        <RunPage key={route.id} {...common} id={route.id} onAnswer={activity.store.answer} onBack={() => go({ name: "activity" })} />
+        <RunPage key={route.id} {...common} id={route.id} answers={activity.store} onBack={() => go({ name: "activity" })} />
       ) : (
         <ActivityView {...common} />
       );
@@ -475,10 +487,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onOpen={open}
         onNew={() => go({ name: "new" })}
         onRetry={() => void refresh()}
-        onSignOut={() => {
-          session.forget();
-          auth.signOut();
-        }}
+        onSignOut={() => (activity.store.unsent().length > 0 ? setLeaving(true) : signOut())}
         unreadable={hub.unreadable}
         noSeatConnected={noSeatConnected}
       />
