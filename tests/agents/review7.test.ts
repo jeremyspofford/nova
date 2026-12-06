@@ -1,13 +1,14 @@
 // Seventh PR #6 review: a coordinator that races its waits (Promise.race)
-// and then works must first await ctx.resumeWork(), which resolves once the
-// run holds its slot again, so a one-slot seat never has two calls in flight;
-// a step that reports spend while the run holds no slot and did not resume
-// fails the run (invalid-input) instead of overlapping silently; a resumed
-// coordinator that is stopped keeps its slot until its call has drained;
-// close() waits for a workspace release in flight and records it; the
-// Activity line says what the coordinator is really doing; a worker's error
-// details are checked against the error schema, and ones that fail are
-// dropped, not replaced by made-up values.
+// and then works does that work with its slot (review 8 replaced
+// ctx.resumeWork() with the scoped ctx.withSlot(fn)), so a one-slot seat
+// never has two calls in flight; a step that reports spend while the run
+// holds no slot, with no withSlot() since its previous step, fails the run
+// (invalid-input) instead of overlapping silently; a coordinator stopped
+// inside withSlot keeps its slot until its call has drained; close() waits
+// for a workspace release in flight and records it; the Activity line says
+// what the coordinator is really doing; a worker's error details are checked
+// against the error schema, and ones that fail are dropped, not replaced by
+// made-up values.
 
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -77,9 +78,9 @@ describe("finding 1: Promise.race, then work, on a one-slot seat (the review rep
       const pa = ctx.awaitSubagent(a.id);
       const pb = ctx.awaitSubagent(b.id);
       await Promise.race([pa, pb]);
-      if (resume) await ctx.resumeWork();
       // Process the first outcome with a model call on this seat.
-      await seat.call();
+      if (resume) await ctx.withSlot(() => seat.call());
+      else await seat.call();
       yield { type: "progress", note: "summarised the first", spentCents: 1 };
       await pb;
       await pa;
@@ -96,7 +97,7 @@ describe("finding 1: Promise.race, then work, on a one-slot seat (the review rep
     }
   }
 
-  it("awaiting ctx.resumeWork() first: never two seat calls in flight, and the run succeeds", async () => {
+  it("working inside ctx.withSlot() (review 8; was resumeWork()): never two seat calls in flight, and the run succeeds", async () => {
     h = harness(ONE_SEAT);
     const { seat, workers } = setup(true);
     const rt = await open(h, { workers });
@@ -108,7 +109,7 @@ describe("finding 1: Promise.race, then work, on a one-slot seat (the review rep
     expect(v.spentCents).toBe(3);
   });
 
-  it("working without resumeWork: the spend it reports while slotless fails the run with invalid-input, charged", async () => {
+  it("working outside withSlot: the spend it reports while slotless fails the run with invalid-input, charged", async () => {
     h = harness(ONE_SEAT);
     const { seat, workers } = setup(false);
     const rt = await open(h, { workers });
@@ -117,7 +118,7 @@ describe("finding 1: Promise.race, then work, on a one-slot seat (the review rep
     const v = must(await rt.get(run.id));
     expect(v.run.status).toBe("failed");
     expect(v.error?.code).toBe("invalid-input");
-    expect(v.error?.details).toEqual({ issues: [{ path: "/spentCents", message: "reported while the run held no slot: await ctx.resumeWork() before working" }] });
+    expect(v.error?.details).toEqual({ issues: [{ path: "/spentCents", message: "reported while the run held no slot: do machine or seat work inside ctx.withSlot()" }] });
     expect(v.spentCents).toBeGreaterThanOrEqual(1);
   });
 
@@ -132,7 +133,7 @@ describe("finding 1: Promise.race, then work, on a one-slot seat (the review rep
       const a = must(await ctx.spawnSubagent({ worker: "sub", goal: "a", budget: { limitCents: 10 }, key: "a" }));
       const b = must(await ctx.spawnSubagent({ worker: "sub", goal: "b", budget: { limitCents: 10 }, key: "b" }));
       await Promise.all([ctx.awaitSubagent(a.id), ctx.awaitSubagent(b.id)]);
-      await ctx.resumeWork(); // holds the slot already: resolves at once
+      await ctx.withSlot(async () => {}); // holds the slot already: runs at once
       yield { type: "result", summary: "both" };
     }, { seat: {} });
     const rt = await open(h, { workers: [sub, coord] });
@@ -157,11 +158,12 @@ describe("finding 1: a resumed coordinator that is stopped keeps its slot until 
       const a = must(await ctx.spawnSubagent({ worker: "sub", goal: "a", budget: { limitCents: 10 }, input: { total: 5 }, key: "a" }));
       const b = must(await ctx.spawnSubagent({ worker: "sub", goal: "b", budget: { limitCents: 10 }, input: { total: 1 }, key: "b" }));
       await Promise.race([ctx.awaitSubagent(a.id), ctx.awaitSubagent(b.id)]);
-      await ctx.resumeWork();
       // A model call that ignores the abort.
-      coordInFlight = true;
-      await new Promise<void>((r) => (release = r));
-      coordInFlight = false;
+      await ctx.withSlot(async () => {
+        coordInFlight = true;
+        await new Promise<void>((r) => (release = r));
+        coordInFlight = false;
+      });
       yield { type: "spend", spentCents: 5 };
       yield { type: "result", summary: "x" };
     });
@@ -205,8 +207,7 @@ describe("finding 3: the Activity line says what the coordinator is doing", () =
       yield { type: "progress", note: "fanned out" };
       const pb = ctx.awaitSubagent(b.id);
       await Promise.race([ctx.awaitSubagent(a.id), pb]);
-      await ctx.resumeWork();
-      await new Promise<void>((r) => (gate = r));
+      await ctx.withSlot(() => new Promise<void>((r) => (gate = r)));
       yield { type: "progress", note: "summarised a" };
       await ctx.awaitSubagent(b.id);
       yield { type: "result", summary: "done" };
@@ -219,26 +220,26 @@ describe("finding 3: the Activity line says what the coordinator is doing", () =
     expect(must(await rt.get(c.id)).doing).toBe("waiting for 2 subagent(s)");
     pacer.release(1); // a finishes; b still has work and holds a slot; a's slot is free
     await settle();
-    // Resumed with a's slot: it is working, not waiting.
+    // Inside withSlot with a's slot: it is working, not waiting.
     expect(gate).toBeDefined();
     expect(must(await rt.get(c.id)).doing).toBe("fanned out");
     void ctxRef;
     gate!();
     await settle();
-    // Its step gave the slot up; it waits on b.
-    expect(must(await rt.get(c.id)).doing).toBe("waiting for 1 subagent(s)");
+    // The callback gave the slot up; its step is applied once b is in.
+    expect(must(await rt.get(c.id)).doing).toBe("waiting for 1 subagent(s) before its next step");
     pacer.release(5);
     await settle();
     expect(must(await rt.get(c.id)).run.status).toBe("succeeded");
   });
 
-  it("says it waits for a free slot while resumeWork waits", async () => {
+  it("says it waits for a free slot while withSlot waits for one", async () => {
     const pacer = new Pacer();
     const coord = worker("coord", async function* (ctx) {
       const a = must(await ctx.spawnSubagent({ worker: "sub", goal: "a", budget: { limitCents: 10 }, input: { total: 2 }, key: "a" }));
       const pa = ctx.awaitSubagent(a.id); // gives the slot up; a takes it
       await new Promise((r) => setImmediate(r));
-      await ctx.resumeWork(); // a holds the only slot
+      await ctx.withSlot(async () => {}); // a holds the only slot
       yield { type: "progress", note: "back" };
       must(await pa);
       yield { type: "result", summary: "done" };

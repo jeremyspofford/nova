@@ -9,7 +9,7 @@ import type { AgentRuntimePort, HandoffHandler } from "@nova/contracts/ports/age
 import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { openCoreRuntime } from "./core-runtime.ts";
-import { checkDailyCapLateSpend, checkFanOut, checkRaceThenWork, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, checkWorkspaceRelease, type MakeRuntime } from "./suite.ts";
+import { checkDailyCapLateSpend, checkFanOut, checkRaceThenWait, checkRaceThenWork, checkHandoffs, checkNoStrandedRuns, checkOneCallPerRun, checkSlots, checkWorkspaceRelease, type MakeRuntime } from "./suite.ts";
 
 /** Wraps every worker's run(); the runtime underneath is the real one. */
 function withWorkers(wrap: (w: AgentWorker, rt: () => AgentRuntimePort) => AgentWorker): MakeRuntime {
@@ -69,14 +69,68 @@ describe("the agent runtime contract suite fails broken runtimes", () => {
     const v = await checkFanOut(make);
     expect(v).toContainEqual(expect.stringMatching(/on a one-slot machine: a coordinator waiting on two subagents with Promise.all did not finish/));
     expect(v).toContainEqual(expect.stringMatching(/on one shared seat: a coordinator waiting on two subagents with Promise.all did not finish/));
+    expect(await checkRaceThenWait(make)).toContainEqual(expect.stringMatching(/one-slot machine, then Promise.all: a coordinator that raced, worked and waited again did not finish/));
   });
 
-  it("a runtime whose resumeWork() does not wait for the slot (the seventh review's overlap)", async () => {
+  it("a runtime whose withSlot() does not wait for the slot (the seventh review's overlap)", async () => {
     const make = withWorkers((w) => ({
       ...w,
-      run: (ctx: WorkContext) => w.run({ ...ctx, resumeWork: async () => {} }),
+      run: (ctx: WorkContext) => w.run({ ...ctx, withSlot: <T>(fn: () => Promise<T>) => fn() }),
     }));
     expect(await checkRaceThenWork(make)).toContainEqual(expect.stringMatching(/2 seat calls were in flight at once on a seat with one slot/));
+  });
+
+  it("a runtime that keeps the slot after a withSlot() callback settled (the eighth review's deadlock)", async () => {
+    // Every callback leaves the slot held until the call is abandoned, the
+    // way the seventh review's resumeWork() kept it up to some later event:
+    // a coordinator that then awaits its original pending promise (or
+    // Promise.all) holds the slot its subagent needs.
+    const make = withWorkers((w) => ({
+      ...w,
+      run: (ctx: WorkContext) =>
+        w.run({
+          ...ctx,
+          // A second callback opened inside the first keeps the slot after it.
+          withSlot: <T>(fn: () => Promise<T>) =>
+            ctx.withSlot(async () => {
+              const r = await fn();
+              void ctx.withSlot(() => new Promise<void>((done) => ctx.signal.addEventListener("abort", () => done(), { once: true }))).catch(() => {});
+              return r;
+            }),
+        }),
+    }));
+    const v = await checkRaceThenWait(make);
+    expect(v).toContainEqual(expect.stringMatching(/one-slot machine, then the original promise: a coordinator that raced, worked and waited again did not finish/));
+    expect(v).toContainEqual(expect.stringMatching(/one-slot machine, then Promise.all: a coordinator that raced, worked and waited again did not finish/));
+    expect(v).toContainEqual(expect.stringMatching(/one shared seat, then the original promise: a coordinator that raced, worked and waited again did not finish/));
+  });
+
+  it("a runtime that loses a subagent's outcome across a restart", async () => {
+    // Opened again over the same files, its awaitSubagent never answers for
+    // a subagent that had finished before the restart.
+    const opens = new Map<string, number>();
+    const make: MakeRuntime = async (c) => {
+      const n = (opens.get(c.dataDir) ?? 0) + 1;
+      opens.set(c.dataDir, n);
+      let runtime: AgentRuntimePort | undefined;
+      const workers = c.workers.map((w): AgentWorker => ({
+        ...w,
+        run: (ctx: WorkContext) =>
+          w.run({
+            ...ctx,
+            awaitSubagent: async (id: string) => {
+              const v = await runtime!.get(id);
+              if (n > 1 && v.ok && ["succeeded", "failed", "cancelled"].includes(v.value.run.status)) return new Promise<never>(() => {});
+              return ctx.awaitSubagent(id);
+            },
+          }),
+      }));
+      const rt = await openCoreRuntime(c, workers);
+      runtime = rt;
+      return { runtime: rt, tick: () => rt.tick(), close: () => rt.close() };
+    };
+    const v = await checkRaceThenWait(make);
+    expect(v).toEqual([expect.stringMatching(/a restart in the middle, then the original promise: a coordinator that raced, worked and waited again did not finish/)]);
   });
 
   it("a runtime that never releases a finished run's workspace", async () => {

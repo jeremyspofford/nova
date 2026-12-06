@@ -116,20 +116,43 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   `close()` waits for a release in flight and records it. `doing` follows
   the slot state. `foreignError` checks each kept detail against
   ERROR_DETAIL_RULES and removes fromWire's defaults.
+- PR #6 eighth review fixes (2026-12-06): main (487ebce, #5 memory) merged in
+  first. Blocking: after Promise.race + resumeWork(), `await` on the ORIGINAL
+  pending promise held the only slot forever (also Promise.all after the
+  race, shared seat, across a restart). `resumeWork()` is gone; the slot is
+  scoped: `WorkContext.withSlot(fn)` runs fn holding the slot and gives it
+  back when fn settles; while waits are pending the run holds a slot ONLY
+  inside callbacks (Live.slotHolders), so no await order outside one can
+  hold it. Spend from a slotless step is legitimate when a withSlot()
+  callback ran since the previous step (finding 3); none since = still
+  invalid-input. Stall detection: a running coordinator holding its slot
+  with waits pending while its own subagents are queued on that slot for
+  `stallAfterMs` (default 10 min) -> health degraded "coordinator-stall", a
+  log line, `doing` "stalled: ...". `doing` also says "waiting for a free
+  slot" when the last outcome is ready but the slot is taken, and "waiting
+  for N subagent(s) before its next step" when a yielded step waits.
+  Known limit (finding 4, documented in the worker port): free work done
+  outside withSlot() while waits are pending is invisible to the runtime.
+  Contract: `checkRaceThenWait` (one-slot P3, Promise.all after race, shared
+  seat, restart mid-pattern) + 3 broken runtimes (withSlot that does not
+  wait, slot kept after the callback, outcome lost across a restart); the
+  worker suite's withSlot stub records calls (callbacks still running at
+  the end, calls after abort) + 2 broken workers. `tests/agents/review8.test.ts`
+  ports the reviewer's probes and fuzz (FUZZ_SEEDS, default 6; 60 run locally).
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
   `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
   third review: read-only runs/ repros, port Results, live work and budget
   stops under a failing disk, slot holds, handoff seq, slotless steps,
   running time), `review4.test.ts` (9, fourth review), `review5.test.ts` (11,
   fifth review), `review6.test.ts` (18, sixth review), `review7.test.ts` (11, seventh
-  review), `run-files.test.ts`
+  review), `review8.test.ts` (8 + 6 fuzz seeds, eighth review), `run-files.test.ts`
   (4, directory fsync), `crash.test.ts` (2:
   a crash after every write, spend exact, no duplicate subagent), API e2e,
-  `tests/contract/agent-runtime/` (runtime port suite, 15 incl. "no run
+  `tests/contract/agent-runtime/` (runtime port suite, 16 incl. "no run
   running without a worker, also when writes fail", "one run never has
   two calls of run() at work", "Promise.all fan-out never deadlocks" and
-  "workspaces released once the last call ended" and "Promise.race then
-  work via resumeWork", + 9 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
+  "workspaces released once the last call ended", "Promise.race then
+  work inside withSlot" and "race, work, wait again never deadlocks", + 11 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
   count-files, counter, paidCalls, fakeSeatWorker + broken workers),
   workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
   (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from
@@ -343,7 +366,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #6 phase1/agent-runtime -> main. Background agent runtime. main (487ebce, through #5) merged in 2026-12-06; review 8 fixes in progress.
+- #6 phase1/agent-runtime -> main. Background agent runtime. main (487ebce, through #5) merged in 2026-12-06; review 8 fixed (scoped withSlot slot, stall detection) and pushed; awaiting re-review.
 - #5 phase1/memory-files: MERGED (487ebce).
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
 - #8 phase1/console (on #7, merges #3). Console chat UI.

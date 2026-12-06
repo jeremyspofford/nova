@@ -3,12 +3,12 @@
 
 import { describe, expect, it } from "vitest";
 import { NovaRateLimitedError } from "@nova/contracts/errors/errors";
-import type { WorkStep } from "@nova/contracts/ports/agent-worker.port";
+import type { WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
 import { worker } from "../../agents/support.ts";
 import { checkAbort, checkFinishes, checkUsageLimit, type WorkerSubject } from "./suite.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const subject = (run: () => AsyncGenerator<WorkStep>, extra: Partial<WorkerSubject> = {}): WorkerSubject => ({
+const subject = (run: (ctx: WorkContext) => AsyncGenerator<WorkStep>, extra: Partial<WorkerSubject> = {}): WorkerSubject => ({
   worker: worker("broken", run),
   finishing: {},
   long: {},
@@ -91,5 +91,25 @@ describe("the agent worker contract suite fails broken workers", () => {
   it("a seat worker with no usage-limit scenario", async () => {
     const s: WorkerSubject = { worker: worker("seat", async function* () { yield { type: "result", summary: "x" }; }, { seat: {} }), finishing: {}, long: {} };
     expect(await checkUsageLimit(s)).toEqual([expect.stringMatching(/no usageLimit scenario/)]);
+  });
+
+  it("a worker that leaves a withSlot() callback running after its result (it would hold a slot)", async () => {
+    const s: WorkerSubject = {
+      worker: worker("leaky", async function* (ctx) {
+        void ctx.withSlot(() => sleep(1000));
+        yield { type: "result", summary: "done" };
+      }),
+      finishing: {}, long: {}, finishBoundMs: 500,
+    };
+    expect(await checkFinishes(s)).toEqual([expect.stringMatching(/1 withSlot\(\) callback\(s\) were still running when the run ended/)]);
+  });
+
+  it("a worker that goes on working through withSlot() after its abort", async () => {
+    const s = subject(async function* (ctx) {
+      await sleep(20);
+      await ctx.withSlot(() => sleep(1));
+      yield { type: "result", summary: "late" };
+    });
+    expect(await checkAbort(s)).toEqual([expect.stringMatching(/called withSlot\(\) 1 time\(s\) after its abort/)]);
   });
 });

@@ -16,18 +16,21 @@
 // - A run occupies a slot while it is running and not waiting on subagents.
 //   Slots are counted per machine, per seat and per provider; the pump starts
 //   queued runs oldest first while slots, seats, pacing and live owner work
-//   allow. A coordinator holds no slot while any of its awaitSubagent calls
-//   is pending (so Promise.all over its subagents never keeps a slot they
-//   need): an outcome that leaves other waits pending is handed over without
-//   a slot; the last one, and any step the run yields, only once it has a
-//   slot back. The worker makes its model and tool calls itself, so one
-//   that works while a wait is pending (after Promise.race) first awaits
-//   ctx.resumeWork(): the pump gives the slot back as soon as one is free,
-//   and the run keeps it up to its next step (or awaitSubagent on a
-//   subagent still at work), where it gives it up again while waits are
-//   pending. Spend a step reports while the run holds no slot and did not
-//   resume is charged, then fails the run (invalid-input): it is paid work
-//   done without the slot.
+//   allow. While any of a coordinator's awaitSubagent calls is pending it
+//   holds a slot only inside ctx.withSlot() callbacks (slotHolders): the
+//   slot is scoped to the callback and goes back when it settles, so no
+//   order of awaits outside one (Promise.all, Promise.race, the original
+//   promise again) keeps a slot its subagents need. An outcome that leaves
+//   other waits pending is handed over without a slot; the last one, and
+//   any step the run yields, only once it has a slot back. The worker makes
+//   its model and tool calls itself, so one that works while a wait is
+//   pending does it inside withSlot(), which the pump grants as soon as a
+//   slot is free. Spend a slotless step reports is charged; it fails the
+//   run (invalid-input) when no withSlot() callback ran since the previous
+//   step: paid work done without the slot. A coordinator that keeps its
+//   slot while its own subagents wait for it (it awaits one inside
+//   withSlot) is reported past stallAfterMs: health degraded
+//   (coordinator-stall), RunView.doing "stalled: ...".
 // - A worker is pulled one step at a time. Pausing, preempting, pacing,
 //   parking, migrating and stopping all work the same way: bump the run's
 //   generation, abort its signal, and later call run() again from the last
@@ -174,6 +177,12 @@ export interface AgentRuntimeOptions {
   /** Housekeeping interval (pacing roll-over, cooldowns, duration caps, retention). Default 30 s. */
   tickMs?: number;
   /**
+   * A coordinator holding its slot (inside withSlot) while its own subagents
+   * wait for that slot this long is reported: health degraded with the code
+   * coordinator-stall, and RunView.doing says so. Default 10 minutes.
+   */
+  stallAfterMs?: number;
+  /**
    * How long an abandoned call of worker.run() gets to report its last spend
    * after its signal aborts (real time). Spend it reports later is still
    * charged. Default 5 s.
@@ -246,14 +255,28 @@ interface Live {
    * its workspace.
    */
   previous?: Call;
-  /** Holds a slot (running and not waiting on subagents). */
+  /**
+   * Holds a slot: running with no subagent wait pending, or inside a
+   * withSlot() callback (slotHolders > 0) while waits are pending.
+   */
   active: boolean;
+  /** withSlot() callbacks of the current call holding the slot now. */
+  slotHolders: number;
+  /** withSlot() calls waiting for the slot to come back. */
+  slotRequests?: Array<{ grant: () => void; refuse: (e: NovaError) => void }>;
+  /**
+   * A withSlot() callback ran since the run's previous step: spend a
+   * slotless step reports is then legitimate (earned with the slot).
+   */
+  slotWorked: boolean;
+  /** Since when it holds a slot its own subagents wait for, with waits pending (coordinator-stall). */
+  stalledSince?: number;
+  /** The stall was reported (logged) once it passed the bound. */
+  stallReported?: boolean;
   /** Subagent id -> the coordinator's pending awaitSubagent. */
   awaiting: Map<string, Waiter>;
   /** A step the run yielded while it held no slot, waiting for the slot to come back. */
   slotWaiter?: () => void;
-  /** Pending ctx.resumeWork() calls: resolved once the run holds its slot again. */
-  resumers?: Array<() => void>;
   /** When the run last started running, or the time up to it was last counted (runningMs). */
   runningSince?: number;
   /** The id of the latest agent.handoff event published, and the handoff it carries. */
@@ -270,7 +293,7 @@ const DAY_MS = 24 * 3600_000;
 const MIN_RETAIN_MS = 2 * DAY_MS;
 const SOURCE = { kind: "core", id: "agent-runtime" } as const;
 /** The fixed issue of a run failed for spend reported while it held no slot. */
-const SLOTLESS_SPEND = "reported while the run held no slot: await ctx.resumeWork() before working";
+const SLOTLESS_SPEND = "reported while the run held no slot: do machine or seat work inside ctx.withSlot()";
 
 export function namespaceWithin(ns: string, allowed: readonly string[]): boolean {
   return allowed.some((a) => ns === a || ns.startsWith(`${a}/`));
@@ -453,6 +476,7 @@ export class AgentRuntime implements AgentRuntimePort {
   readonly #validateRun: ((input: unknown) => Result<Run>) | undefined;
   readonly #seatCooldownMs: number;
   readonly #tickMs: number;
+  readonly #stallAfterMs: number;
   readonly #abortDrainMs: number;
   readonly #retainMs: number;
   readonly #log: (line: string) => void;
@@ -527,6 +551,7 @@ export class AgentRuntime implements AgentRuntimePort {
     this.#validateRun = options.validateRun;
     this.#seatCooldownMs = options.seatCooldownMs ?? 15 * 60_000;
     this.#tickMs = options.tickMs ?? 30_000;
+    this.#stallAfterMs = options.stallAfterMs ?? 600_000;
     this.#abortDrainMs = options.abortDrainMs ?? 5_000;
     this.#retainMs = options.retainFinishedMs ?? 30 * DAY_MS;
     if (!(this.#retainMs >= MIN_RETAIN_MS)) throw new Error(`agent runtime: retainFinishedMs must be at least ${MIN_RETAIN_MS} (two days)`);
@@ -553,7 +578,7 @@ export class AgentRuntime implements AgentRuntimePort {
     for (const file of records) {
       const seq = file.checkpointSeq ?? 0;
       committed.set(file.run.id, seq);
-      rt.#runs.set(file.run.id, { file, generation: 0, active: false, awaiting: new Map(), checkpointSeq: seq, order: ++rt.#order });
+      rt.#runs.set(file.run.id, { file, generation: 0, active: false, slotHolders: 0, slotWorked: false, awaiting: new Map(), checkpointSeq: seq, order: ++rt.#order });
       if (file.run.kind === "subagent") rt.#indexChild(file.run.parentRunId, file.run.id);
       if (file.spendDay?.day === today) spentToday += file.spendDay.cents;
     }
@@ -837,6 +862,10 @@ export class AgentRuntime implements AgentRuntimePort {
     if (this.#closed) return { status: "unhealthy", checkedAt, message: "the agent runtime is shut down" };
     if (this.#fault !== undefined) return { status: "degraded", checkedAt, message: `the agent runtime could not write its run files (${this.#fault}); it retries every tick` };
     if (this.unreadable.size > 0) return { status: "degraded", checkedAt, message: `${this.unreadable.size} run file(s) could not be read` };
+    const stalled = this.#stalled();
+    if (stalled > 0) {
+      return { status: "degraded", checkedAt, message: `${stalled} coordinator run(s) hold a slot their own subagents wait for (coordinator-stall: a worker awaits a subagent inside withSlot)` };
+    }
     return { status: "healthy", checkedAt };
   }
 
@@ -1019,7 +1048,7 @@ export class AgentRuntime implements AgentRuntimePort {
       this.#noteFault(`spawning ${run.id}`, e);
       return err(this.#unavailable());
     }
-    const live: Live = { file, generation: 0, active: false, awaiting: new Map(), checkpointSeq: 0, order: ++this.#order };
+    const live: Live = { file, generation: 0, active: false, slotHolders: 0, slotWorked: false, awaiting: new Map(), checkpointSeq: 0, order: ++this.#order };
     this.#runs.set(run.id, live);
     // No goal: it is the owner's words and stays in the run record (ADR 0001).
     const common = { runId: run.id, approvalTier: run.approvalTier, budget: { ...run.budget }, machine };
@@ -1103,7 +1132,7 @@ export class AgentRuntime implements AgentRuntimePort {
    * pump queues it to resume from its last checkpoint.
    */
   #orphaned(live: Live): boolean {
-    return live.file.run.status === "running" && !live.active && live.awaiting.size === 0 && live.slotWaiter === undefined && !live.resumers?.length;
+    return live.file.run.status === "running" && !live.active && live.awaiting.size === 0 && live.slotWaiter === undefined && !live.slotRequests?.length;
   }
 
   #pumpOnce(): void {
@@ -1173,34 +1202,36 @@ export class AgentRuntime implements AgentRuntimePort {
         this.#tryRun(live, "re-queueing it", () => this.#requeueOrphan(live));
       }
     }
-    // Subagent outcomes, steps yielded without a slot, and resumeWork()
-    // calls. A coordinator holds no slot while any of its waits is pending:
-    // with Promise.all over several subagents, the ones still at work may
-    // need the very slot it held. So an outcome that leaves other waits
-    // pending is handed over without a slot. The last outcome, and a step
-    // the run yielded without a slot, wait until none of its waits is
-    // pending and a slot is free: a coordinator racing its waits gets no
-    // step applied without a slot. A coordinator that asked to work again
-    // (ctx.resumeWork(), after Promise.race) gets its slot back as soon as
-    // one is free, waits pending or not: the worker does its model and tool
-    // calls itself, so this is how they stay inside the limits.
+    // Subagent outcomes, steps yielded without a slot, and withSlot()
+    // calls. A coordinator holds no slot while any of its waits is pending,
+    // except inside withSlot() callbacks: with Promise.all over several
+    // subagents, the ones still at work may need the very slot it held. So
+    // an outcome that leaves other waits pending is handed over without a
+    // slot. The last outcome, and a step the run yielded without a slot,
+    // wait until none of its waits is pending and a slot is free: a
+    // coordinator racing its waits gets no step applied without a slot. A
+    // withSlot() call gets the slot as soon as one is free, waits pending or
+    // not, and gives it back when its callback settles: the worker does its
+    // model and tool calls itself, so this is how they stay inside the
+    // limits, and why the slot is scoped to a callback rather than held
+    // until the worker happens to do something next.
     for (const live of this.#sorted()) {
       if (live.file.run.status !== "running") continue;
       const ready = [...live.awaiting].filter(([, w]) => w.ready);
       const pending = live.awaiting.size - ready.length;
-      const resuming = (live.resumers?.length ?? 0) > 0;
+      const requesting = (live.slotRequests?.length ?? 0) > 0;
       if (pending > 0) {
         this.#handOver(live, ready);
-        if (resuming && this.#takeSlot(live)) this.#resumed(live);
+        if (requesting && this.#takeSlot(live)) this.#grantSlot(live);
         continue;
       }
-      if (ready.length === 0 && live.slotWaiter === undefined && !resuming) continue;
+      if (ready.length === 0 && live.slotWaiter === undefined && !requesting) continue;
       if (!this.#takeSlot(live)) continue;
       this.#handOver(live, ready);
       const step = live.slotWaiter;
       delete live.slotWaiter;
       step?.();
-      this.#resumed(live);
+      this.#grantSlot(live);
     }
     // Queued runs, oldest first.
     for (const live of this.#sorted()) {
@@ -1219,6 +1250,7 @@ export class AgentRuntime implements AgentRuntimePort {
       delete live.waiting;
       this.#tryRun(live, "starting it", () => this.#start(live, b.place));
     }
+    this.#checkStalls(now);
   }
 
   /** Gives a running run its slot back when it has none and one is free. False when none is. */
@@ -1229,11 +1261,84 @@ export class AgentRuntime implements AgentRuntimePort {
     return true;
   }
 
-  /** Resolves the run's pending resumeWork() calls (it holds its slot, or stopped being worked). */
-  #resumed(live: Live): void {
-    const resumers = live.resumers;
-    delete live.resumers;
-    for (const r of resumers ?? []) r();
+  /** Starts the run's waiting withSlot() callbacks: it holds its slot now. */
+  #grantSlot(live: Live): void {
+    const requests = live.slotRequests;
+    delete live.slotRequests;
+    for (const r of requests ?? []) {
+      live.slotHolders++;
+      r.grant();
+    }
+  }
+
+  /** Refuses the run's waiting withSlot() calls: it stopped being worked. */
+  #refuseSlot(live: Live): void {
+    const requests = live.slotRequests;
+    delete live.slotRequests;
+    for (const r of requests ?? []) r.refuse(new NovaConflictError("this run is no longer running"));
+  }
+
+  /** Subagents still at work that this run waits on. */
+  #atWork(live: Live): number {
+    let n = 0;
+    for (const w of live.awaiting.values()) if (!w.ready) n++;
+    return n;
+  }
+
+  /**
+   * Gives the slot up while waits are pending and no withSlot() callback
+   * holds it: from then on, only a callback holds a slot for it.
+   */
+  #releaseIdleSlot(live: Live): void {
+    if (live.active && live.slotHolders === 0 && this.#atWork(live) > 0) {
+      live.active = false;
+      this.#pump();
+    }
+  }
+
+  /**
+   * Its own subagents waiting (queued) for a slot it holds while it waits on
+   * them: what a coordinator that awaits a subagent inside withSlot() does.
+   */
+  #blockedChildren(live: Live): number {
+    if (!live.active || this.#atWork(live) === 0) return 0;
+    const run = live.file.run;
+    const machine = run.machine ?? this.#defaultMachine;
+    const provider = run.seat === undefined ? undefined : this.#seats.get(run.seat)?.provider;
+    let n = 0;
+    for (const [childId, w] of live.awaiting) {
+      if (w.ready) continue;
+      const c = this.#runs.get(childId);
+      const why = c?.file.run.status === "queued" ? c.waiting : undefined;
+      if (!why) continue;
+      if ((why.code === "machine-full" && why.machine === machine)
+        || (why.code === "seat-full" && run.seat !== undefined && why.seat === run.seat)
+        || (why.code === "provider-full" && provider !== undefined && why.provider === provider)) n++;
+    }
+    return n;
+  }
+
+  /** Marks (and logs, once) coordinators holding a slot their own subagents wait for, past stallAfterMs. */
+  #checkStalls(now: number): void {
+    for (const live of this.#runs.values()) {
+      if (live.file.run.status !== "running" || this.#blockedChildren(live) === 0) {
+        delete live.stalledSince;
+        delete live.stallReported;
+        continue;
+      }
+      live.stalledSince ??= now;
+      if (!live.stallReported && now - live.stalledSince >= this.#stallAfterMs) {
+        live.stallReported = true;
+        this.#log(`${live.file.run.id}: holds its slot while its own subagents wait for it, for ${Math.round((now - live.stalledSince) / 1000)} s (coordinator-stall: it awaits a subagent inside withSlot)`);
+      }
+    }
+  }
+
+  /** Runs reported as stalled (coordinator-stall). */
+  #stalled(): number {
+    let n = 0;
+    for (const live of this.#runs.values()) if (live.stallReported && live.stalledSince !== undefined) n++;
+    return n;
   }
 
   /** Hands finished subagents' outcomes to the coordinator's pending waits. */
@@ -1563,12 +1668,17 @@ export class AgentRuntime implements AgentRuntimePort {
         break;
       }
       let step = next.value;
+      // Spend this step reports was earned with the slot when the run holds
+      // it now, or a withSlot() callback ran since its previous step (one
+      // still running may report its spend in a later step).
+      const earned = live.slotWorked || live.active;
+      live.slotWorked = live.slotHolders > 0;
       if (!live.active) {
-        // A step from a run that gave its slot up (it called awaitSubagent
-        // and did not wait, nor await resumeWork()): applied only once it
-        // has a slot again. Its spend counts now, toward the run's envelope
-        // and the day's cap (written with the run record), so waiting for a
-        // slot never lets a run spend past either.
+        // A step from a run that holds no slot (waits are pending and no
+        // withSlot() callback is running): applied only once it has a slot
+        // again. Its spend counts now, toward the run's envelope and the
+        // day's cap (written with the run record), so waiting for a slot
+        // never lets a run spend past either.
         const cents = step.spentCents;
         if (cents !== undefined && Number.isInteger(cents) && cents > 0) {
           try {
@@ -1584,17 +1694,20 @@ export class AgentRuntime implements AgentRuntimePort {
             await this.#drainAbandoned(live, call, iterator, undefined);
             return;
           }
-          // Spend reported without the slot is paid work done without it:
-          // the worker broke the port (work while a wait is pending needs
-          // ctx.resumeWork() first), and the seat or machine limit may have
-          // been overrun. The run fails rather than go on overlapping.
+        }
+        // Spend reported when the run held no slot at all since its previous
+        // step is paid work done without it: the worker broke the port (work
+        // while a wait is pending goes inside ctx.withSlot()), and the seat
+        // or machine limit may have been overrun. The run fails rather than
+        // go on overlapping.
+        if (!earned && cents !== undefined && Number.isInteger(cents) && cents > 0) {
           try {
             this.#finish(live, { status: "failed", error: new NovaInvalidInputError("the worker reported spend while the run held no slot", [{ path: "/spentCents", message: SLOTLESS_SPEND }]) });
           } catch (e) {
             await this.#storageFault(live, gen, e, call, iterator);
             return;
           }
-          this.#log(`${live.file.run.id}: the worker reported spend while the run held no slot (it did not await resumeWork()); failed`);
+          this.#log(`${live.file.run.id}: the worker reported spend while the run held no slot since its previous step (work outside withSlot()); failed`);
           call.workerEnd = Promise.resolve(iterator.return?.()).then(() => {}, () => {});
           break;
         }
@@ -1618,14 +1731,8 @@ export class AgentRuntime implements AgentRuntimePort {
         call.workerEnd = Promise.resolve(iterator.return?.()).then(() => {}, () => {});
         break;
       }
-      // A run that resumed work while waits are still pending holds its slot
-      // up to its next step: then it gives it up again, so a later await on
-      // a pending wait never keeps a slot its subagents need. More work
-      // needs resumeWork() again.
-      if (live.active && [...live.awaiting.values()].some((w) => !w.ready)) {
-        live.active = false;
-        this.#pump();
-      }
+      // While waits are pending only a withSlot() callback holds the slot.
+      this.#releaseIdleSlot(live);
     }
     this.#pump();
   }
@@ -1651,7 +1758,7 @@ export class AgentRuntime implements AgentRuntimePort {
         return ok(structuredClone(r.value.file.run));
       },
       awaitSubagent: (childId: string) => this.#awaitSubagent(live, gen, childId),
-      resumeWork: () => this.#resumeWork(live, gen),
+      withSlot: <T>(fn: () => Promise<T>) => this.#withSlot(live, gen, fn),
     };
   }
 
@@ -1680,24 +1787,45 @@ export class AgentRuntime implements AgentRuntimePort {
       live.awaiting.set(childId, waiter);
     }
     // Waiting on a subagent still at work costs nothing: the slot goes to
-    // someone else meanwhile. Waiting on one that finished keeps the slot.
-    if (!waiter.ready) live.active = false;
+    // someone else meanwhile, unless a withSlot() callback holds it (then it
+    // goes when the callback settles). Waiting on one that finished keeps it.
+    if (!waiter.ready && live.slotHolders === 0) live.active = false;
     queueMicrotask(() => this.#pump());
     return waiter.promise;
   }
 
   /**
-   * ctx.resumeWork(): resolves once the run holds its slot again (at once
-   * when it does). The pump gives it back as soon as one is free, also while
-   * waits are pending. A run that stopped being worked (this call abandoned,
-   * the runtime closed) resolves at once: its signal is aborted.
+   * ctx.withSlot(fn): runs fn holding the run's slot, at once when it holds
+   * it (no wait pending, or another callback running), otherwise once the
+   * pump gives the slot back, also while waits are pending. The slot goes
+   * back when fn settles, unless the run keeps it anyway (no wait pending,
+   * or another callback still running). A run that stopped being worked
+   * (this call abandoned, the runtime closed) is refused: its signal is
+   * aborted. A callback of an abandoned call settling later changes
+   * nothing: the abandon took the slot (as a hold until the call drained).
    */
-  #resumeWork(live: Live, gen: number): Promise<void> {
-    if (live.generation !== gen || this.#closed || live.active) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      (live.resumers ??= []).push(resolve);
-      queueMicrotask(() => this.#pump());
-    });
+  async #withSlot<T>(live: Live, gen: number, fn: () => Promise<T>): Promise<T> {
+    if (live.generation !== gen || this.#closed) throw new NovaConflictError("this run is no longer running");
+    if (live.active) {
+      live.slotHolders++;
+    } else {
+      await new Promise<void>((grant, refuse) => {
+        (live.slotRequests ??= []).push({ grant, refuse });
+        queueMicrotask(() => this.#pump());
+      });
+      // Granted, then abandoned before fn could start: the abandon took the slot.
+      if (live.generation !== gen) throw new NovaConflictError("this run is no longer running");
+    }
+    // Granted: slotHolders counts this callback.
+    live.slotWorked = true;
+    try {
+      return await fn();
+    } finally {
+      if (live.generation === gen) {
+        live.slotHolders--;
+        this.#releaseIdleSlot(live);
+      }
+    }
   }
 
   /**
@@ -2050,12 +2178,15 @@ export class AgentRuntime implements AgentRuntimePort {
     live.abort?.abort();
     delete live.abort;
     live.active = false;
+    live.slotHolders = 0;
+    delete live.stalledSince;
+    delete live.stallReported;
     for (const w of live.awaiting.values()) w.resolve(err(new NovaConflictError("this run is no longer running")));
     live.awaiting.clear();
     const step = live.slotWaiter;
     delete live.slotWaiter;
     step?.();
-    this.#resumed(live);
+    this.#refuseSlot(live);
   }
 
   // ---------------------------------------------------------------- helpers
@@ -2272,11 +2403,24 @@ export class AgentRuntime implements AgentRuntimePort {
       case "running": {
         // From the slot state, which the port ties to what the worker may
         // do: holding its slot it is working; without it, it is waiting on
-        // the subagents still at work (work needs resumeWork() first).
-        const atWork = [...live.awaiting.values()].filter((w) => !w.ready).length;
-        doing = live.slotWaiter !== undefined || (live.resumers?.length ?? 0) > 0
-          ? "waiting for a free slot to continue"
-          : !live.active && atWork > 0 ? `waiting for ${atWork} subagent(s)` : run.progress ?? run.goal;
+        // the subagents still at work, or for a slot to continue (a step, a
+        // withSlot() call or its last outcome is ready).
+        const atWork = this.#atWork(live);
+        const blocked = this.#blockedChildren(live);
+        if (blocked > 0 && live.stalledSince !== undefined && this.#clock.now() - live.stalledSince >= this.#stallAfterMs) {
+          doing = `stalled: holding its slot while ${blocked} of its subagent(s) wait for it (coordinator-stall)`;
+        } else if (!live.active && (live.slotRequests?.length ?? 0) > 0) {
+          // withSlot() waits for a slot (also while waits are pending).
+          doing = "waiting for a free slot to continue";
+        } else if (!live.active && atWork > 0) {
+          // A step it yielded is applied only once none of its waits is pending.
+          doing = live.slotWaiter !== undefined ? `waiting for ${atWork} subagent(s) before its next step` : `waiting for ${atWork} subagent(s)`;
+        } else if (!live.active && (live.slotWaiter !== undefined || live.awaiting.size > 0)) {
+          // A step, or its last outcome, is ready; the slot is not.
+          doing = "waiting for a free slot to continue";
+        } else {
+          doing = run.progress ?? run.goal;
+        }
         break;
       }
       case "failed":

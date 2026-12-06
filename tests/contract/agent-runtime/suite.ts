@@ -39,8 +39,12 @@
 //   pending, so its subagents finish on a one-slot machine, on one shared
 //   seat, and after a restart in the middle of the fan-out;
 // - Promise.race, then work: a coordinator that works after one outcome of
-//   several awaits ctx.resumeWork() first, and a one-slot seat shared with
+//   several does it inside ctx.withSlot(), and a one-slot seat shared with
 //   its subagents never has two calls in flight;
+// - Promise.race, work, then wait again: whatever the coordinator awaits
+//   after its withSlot() work (the original pending promise, Promise.all
+//   over all of them), it holds no slot its subagents need: on a one-slot
+//   machine, on one shared seat, and across a restart in the middle;
 // - workspaces are released (at least once): after a run has finished
 //   (succeeded, failed, stopped, budget-stopped) and its last call of
 //   worker.run() has ended, never before; a release that fails degrades health and is retried, also
@@ -760,11 +764,11 @@ export async function checkFanOut(make: MakeRuntime): Promise<string[]> {
 
 /**
  * A coordinator that races its waits (Promise.race) and then works on a
- * seat: it awaits ctx.resumeWork() first, which resolves only once it holds
- * its slot again, so a one-slot seat shared by the coordinator and its
+ * seat: it does that work inside ctx.withSlot(), which runs it only once it
+ * holds its slot again, so a one-slot seat shared by the coordinator and its
  * subagents never has two calls in flight; and the run finishes. The worker
  * makes its seat calls itself (the runtime cannot see them), which is why
- * the port has resumeWork() at all.
+ * the port has withSlot() at all.
  */
 export async function checkRaceThenWork(make: MakeRuntime): Promise<string[]> {
   const violations: string[] = [];
@@ -793,8 +797,7 @@ export async function checkRaceThenWork(make: MakeRuntime): Promise<string[]> {
     const pa = ctx.awaitSubagent(a.value.id);
     const pb = ctx.awaitSubagent(b.value.id);
     await Promise.race([pa, pb]);
-    await ctx.resumeWork();
-    await seatCall(); // works on the first outcome, b still at work
+    await ctx.withSlot(seatCall); // works on the first outcome, b still at work
     yield { type: "progress", note: "first handled", spentCents: 1 };
     await pb;
     await pa;
@@ -814,6 +817,90 @@ export async function checkRaceThenWork(make: MakeRuntime): Promise<string[]> {
     violations.push(String(e));
   }
   return env.dispose(violations);
+}
+
+/**
+ * Promise.race, work inside withSlot(), then wait again (the eighth review's
+ * deadlock): the coordinator awaits the ORIGINAL pending promise, or
+ * Promise.all over all of its waits, after a free local step done with its
+ * slot. The slot went back when the callback settled, so the subagent still
+ * to go gets it and the run finishes: on a one-slot machine, on one seat
+ * shared by the coordinator and its subagents, and after a restart in the
+ * middle (its second subagent still at work; it is re-run and races
+ * again).
+ */
+export async function checkRaceThenWait(make: MakeRuntime): Promise<string[]> {
+  const violations: string[] = [];
+  const scenarios: Array<{ label: string; extra: Partial<RuntimeConfig>; then: "original" | "all"; requires?: WorkerRequirements; restart?: boolean }> = [
+    { label: "one-slot machine, then the original promise", extra: { machines: [{ id: "hub", maxConcurrent: 1 }] }, then: "original" },
+    { label: "one-slot machine, then Promise.all", extra: { machines: [{ id: "hub", maxConcurrent: 1 }] }, then: "all" },
+    { label: "one shared seat, then the original promise", extra: { seats: [{ id: "seat-1", provider: "acme", machine: "hub", maxConcurrent: 1 }] }, then: "original", requires: { seat: {} } },
+    { label: "a restart in the middle, then the original promise", extra: { machines: [{ id: "hub", maxConcurrent: 1 }] }, then: "original", restart: true },
+  ];
+  for (const sc of scenarios) {
+    const env = new Env(make);
+    let handled = false;
+    let restarted = false;
+    let bStarted = false;
+    // Subagents that finish at once: the coordinator's withSlot() call then
+    // competes with the second subagent for the one slot, the order the
+    // review's repro hit. In the restart scenario b does not finish before
+    // the restart, so the restart always comes in the middle.
+    const workers = (): AgentWorker[] => [
+      worker("sub", async function* (ctx) {
+        if (sc.restart && !restarted && ctx.run.goal === "b") {
+          bStarted = true;
+          await new Promise((r) => ctx.signal.addEventListener("abort", r, { once: true }));
+          return;
+        }
+        yield { type: "result", summary: "sub", spentCents: 1 };
+      }, sc.requires),
+      worker("coord", async function* (ctx) {
+        const a = await ctx.spawnSubagent({ key: "a", worker: "sub", goal: "a", budget: { limitCents: 10 } });
+        const b = await ctx.spawnSubagent({ key: "b", worker: "sub", goal: "b", budget: { limitCents: 10 } });
+        if (!a.ok || !b.ok) throw new Error("spawn failed");
+        const pa = ctx.awaitSubagent(a.value.id);
+        const pb = ctx.awaitSubagent(b.value.id);
+        if (ctx.checkpoint === undefined) {
+          await Promise.race([pa, pb]);
+          await ctx.withSlot(async () => {
+            await new Promise((r) => setTimeout(r, 1)); // a local step, nothing spent
+            handled = true;
+          });
+          // Applied once b is in too (a slotless step waits for that).
+          yield { type: "checkpoint", state: { first: "handled" } };
+        }
+        const outs = sc.then === "all" ? await Promise.all([pa, pb]) : [await pb, await pa];
+        yield { type: "result", summary: `${outs.filter((o) => o.ok && o.value.status === "succeeded").length} succeeded` };
+      }, sc.requires),
+    ];
+    let s = await env.open(workers(), sc.extra);
+    const run = await s.runtime.spawn(spawnReq("coord", { budget: { limitCents: 100 } }));
+    if (!run.ok) {
+      violations.push(`${sc.label}: spawn failed: ${run.error.code}`);
+      await env.dispose([]);
+      continue;
+    }
+    if (sc.restart) {
+      // Until the first outcome is in (b at work, or the coordinator's
+      // withSlot() work done): the restart comes before its last wait ends.
+      for (let i = 0; i < 50 && !handled && !bStarted; i++) await settle(5);
+      await env.close(s);
+      restarted = true;
+      s = await env.open(workers(), sc.extra);
+    }
+    const subject = s;
+    if (!(await untilDone(s.runtime, [run.value.id], () => subject.tick()))) {
+      const all = await s.runtime.list();
+      const doing = all.ok ? all.value.map((v) => `${v.run.goal}: ${v.run.status} (${v.doing})`).join("; ") : "";
+      violations.push(`${sc.label}: a coordinator that raced, worked and waited again did not finish (${doing})`);
+    } else {
+      const v = await view(s.runtime, run.value.id);
+      if (v?.run.status !== "succeeded" || v.run.summary !== "2 succeeded") violations.push(`${sc.label}: the coordinator ended ${v?.run.status} (${v?.run.summary ?? v?.error?.code ?? "no summary"}), not succeeded with both subagents`);
+    }
+    await env.dispose(violations);
+  }
+  return violations;
 }
 
 /**
@@ -909,7 +996,8 @@ export function agentRuntimeContract(name: string, make: MakeRuntime): void {
     it("no run is left running without a worker, also when writes fail", async () => expect(await checkNoStrandedRuns(make)).toEqual([]));
     it("one run never has two calls of run() at work", async () => expect(await checkOneCallPerRun(make)).toEqual([]));
     it("a coordinator waiting on several subagents at once never deadlocks on its own slot", async () => expect(await checkFanOut(make)).toEqual([]));
-    it("a coordinator that races its waits works only once it has its slot back (resumeWork)", async () => expect(await checkRaceThenWork(make)).toEqual([]));
+    it("a coordinator that races its waits works only once it has its slot back (withSlot)", async () => expect(await checkRaceThenWork(make)).toEqual([]));
+    it("a coordinator that races, works and waits again never deadlocks on its own slot", async () => expect(await checkRaceThenWait(make)).toEqual([]));
     it("a finished run's workspace is released once its last call has ended", async () => expect(await checkWorkspaceRelease(make)).toEqual([]));
   });
 }

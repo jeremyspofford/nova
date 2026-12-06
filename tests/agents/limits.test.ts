@@ -274,8 +274,9 @@ describe("a coordinator never works without its slot", () => {
     await settle();
     // a's outcome is handed over while b's wait is pending, without a slot
     // (review 5), so the other run takes a's slot; the coordinator's step
-    // waits until b is back and a slot is free.
-    expect((await view(rt, parent.id)).doing).toBe("waiting for a free slot to continue");
+    // waits until b is back and a slot is free (review 8: the Activity line
+    // says it waits on b first).
+    expect((await view(rt, parent.id)).doing).toBe("waiting for 1 subagent(s) before its next step");
     expect((await view(rt, parent.id)).run.progress).toBeUndefined();
     expect((await view(rt, other.id)).run.status).toBe("running");
     pacer.release(20);

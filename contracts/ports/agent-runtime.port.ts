@@ -26,19 +26,23 @@
 //   parent when it finishes.
 // - Hard limits. At most N runs at once per machine, per seat and per
 //   provider (configured); more wait, queued, and say why (RunView.waiting).
-//   A coordinator holds no slot while any of its awaitSubagent calls is
-//   pending, so a coordinator waiting on several subagents at once
-//   (Promise.all) never keeps a slot they need. An outcome that leaves other
-//   waits pending is delivered without a slot; the last one only once the
-//   coordinator holds a slot again. The runtime cannot see a worker's own
-//   model or tool calls, so a coordinator that works while a wait is
-//   pending (after Promise.race) first awaits WorkContext.resumeWork(),
-//   which resolves once it holds its slot again (agent-worker.port.ts). A
-//   step it yields while it holds no slot and did not resume is applied once
-//   none of its waits is pending and it has a slot back; its spend counts
-//   toward the run's envelope and the day's cap as soon as it is reported,
-//   and then fails the run (invalid-input): it is paid work done without
-//   the slot.
+//   While any of a coordinator's awaitSubagent calls is pending, it holds a
+//   slot only inside WorkContext.withSlot() callbacks (agent-worker.port.ts),
+//   so whatever it awaits outside one (Promise.all, Promise.race, the
+//   original promise again after some work) never keeps a slot its
+//   subagents need. An outcome that leaves other waits pending is delivered
+//   without a slot; the last one only once the coordinator holds a slot
+//   again. The runtime cannot see a worker's own model or tool calls, so a
+//   coordinator does machine or seat work while a wait is pending inside
+//   withSlot(), which runs it once it holds a slot and gives the slot back
+//   when it settles. A step it yields while it holds no slot is applied
+//   once none of its waits is pending and it has a slot back; its spend
+//   counts toward the run's envelope and the day's cap as soon as it is
+//   reported, and fails the run (invalid-input) when the run held no slot
+//   at all since its previous step: paid work done without the slot. A
+//   coordinator whose own subagents wait longer than a bound for a slot it
+//   holds (it awaited one inside withSlot) is reported: health() degraded
+//   with the code coordinator-stall, RunView.doing "stalled: ...".
 //   A run's workspace (WorkspaceProviderPort) is released after the run has
 //   finished (succeeded, failed, stopped or stopped at its budget) and its
 //   last call of AgentWorker.run() has ended, also after a crash, and

@@ -95,10 +95,11 @@ describe("finding 1: a coordinator never works without a slot", () => {
     expect(max).toBeLessThanOrEqual(2);
     // b's outcome came back while a's wait was still pending (review 5: a
     // coordinator holds no slot while any wait is pending), so a and the
-    // session's worker hold the two slots and the coordinator's next step waits.
+    // session's worker hold the two slots and the coordinator's next step
+    // waits (review 8: the Activity line says it waits on a first).
     expect(winner).toBe("b");
     expect(must(await rt.get(session.id)).run.status).toBe("running");
-    expect(must(await rt.get(parent.id)).doing).toBe("waiting for a free slot to continue");
+    expect(must(await rt.get(parent.id)).doing).toBe("waiting for 1 subagent(s) before its next step");
     gate.release(10);
     coordGate.release(1);
     await settle(200);

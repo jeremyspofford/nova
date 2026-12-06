@@ -18,7 +18,11 @@
 //   carrying retryAfterMs (a whole number of ms >= 0);
 // - need no owner text in events: run through the real runtime and the real
 //   validating bus, no step text (notes, question, summary, error message)
-//   nor the goal shows up in any event, and no event is refused.
+//   nor the goal shows up in any event, and no event is refused;
+// - use ctx.withSlot() as a scope: every callback it starts has settled by
+//   the time its run ends (a callback still running holds a slot), and it
+//   starts none after its signal aborted. The suite's withSlot() records
+//   every call (SlotRecord) so a worker's use of it is checked, not ignored.
 //
 // Each obligation is also exported as a check returning its violations, so
 // tests/contract/agent-worker/broken.test.ts can prove a broken worker fails.
@@ -27,7 +31,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NovaError, NovaNotSupportedError, type JsonValue } from "@nova/contracts/errors/errors";
+import { NovaConflictError, NovaError, NovaNotSupportedError, type JsonValue } from "@nova/contracts/errors/errors";
 import { err } from "@nova/contracts/errors/result";
 import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/agent-worker.port";
 import type { Run } from "@nova/contracts/schemas/run";
@@ -65,7 +69,17 @@ async function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OU
   }
 }
 
-function contextFor(subject: WorkerSubject, scenario: WorkerScenario, signal: AbortSignal): WorkContext {
+/** What a worker did with ctx.withSlot() in one run. */
+export interface SlotRecord {
+  /** Callbacks started. */
+  calls: number;
+  /** Callbacks running now. */
+  running: number;
+  /** withSlot() calls made after the signal aborted (refused, as the runtime does). */
+  afterAbort: number;
+}
+
+function contextFor(subject: WorkerSubject, scenario: WorkerScenario, signal: AbortSignal, slot: SlotRecord = { calls: 0, running: 0, afterAbort: 0 }): WorkContext {
   const now = new Date().toISOString();
   const run: Run = {
     id: "run-contract", kind: "worker", status: "running", goal: "agent worker contract", spawnedBy: { kind: "session", ref: "contract" },
@@ -82,8 +96,21 @@ function contextFor(subject: WorkerSubject, scenario: WorkerScenario, signal: Ab
     signal,
     spawnSubagent: async () => err(new NovaNotSupportedError("the worker contract suite runs no subagents", "agents.subagents")),
     awaitSubagent: async () => err(new NovaNotSupportedError("the worker contract suite runs no subagents", "agents.subagents")),
-    // No subagents, so the run always holds its slot.
-    resumeWork: async () => {},
+    // No subagents, so the run always holds its slot: fn runs at once. Each
+    // call is recorded; after an abort it is refused, as the runtime does.
+    withSlot: async <T>(fn: () => Promise<T>): Promise<T> => {
+      if (signal.aborted) {
+        slot.afterAbort++;
+        throw new NovaConflictError("this run is no longer running");
+      }
+      slot.calls++;
+      slot.running++;
+      try {
+        return await fn();
+      } finally {
+        slot.running--;
+      }
+    },
   };
 }
 
@@ -94,9 +121,9 @@ function spendViolation(step: WorkStep, when: string): string | undefined {
 }
 
 /** Pulls a run to its end. Returns the steps, what it threw, and the violations of the "ends with exactly one result or fail" rule. */
-async function pullToEnd(subject: WorkerSubject, scenario: WorkerScenario): Promise<{ steps: WorkStep[]; thrown?: unknown; violations: string[] }> {
+async function pullToEnd(subject: WorkerSubject, scenario: WorkerScenario, slot?: SlotRecord): Promise<{ steps: WorkStep[]; thrown?: unknown; violations: string[] }> {
   const abort = new AbortController();
-  const it = subject.worker.run(contextFor(subject, scenario, abort.signal))[Symbol.asyncIterator]();
+  const it = subject.worker.run(contextFor(subject, scenario, abort.signal, slot))[Symbol.asyncIterator]();
   const steps: WorkStep[] = [];
   const violations: string[] = [];
   const deadline = Date.now() + (subject.finishBoundMs ?? 10_000);
@@ -132,7 +159,9 @@ async function pullToEnd(subject: WorkerSubject, scenario: WorkerScenario): Prom
 
 /** Ends with exactly one result or fail step; spend is whole cents >= 0. */
 export async function checkFinishes(subject: WorkerSubject): Promise<string[]> {
-  const { steps, thrown, violations } = await pullToEnd(subject, subject.finishing);
+  const slot: SlotRecord = { calls: 0, running: 0, afterAbort: 0 };
+  const { steps, thrown, violations } = await pullToEnd(subject, subject.finishing, slot);
+  if (slot.running > 0) violations.push(`${slot.running} withSlot() callback(s) were still running when the run ended (each holds a slot)`);
   if (thrown !== undefined) violations.push(`the run threw (${thrown instanceof Error ? thrown.name : typeof thrown}) instead of ending with a result or fail step`);
   const last = steps.at(-1);
   if (thrown === undefined && !violations.some((v) => v.includes("did not end")) && (!last || (last.type !== "result" && last.type !== "fail"))) {
@@ -145,13 +174,18 @@ export async function checkFinishes(subject: WorkerSubject): Promise<string[]> {
 /**
  * Aborted with a call in flight: that call settles within the bound, then at
  * most one final spend step, then the iterable ends. Throwing counts as ending.
- * Spend is whole cents >= 0 after the abort too.
+ * Spend is whole cents >= 0 after the abort too, and no withSlot() call comes
+ * after the abort.
  */
 export async function checkAbort(subject: WorkerSubject): Promise<string[]> {
   const bound = subject.abortBoundMs ?? 2000;
   const abort = new AbortController();
-  const it = subject.worker.run(contextFor(subject, subject.long, abort.signal))[Symbol.asyncIterator]();
+  const slot: SlotRecord = { calls: 0, running: 0, afterAbort: 0 };
+  const it = subject.worker.run(contextFor(subject, subject.long, abort.signal, slot))[Symbol.asyncIterator]();
   const violations: string[] = [];
+  const slotAfterAbort = (): void => {
+    if (slot.afterAbort > 0) violations.push(`the worker called withSlot() ${slot.afterAbort} time(s) after its abort; check ctx.signal before working`);
+  };
   const inFlight = it.next();
   inFlight.catch(() => {});
   await new Promise((r) => setTimeout(r, 10));
@@ -163,26 +197,26 @@ export async function checkAbort(subject: WorkerSubject): Promise<string[]> {
     try {
       r = await within(pulls[i]!, bound);
     } catch {
-      return violations; // ended by throwing
+      return slotAfterAbort(), violations; // ended by throwing
     }
     if (r === TIMED_OUT) {
       violations.push(`${i === 0 ? "the call in flight" : "the worker"} did not end within ${bound} ms of the abort`);
       void Promise.resolve(it.return?.()).catch(() => {});
-      return violations;
+      return slotAfterAbort(), violations;
     }
-    if (r.done) return violations;
+    if (r.done) return slotAfterAbort(), violations;
     const bad = spendViolation(r.value, "after the abort");
     if (bad) violations.push(bad);
     if (i === 1 && r.value.type !== "spend") violations.push(`after the abort, the step after the one in flight was a ${r.value.type} step; only a final spend step may come`);
     if (i === 2) {
       violations.push(`the worker kept going after its abort (a ${r.value.type} step after its final spend step)`);
       void Promise.resolve(it.return?.()).catch(() => {});
-      return violations;
+      return slotAfterAbort(), violations;
     }
     subject.advance?.();
     pulls.push(it.next());
   }
-  return violations;
+  return slotAfterAbort(), violations;
 }
 
 /** A seat worker signals its seat's usage limit with NovaRateLimitedError carrying retryAfterMs. */
