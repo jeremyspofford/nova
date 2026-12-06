@@ -1,8 +1,10 @@
+import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkRepo, violation, zoneOf } from "./boundaries.ts";
+import { checkRepo, listSourceFiles, violation, zoneOf } from "./boundaries.ts";
 
 const fixture = fileURLToPath(new URL("./test/fixtures/bad-repo", import.meta.url));
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 describe("zoneOf", () => {
   it("places files by path", () => {
@@ -56,9 +58,30 @@ describe("checkRepo on a repo with planted violations", () => {
         "contracts/ports/bad.port.ts:1", // contracts -> core
         "core/memory/bad.ts:1", // core -> adapter (package name)
         "core/memory/bad.ts:2", // core -> adapter (relative, type-only)
+        "core/memory/dynamic.ts:1", // core -> adapter (no-substitution template literal)
+        "core/memory/dynamic.ts:2", // dynamic import, template with a substitution
+        "core/memory/dynamic.ts:3", // dynamic import, string concatenation
+        "core/memory/dynamic.ts:4", // require of a variable
+        "core/memory/fixtures/sample.ts:1", // a dir named fixtures is not exempt
+        "core/memory/types.d.ts:1", // .d.ts scanned; /// <reference path> to an adapter
+        "core/memory/types.d.ts:2", // /// <reference types> to an adapter
         "core/memory/uses-shared.ts:1", // core -> packages/shared
         "services/svc-a/index.ts:1", // service -> service
       ].sort(),
     );
+  });
+});
+
+describe("listSourceFiles", () => {
+  const files = listSourceFiles(repoRoot).map((f) => relative(repoRoot, f).split("\\").join("/"));
+  it("skips the checker's own planted-violation fixtures and nothing named alike", () => {
+    expect(files.some((f) => f.startsWith("infra/ci/test/fixtures/"))).toBe(false);
+    expect(files).toContain("infra/ci/boundaries.ts");
+  });
+  it("scans .d.ts files except the contracts/api snapshots", () => {
+    const inFixture = listSourceFiles(fixture).map((f) => relative(fixture, f).split("\\").join("/"));
+    expect(inFixture).toContain("core/memory/types.d.ts");
+    expect(inFixture).toContain("core/memory/fixtures/sample.ts");
+    expect(inFixture.some((f) => f.startsWith("contracts/api/"))).toBe(false);
   });
 });

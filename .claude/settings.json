@@ -30,6 +30,7 @@
       "Bash(git push --force*)",
       "Bash(rm -rf *)",
       "Bash(gh repo delete*)",
+      "Bash(gh pr merge*--admin*)",
       "Read(.env*)",
       "Read(**/secrets/**)"
     ]

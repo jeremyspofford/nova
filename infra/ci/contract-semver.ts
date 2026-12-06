@@ -12,12 +12,15 @@
 //                           the module deprecated, AND a new ADR is in the diff
 //   - module newly deprecated -> additive (minor bump) AND a new ADR
 //
-// Breaking means: any line removed or changed (a line-level diff is
-// deliberately conservative: renaming a field reads as a removal), or a
-// REQUIRED member added inside an interface or an object type (`type X = {`),
-// at any nesting depth, because every adapter implementing that type stops
-// compiling. Optional members (`name?:`, `name?(`), comments and JSDoc, and
-// members added to a class body stay additive.
+// Breaking means: any declaration line removed or changed, counted per block
+// (a member moved from one interface or class to another is a removal from
+// the first; reordering inside one block is not; renaming a field reads as a
+// removal), or a REQUIRED member added inside an interface or an object type
+// (`type X = {`), at any nesting depth, because every adapter implementing
+// that type stops compiling, or an `abstract` member added to an existing
+// abstract class, which every subclass must then implement. Optional members
+// (`name?:`, `name?(`), comments and JSDoc (added, edited or removed), and
+// concrete members added to a class body stay additive.
 //
 // Deprecating a module: put this block at the very top of the contract file,
 // directly above the first exported declaration:
@@ -52,19 +55,6 @@ export function compare(a: Version, b: Version): number {
   return 0;
 }
 
-/** Lines present in `before` that are missing from `after` (multiset). */
-export function removedLines(before: string, after: string): string[] {
-  const counts = new Map<string, number>();
-  for (const l of after.split("\n")) if (l.trim()) counts.set(l, (counts.get(l) ?? 0) + 1);
-  const removed: string[] = [];
-  for (const l of before.split("\n")) {
-    if (!l.trim()) continue;
-    const n = counts.get(l) ?? 0;
-    if (n === 0) removed.push(l);
-    else counts.set(l, n - 1);
-  }
-  return removed;
-}
 
 /**
  * True when the snapshot opens with a module-level deprecation: its first
@@ -100,21 +90,27 @@ function openedKind(line: string, parent: BlockKind | undefined): BlockKind {
  * different interfaces counts as two different members, and reordering does
  * not read as a change. `memberOf` is the kind of the innermost block.
  */
-export function entries(
-  snapshot: string,
-): { key: string; context: string; line: string; memberOf: BlockKind | undefined }[] {
-  const out: { key: string; context: string; line: string; memberOf: BlockKind | undefined }[] = [];
+interface Entry {
+  key: string;
+  context: string;
+  line: string;
+  memberOf: BlockKind | undefined;
+  comment: boolean;
+}
+
+export function entries(snapshot: string): Entry[] {
+  const out: Entry[] = [];
   const stack: { opener: string; kind: BlockKind }[] = [];
   for (const raw of snapshot.split("\n")) {
     const t = raw.trim();
     if (!t) continue;
     const context = stack.map((b) => b.opener).join(" > ");
     if (isCommentLine(t)) {
-      out.push({ key: `${context} | ${t}`, context, line: t, memberOf: undefined });
+      out.push({ key: `${context} | ${t}`, context, line: t, memberOf: undefined, comment: true });
       continue;
     }
     const memberOf = stack.at(-1)?.kind;
-    out.push({ key: `${context} | ${t}`, context, line: t, memberOf });
+    out.push({ key: `${context} | ${t}`, context, line: t, memberOf, comment: false });
     let popped: BlockKind | undefined;
     for (const ch of t) {
       if (ch !== "}") break;
@@ -125,6 +121,24 @@ export function entries(
   return out;
 }
 
+/**
+ * Declaration lines of `before` missing from `after`, compared per block (the
+ * entries() key: enclosing block chain + trimmed line, as a multiset). A line
+ * that moves to another block counts as removed; reordering inside one block
+ * does not. Comment and JSDoc lines never count: editing them is additive.
+ */
+export function removedLines(before: string, after: string): string[] {
+  const counts = new Map<string, number>();
+  for (const e of entries(after)) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+  const removed: string[] = [];
+  for (const e of entries(before)) {
+    const n = counts.get(e.key) ?? 0;
+    if (n > 0) counts.set(e.key, n - 1);
+    else if (!e.comment) removed.push(e.line);
+  }
+  return removed;
+}
+
 /** An added line that is a required member (not optional, not a brace or comment). */
 function isRequiredMember(line: string): boolean {
   if (line.startsWith("}")) return false;
@@ -132,9 +146,14 @@ function isRequiredMember(line: string): boolean {
   return !optional.test(line);
 }
 
+const ABSTRACT_MEMBER = /^((public|protected|private|static|override|readonly|accessor)\s+)*abstract\s+/;
+/** Strips leading modifiers so `abstract readonly name?: T` reads as `name?: T`. */
+const MODIFIERS = /^((public|protected|private|static|override|readonly|accessor|abstract)\s+)+/;
+
 /**
  * Lines added inside an interface or object type (at any depth) that declare
- * a required member. Each one breaks every implementer of that type.
+ * a required member, and non-optional `abstract` members added to a class.
+ * Each one breaks every implementer (or subclass) of that type.
  *
  * Only blocks that already existed on the base count: the members of a newly
  * added type break nobody (nothing implements it yet). If the new type is
@@ -157,6 +176,9 @@ export function addedRequiredMembers(before: string, after: string): string[] {
     }
     if (!contexts.has(e.context)) continue; // inside a block that is new in this change
     if ((e.memberOf === "interface" || e.memberOf === "object") && isRequiredMember(e.line)) added.push(e.line);
+    else if (e.memberOf === "class" && ABSTRACT_MEMBER.test(e.line) && isRequiredMember(e.line.replace(MODIFIERS, ""))) {
+      added.push(e.line);
+    }
   }
   return added;
 }
@@ -205,7 +227,8 @@ export function semverProblems(base: Side, head: Side, adrAdded: boolean): strin
       const what =
         removed.length > 0
           ? `${removed.length} line(s) removed or changed. First removed line: ${removed[0]!.trim()}`
-          : `required member added to an interface or object type, which breaks every implementer. ` +
+          : `required member added to an interface or object type, or abstract member added to a class, ` +
+            `which breaks every implementer. ` +
             `First added: ${required[0]!} (make it optional to keep the change additive)`;
       if (parse(vAfter)[0] <= parse(vBefore)[0]) {
         problems.push(`${id}: breaking change needs a major bump; ${vBefore} -> ${vAfter}. ${what}`);
