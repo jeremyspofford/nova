@@ -1,0 +1,37 @@
+{
+  "$comment": "Install as .claude/settings.json in the nova repo during Phase 0. Purpose: builders run routine work without asking the owner. Anything NOT listed here still prompts. Review before installing — this file grants standing permission for the listed commands inside this repo only.",
+  "permissions": {
+    "allow": [
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git branch*)",
+      "Bash(git checkout -b *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git push origin *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr checks *)",
+      "Bash(npm test*)",
+      "Bash(npm run *)",
+      "Bash(npx tsc *)",
+      "Bash(npx eslint *)",
+      "Bash(node *)",
+      "Bash(docker compose ps*)",
+      "Bash(docker compose logs*)",
+      "Read",
+      "Edit",
+      "Write"
+    ],
+    "deny": [
+      "Bash(git push origin main*)",
+      "Bash(git push --force*)",
+      "Bash(rm -rf *)",
+      "Bash(gh repo delete*)",
+      "Bash(gh pr merge*)",
+      "Read(.env*)",
+      "Read(**/secrets/**)"
+    ]
+  }
+}
