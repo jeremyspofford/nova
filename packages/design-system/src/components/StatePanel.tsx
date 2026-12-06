@@ -9,10 +9,16 @@ export interface StatePanelProps {
   /** One or two plain sentences: what happened and what to do. */
   body?: ReactNode;
   action?: ReactNode;
+  /**
+   * Notice elements about the surface (the hub is offline, nothing is
+   * connected): shown at the panel's foot, inside its scroll region, so they
+   * never squeeze what sits below the panel (a composer).
+   */
+  notices?: ReactNode;
 }
 
 /** A designed state for a surface with nothing else to show. */
-export function StatePanel({ kind, icon: Icon, title, body, action }: StatePanelProps) {
+export function StatePanel({ kind, icon: Icon, title, body, action, notices }: StatePanelProps) {
   return (
     <div className="nova-state" data-kind={kind} role={kind === "error" ? "alert" : "status"}>
       {kind === "loading" ? <span className="nova-state-spinner" aria-hidden="true" /> : null}
@@ -24,6 +30,7 @@ export function StatePanel({ kind, icon: Icon, title, body, action }: StatePanel
       <p className="nova-state-title">{title}</p>
       {body ? <p className="nova-state-body">{body}</p> : null}
       {action ? <div className="nova-state-action">{action}</div> : null}
+      {notices ? <div className="nova-state-notices">{notices}</div> : null}
     </div>
   );
 }

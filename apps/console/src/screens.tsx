@@ -307,50 +307,54 @@ export function ChatView(p: ChatViewProps) {
   // It stays up while the message is being stored (not hidden on `working`), so the layout above the
   // conversation changes once, when the hub's own words replace it, not twice in one send.
   const notConnected = !hidden && p.seat !== undefined && !p.seat.connected && !p.hubOffline && c.failure === null;
-  const notices = (
-    <>
-      {p.hubOffline ? <OfflineNotice>The hub is not answering. Showing the messages this device already has; a message can be sent once it is back.</OfflineNotice> : null}
-      {p.actionProblem ? (
-        <Notice tone={p.actionProblem.problem.kind === "offline" ? "neutral" : "critical"} icon={p.actionProblem.problem.kind === "offline" ? CloudOff : CircleAlert}>
-          {actionProblemWords(p.actionProblem)}
-        </Notice>
-      ) : null}
-      {notConnected ? (
-        <Notice icon={Unplug} action={<Button onClick={p.onSeat}>Why this seat</Button>}>
-          No model is connected to {seatLabel} yet. A message you send is saved, but nothing answers until one is.
-        </Notice>
-      ) : null}
-      {c.moves.map((m, i) => (
-        <Notice key={i} icon={ArrowRightLeft} action={i === c.moves.length - 1 && !c.failure ? <Button onClick={p.onSeat}>Why this seat</Button> : undefined}>
-          {moveWords(m)}
-        </Notice>
-      ))}
-      {c.failure && failure ? (
-        <Notice
-          tone={failure.tone}
-          icon={failure.icon}
-          action={
-            failure.action === "new" ? (
-              <Button icon={SquarePen} onClick={p.onNew}>
-                Start a new session
-              </Button>
-            ) : (
-              <Button onClick={p.onSeat}>Why this seat</Button>
-            )
-          }
-        >
-          {c.failure.error.message}
-        </Notice>
-      ) : null}
-    </>
-  );
+  // In the conversation's scroll region, after the messages (review 2, B2): what happened to the last
+  // message first (seat moves, the failure), then what holds now (nothing connected, an action that
+  // failed, the hub offline), nearest the composer. However many there are, the composer keeps its height.
+  const noticeItems = [
+    ...c.moves.map((m, i) => (
+      <Notice key={`move-${i}`} icon={ArrowRightLeft} action={i === c.moves.length - 1 && !c.failure ? <Button onClick={p.onSeat}>Why this seat</Button> : undefined}>
+        {moveWords(m)}
+      </Notice>
+    )),
+    c.failure && failure ? (
+      <Notice
+        key="failure"
+        tone={failure.tone}
+        icon={failure.icon}
+        action={
+          failure.action === "new" ? (
+            <Button icon={SquarePen} onClick={p.onNew}>
+              Start a new session
+            </Button>
+          ) : (
+            <Button onClick={p.onSeat}>Why this seat</Button>
+          )
+        }
+      >
+        {c.failure.error.message}
+      </Notice>
+    ) : null,
+    notConnected ? (
+      <Notice key="not-connected" icon={Unplug} action={<Button onClick={p.onSeat}>Why this seat</Button>}>
+        No model is connected to {seatLabel} yet. A message you send is saved, but nothing answers until one is.
+      </Notice>
+    ) : null,
+    p.actionProblem ? (
+      <Notice key="action" tone={p.actionProblem.problem.kind === "offline" ? "neutral" : "critical"} icon={p.actionProblem.problem.kind === "offline" ? CloudOff : CircleAlert}>
+        {actionProblemWords(p.actionProblem)}
+      </Notice>
+    ) : null,
+    p.hubOffline ? (
+      <OfflineNotice key="offline">The hub is not answering. Showing the messages this device already has; a message can be sent once it is back.</OfflineNotice>
+    ) : null,
+  ].filter((n) => n !== null);
+  const notices = noticeItems.length > 0 ? noticeItems : undefined;
   const hasContent = c.messages.length > 0 || c.streaming !== null || c.partial !== null;
   return (
     <>
       {header}
-      {notices}
       {hasContent ? (
-        <MessageList key={s.id}>
+        <MessageList key={s.id} notices={notices}>
           {c.messages.map((m) => (
             <Message
               key={m.id}
@@ -375,7 +379,7 @@ export function ChatView(p: ChatViewProps) {
           ) : null}
         </MessageList>
       ) : (
-        <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} />
+        <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} notices={notices} />
       )}
       <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={`session:${s.id}`} />
     </>

@@ -137,11 +137,17 @@ const SLIVER_LIMIT = 64;
  * read does not mean the reader moved. The rule is the direction: scrollTop
  * went down (and not to the bottom) means the reader scrolled up.
  *
+ * `notices` (Notice elements about the conversation: the hub is offline, the
+ * last reply failed, the seat moved) sit after the messages, inside this one
+ * scroll region, so however many there are they never squeeze the composer
+ * below or the header above; at the bottom they are in view right above the
+ * composer, next to the message they are about.
+ *
  * Focus is never lost to the page: when the message holding focus leaves the
  * list (it was deleted), focus moves to the message after it, or to the list
  * itself when it was the last.
  */
-export function MessageList({ children }: { children: ReactNode }) {
+export function MessageList({ children, notices }: { children: ReactNode; notices?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   /** The message focus was last inside, and the messages in order at the last render. */
   const focused = useRef<Element | null>(null);
@@ -218,6 +224,7 @@ export function MessageList({ children }: { children: ReactNode }) {
     >
       <div ref={column} className="nova-message-column">
         {children}
+        {notices ? <div className="nova-message-notices">{notices}</div> : null}
       </div>
       <div ref={spacer} aria-hidden="true" />
     </div>

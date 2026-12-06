@@ -348,10 +348,9 @@ html, body {
 /* ---------- Messages ---------- */
 
 .nova-message-list {
-  /* Takes the space the header, any notice and the composer leave, and
-     never less than a quarter of the main area: a long draft shrinks the
-     composer's field first (see Composer), never the conversation below
-     this. */
+  /* Takes the space the header and the composer leave (notices are inside
+     it, after the messages), and never less than a quarter of the main
+     area: a long draft is capped and scrolls inside the composer's field. */
   flex: 1 1 0;
   min-height: 25cqh;
   overflow-y: auto;
@@ -456,14 +455,14 @@ html, body {
 
 /* ---------- Composer ---------- */
 
-/* The composer is the flexible part of a chat view: when the header, a
-   notice, the conversation's minimum and a long draft do not all fit, the
-   field shrinks (down to one line, then its draft scrolls inside it). Its
-   status lines (the "Queued" or "Not sent" line, the hint) never shrink, so
-   they are always in view above the tab bar. */
+/* The composer keeps its full height at every size (review 2, B2): its
+   field (one line, growing with a draft up to its cap), its status line
+   ("Not sent", "Not confirmed") and its hint are always in view above the
+   tab bar. Notices never sit between it and the conversation. */
 .nova-composer {
-  flex: 0 1 auto;
-  min-height: 0;
+  /* Never shrinks: notices live in the conversation's scroll region
+     (MessageList, StatePanel), so nothing above can squeeze the field. */
+  flex: none;
   display: flex;
   flex-direction: column;
   max-width: var(--nova-layout-reading-width);
@@ -500,10 +499,8 @@ html, body {
   padding: calc((var(--nova-size-control) - var(--nova-text-lg-line)) / 2) 0;
   field-sizing: content;
   /* A long draft scrolls inside the field (the one allowed inner scroll).
-     It grows to at most 200px or 30% of the main area; past that, or when
-     the view is too short for it (a phone on its side with a notice), it
-     is the field that gives way, stretched to the height the composer has
-     left. */
+     It grows to at most 200px or 30% of the main area; past that, the
+     draft scrolls inside it. */
   min-height: 0;
   max-height: min(200px, 30cqh);
 }
@@ -752,6 +749,20 @@ html, body {
 .nova-notice[data-tone="critical"] .nova-notice-icon { color: var(--nova-color-critical); }
 .nova-notice-text { flex: 1; min-width: 0; }
 .nova-notice-action { flex: none; }
+
+/* Notices inside a conversation or a state panel: compact cards in the
+   reading column, part of its one scroll region (never stacked bars above
+   it). */
+.nova-message-notices, .nova-state-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
+.nova-state-notices { align-self: stretch; width: 100%; max-width: var(--nova-layout-reading-width); margin: var(--nova-space-6) auto 0; text-align: left; }
+.nova-state > .nova-state-notices:last-child { margin-bottom: 0; }
+.nova-message-notices .nova-notice, .nova-state-notices .nova-notice {
+  border: 1px solid var(--nova-color-border);
+  border-radius: var(--nova-radius-md);
+  padding: var(--nova-space-2) var(--nova-space-3);
+  font-size: var(--nova-text-sm-size);
+  line-height: var(--nova-text-sm-line);
+}
 
 @media (max-width: 760px) {
   .nova-notice { padding: var(--nova-space-2) var(--nova-space-4); align-items: flex-start; flex-wrap: wrap; font-size: var(--nova-text-sm-size); line-height: var(--nova-text-sm-line); }
