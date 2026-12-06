@@ -1,0 +1,81 @@
+import { useLayoutEffect, useRef } from "react";
+import type { ReactNode } from "react";
+
+export interface MessageProps {
+  /** owner: right-aligned bubble. nova: left-aligned, no bubble. No avatars, ever. */
+  from: "owner" | "nova";
+  /** Every message is timestamped, e.g. "09:41". */
+  time: string;
+  /** Machine-readable time for the <time> element. */
+  dateTime?: string;
+  children: ReactNode;
+  /** Code or a file list, shown as a quiet panel under the text. */
+  panel?: { label: string; body: string };
+  /** One quiet line next to the time: "Queued -- sends when the hub is back". */
+  note?: string;
+}
+
+export function Message({ from, time, dateTime, children, panel, note }: MessageProps) {
+  return (
+    <article className="nova-message" data-from={from}>
+      <div className="nova-message-body">{children}</div>
+      {panel ? (
+        <figure className="nova-message-panel">
+          <figcaption>{panel.label}</figcaption>
+          <pre>{panel.body}</pre>
+        </figure>
+      ) : null}
+      <footer className="nova-message-time">
+        <time dateTime={dateTime}>{time}</time>
+        {note ? <span className="nova-message-note">{note}</span> : null}
+      </footer>
+    </article>
+  );
+}
+
+/**
+ * At most this much of a message may show as a sliver at the top edge when a
+ * conversation opens; anything smaller is scrolled out of view instead.
+ */
+const SLIVER_LIMIT = 64;
+
+/**
+ * The scroll container for a conversation. One per view.
+ *
+ * A conversation opens at its latest message. Scrolled to the bottom, the top
+ * edge lands wherever the content height puts it, which can leave a lone
+ * fragment of an older message (often just its timestamp) stuck under the
+ * header -- it reads as a rendering bug, not as "there is more above". So on
+ * open, if the top edge cuts a message and only a sliver of it shows, a small
+ * spacer is added under the last message and the list scrolls that sliver out
+ * of view, so the top edge falls in the gap between two messages.
+ */
+export function MessageList({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const spacer = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const pad = spacer.current;
+    if (!el || !pad) return;
+    pad.style.height = "0px";
+    el.scrollTop = el.scrollHeight;
+    const edge = el.getBoundingClientRect().top;
+    for (const m of el.querySelectorAll<HTMLElement>(".nova-message")) {
+      const r = m.getBoundingClientRect();
+      if (r.bottom <= edge) continue;
+      const visible = r.bottom - edge;
+      if (r.top < edge && visible <= SLIVER_LIMIT) {
+        const gap = m.parentElement ? parseFloat(getComputedStyle(m.parentElement).rowGap) || 0 : 0;
+        pad.style.height = `${Math.ceil(visible + gap / 2)}px`;
+        el.scrollTop = el.scrollHeight;
+      }
+      break;
+    }
+  }, []);
+  return (
+    <div ref={ref} className="nova-message-list" role="log" aria-live="polite">
+      <div className="nova-message-column">{children}</div>
+      <div ref={spacer} aria-hidden="true" />
+    </div>
+  );
+}
