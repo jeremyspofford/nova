@@ -12,6 +12,8 @@ export interface SessionRowData {
   title: string;
   namespace: string;
   status: Status;
+  /** What the dot says to a screen reader, when the standard words for `status` would not be true ("Seat not connected"). */
+  statusLabel?: string;
   /** Quiet right-hand metadata: "now", "22:47". */
   meta: string;
   /** When the session last changed (ISO 8601). Orders "recent" in the sidebar. */
@@ -54,7 +56,7 @@ export function SessionRow({ s, selected, href, onOpen }: SessionRowProps) {
         }
       }}
     >
-      <StatusDot status={s.status} label={STATUS_WORDS[s.status]} />
+      <StatusDot status={s.status} label={s.statusLabel ?? STATUS_WORDS[s.status]} />
       <span className="nova-session-main">
         <span className="nova-session-line">
           <span className="nova-session-agent">{s.agent}</span>
