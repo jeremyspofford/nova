@@ -27,7 +27,8 @@ novad pair --hub http://127.0.0.1:7300 --hub-fingerprint 3f2a-91c0-...
 ```
 
 novad asks for the code on its input (never on the command line, so it stays
-out of shell history and the process list), makes the machine's key, and
+out of shell history and the process list; on a terminal it is not echoed
+while typed), makes the machine's key, and
 prints the key's **fingerprint**. Compare it with the one the hub shows
 (`GET /api/pairings/<id>`) and confirm with it:
 
@@ -53,6 +54,25 @@ novad run --mesh off              # no mesh on this machine
 key); unpaired on the hub, a running novad stops with exit code 3 and forgets
 its key.
 
+## When the hub refuses
+
+Every hub answer to a signed request is signed with the hub key novad pinned
+at pairing. novad forgets its key **only** when the hub, answering with that
+key, says it does not know this machine (`unknown-device`). Anything else
+keeps the key, is logged as what it is, and is retried with back-off:
+
+- `clock-skew`: this machine's clock is more than 2 minutes from the hub's.
+  The log line and the local `/health` (`clockOffsetMs`) give the offset; fix
+  the clock (WSL drifts after sleep: `sudo hwclock -s` or restart WSL).
+- `predates-restart`: the hub just restarted and refuses requests stamped
+  before that; it clears by itself as time passes.
+- `replay`, `bad-signature`, a 401 without a reason (`hub-auth-failed`), or an
+  answer not signed by the paired hub: reported, key kept. Over plain HTTP
+  anyone on the path can forge a 401; that alone never unpairs a machine.
+
+`novad pair` follows the same rules while it waits for the owner: it says
+once why the hub refused, keeps its pending key, and keeps waiting.
+
 ## What crosses the network
 
 - The pairing code, once, in the claim. Nothing reusable after it: every later
@@ -64,8 +84,12 @@ its key.
   only, the mesh state and addresses, uptime, the local status port, and which
   peers it reached directly. No file names, no content.
 
-The state file (`$XDG_STATE_HOME/nova/novad/novad-state.json`, or
-`~/.local/state/nova/novad/`) holds the key seed: file 0600, directory 0700.
+The state file (`$XDG_STATE_HOME/nova-novad/novad-state.json`, or
+`~/.local/state/nova-novad/`) holds the key seed: file 0600, directory 0700.
+The default is deliberately not `~/.local/state/nova/`, where an older daemon
+keeps its own `identity.json`; novad refuses to start in any state directory
+that holds an `identity.json` (another daemon's key), whatever `--state-dir`
+says.
 
 ## The mesh
 
@@ -82,11 +106,22 @@ mesh.
 ## Local status
 
 `novad run` answers `GET /health` on `--listen` (default `127.0.0.1:7310`;
-`off` for none): device id, version, health, whether the hub answered the last
-heartbeat, the mesh state, and the peers with whether each was reached
-directly. Ids and statuses only. Peers probe each other on this port at their
-mesh addresses, so for direct reachability between machines it must listen on
-the mesh address (e.g. `--listen 100.101.102.103:7310`).
+`off` for none): device id, version, health (its checks plus a local `hub`
+check), whether the hub answered the last heartbeat (`reachable`,
+`unreachable`, `refused` with `hubProblem`), the clock offset when the hub
+gave one, the mesh state, and the peers with whether each was reached
+directly. Ids and statuses only.
+
+Peers probe each other with `GET /probe?challenge=<22 base64url characters>`
+on this port: novad answers with its device id and its device key's
+signature over the challenge, and the prober counts the peer reachable only
+when that signature checks out with the key the hub introduced. novad probes
+only mesh addresses: a Tailscale peer's tailnet addresses (`100.64.0.0/10`,
+`fd7a:115c:a1e0::/48`, the ranges Tailscale and a default Headscale hand out),
+and the `loopback-dev` stand-in's 127.0.0.1 only when this machine runs the
+stand-in too; never a LAN or internet address the hub names. For direct
+reachability between machines it must listen on the mesh address (e.g.
+`--listen 100.101.102.103:7310`).
 
 ## Development
 

@@ -62,7 +62,7 @@ func TestClaimChecksTheHub(t *testing.T) {
 			srv := fakeHub(t, hubKey, c.tamper)
 			defer srv.Close()
 			req := claimReq(t)
-			_, err := New(srv.URL).Claim(context.Background(), req, c.pin)
+			_, err := New(srv.URL, "").Claim(context.Background(), req, c.pin)
 			if c.want == "" && err != nil {
 				t.Fatalf("unexpected: %v", err)
 			}
@@ -83,7 +83,7 @@ func TestRefusalIsAHubErrorWithoutTheBody(t *testing.T) {
 	}))
 	defer srv.Close()
 	req := claimReq(t)
-	_, err := New(srv.URL).Claim(context.Background(), req, strings.Repeat("0", 32))
+	_, err := New(srv.URL, "").Claim(context.Background(), req, strings.Repeat("0", 32))
 	var he *HubError
 	if err == nil || !errorsAs(err, &he) || he.Status != 403 || he.Code != "permission-denied" {
 		t.Fatalf("got %v", err)
@@ -91,8 +91,8 @@ func TestRefusalIsAHubErrorWithoutTheBody(t *testing.T) {
 	if strings.Contains(err.Error(), req.Code) {
 		t.Fatal("the error quoted the code")
 	}
-	if IsUnauthorized(err) {
-		t.Fatal("403 is not unauthorized")
+	if IsUnknownDevice(err) {
+		t.Fatal("403 is not unknown-device")
 	}
 }
 

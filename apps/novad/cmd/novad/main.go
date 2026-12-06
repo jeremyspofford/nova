@@ -11,10 +11,15 @@
 //	novad unpair [--forget]
 //	novad version
 //
-// Every command takes --state-dir (default $XDG_STATE_HOME/nova/novad or
-// ~/.local/state/nova/novad). The pairing code is read from stdin, never from
-// the command line, so it is not left in shell history or the process list,
-// and novad never prints it.
+// Every command takes --state-dir (default $XDG_STATE_HOME/nova-novad or
+// ~/.local/state/nova-novad), and refuses a directory that holds another
+// daemon's identity.json. The pairing code is read from stdin, never from the
+// command line, so it is not left in shell history or the process list; on a
+// terminal it is not echoed while typed, and novad never prints it.
+//
+// novad forgets its key only when the hub, answering with the key pinned at
+// pairing, says it does not know this machine. Any other refusal (clock
+// skew, a replay, an answer not signed by that key) keeps the key.
 package main
 
 import (
@@ -37,6 +42,7 @@ import (
 	"github.com/jeremyspofford/nova/apps/novad/internal/identity"
 	"github.com/jeremyspofford/nova/apps/novad/internal/mesh"
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
+	"github.com/jeremyspofford/nova/apps/novad/internal/term"
 )
 
 // Version is novad's own version (set with -ldflags "-X main.Version=...").
@@ -51,10 +57,13 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	logf := func(format string, a ...any) {
 		fmt.Fprintf(stderr, "%s novad: %s\n", time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, a...))
 	}
@@ -66,8 +75,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("novad "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	stateDir := fs.String("state-dir", state.DefaultDir(), "where novad keeps its key and pairing (0700)")
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	parse := func() bool {
+		if fs.Parse(rest) != nil {
+			return false
+		}
+		if err := state.CheckDir(*stateDir); err != nil {
+			fmt.Fprintf(stderr, "novad %s: %v\n", cmd, err)
+			return false
+		}
+		return true
+	}
 
 	switch cmd {
 	case "version":
@@ -80,14 +97,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		name := fs.String("name", defaultName(), "the name the owner knows this machine by")
 		wait := fs.Duration("wait", 10*time.Minute, "how long to wait for the owner's confirmation")
 		poll := fs.Duration("poll", time.Second, "how often to ask the hub while waiting")
-		if fs.Parse(rest) != nil {
+		if !parse() {
 			return exitUsage
 		}
 		if *hub == "" || identity.NormalizeFingerprint(*hubFP) == "" {
 			fmt.Fprintln(stderr, "novad pair needs --hub and --hub-fingerprint: copy the whole command the hub shows when you start a pairing")
 			return exitUsage
 		}
-		if err := pair(ctx, *stateDir, *hub, *hubFP, *name, *wait, *poll, stdin, stdout); err != nil {
+		if err := pair(ctx, *stateDir, *hub, *hubFP, *name, *wait, *poll, stdin, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "novad pair: %v\n", err)
 			return exitFailed
 		}
@@ -97,7 +114,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		meshKind := fs.String("mesh", "tailscale", "mesh client to read: tailscale, loopback-dev (development stand-in) or off")
 		tsBin := fs.String("tailscale-bin", "tailscale", "the tailscale CLI")
 		listen := fs.String("listen", "127.0.0.1:7310", `local status address (GET /health); "off" for none`)
-		if fs.Parse(rest) != nil {
+		if !parse() {
 			return exitUsage
 		}
 		var provider mesh.Provider
@@ -123,12 +140,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		a := &agent.Agent{
 			Version: Version, StateDir: *stateDir, State: st, Key: key,
-			Hub: hubclient.New(st.HubURL), Mesh: provider, Listen: *listen, Log: logf,
+			Hub: hubclient.New(st.HubURL, st.HubPublicKey), Mesh: provider, Listen: *listen, Log: logf,
 		}
 		logf("running as %s (%s), hub %s", st.DeviceID, st.Name, st.HubURL)
 		err = a.Run(ctx)
 		if errors.Is(err, agent.ErrUnpaired) {
-			logf("%v; forgetting the pairing on this machine. Pair again to rejoin.", err)
+			logf("%v; forgetting the key and the pairing on this machine. Pair again to rejoin.", err)
 			if ferr := state.Forget(*stateDir); ferr != nil {
 				logf("could not remove the state file: %v", ferr)
 			}
@@ -142,7 +159,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitOK
 
 	case "status":
-		if fs.Parse(rest) != nil {
+		if !parse() {
 			return exitUsage
 		}
 		st, err := state.Load(*stateDir)
@@ -168,7 +185,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	case "unpair":
 		forget := fs.Bool("forget", false, "forget the pairing here even if the hub cannot be reached")
-		if fs.Parse(rest) != nil {
+		if !parse() {
 			return exitUsage
 		}
 		st, key, err := loadPaired(*stateDir)
@@ -181,8 +198,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "novad unpair: %v\n", err)
 			return exitFailed
 		}
-		err = hubclient.New(st.HubURL).Unpair(ctx, key, st.DeviceID)
-		if err != nil && !hubclient.IsUnauthorized(err) && !*forget {
+		err = hubclient.New(st.HubURL, st.HubPublicKey).Unpair(ctx, key, st.DeviceID)
+		if err != nil && !hubclient.IsUnknownDevice(err) && !*forget {
 			fmt.Fprintf(stderr, "novad unpair: %v (use --forget to forget it here anyway)\n", err)
 			return exitFailed
 		}
@@ -211,17 +228,14 @@ func loadPaired(dir string) (*state.State, identity.Key, error) {
 
 var codeRE = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{4}-?[0-9A-HJKMNP-TV-Z]{4}$`)
 
-func pair(ctx context.Context, dir, hubURL, hubFP, name string, wait, poll time.Duration, stdin io.Reader, stdout io.Writer) error {
+func pair(ctx context.Context, dir, hubURL, hubFP, name string, wait, poll time.Duration, stdin io.Reader, stdout, stderr io.Writer) error {
 	if st, err := state.Load(dir); err == nil && st.Paired() {
 		return fmt.Errorf("this machine is already paired as %s; run novad unpair first", st.DeviceID)
 	}
-	fmt.Fprint(stdout, "Pairing code from the hub: ")
-	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil && line == "" {
-		return errors.New("no pairing code given")
+	code, err := readCode(ctx, stdin, stdout)
+	if err != nil {
+		return err
 	}
-	code := strings.ToUpper(strings.TrimSpace(line))
-	fmt.Fprintln(stdout)
 	if !codeRE.MatchString(code) {
 		return errors.New("that is not a pairing code (eight letters and digits, like K7QM-3XWD)")
 	}
@@ -229,7 +243,7 @@ func pair(ctx context.Context, dir, hubURL, hubFP, name string, wait, poll time.
 	if err != nil {
 		return err
 	}
-	client := hubclient.New(hubURL)
+	client := hubclient.New(hubURL, "")
 	nonce := identity.Nonce()
 	res, err := client.Claim(ctx, hubclient.ClaimRequest{
 		Code: code, PublicKey: key.PublicKey(), Name: name,
@@ -248,9 +262,11 @@ func pair(ctx context.Context, dir, hubURL, hubFP, name string, wait, poll time.
 	fmt.Fprintf(stdout, "Claimed pairing %s. On the hub, check that this machine's fingerprint reads:\n\n    %s\n\nand confirm it there. Waiting...\n", res.PairingID, key.Fingerprint())
 
 	deadline := time.Now().Add(wait)
+	lastProblem := ""
 	for {
 		s, err := client.PairingStatus(ctx, key, res.PairingID)
-		if err == nil {
+		switch {
+		case err == nil:
 			switch s.State {
 			case "confirmed":
 				st.DeviceID = s.DeviceID
@@ -263,11 +279,20 @@ func pair(ctx context.Context, dir, hubURL, hubFP, name string, wait, poll time.
 				_ = state.Forget(dir)
 				return fmt.Errorf("the pairing was %s on the hub; start a new one there", s.State)
 			}
-		} else if hubclient.IsUnauthorized(err) {
+		case hubclient.IsUnknownDevice(err):
 			_ = state.Forget(dir)
-			return errors.New("the hub no longer knows this pairing (it ended or the hub restarted); start a new one there")
+			return errors.New("the hub (answering with its own key) no longer knows this pairing: it ended or the hub restarted; start a new one there")
+		default:
+			// Clock skew, an unsigned answer, the hub unreachable: say so once, keep the key, keep waiting.
+			if msg := err.Error(); msg != lastProblem {
+				fmt.Fprintf(stderr, "novad pair: %s; the pairing is kept, still waiting\n", msg)
+				lastProblem = msg
+			}
 		}
 		if time.Now().After(deadline) {
+			if lastProblem != "" {
+				return fmt.Errorf("the owner's confirmation did not arrive in time (last problem: %s); start a new pairing on the hub", lastProblem)
+			}
 			return errors.New("the owner did not confirm in time; start a new pairing on the hub")
 		}
 		select {
@@ -275,6 +300,40 @@ func pair(ctx context.Context, dir, hubURL, hubFP, name string, wait, poll time.
 			return errors.New("stopped before the owner confirmed")
 		case <-time.After(poll):
 		}
+	}
+}
+
+// readCode asks for the pairing code. On a terminal the code is not echoed.
+func readCode(ctx context.Context, stdin io.Reader, stdout io.Writer) (string, error) {
+	restore, isTTY := func() {}, false
+	if f, ok := stdin.(*os.File); ok {
+		restore, isTTY = term.NoEcho(f.Fd())
+	}
+	defer restore()
+	if isTTY {
+		fmt.Fprint(stdout, "Pairing code from the hub (not shown as you type): ")
+	} else {
+		fmt.Fprint(stdout, "Pairing code from the hub: ")
+	}
+	type read struct {
+		line string
+		err  error
+	}
+	got := make(chan read, 1)
+	go func() {
+		line, err := bufio.NewReader(stdin).ReadString('\n')
+		got <- read{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(stdout)
+		return "", errors.New("stopped before a pairing code was given")
+	case r := <-got:
+		fmt.Fprintln(stdout)
+		if r.err != nil && r.line == "" {
+			return "", errors.New("no pairing code given")
+		}
+		return strings.ToUpper(strings.TrimSpace(r.line)), nil
 	}
 }
 

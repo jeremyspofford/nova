@@ -1,5 +1,5 @@
 {
-  "description": "Shared vectors for the device identity rules in contracts/ports/device-registry.port.ts. The key is RFC 8032 test 1. Every implementation (TS hub, Go novad) must reproduce them.",
+  "description": "Shared vectors for the device identity rules in contracts/ports/device-registry.port.ts: fingerprint, signed request, hub claim signature, hub answer signature, peer probe signature. The key is RFC 8032 test 1 (it stands in for the hub key in claim and hubAnswer). Every implementation (TS hub, Go novad) must reproduce them.",
   "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
   "publicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
   "fingerprint": "21fe-31df-a154-a261-626b-f854-046f-d227",
@@ -21,5 +21,20 @@
     "fingerprint": "21fe-31df-a154-a261-626b-f854-046f-d227",
     "message": "nova-hub-claim-v1\npair-abcdefghjk\n11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\nBBBBBBBBBBBBBBBBBBBBBB\n21fe-31df-a154-a261-626b-f854-046f-d227",
     "signature": "NDqtpzqKlWE8kqiHHlFcYwfYFpZDbTEJfQpIfJWf8N9tsqFqsBqrk4AR5LaGCuyLvLUf5lRoNa4BV-qMnLvgDA"
+  },
+  "hubAnswer": {
+    "keyId": "device:dev-0123456789",
+    "nonce": "CCCCCCCCCCCCCCCCCCCCCC",
+    "status": 401,
+    "body": "{\"error\":{\"code\":\"permission-denied\"},\"refusal\":{\"reason\":\"unknown-device\",\"hubTime\":\"2026-12-06T12:00:00.000Z\"}}",
+    "bodySha256Hex": "353dd0799cf43766c2f87d3c02e6ff09dbe9a6fce737510a13f197110bc754e7",
+    "message": "nova-hub-answer-v1\ndevice:dev-0123456789\nCCCCCCCCCCCCCCCCCCCCCC\n401\n353dd0799cf43766c2f87d3c02e6ff09dbe9a6fce737510a13f197110bc754e7",
+    "signature": "MW1kvj-cU2i9U8H2hJbTeDTAk_MqrZAf7sV8bLNFW_jcW7k8LZLIlqQbI-ZfON0fQmGQFl4oz4YHvBJLnAVLAw"
+  },
+  "peerProbe": {
+    "deviceId": "dev-0123456789",
+    "challenge": "DDDDDDDDDDDDDDDDDDDDDD",
+    "message": "nova-peer-probe-v1\ndev-0123456789\nDDDDDDDDDDDDDDDDDDDDDD",
+    "signature": "zub9OSH_jlqw9B7YAePg9tCxJoPmpA0AQZH0wMosnh_9B6tsUPBCFzw_GX_IXSWki2MqqNAlV-G4VcYhvDhtDA"
   }
 }

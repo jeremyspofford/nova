@@ -100,6 +100,18 @@ func SignatureMessage(method, path, keyID, ts, nonce, bodySHA256Hex string) stri
 	return strings.Join([]string{"nova-device-sig-v1", strings.ToUpper(method), path, keyID, ts, nonce, bodySHA256Hex}, "\n")
 }
 
+// HubAnswerMessage is the exact text the hub signs for its answer to a
+// signed device request (the Nova-Hub-Signature header): the request's key
+// id and nonce, the HTTP status, and the hex SHA-256 of the answer's body.
+func HubAnswerMessage(keyID, nonce string, status int, bodySHA256Hex string) string {
+	return strings.Join([]string{"nova-hub-answer-v1", keyID, nonce, strconv.Itoa(status), bodySHA256Hex}, "\n")
+}
+
+// PeerProbeMessage is the exact text a device signs to answer a peer's probe challenge.
+func PeerProbeMessage(deviceID, challenge string) string {
+	return strings.Join([]string{"nova-peer-probe-v1", deviceID, challenge}, "\n")
+}
+
 // HubClaimMessage is the exact text the hub signs in a claim response.
 func HubClaimMessage(pairingID, devicePublicKey, nonce, fingerprint string) string {
 	return strings.Join([]string{"nova-hub-claim-v1", pairingID, devicePublicKey, nonce, fingerprint}, "\n")
@@ -115,8 +127,25 @@ func Nonce() string {
 }
 
 // AuthorizationHeader signs a request: keyID is "device:<id>" or "pairing:<id>".
-func (k Key) AuthorizationHeader(keyID, method, path string, body []byte, now time.Time) string {
-	return k.authorizationHeader(keyID, method, path, body, strconv.FormatInt(now.UnixMilli(), 10), Nonce())
+// It returns the header and the nonce in it (the hub's answer is signed over
+// that nonce).
+func (k Key) AuthorizationHeader(keyID, method, path string, body []byte, now time.Time) (header, nonce string) {
+	nonce = Nonce()
+	return k.authorizationHeader(keyID, method, path, body, strconv.FormatInt(now.UnixMilli(), 10), nonce), nonce
+}
+
+// Sign signs a message with the device key; base64url.
+func (k Key) Sign(message string) string {
+	return b64.EncodeToString(ed25519.Sign(k.Private, []byte(message)))
+}
+
+// IsChallenge reports whether s has the shape of a probe challenge (22 base64url characters).
+func IsChallenge(s string) bool {
+	if len(s) != 22 {
+		return false
+	}
+	_, err := b64.DecodeString(s)
+	return err == nil
 }
 
 func (k Key) authorizationHeader(keyID, method, path string, body []byte, ts, nonce string) string {
@@ -126,9 +155,14 @@ func (k Key) authorizationHeader(keyID, method, path string, body []byte, ts, no
 	return fmt.Sprintf(`%s key="%s", ts="%s", nonce="%s", sig="%s"`, Scheme, keyID, ts, nonce, sig)
 }
 
-// VerifyHub checks a hub's signature over a claim message with its public key.
+// VerifyHub checks a hub's signature over a message with its public key.
 func VerifyHub(hubPublicKeyB64, message, signatureB64 string) bool {
-	pub, err := b64.DecodeString(hubPublicKeyB64)
+	return Verify(hubPublicKeyB64, message, signatureB64)
+}
+
+// Verify checks an Ed25519 signature (base64url) over message by a public key (base64url).
+func Verify(publicKeyB64, message, signatureB64 string) bool {
+	pub, err := b64.DecodeString(publicKeyB64)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return false
 	}

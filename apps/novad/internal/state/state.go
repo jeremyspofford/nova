@@ -102,14 +102,31 @@ func Writable(dir string) bool {
 	return os.Remove(name) == nil
 }
 
-// DefaultDir is $XDG_STATE_HOME/nova/novad, else ~/.local/state/nova/novad.
+// DefaultDir is $XDG_STATE_HOME/nova-novad, else ~/.local/state/nova-novad.
+// It is deliberately not under ~/.local/state/nova/, where an older daemon
+// keeps its own identity.json.
 func DefaultDir() string {
 	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
-		return filepath.Join(x, "nova", "novad")
+		return filepath.Join(x, "nova-novad")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return filepath.Join(".", ".novad")
+		return filepath.Join(".", ".nova-novad")
 	}
-	return filepath.Join(home, ".local", "state", "nova", "novad")
+	return filepath.Join(home, ".local", "state", "nova-novad")
+}
+
+// ForeignFiles are files that mark a directory as another daemon's state.
+var ForeignFiles = []string{"identity.json"}
+
+// CheckDir refuses a state directory that holds another daemon's identity
+// (e.g. an older novad's identity.json): novad must never read, overwrite or
+// remove another program's key.
+func CheckDir(dir string) error {
+	for _, f := range ForeignFiles {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			return fmt.Errorf("the state directory %s holds %s, which belongs to another daemon (an older novad?); choose another --state-dir", dir, f)
+		}
+	}
+	return nil
 }

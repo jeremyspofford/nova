@@ -195,13 +195,13 @@ describe("novad + pairing + presence, two machines on loopback", () => {
         const list = await devices();
         const ra = list.find((d) => d.deviceId === idA);
         const rb = list.find((d) => d.deviceId === idB);
-        return ra?.presence === "online" && rb?.presence === "online" && !!ra.report?.reachablePeers.includes(idB) && !!rb.report?.reachablePeers.includes(idA);
+        return ra?.presence === "online" && rb?.presence === "online" && !!ra.lastReport?.report.reachablePeers.includes(idB) && !!rb.lastReport?.report.reachablePeers.includes(idA);
       }, 15_000, 50);
     const list = await devices();
     for (const d of list) {
       expect(d.health).toBe("healthy");
-      expect(d.report).toMatchObject({ mesh: { provider: "loopback-dev", state: "running", addresses: ["127.0.0.1"] }, novadVersion: "0.1.0" });
-      expect(d.report!.health.checks.map((c) => c.name)).toEqual(["mesh", "state-dir"]);
+      expect(d.lastReport).toMatchObject({ stale: false, report: { mesh: { provider: "loopback-dev", state: "running", addresses: ["127.0.0.1"] }, novadVersion: "0.1.0" } });
+      expect(d.lastReport!.report.health.checks.map((c) => c.name)).toEqual(["mesh", "state-dir"]);
     }
     const ha = await localHealth(a.port);
     expect(ha).toMatchObject({ deviceId: idA, status: "healthy", hub: "reachable", mesh: { provider: "loopback-dev" } });
@@ -230,7 +230,7 @@ describe("novad + pairing + presence, two machines on loopback", () => {
     a.proc.child.kill("SIGTERM");
     expect(await a.proc.exited).toBe(0);
     await waitFor("A offline", async () => (await devices())[0]?.presence === "offline", 10_000, 50);
-    expect((await devices())[0]).toMatchObject({ deviceId: idA, presence: "offline", health: "unknown" });
+    expect((await devices())[0]).toMatchObject({ deviceId: idA, presence: "offline", health: "unknown", lastReport: { stale: true } });
     expect(events.filter((e) => e.type === "device.health-changed" && e.payload.deviceId === idA).at(-1)?.payload).toMatchObject({ current: "unknown" });
   });
 

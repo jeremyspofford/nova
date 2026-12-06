@@ -104,5 +104,25 @@ Done:
 - Verified live on this machine: novad read the real Windows Tailscale client from WSL
   (running, 2 addresses, DNS name) and the hub accepted the report.
 
+Review fixes (2026-12-06, PR #16 review):
+- B1: a 401 no longer unpairs. The hub answers refused device requests with a reason
+  (`unknown-device`, `clock-skew` + hubTime, `predates-restart`, `replay`, `bad-signature`,
+  `malformed`, `unsigned`) and signs every device answer (`Nova-Hub-Signature`, over key id,
+  request nonce, status, body). novad forgets its key only on a correctly signed
+  `unknown-device`; anything else keeps the key, logs the real reason (clock offset), backs off.
+  `novad pair` follows the same rules while waiting.
+- Hub computes health from the checks (worst; none -> unknown; inconsistent report refused;
+  schema: a verdict needs >= 1 check). Presence computed on read. Offline: `lastReport` marked
+  stale, peers get no addresses. Replay floor after restart (start time + persisted
+  `lastAccepted` per key). One pairing per key. Device/pairing ids drawn again on collision.
+  Refusal log lines aggregated per reason per minute.
+- Contract suite feeds the shared vectors through the registry and the harness's identity
+  helpers (core/devices/identity.ts); vectors gain hubAnswer and peerProbe.
+- novad: peers probed only on mesh addresses, and reachable only if they sign a fresh challenge
+  with the key the hub introduced (`Peer.publicKey`). 2xx hub answers must be signed. Default
+  state dir `~/.local/state/nova-novad`; refuses a dir holding `identity.json`. Pairing code not
+  echoed on a TTY. Pairing command keeps the owner's scheme/host.
+- Schemas `device`/`pairing` and the port are new in this PR, so they stay 1.0.0.
+
 Next / owner items: see the PR body (hub TLS vs tailnet encryption, Headscale manifest kind,
 second real machine, WSL port reach).

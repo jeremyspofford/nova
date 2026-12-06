@@ -36,7 +36,32 @@
 //          for the owner's confirmation.
 //   nonce  16 random bytes, base64url (22 characters); used once per key.
 //   sig    Ed25519 signature, base64url, over deviceSignatureMessage(...).
-//   The request's time must be within SIGNATURE_MAX_SKEW_MS of the hub's clock.
+//   The request's time must be within SIGNATURE_MAX_SKEW_MS of the hub's clock,
+//   and not before the hub last started (nor before the last request the hub
+//   accepted from that key before it restarted): a captured request cannot be
+//   replayed across a hub restart, when the hub's nonce memory is empty.
+//
+// A refused request is told why (DeviceAuthRefusal in
+// contracts/schemas/device.schema.json, as "refusal" next to "error" in the
+// 401 answer): unknown-device, clock-skew (with the hub's time), replay,
+// predates-restart, bad-signature, malformed, unsigned.
+//
+// Hub answers are signed too. Every answer to a request whose signature
+// header parses carries
+//
+//   Nova-Hub-Signature: <Ed25519 signature by the hub key, base64url, over hubAnswerMessage(...)>
+//
+// bound to the request's key id and nonce, the HTTP status and the body. novad
+// checks it against the hub key it pinned at pairing:
+//   - a 2xx answer without a good signature is not used (peers, device id);
+//   - only a correctly signed "unknown-device" refusal makes novad forget its
+//     key. Any other refusal, or an unsigned one (anyone on the path can
+//     forge a 401 over plain HTTP), leaves the key alone: novad reports what
+//     happened, backs off and retries.
+//
+// Peer probes: a peer counts as reachable only when its novad, asked on a
+// mesh address with a fresh challenge, answers with a signature over
+// peerProbeMessage(...) by the device key the hub introduced (Peer.publicKey).
 //
 // Fingerprints: the first 16 bytes of SHA-256 over the raw 32-byte public
 // key, lower-case hex in eight groups of four (KeyFingerprint). Shared test
@@ -50,22 +75,31 @@
 //   claim is cancelled, so a code cannot be guessed.
 // - Confirmation needs the fingerprint of the claimed key; a different one
 //   cancels the pairing (NovaConflictError).
-// - authenticate() never throws, and gives NovaPermissionDeniedError for a
-//   missing, malformed, unknown, expired-time, replayed or wrongly signed
-//   request, and for an unpaired device's key.
-// - Presence: a device is online from its first signed heartbeat and goes
-//   offline when none arrives within the offline window. Its health is what
-//   it last reported while online and "unknown" while offline.
+// - authenticate() never throws, and gives NovaPermissionDeniedError with the
+//   refusal's reason for a missing, malformed, unknown, expired-time,
+//   pre-restart, replayed or wrongly signed request, and for an unpaired
+//   device's key (unknown-device).
+// - signAnswer() signs with the hub key that hubIdentity() names.
+// - Presence is computed when read: online while the last signed heartbeat
+//   is within the offline window, offline after (and after a hub restart,
+//   until the next heartbeat). The offline events come from a sweep.
+// - Health is computed by the hub from the report's checks: the worst of
+//   them, "unknown" with none, and "unknown" while the device is offline. A
+//   report whose status is not the worst of its checks is refused. An offline
+//   device's last report is kept, marked stale.
+// - A key may hold one pairing at a time: it cannot claim a second pairing
+//   while one it claimed is waiting or while it is paired.
 // - Events (contracts/events/base-events.schema.json) carry ids and statuses
 //   only: device.pairing-claimed, device.paired, device.unpaired,
 //   device.presence-changed, device.health-changed.
 // - A device never appears in its own peer list; an unpaired device appears in
-//   nobody's.
+//   nobody's; an offline peer comes without mesh addresses or port.
 
-import type { DeviceRecord, HeartbeatResponse } from "../schemas/device.ts";
+import type { NovaPermissionDeniedError } from "../errors/errors.ts";
+import type { DeviceAuthRefusal, DeviceRecord, HeartbeatResponse } from "../schemas/device.ts";
 import type { HubIdentity, Pairing, PairingClaimResponse, PairingCode, PairingStatus } from "../schemas/pairing.ts";
 import type { Identifier } from "../schemas/common.ts";
-import type { Result, ServiceHealth } from "./primitives.ts";
+import type { Err, Ok, Result, ServiceHealth } from "./primitives.ts";
 
 /** Authorization scheme of a signed device request. */
 export const DEVICE_SIGNATURE_SCHEME = "Nova-Device-Sig-V1";
@@ -96,6 +130,49 @@ export function deviceSignatureMessage(parts: {
 export function hubClaimMessage(parts: { pairingId: string; devicePublicKey: string; nonce: string; fingerprint: string }): string {
   return ["nova-hub-claim-v1", parts.pairingId, parts.devicePublicKey, parts.nonce, parts.fingerprint].join("\n");
 }
+
+/** Response header of a signed hub answer (lower-case, as node:http and Go's canonical form both match it). */
+export const HUB_ANSWER_SIGNATURE_HEADER = "nova-hub-signature";
+
+/**
+ * The exact bytes (UTF-8) the hub signs for its answer to a device request:
+ * the request's key id and nonce, the HTTP status, and the lower-case hex
+ * SHA-256 of the answer's body.
+ */
+export function hubAnswerMessage(parts: { keyId: string; nonce: string; status: number; bodySha256Hex: string }): string {
+  return ["nova-hub-answer-v1", parts.keyId, parts.nonce, String(parts.status), parts.bodySha256Hex].join("\n");
+}
+
+/** A peer-probe challenge: 16 random bytes, base64url (22 characters). */
+export const PROBE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+
+/** The exact bytes (UTF-8) a device signs, with its device key, to answer a peer's probe challenge. */
+export function peerProbeMessage(parts: { deviceId: string; challenge: string }): string {
+  return ["nova-peer-probe-v1", parts.deviceId, parts.challenge].join("\n");
+}
+
+/** The parts of a signed request's Authorization header. */
+export interface DeviceSignatureHeader {
+  keyId: string;
+  ts: string;
+  nonce: string;
+  sig: string;
+}
+
+const SIGNATURE_HEADER = new RegExp(
+  `^${DEVICE_SIGNATURE_SCHEME} key="((?:device|pairing):[a-z0-9]+(?:-[a-z0-9]+)*)", ts="(\\d{1,15})", nonce="([A-Za-z0-9_-]{22})", sig="([A-Za-z0-9_-]{86})"$`,
+);
+
+/** Parses an Authorization header of the scheme above; undefined when it is not one. Never throws. */
+export function parseDeviceSignatureHeader(header: unknown): DeviceSignatureHeader | undefined {
+  if (typeof header !== "string" || header.length > 400) return undefined;
+  const m = SIGNATURE_HEADER.exec(header);
+  if (!m) return undefined;
+  return { keyId: m[1]!, ts: m[2]!, nonce: m[3]!, sig: m[4]! };
+}
+
+/** authenticate()'s answer: the caller, or a refusal saying why. */
+export type DeviceAuthResult = Ok<DeviceCaller> | (Err<NovaPermissionDeniedError> & { readonly refusal: DeviceAuthRefusal });
 
 /** A newly started pairing: the code is handed to the owner once and kept nowhere in clear. */
 export interface NewPairing {
@@ -153,13 +230,16 @@ export interface DeviceRegistryPort {
    * echoing the code). A wrong, spent or expired code: NovaPermissionDeniedError.
    */
   claimPairing(request: unknown): Promise<Result<PairingClaimResponse>>;
-  /** Verifies a signed request (see the top of this file). */
-  authenticate(request: DeviceRequest): Promise<Result<DeviceCaller>>;
+  /** Verifies a signed request (see the top of this file); a refusal says why. */
+  authenticate(request: DeviceRequest): Promise<DeviceAuthResult>;
+  /** The hub key's signature (base64url) over hubAnswerMessage(parts), for HUB_ANSWER_SIGNATURE_HEADER. */
+  signAnswer(parts: { keyId: string; nonce: string; status: number; bodySha256Hex: string }): string;
   /** For a "pairing" caller: how its pairing stands. */
   pairingStatus(pairingId: Identifier): Promise<Result<PairingStatus>>;
   /**
    * For a "device" caller: records the report (validated against
-   * DeviceReport), marks the device online, and answers with the peers.
+   * DeviceReport, and its status must be the worst of its checks), marks the
+   * device online, and answers with the peers.
    */
   heartbeat(deviceId: Identifier, report: unknown): Promise<Result<HeartbeatResponse>>;
 

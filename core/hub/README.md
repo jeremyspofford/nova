@@ -23,12 +23,12 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `POST /api/services/:id/update` | stage, health-check, promote or roll back; body: the new manifest |
 | `POST /api/services/:id/rollback` | one-click rollback to the previous version |
 | `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
-| `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy |
+| `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
 | `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
 | `GET /api/pairings/:id` | owner: one pairing, with the claimed key's fingerprint to compare |
 | `POST /api/pairings/:id/confirm` | owner: body `{ "fingerprint": "..." }`, the one novad printed; a different one cancels the pairing |
 | `POST /api/pairings/:id/cancel` | owner |
-| `GET /api/devices` | owner: every paired device (`DeviceRecord`): presence, honest health, last report |
+| `GET /api/devices` | owner: every paired device (`DeviceRecord`): presence computed when read, health computed by the hub from the report's checks, and the last report (marked `stale` while offline) |
 | `GET /api/devices/:id` | owner |
 | `POST /api/devices/:id/unpair` | owner: the device's key is refused from now on |
 
@@ -46,10 +46,23 @@ the device's Ed25519 key (`contracts/ports/device-registry.port.ts`). See
 | `POST /api/device/heartbeat` | signed: body `DeviceReport`; answers `HeartbeatResponse` (next interval, peers) |
 | `POST /api/device/unpair` | signed: the device leaves |
 
+Every answer to a request whose signature header parses carries
+`Nova-Hub-Signature`: the hub key's signature over the request's key id and
+nonce, the status and the body. novad checks it against the key it pinned.
+A refused signed request is a 401 with a machine-readable reason next to the
+error: `{ "error": {...}, "refusal": { "reason", "hubTime" } }`, reason one of
+`unknown-device`, `clock-skew`, `predates-restart`, `replay`, `bad-signature`,
+`malformed`, `unsigned`. novad forgets its key only on a signed
+`unknown-device`. Refusals are logged once per reason per minute, with a
+count of the ones in between.
+
 The device registry keeps paired devices in `<dataDir>/devices/devices.json`
 and the hub's own key in `<dataDir>/devices/hub-identity.json` (both 0600).
 Pairings in progress live in memory only: a hub restart ends them. After a
-restart every device reads offline until its next heartbeat. Config:
+restart every device reads offline until its next heartbeat, and a request
+stamped before the restart (or not after the last request accepted from that
+key before it, kept in `devices.json` as `lastAccepted`) is refused as
+`predates-restart`. Config:
 `"devices": { "heartbeatMs", "offlineAfterMs", "pairingTtlMs" }`.
 
 Errors: `{ "error": { code, message, retryable, details? } }` (the shared taxonomy, `contracts/errors/`).

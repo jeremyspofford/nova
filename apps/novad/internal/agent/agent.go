@@ -6,9 +6,17 @@
 //   - The health sent is the worst of checks that actually ran (mesh, state
 //     directory); never "healthy" without one.
 //   - The local /health says whether the hub was reachable at the last try,
-//     not whether it ever was.
-//   - A peer counts as reachable only when its own novad answered on its mesh
-//     address with its own device id.
+//     not whether it ever was, and why it refused when it did.
+//   - The key is forgotten only when the hub, answering with the key pinned at
+//     pairing, says it does not know this machine. A refusal for clock skew,
+//     a replay, or any answer not signed by the hub keeps the key: novad
+//     reports it (local "hub" check degraded, the clock offset), backs off
+//     and retries.
+//   - A peer counts as reachable only when its own novad, asked on a mesh
+//     address with a fresh challenge, signed the answer with the device key
+//     the hub introduced. Only mesh addresses are probed: tailnet ranges for
+//     a Tailscale peer, loopback for the loopback-dev stand-in (and only when
+//     this machine runs the stand-in too).
 package agent
 
 import (
@@ -18,6 +26,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"runtime"
 	"sort"
 	"strconv"
@@ -30,8 +40,8 @@ import (
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
 )
 
-// ErrUnpaired means the hub no longer accepts this device's key.
-var ErrUnpaired = errors.New("the hub no longer knows this machine: it was unpaired")
+// ErrUnpaired means the hub, answering with its pinned key, says it no longer knows this device.
+var ErrUnpaired = errors.New("the hub (answering with the key this machine paired with) no longer knows this machine: it was unpaired")
 
 type Agent struct {
 	Version  string
@@ -52,10 +62,14 @@ type Agent struct {
 	mu           sync.Mutex
 	hubReachable bool
 	lastHubTry   time.Time
-	lastMesh     mesh.Status
-	lastHealth   hubclient.Health
-	peers        []hubclient.Peer
-	reachable    map[string]bool
+	// hubProblem says why the last heartbeat did not land when the hub
+	// answered (refusal reason, unsigned answer); "" when it landed.
+	hubProblem    string
+	clockOffsetMs *int64
+	lastMesh      mesh.Status
+	lastHealth    hubclient.Health
+	peers         []hubclient.Peer
+	reachable     map[string]bool
 }
 
 // LocalHealth is what GET /health on novad's local port answers. No secrets,
@@ -66,9 +80,22 @@ type LocalHealth struct {
 	NovadVersion string            `json:"novadVersion"`
 	Status       string            `json:"status"`
 	Checks       []hubclient.Check `json:"checks"`
-	Hub          string            `json:"hub"`
-	Mesh         mesh.Status       `json:"mesh"`
-	Peers        []LocalPeer       `json:"peers"`
+	// Hub is "not tried yet", "reachable", "unreachable" or "refused".
+	Hub string `json:"hub"`
+	// HubProblem says why, when the hub refused or its answer was not signed.
+	HubProblem string `json:"hubProblem,omitempty"`
+	// ClockOffsetMs is this machine's clock minus the hub's, when the hub told it.
+	ClockOffsetMs *int64      `json:"clockOffsetMs,omitempty"`
+	Mesh          mesh.Status `json:"mesh"`
+	Peers         []LocalPeer `json:"peers"`
+}
+
+// ProbeAnswer is what GET /probe?challenge=<c> answers: the device id and its
+// device key's signature over identity.PeerProbeMessage(deviceId, c).
+type ProbeAnswer struct {
+	DeviceID  string `json:"deviceId"`
+	Challenge string `json:"challenge"`
+	Signature string `json:"signature"`
 }
 
 type LocalPeer struct {
@@ -91,7 +118,10 @@ func (a *Agent) Run(ctx context.Context) error {
 			return fmt.Errorf("local status endpoint: %w", err)
 		}
 		a.port = ln.Addr().(*net.TCPAddr).Port
-		srv := &http.Server{Handler: http.HandlerFunc(a.serveHealth), ReadHeaderTimeout: 5 * time.Second}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/health", a.serveHealth)
+		mux.HandleFunc("/probe", a.serveProbe)
+		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		a.Log("local status on http://%s/health", ln.Addr())
@@ -116,7 +146,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		default:
 			failures++
 			wait = backoff(failures)
-			a.Log("%v (retrying in %s)", err, wait)
+			var he *hubclient.HubError
+			switch {
+			case errors.As(err, &he) && he.Reason != "":
+				a.Log("%v; keeping this machine's key (retrying in %s)", err, wait)
+			case errors.Is(err, hubclient.ErrUnsignedAnswer):
+				a.Log("%v; keeping this machine's key (retrying in %s)", err, wait)
+			default:
+				a.Log("%v (retrying in %s)", err, wait)
+			}
 		}
 	}
 }
@@ -157,11 +195,23 @@ func (a *Agent) beat(ctx context.Context) (time.Duration, error) {
 		ReachablePeers: reachable,
 	}
 	res, err := a.Hub.Heartbeat(ctx, a.Key, a.State.DeviceID, r)
+	var he *hubclient.HubError
+	answered := err == nil || errors.As(err, &he) || errors.Is(err, hubclient.ErrUnsignedAnswer)
 	a.mu.Lock()
 	a.lastHubTry = time.Now()
-	a.hubReachable = err == nil
+	a.hubReachable = answered
+	a.hubProblem = ""
+	if err != nil && answered {
+		a.hubProblem = err.Error()
+	}
+	if he != nil {
+		if off, ok := he.ClockOffset(); ok {
+			ms := off.Milliseconds()
+			a.clockOffsetMs = &ms
+		}
+	}
 	a.mu.Unlock()
-	if hubclient.IsUnauthorized(err) {
+	if hubclient.IsUnknownDevice(err) {
 		return 0, ErrUnpaired
 	}
 	if err != nil {
@@ -174,18 +224,49 @@ func (a *Agent) beat(ctx context.Context) (time.Duration, error) {
 	if before != len(res.Peers) {
 		a.Log("hub introduced %d peer(s)", len(res.Peers))
 	}
-	a.probe(ctx, res.Peers)
+	a.probe(ctx, m, res.Peers)
 	return time.Duration(res.HeartbeatMs) * time.Millisecond, nil
 }
 
-// probe asks each online peer's novad, on its mesh addresses, who it is.
-func (a *Agent) probe(ctx context.Context, peers []hubclient.Peer) {
-	client := &http.Client{Timeout: a.ProbeTimeout}
+var (
+	tailnetV4 = netip.MustParsePrefix("100.64.0.0/10")
+	tailnetV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+// MeshAddress reports whether addr may be probed for a peer whose mesh is
+// peerProvider, from a machine whose own mesh is ownProvider: a Tailscale
+// peer's tailnet addresses (100.64.0.0/10, fd7a:115c:a1e0::/48, the ranges
+// Tailscale and Headscale hand out by default); the loopback-dev stand-in's
+// loopback address only when this machine runs the stand-in too. Nothing
+// else: the hub's word is never enough to make novad probe the LAN or the
+// internet.
+func MeshAddress(ownProvider, peerProvider, addr string) bool {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	switch peerProvider {
+	case "tailscale":
+		return tailnetV4.Contains(a) || tailnetV6.Contains(a)
+	case "loopback-dev":
+		return ownProvider == "loopback-dev" && a.IsLoopback()
+	}
+	return false
+}
+
+// probe asks each online peer's novad, on its mesh addresses, to sign a
+// fresh challenge with its device key.
+func (a *Agent) probe(ctx context.Context, own mesh.Status, peers []hubclient.Peer) {
+	client := &http.Client{Timeout: a.ProbeTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	result := map[string]bool{}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	for _, p := range peers {
-		if p.Presence != "online" || p.Mesh == nil || p.ListenPort == 0 {
+		if p.Presence != "online" || p.Mesh == nil || p.Mesh.State != "running" || p.ListenPort == 0 {
+			continue
+		}
+		if fp, err := identity.Fingerprint(p.PublicKey); err != nil || fp != p.Fingerprint {
 			continue
 		}
 		wg.Add(1)
@@ -193,7 +274,10 @@ func (a *Agent) probe(ctx context.Context, peers []hubclient.Peer) {
 			defer wg.Done()
 			ok := false
 			for _, addr := range p.Mesh.Addresses {
-				if probeOne(ctx, client, net.JoinHostPort(addr, strconv.Itoa(p.ListenPort)), p.DeviceID) {
+				if !MeshAddress(own.Provider, p.Mesh.Provider, addr) {
+					continue
+				}
+				if ProbeOne(ctx, client, net.JoinHostPort(addr, strconv.Itoa(p.ListenPort)), p.DeviceID, p.PublicKey) {
 					ok = true
 					break
 				}
@@ -208,7 +292,7 @@ func (a *Agent) probe(ctx context.Context, peers []hubclient.Peer) {
 	for id, ok := range result {
 		if ok != a.reachable[id] {
 			if ok {
-				a.Log("peer %s reached directly over the mesh", id)
+				a.Log("peer %s reached directly over the mesh (it signed the challenge with its device key)", id)
 			} else {
 				a.Log("peer %s not reachable directly", id)
 			}
@@ -218,8 +302,11 @@ func (a *Agent) probe(ctx context.Context, peers []hubclient.Peer) {
 	a.mu.Unlock()
 }
 
-func probeOne(ctx context.Context, client *http.Client, hostPort, wantID string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hostPort+"/health", nil)
+// ProbeOne asks hostPort's novad to sign a fresh challenge; true only when
+// the answer names wantID and is signed with publicKey.
+func ProbeOne(ctx context.Context, client *http.Client, hostPort, wantID, publicKey string) bool {
+	challenge := identity.Nonce()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hostPort+"/probe?challenge="+url.QueryEscape(challenge), nil)
 	if err != nil {
 		return false
 	}
@@ -228,11 +315,27 @@ func probeOne(ctx context.Context, client *http.Client, hostPort, wantID string)
 		return false
 	}
 	defer res.Body.Close()
-	var h LocalHealth
-	if res.StatusCode != http.StatusOK || json.NewDecoder(http.MaxBytesReader(nil, res.Body, 64<<10)).Decode(&h) != nil {
+	var ans ProbeAnswer
+	if res.StatusCode != http.StatusOK || json.NewDecoder(http.MaxBytesReader(nil, res.Body, 64<<10)).Decode(&ans) != nil {
 		return false
 	}
-	return h.DeviceID == wantID
+	return ans.DeviceID == wantID && ans.Challenge == challenge &&
+		identity.Verify(publicKey, identity.PeerProbeMessage(wantID, challenge), ans.Signature)
+}
+
+// serveProbe signs a peer's challenge with this device's key. The challenge
+// must be 22 base64url characters, so what is signed is always exactly a
+// probe message and nothing else.
+func (a *Agent) serveProbe(w http.ResponseWriter, r *http.Request) {
+	c := r.URL.Query().Get("challenge")
+	if r.Method != http.MethodGet || !identity.IsChallenge(c) {
+		http.Error(w, "expected GET /probe?challenge=<22 base64url characters>", http.StatusBadRequest)
+		return
+	}
+	id := a.State.DeviceID
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(ProbeAnswer{DeviceID: id, Challenge: c, Signature: a.Key.Sign(identity.PeerProbeMessage(id, c))})
 }
 
 func (a *Agent) serveHealth(w http.ResponseWriter, r *http.Request) {
@@ -241,24 +344,29 @@ func (a *Agent) serveHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
-	hub := "not tried yet"
+	hub, hubCheck := "not tried yet", "unknown"
 	if !a.lastHubTry.IsZero() {
-		hub = "unreachable"
-		if a.hubReachable {
-			hub = "reachable"
+		switch {
+		case !a.hubReachable:
+			hub, hubCheck = "unreachable", "unhealthy"
+		case a.hubProblem != "":
+			hub, hubCheck = "refused", "degraded"
+		default:
+			hub, hubCheck = "reachable", "healthy"
 		}
 	}
+	// The hub check is local: the hub cannot be told it refused us.
+	checks := append(append([]hubclient.Check{}, a.lastHealth.Checks...), hubclient.Check{Name: "hub", Status: hubCheck})
 	h := LocalHealth{
-		DeviceID:     a.State.DeviceID,
-		NovadVersion: a.Version,
-		Status:       a.lastHealth.Status,
-		Checks:       a.lastHealth.Checks,
-		Hub:          hub,
-		Mesh:         a.lastMesh,
-		Peers:        []LocalPeer{},
-	}
-	if h.Status == "" {
-		h.Status = "unknown"
+		DeviceID:      a.State.DeviceID,
+		NovadVersion:  a.Version,
+		Status:        worst(checks),
+		Checks:        checks,
+		Hub:           hub,
+		HubProblem:    a.hubProblem,
+		ClockOffsetMs: a.clockOffsetMs,
+		Mesh:          a.lastMesh,
+		Peers:         []LocalPeer{},
 	}
 	for _, p := range a.peers {
 		h.Peers = append(h.Peers, LocalPeer{DeviceID: p.DeviceID, Presence: p.Presence, Reachable: a.reachable[p.DeviceID]})

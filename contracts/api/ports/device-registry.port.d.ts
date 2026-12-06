@@ -1,7 +1,8 @@
-import type { DeviceRecord, HeartbeatResponse } from "../schemas/device.ts";
+import type { NovaPermissionDeniedError } from "../errors/errors.ts";
+import type { DeviceAuthRefusal, DeviceRecord, HeartbeatResponse } from "../schemas/device.ts";
 import type { HubIdentity, Pairing, PairingClaimResponse, PairingCode, PairingStatus } from "../schemas/pairing.ts";
 import type { Identifier } from "../schemas/common.ts";
-import type { Result, ServiceHealth } from "./primitives.ts";
+import type { Err, Ok, Result, ServiceHealth } from "./primitives.ts";
 /** Authorization scheme of a signed device request. */
 export declare const DEVICE_SIGNATURE_SCHEME = "Nova-Device-Sig-V1";
 /** A signed request's ts may differ from the hub's clock by at most this. */
@@ -28,6 +29,39 @@ export declare function hubClaimMessage(parts: {
     nonce: string;
     fingerprint: string;
 }): string;
+/** Response header of a signed hub answer (lower-case, as node:http and Go's canonical form both match it). */
+export declare const HUB_ANSWER_SIGNATURE_HEADER = "nova-hub-signature";
+/**
+ * The exact bytes (UTF-8) the hub signs for its answer to a device request:
+ * the request's key id and nonce, the HTTP status, and the lower-case hex
+ * SHA-256 of the answer's body.
+ */
+export declare function hubAnswerMessage(parts: {
+    keyId: string;
+    nonce: string;
+    status: number;
+    bodySha256Hex: string;
+}): string;
+/** A peer-probe challenge: 16 random bytes, base64url (22 characters). */
+export declare const PROBE_CHALLENGE_PATTERN: RegExp;
+/** The exact bytes (UTF-8) a device signs, with its device key, to answer a peer's probe challenge. */
+export declare function peerProbeMessage(parts: {
+    deviceId: string;
+    challenge: string;
+}): string;
+/** The parts of a signed request's Authorization header. */
+export interface DeviceSignatureHeader {
+    keyId: string;
+    ts: string;
+    nonce: string;
+    sig: string;
+}
+/** Parses an Authorization header of the scheme above; undefined when it is not one. Never throws. */
+export declare function parseDeviceSignatureHeader(header: unknown): DeviceSignatureHeader | undefined;
+/** authenticate()'s answer: the caller, or a refusal saying why. */
+export type DeviceAuthResult = Ok<DeviceCaller> | (Err<NovaPermissionDeniedError> & {
+    readonly refusal: DeviceAuthRefusal;
+});
 /** A newly started pairing: the code is handed to the owner once and kept nowhere in clear. */
 export interface NewPairing {
     pairing: Pairing;
@@ -81,13 +115,21 @@ export interface DeviceRegistryPort {
      * echoing the code). A wrong, spent or expired code: NovaPermissionDeniedError.
      */
     claimPairing(request: unknown): Promise<Result<PairingClaimResponse>>;
-    /** Verifies a signed request (see the top of this file). */
-    authenticate(request: DeviceRequest): Promise<Result<DeviceCaller>>;
+    /** Verifies a signed request (see the top of this file); a refusal says why. */
+    authenticate(request: DeviceRequest): Promise<DeviceAuthResult>;
+    /** The hub key's signature (base64url) over hubAnswerMessage(parts), for HUB_ANSWER_SIGNATURE_HEADER. */
+    signAnswer(parts: {
+        keyId: string;
+        nonce: string;
+        status: number;
+        bodySha256Hex: string;
+    }): string;
     /** For a "pairing" caller: how its pairing stands. */
     pairingStatus(pairingId: Identifier): Promise<Result<PairingStatus>>;
     /**
      * For a "device" caller: records the report (validated against
-     * DeviceReport), marks the device online, and answers with the peers.
+     * DeviceReport, and its status must be the worst of its checks), marks the
+     * device online, and answers with the peers.
      */
     heartbeat(deviceId: Identifier, report: unknown): Promise<Result<HeartbeatResponse>>;
     health(): Promise<ServiceHealth>;

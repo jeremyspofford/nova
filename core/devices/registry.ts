@@ -3,14 +3,24 @@
 //
 // Storage, under <dataDir>/devices/ (directory 0700, files 0600):
 //   hub-identity.json  the hub's Ed25519 key pair, made on first start
-//   devices.json       { "devices": DeviceRecord[] }, the truth for paired devices
+//   devices.json       { "devices": DeviceRecord[], "lastAccepted": { keyId: ms } }:
+//                      the paired devices, and per device key the time stamp of
+//                      the last signed request accepted (the replay floor after
+//                      a restart)
 //
 // Pairings live in memory only: they are short-lived, and a hub restart ends
 // every pairing in progress (the owner starts a new one). A pairing code is
 // kept only as a SHA-256 digest, and only until it is claimed.
 //
+// Presence and health are computed when read, from the last heartbeat's time
+// and the last report's checks: a record never carries a cached "online".
 // After a restart every device reads offline / health unknown until its next
-// signed heartbeat: the hub never shows a status it has not just heard.
+// signed heartbeat: the hub never shows a status it has not just heard. The
+// sweep only turns changes nobody asked about into events.
+//
+// Replay across a restart: the nonce memory is in memory, so after a restart
+// a request is refused when it is stamped before the hub started, or not
+// after the last request accepted from that key before the restart.
 //
 // Core imports contracts only: the schema validators (Ajv, packages/shared)
 // and the event bus are handed in by the composition root.
@@ -23,16 +33,19 @@ import {
   NovaInvalidInputError,
   NovaNotFoundError,
   NovaPermissionDeniedError,
+  NovaUnavailableError,
   type NovaError,
 } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BaseEvent } from "@nova/contracts/events/base-events";
 import {
-  DEVICE_SIGNATURE_SCHEME,
   MAX_FAILED_CLAIMS,
   SIGNATURE_MAX_SKEW_MS,
   deviceSignatureMessage,
+  hubAnswerMessage,
   hubClaimMessage,
+  parseDeviceSignatureHeader,
+  type DeviceAuthResult,
   type DeviceCaller,
   type DeviceRegistryPort,
   type DeviceRequest,
@@ -40,7 +53,7 @@ import {
 } from "@nova/contracts/ports/device-registry.port";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { HealthStatus, ServiceHealth } from "@nova/contracts/schemas/common";
-import type { DeviceRecord, DeviceReport, HeartbeatResponse, Peer, Presence } from "@nova/contracts/schemas/device";
+import type { DeviceAuthRefusal, DeviceRecord, DeviceReport, HeartbeatResponse, Peer, Presence } from "@nova/contracts/schemas/device";
 import type { HubIdentity, Pairing, PairingClaimRequest, PairingClaimResponse, PairingStatus } from "@nova/contracts/schemas/pairing";
 import { fingerprintOf, newKeyPair, sha256Hex, signWith, verifySignature, type StoredKeyPair } from "./identity.ts";
 
@@ -67,6 +80,8 @@ export interface DeviceRegistryOptions {
   now?: () => number;
   /** Lines never contain a pairing code, a key or a signature. */
   log?: (line: string) => void;
+  /** Draws an id suffix (10 characters). Default: random Crockford base32. For tests. */
+  randomId?: () => string;
 }
 
 /** Crockford base32: no I, L, O, U. */
@@ -81,6 +96,27 @@ const normalizeCode = (code: string) => code.toUpperCase().replace(/-/g, "");
 const WRONG_CODE = "that pairing code is not valid: it may be mistyped, used already or expired. Start a new pairing on the hub.";
 const deny = (message: string) => err(new NovaPermissionDeniedError(message, { reason: "permission" }));
 
+/** How long refusals of one reason are counted before the next one is logged again. */
+const REFUSAL_LOG_WINDOW_MS = 60_000;
+
+const REFUSAL_TEXT: Record<DeviceAuthRefusal["reason"], string> = {
+  unsigned: "this request is not signed",
+  malformed: "this request's signature header does not parse",
+  "unknown-device": "the hub does not know this key: the device was unpaired, or the pairing ended",
+  "clock-skew": "this request's time is too far from the hub's clock; check the machine's clock",
+  "predates-restart": "this request is stamped before the hub last started; it may be a replay",
+  replay: "this request was seen already",
+  "bad-signature": "this request's signature does not check out",
+};
+
+const HEALTH_RANK: Record<HealthStatus, number> = { healthy: 0, unknown: 1, degraded: 2, unhealthy: 3 };
+
+/** The worst of the checks; "unknown" with none. */
+export function worstOfChecks(checks: readonly { status: HealthStatus }[]): HealthStatus {
+  if (checks.length === 0) return "unknown";
+  return checks.reduce<HealthStatus>((w, c) => (HEALTH_RANK[c.status] > HEALTH_RANK[w] ? c.status : w), "healthy");
+}
+
 interface PairingEntry {
   pairing: Pairing;
   /** SHA-256 of the normalized code, until the code is claimed or the pairing ends. */
@@ -92,14 +128,13 @@ interface PairingEntry {
 }
 
 interface DeviceEntry {
+  /** What is kept: presence, health and lastReport.stale are recomputed by #view(). */
   record: DeviceRecord;
-  /** ms of the last heartbeat (also in record.lastSeenAt). */
+  /** ms of the last heartbeat since this hub started (also in record.lastSeenAt). */
   lastSeen?: number;
+  /** The presence and health last turned into events. */
+  announced: { presence: Presence; health: HealthStatus };
 }
-
-const SIG_HEADER = new RegExp(
-  `^${DEVICE_SIGNATURE_SCHEME} key="((?:device|pairing):[a-z0-9]+(?:-[a-z0-9]+)*)", ts="(\\d{1,15})", nonce="([A-Za-z0-9_-]{22})", sig="([A-Za-z0-9_-]{86})"$`,
-);
 
 export class FileDeviceRegistry implements DeviceRegistryPort {
   readonly #dir: string;
@@ -116,6 +151,15 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   readonly #pairings = new Map<string, PairingEntry>();
   /** keyId -> nonce -> ms after which it may be forgotten. */
   readonly #nonces = new Map<string, Map<string, number>>();
+  /** Device keyId -> ts of the last accepted request (persisted). */
+  readonly #lastAccepted = new Map<string, number>();
+  /** Device keyId -> the replay floor loaded at start: lastAccepted before the restart. */
+  readonly #floor = new Map<string, number>();
+  /** When this hub started (ms): requests stamped earlier are refused. */
+  readonly #startedAt: number;
+  readonly #randomId: () => string;
+  /** reason -> refusals counted since the last line logged for it. */
+  readonly #refusals = new Map<string, { since: number; count: number }>();
   #failedClaims = 0;
   #timer: NodeJS.Timeout | undefined;
 
@@ -129,7 +173,9 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     this.#offlineAfter = options.offlineAfterMs ?? this.#heartbeatMs * 3 + 5_000;
     this.#now = options.now ?? Date.now;
     this.#log = options.log ?? (() => {});
+    this.#randomId = options.randomId ?? (() => randomFrom(ID_ALPHABET, 10));
     this.#hubKey = hubKey;
+    this.#startedAt = this.#now();
   }
 
   /** Opens (or creates) the registry in dataDir and starts the presence sweep. */
@@ -169,8 +215,10 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     this.#expire();
     const code = randomFrom(CODE_ALPHABET, 8);
     const now = this.#now();
+    const pairingId = this.#newId("pair", (id) => this.#pairings.has(id));
+    if (pairingId === undefined) return err(new NovaUnavailableError("could not draw a free pairing id; try again"));
     const pairing: Pairing = {
-      pairingId: `pair-${randomFrom(ID_ALPHABET, 10)}`,
+      pairingId,
       state: "open",
       createdAt: iso(now),
       expiresAt: iso(now + this.#ttl),
@@ -212,7 +260,12 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
         ),
       );
     }
-    const deviceId = `dev-${randomFrom(ID_ALPHABET, 10)}`;
+    if ([...this.#devices.values()].some((d) => d.record.publicKey === e.publicKey)) {
+      this.#end(e, "cancelled");
+      return err(new NovaConflictError("that key is already paired; unpair the device first"));
+    }
+    const deviceId = this.#newId("dev", (id) => this.#devices.has(id));
+    if (deviceId === undefined) return err(new NovaUnavailableError("could not draw a free device id; confirm again"));
     const record: DeviceRecord = {
       deviceId,
       name: p.claim.name,
@@ -223,7 +276,7 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
       presence: "offline",
       health: "unknown",
     };
-    this.#devices.set(deviceId, { record });
+    this.#devices.set(deviceId, { record, announced: { presence: "offline", health: "unknown" } });
     this.#save();
     e.pairing = { ...p, state: "confirmed", deviceId };
     e.forgetAt = this.#now() + this.#ttl;
@@ -245,18 +298,20 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   }
 
   async listDevices(): Promise<Result<DeviceRecord[]>> {
-    const all = [...this.#devices.values()].map((d) => d.record).sort((a, b) => a.pairedAt.localeCompare(b.pairedAt));
-    return ok(structuredClone(all));
+    const all = [...this.#devices.values()].map((d) => this.#view(d)).sort((a, b) => a.pairedAt.localeCompare(b.pairedAt));
+    return ok(all);
   }
 
   async getDevice(deviceId: string): Promise<Result<DeviceRecord>> {
     const d = this.#devices.get(deviceId);
-    return d ? ok(structuredClone(d.record)) : err(new NovaNotFoundError("no such device"));
+    return d ? ok(this.#view(d)) : err(new NovaNotFoundError("no such device"));
   }
 
   async unpair(deviceId: string, by: "owner" | "device"): Promise<Result<void>> {
     if (!this.#devices.delete(deviceId)) return err(new NovaNotFoundError("no such device"));
     this.#nonces.delete(`device:${deviceId}`);
+    this.#lastAccepted.delete(`device:${deviceId}`);
+    this.#floor.delete(`device:${deviceId}`);
     this.#save();
     this.#log(`device ${deviceId} unpaired by the ${by}`);
     await this.#emit({ type: "device.unpaired", payload: { deviceId, by } });
@@ -290,9 +345,15 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     }
     this.#failedClaims = 0;
     if ([...this.#devices.values()].some((d) => d.record.publicKey === req.publicKey)) {
-      delete entry.codeDigest;
       this.#end(entry, "cancelled");
+      this.#log(`pairing ${entry.pairing.pairingId} cancelled: the claiming key is already paired`);
       return err(new NovaConflictError("that key is already paired; unpair the device first"));
+    }
+    const pending = [...this.#pairings.values()].find((e) => e.pairing.state === "claimed" && e.publicKey === req.publicKey);
+    if (pending) {
+      this.#end(entry, "cancelled");
+      this.#log(`pairing ${entry.pairing.pairingId} cancelled: the claiming key already waits on pairing ${pending.pairing.pairingId}`);
+      return err(new NovaConflictError("that key already claimed another pairing that is waiting for the owner; finish or cancel that one first"));
     }
     const fingerprint = fingerprintOf(req.publicKey);
     const p = entry.pairing;
@@ -320,24 +381,24 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     });
   }
 
-  async authenticate(request: DeviceRequest): Promise<Result<DeviceCaller>> {
+  async authenticate(request: DeviceRequest): Promise<DeviceAuthResult> {
     try {
       return this.#authenticate(request);
     } catch {
-      return deny("this request is not signed by a paired device");
+      return this.#refuse("malformed", "the request could not be read");
     }
   }
 
-  #authenticate(request: DeviceRequest): Result<DeviceCaller> {
-    const refuse = (why: string) => {
-      this.#log(`device request refused: ${why}`);
-      return deny("this request is not signed by a paired device") as Result<DeviceCaller>;
-    };
+  signAnswer(parts: { keyId: string; nonce: string; status: number; bodySha256Hex: string }): string {
+    return signWith(this.#hubKey, hubAnswerMessage(parts));
+  }
+
+  #authenticate(request: DeviceRequest): DeviceAuthResult {
     const header = request.headers["authorization"];
-    if (typeof header !== "string") return refuse("no signature");
-    const m = SIG_HEADER.exec(header);
-    if (!m) return refuse("malformed signature header");
-    const [, keyId, ts, nonce, sig] = m as unknown as [string, string, string, string, string];
+    if (header === undefined) return this.#refuse("unsigned", "no signature");
+    const parsed = parseDeviceSignatureHeader(header);
+    if (!parsed) return this.#refuse("malformed", "malformed signature header");
+    const { keyId, ts, nonce, sig } = parsed;
     const [kind, id] = keyId.split(":") as ["device" | "pairing", string];
     let publicKey: string | undefined;
     let caller: DeviceCaller;
@@ -349,11 +410,16 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
       publicKey = this.#pairings.get(id)?.publicKey;
       caller = { kind: "pairing", pairingId: id };
     }
-    if (publicKey === undefined) return refuse(`unknown key ${keyId}`);
+    if (publicKey === undefined) return this.#refuse("unknown-device", keyId);
     const now = this.#now();
-    if (Math.abs(now - Number(ts)) > SIGNATURE_MAX_SKEW_MS) return refuse(`time outside the allowed window (${keyId})`);
+    const at = Number(ts);
+    if (Math.abs(now - at) > SIGNATURE_MAX_SKEW_MS) {
+      return this.#refuse("clock-skew", `${keyId}, ${Math.round((at - now) / 1000)} s off the hub's clock`);
+    }
+    const floor = Math.max(this.#startedAt - 1, this.#floor.get(keyId) ?? -Infinity);
+    if (at <= floor) return this.#refuse("predates-restart", keyId);
     const seen = this.#nonces.get(keyId);
-    if (seen?.has(nonce)) return refuse(`replayed request (${keyId})`);
+    if (seen?.has(nonce)) return this.#refuse("replay", keyId);
     const message = deviceSignatureMessage({
       method: request.method,
       path: request.path,
@@ -362,12 +428,38 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
       nonce,
       bodySha256Hex: sha256Hex(request.body),
     });
-    if (!verifySignature(publicKey, message, sig)) return refuse(`bad signature (${keyId})`);
+    if (!verifySignature(publicKey, message, sig)) return this.#refuse("bad-signature", keyId);
     const nonces = seen ?? new Map<string, number>();
     for (const [n, until] of nonces) if (until < now) nonces.delete(n);
     nonces.set(nonce, now + 2 * SIGNATURE_MAX_SKEW_MS);
     this.#nonces.set(keyId, nonces);
+    if (kind === "device") this.#lastAccepted.set(keyId, Math.max(at, this.#lastAccepted.get(keyId) ?? 0));
     return ok(caller);
+  }
+
+  /** A refusal with its reason. Logged once per reason per window, with a count of the ones in between. */
+  #refuse(reason: DeviceAuthRefusal["reason"], detail: string): DeviceAuthResult {
+    const now = this.#now();
+    const w = this.#refusals.get(reason);
+    if (w === undefined || now - w.since >= REFUSAL_LOG_WINDOW_MS) {
+      const more = w && w.count > 0 ? `; ${w.count} more refused for ${reason} in the ${Math.round((now - w.since) / 1000)} s before` : "";
+      this.#log(`device request refused: ${reason} (${detail})${more}`);
+      this.#refusals.set(reason, { since: now, count: 0 });
+    } else {
+      w.count += 1;
+    }
+    const error = new NovaPermissionDeniedError(REFUSAL_TEXT[reason], { reason: "permission" });
+    return { ok: false, error, refusal: { reason, hubTime: iso(now) } };
+  }
+
+  /** Logs the counts of refusals whose window has passed (from the sweep). */
+  #flushRefusals(): void {
+    const now = this.#now();
+    for (const [reason, w] of this.#refusals) {
+      if (now - w.since < REFUSAL_LOG_WINDOW_MS) continue;
+      if (w.count > 0) this.#log(`device requests refused: ${w.count} more for ${reason} in the last ${Math.round((now - w.since) / 1000)} s`);
+      this.#refusals.delete(reason);
+    }
   }
 
   async pairingStatus(pairingId: string): Promise<Result<PairingStatus>> {
@@ -385,30 +477,36 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     if (!d) return err(new NovaNotFoundError("no such device"));
     const valid = this.#validate.report(input);
     if (!valid.ok) return err(valid.error);
-    const report = valid.value;
+    const report = structuredClone(valid.value);
+    const worst = worstOfChecks(report.health.checks);
+    if (report.health.status !== worst) {
+      return err(
+        new NovaInvalidInputError(`the report's health status must be the worst of its checks (${worst})`, [
+          { path: "/health/status", message: `must be the worst of the checks: ${worst}` },
+        ]),
+      );
+    }
     const now = this.#now();
-    const before = { presence: d.record.presence, health: d.record.health };
-    d.lastSeen = now;
-    d.record = { ...d.record, presence: "online", lastSeenAt: iso(now), health: report.health.status, report };
     // A device can only name peers it may know of.
-    d.record.report!.reachablePeers = report.reachablePeers.filter((p) => p !== deviceId && this.#devices.has(p));
+    report.reachablePeers = report.reachablePeers.filter((p) => p !== deviceId && this.#devices.has(p));
+    d.lastSeen = now;
+    d.record = { ...d.record, lastSeenAt: iso(now), lastReport: { reportedAt: iso(now), stale: false, report } };
     this.#save();
-    await this.#changed(deviceId, before.presence, "online", before.health, report.health.status);
+    await this.#announce(deviceId, d);
     const peers: Peer[] = [...this.#devices.values()]
       .filter((o) => o.record.deviceId !== deviceId)
-      .map(({ record: r }) => ({
-        deviceId: r.deviceId,
-        name: r.name,
-        presence: r.presence,
-        fingerprint: r.fingerprint,
-        ...(r.report ? { mesh: r.report.mesh } : {}),
-        ...(r.report?.listenPort !== undefined ? { listenPort: r.report.listenPort } : {}),
-      }));
+      .map((o) => {
+        const r = this.#view(o);
+        const base = { deviceId: r.deviceId, name: r.name, fingerprint: r.fingerprint, publicKey: r.publicKey };
+        if (r.presence === "offline") return { ...base, presence: "offline" as const };
+        const last = r.lastReport!.report;
+        return { ...base, presence: "online" as const, mesh: last.mesh, ...(last.listenPort !== undefined ? { listenPort: last.listenPort } : {}) };
+      });
     return ok({ heartbeatMs: this.#heartbeatMs, peers: structuredClone(peers) });
   }
 
   async health(): Promise<ServiceHealth> {
-    const online = [...this.#devices.values()].filter((d) => d.record.presence === "online").length;
+    const online = [...this.#devices.values()].filter((d) => this.#presence(d) === "online").length;
     return {
       status: "healthy",
       checkedAt: iso(this.#now()),
@@ -416,21 +514,54 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     };
   }
 
-  /** Marks silent devices offline and ends expired pairings. Runs on a timer; exposed for tests. */
+  /** Turns presence and health changes into events, ends expired pairings, logs refusal counts. Runs on a timer; exposed for tests. */
   async sweep(): Promise<void> {
     this.#expire();
+    this.#flushRefusals();
     const now = this.#now();
     for (const [id, d] of this.#devices) {
-      if (d.record.presence !== "online") continue;
-      if (d.lastSeen !== undefined && now - d.lastSeen <= this.#offlineAfter) continue;
-      const health = d.record.health;
-      d.record = { ...d.record, presence: "offline", health: "unknown" };
-      this.#log(`device ${id} went offline (no heartbeat for ${Math.round((now - (d.lastSeen ?? now)) / 1000)} s)`);
-      await this.#changed(id, "online", "offline", health, "unknown");
+      if (d.announced.presence === "online" && this.#presence(d) === "offline") {
+        this.#log(`device ${id} went offline (no heartbeat for ${Math.round((now - (d.lastSeen ?? now)) / 1000)} s)`);
+      }
+      await this.#announce(id, d);
     }
   }
 
   // ---- internals ----
+
+  #presence(d: DeviceEntry): Presence {
+    return d.lastSeen !== undefined && this.#now() - d.lastSeen <= this.#offlineAfter ? "online" : "offline";
+  }
+
+  /** The record as it reads now: presence from the last heartbeat, health from the last report's checks. */
+  #view(d: DeviceEntry): DeviceRecord {
+    const presence = this.#presence(d);
+    const last = d.record.lastReport;
+    const health = presence === "online" && last ? worstOfChecks(last.report.health.checks) : "unknown";
+    return structuredClone({
+      ...d.record,
+      presence,
+      health,
+      ...(last ? { lastReport: { ...last, stale: presence !== "online" } } : {}),
+    });
+  }
+
+  /** Emits what changed since the last announcement. */
+  async #announce(deviceId: string, d: DeviceEntry): Promise<void> {
+    const { presence, health } = this.#view(d);
+    const before = d.announced;
+    d.announced = { presence, health };
+    await this.#changed(deviceId, before.presence, presence, before.health, health);
+  }
+
+  /** A fresh id with this prefix, drawn again while taken; undefined if no free one turns up. */
+  #newId(prefix: string, taken: (id: string) => boolean): string | undefined {
+    for (let i = 0; i < 32; i++) {
+      const id = `${prefix}-${this.#randomId()}`;
+      if (!taken(id)) return id;
+    }
+    return undefined;
+  }
 
   #identity(): HubIdentity {
     return { publicKey: this.#hubKey.publicKey, fingerprint: fingerprintOf(this.#hubKey.publicKey) };
@@ -489,21 +620,27 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   #load(): void {
     const file = join(this.#dir, "devices.json");
     if (!existsSync(file)) return;
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as { devices?: unknown[] };
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { devices?: unknown[]; lastAccepted?: Record<string, unknown> };
     for (const raw of parsed.devices ?? []) {
       const r = this.#validate.record(raw);
       if (!r.ok) {
         this.#log(`devices.json: skipped a record that does not match its schema`);
         continue;
       }
-      // Nothing heard since the restart: offline, health unknown.
-      this.#devices.set(r.value.deviceId, { record: { ...r.value, presence: "offline", health: "unknown" } });
+      // Nothing heard since the restart: offline, health unknown (no lastSeen).
+      this.#devices.set(r.value.deviceId, { record: r.value, announced: { presence: "offline", health: "unknown" } });
+    }
+    for (const [keyId, ts] of Object.entries(parsed.lastAccepted ?? {})) {
+      if (typeof ts !== "number" || !this.#devices.has(keyId.slice("device:".length))) continue;
+      this.#floor.set(keyId, ts);
+      this.#lastAccepted.set(keyId, ts);
     }
   }
 
   #save(): void {
-    const devices = [...this.#devices.values()].map((d) => d.record);
-    writePrivate(join(this.#dir, "devices.json"), `${JSON.stringify({ devices }, null, 2)}\n`);
+    const devices = [...this.#devices.values()].map((d) => this.#view(d));
+    const lastAccepted = Object.fromEntries(this.#lastAccepted);
+    writePrivate(join(this.#dir, "devices.json"), `${JSON.stringify({ devices, lastAccepted }, null, 2)}\n`);
   }
 }
 

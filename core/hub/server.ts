@@ -23,6 +23,10 @@
 // Device routes, called by novad. They do not use the owner's sign-in: a
 // claim carries the one-time pairing code, everything else is signed with
 // the device's key (the scheme is on the port). The browser guards apply.
+// Every answer to a request whose signature header parses is signed with the
+// hub key (Nova-Hub-Signature, over the request's key id and nonce, the
+// status and the body), and a 401 carries the machine-readable reason:
+//   { "error": {...}, "refusal": { "reason": "clock-skew", "hubTime": "..." } }
 //   POST /api/device/claim             body PairingClaimRequest
 //   GET  /api/device/pairing           (signed with the claimed key) how the pairing stands
 //   POST /api/device/heartbeat         (signed) body DeviceReport -> HeartbeatResponse
@@ -46,9 +50,16 @@
 // Responses never carry a service's environment values (run.process.env):
 // the variable names stay, the values read "[redacted]".
 
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { TLSSocket } from "node:tls";
 import { NovaInvalidInputError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
-import type { DeviceRegistryPort } from "@nova/contracts/ports/device-registry.port";
+import {
+  HUB_ANSWER_SIGNATURE_HEADER,
+  parseDeviceSignatureHeader,
+  type DeviceRegistryPort,
+} from "@nova/contracts/ports/device-registry.port";
+import { isLoopback } from "./auth.ts";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
@@ -118,6 +129,23 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 
 function sendError(res: ServerResponse, error: NovaError, status = STATUS_BY_CODE[error.code] ?? 500): void {
   send(res, status, { error: error.toWire() });
+}
+
+/**
+ * The hub address as the owner reached it, for the copyable pairing command:
+ * the Host header (already checked by the browser guards) with the scheme the
+ * owner used: https when the connection is TLS, when the browser's Origin
+ * says so for this same host, or when a reverse proxy on this machine
+ * (e.g. `tailscale serve`, connecting from loopback) says it terminated TLS.
+ */
+export function addressUsed(req: IncomingMessage): string {
+  const host = req.headers.host ?? "127.0.0.1";
+  const origin = req.headers.origin?.toLowerCase();
+  const https =
+    (req.socket as TLSSocket).encrypted === true ||
+    origin === `https://${host.toLowerCase()}` ||
+    (req.headers["x-forwarded-proto"] === "https" && isLoopback(req.socket.remoteAddress));
+  return `${https ? "https" : "http"}://${host}`;
 }
 
 function notFound(res: ServerResponse, method: string, path: string): void {
@@ -356,7 +384,7 @@ export function createHubServer(options: HubServerOptions): Server {
         const r = await devices.createPairing();
         if (!r.ok) return sendError(res, r.error);
         const { pairing, code, hub } = r.value;
-        const hubUrl = `http://${req.headers.host ?? "127.0.0.1"}`;
+        const hubUrl = addressUsed(req);
         log(`${principal.id} started pairing ${pairing.pairingId}`);
         // The code is in this response only: never logged, never in an event.
         return send(res, 201, {
@@ -392,32 +420,54 @@ export function createHubServer(options: HubServerOptions): Server {
     notFound(res, method, `/${parts.join("/")}`);
   }
 
-  /** novad's routes: a one-time code (claim) or a signed request (everything else). */
+  /** novad's routes: a one-time code (claim) or a signed request (everything else). Answers are signed. */
   async function deviceRoute(req: IncomingMessage, res: ServerResponse, url: URL, method: string, devices: DeviceRegistryPort): Promise<void> {
-    const body = await readBody(req, maxBody, method === "POST" && url.pathname === "/api/device/claim");
-    if (url.pathname === "/api/device/claim" && method === "POST") {
-      const r = await devices.claimPairing(parseJson(body));
-      return r.ok ? send(res, 201, r.value) : sendError(res, r.error, r.error.code === "permission-denied" ? 403 : undefined);
+    const signed = parseDeviceSignatureHeader(req.headers.authorization);
+    const reply = (status: number, body: unknown): void => {
+      const text = JSON.stringify(body);
+      const headers: Record<string, string | number> = {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": Buffer.byteLength(text),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      };
+      if (signed) {
+        const bodySha256Hex = createHash("sha256").update(text).digest("hex");
+        headers[HUB_ANSWER_SIGNATURE_HEADER] = devices.signAnswer({ keyId: signed.keyId, nonce: signed.nonce, status, bodySha256Hex });
+      }
+      res.writeHead(status, headers);
+      res.end(text);
+    };
+    const fail = (error: NovaError, status = STATUS_BY_CODE[error.code] ?? 500) => reply(status, { error: error.toWire() });
+    try {
+      const body = await readBody(req, maxBody, method === "POST" && url.pathname === "/api/device/claim");
+      if (url.pathname === "/api/device/claim" && method === "POST") {
+        const r = await devices.claimPairing(parseJson(body));
+        return r.ok ? reply(201, r.value) : fail(r.error, r.error.code === "permission-denied" ? 403 : undefined);
+      }
+      const auth = await devices.authenticate({ method, path: req.url ?? url.pathname, headers: req.headers, body });
+      if (!auth.ok) return reply(401, { error: auth.error.toWire(), refusal: auth.refusal });
+      const caller = auth.value;
+      if (url.pathname === "/api/device/pairing" && method === "GET") {
+        if (caller.kind !== "pairing") throw refused(403, "only a machine waiting for confirmation asks this");
+        const r = await devices.pairingStatus(caller.pairingId);
+        return r.ok ? reply(200, r.value) : fail(r.error);
+      }
+      if (caller.kind !== "device") throw refused(403, "this machine is not paired yet");
+      if (url.pathname === "/api/device/heartbeat" && method === "POST") {
+        const r = await devices.heartbeat(caller.deviceId, parseJson(body));
+        return r.ok ? reply(200, r.value) : fail(r.error);
+      }
+      if (url.pathname === "/api/device/unpair" && method === "POST") {
+        const r = await devices.unpair(caller.deviceId, "device");
+        if (r.ok) log(`device ${caller.deviceId} unpaired itself`);
+        return r.ok ? reply(200, { deviceId: caller.deviceId, unpaired: true }) : fail(r.error);
+      }
+      reply(404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname.slice(0, 200)}`, retryable: false } });
+    } catch (e) {
+      if (e instanceof HttpError && !res.headersSent) return fail(e.error, e.status);
+      throw e;
     }
-    const auth = await devices.authenticate({ method, path: req.url ?? url.pathname, headers: req.headers, body });
-    if (!auth.ok) return sendError(res, auth.error, 401);
-    const caller = auth.value;
-    if (url.pathname === "/api/device/pairing" && method === "GET") {
-      if (caller.kind !== "pairing") throw refused(403, "only a machine waiting for confirmation asks this");
-      const r = await devices.pairingStatus(caller.pairingId);
-      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
-    }
-    if (caller.kind !== "device") throw refused(403, "this machine is not paired yet");
-    if (url.pathname === "/api/device/heartbeat" && method === "POST") {
-      const r = await devices.heartbeat(caller.deviceId, parseJson(body));
-      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
-    }
-    if (url.pathname === "/api/device/unpair" && method === "POST") {
-      const r = await devices.unpair(caller.deviceId, "device");
-      if (r.ok) log(`device ${caller.deviceId} unpaired itself`);
-      return r.ok ? send(res, 200, { deviceId: caller.deviceId, unpaired: true }) : sendError(res, r.error);
-    }
-    notFound(res, method, url.pathname);
   }
 
   return createServer((req, res) => {
