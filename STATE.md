@@ -141,6 +141,24 @@ longer swallows declarations. Tests: `tests/e2e/memory-store-review6.test.ts`.
    ambiguous next to a live record. 5. Conflict-copy matching excludes child namespace
    folders (known namespaces). Tests: `tests/e2e/memory-store-review7.test.ts`.
 
+### PR #5 review 8 fixes (2026-12-06)
+
+1. Frontmatter bounded: `uniqueKeys: false` + a Set per map (linear; yaml's check was
+   quadratic: 134k keys took 218 s); block <= 64 KiB and <= 1,000 top-level lines
+   checked on the text before parsing, <= 10,000 values while visiting; a scan/locate
+   yields to the event loop every 16 files. 2. `.links/<key>.json` (new on-disk file):
+   per record, `{key, files: [{path, file: "dev:ino:birthtime"}]}`, written atomically
+   on write/follow, removed when the deletion's store target confirms (asked-for or
+   removed-on-disk). A file is matched by file identity, then path; a broken file whose
+   `id:` line (`sniffId`) names a known record in the deepest namespace folder is that
+   record's. A broken/oversized/frontmatter-less linked file stays the record's (problem,
+   deletion target, no tombstone). At open (and on later scans for held ones), no
+   removed-on-disk tombstone while an unlinked unparsable file sits in the namespace
+   folder (`#heldMissing`, reported on the namespace folder). 3. Delimiters only at
+   column 0. 4. No id from the layout path: a no-frontmatter file is a memory only if
+   linked. 5. `#strayTops` skips namespace-named folders (owner scan counted twice).
+   Tests: `tests/e2e/memory-store-review8.test.ts`.
+
 ## Done (Phase 0)
 
 - Contracts (versions in `contracts/versions.json`):

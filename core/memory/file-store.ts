@@ -11,6 +11,10 @@
 //   <root>/.deleting/<key>.json                             while a deletion asked for is unfinished: the paths
 //                                                           the store knew for the record (no content); removed
 //                                                           when the deletion's "store" target confirms
+//   <root>/.links/<key>.json                                which files are the record's: their paths and file
+//                                                           identities (device, inode, birth time); no content, but
+//                                                           a path can be a name the owner typed, so never journaled
+//                                                           or logged. Removed when the record's deletion finishes
 //   <root>/.tmp/<key>.<random>.tmp                          temp files for atomic writes (emptied on open)
 //
 // A record is (namespace, id): the same id in two namespaces is two
@@ -45,6 +49,16 @@
 // name. Which id a file holds is catalogued by (device, inode, size, mtime),
 // which a rename keeps, so finding a renamed file reads only files not seen
 // before. A file named <id>.<anything>.md holding that id is a copy.
+//
+// Links: which files are a record's is also kept on disk (.links/), by path
+// and by file identity (device, inode, birth time), so a record's file that
+// a hand edit renamed and broke (it no longer parses, is too big, its
+// frontmatter is gone) is still that record's file after a restart:
+// reported, not served, removed by a delete of the record, and never taken
+// for a deletion. A file with no frontmatter is never a memory unless it is
+// linked; a broken file whose "id:" line names a record Nova knows in the
+// folder's namespace is that record's file. On open, no record is taken
+// for removed while a file in its namespace folder cannot be parsed.
 //
 // A record's namespace is the one its provenance names, not the folder: a
 // child namespace's folder lies inside its parent's. Scans report and serve
@@ -134,7 +148,7 @@ import type {
 } from "@nova/contracts/ports/memory.port";
 import type { Actor, Namespace, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
 import type { DeletedMemoryRecord, DeletionState, DeletionTarget, LiveMemoryRecord, MemoryEdit } from "@nova/contracts/schemas/memory-record";
-import { parseMemoryFile, serializeMemoryFile, type ExtraKeys } from "./frontmatter.ts";
+import { hasFrontmatter, MAX_FRONTMATTER_BYTES, parseMemoryFile, serializeMemoryFile, sniffId, type ExtraKeys } from "./frontmatter.ts";
 import { inNamespaces, words } from "./grep-index.ts";
 import { Journal, type JournalValidator } from "./journal.ts";
 
@@ -192,7 +206,8 @@ export function parseRecordKey(key: string): { namespace: string; id: string } |
   return ID.test(id) && NAMESPACE.test(namespace) ? { namespace, id } : null;
 }
 /** A path in no namespace's folder: a file at the root, or under a top folder whose name is not a namespace (or a dot-folder). */
-const inNoNamespace = (rel: string) => !rel.includes("/") || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(rel.slice(0, rel.indexOf("/")));
+const TOP_NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const inNoNamespace = (rel: string) => !rel.includes("/") || !TOP_NAMESPACE.test(rel.slice(0, rel.indexOf("/")));
 /** A Syncthing conflict copy of <id>.md: <id>.sync-conflict-<date>-<time>-<device>.md. */
 const isSyncConflictOf = (name: string, id: string) => name.startsWith(`${id}.sync-conflict-`) && name.endsWith(".md");
 /** Who a deletion is attributed to when the file was removed on disk rather than through the port. */
@@ -203,8 +218,8 @@ interface FileEntry {
   namespace: Namespace;
   /**
    * The memory's id: its frontmatter id, or, while the file cannot be parsed,
-   * the id it held before or the one Nova's own layout path names
-   * (<namespace>/<yyyy>/<mm>/<id>.md). "" for a file that holds no memory (a
+   * the id it held before, the record it is linked to (.links/), or the
+   * known record its "id:" line names. "" for a file that holds no memory (a
    * note, a copy). A file with an id is that record's file (a deletion target).
    */
   id: string;
@@ -215,10 +230,21 @@ interface FileEntry {
   problem?: string;
   /** The namespace the file's own provenance names, when it parses and names one (a note or copy too). */
   provNs?: string;
+  /** Its frontmatter could not be read (it does not parse, or the file is too big): it may be any memory's. */
+  unparsed?: true;
 }
 
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 const sigOf = (s: { ino: number; size: number; mtimeMs: number; ctimeMs: number }) => `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+/** A file's own identity (device, inode, birth time): kept by a rename and an edit in place, not by a new file at the path. */
+const fileIdOf = (s: { dev: number; ino: number; birthtimeMs: number }) => `${s.dev}:${s.ino}:${Math.round(s.birthtimeMs)}`;
+/** A function that lets the event loop run once every `n` calls, so a long scan never holds it (a /health call waits). */
+const breather = (n = 16) => {
+  let calls = 0;
+  return async () => {
+    if (++calls % n === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+};
 /** A file's content identity without its path or ctime, both of which a rename changes. */
 const contentKey = (s: { dev: number; ino: number; size: number; mtimeMs: number }) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`;
 /** The namespace a parsed file's provenance names, or null. */
@@ -282,6 +308,10 @@ interface Identity {
   id: string | null;
   ns: string | null;
   parsed: boolean;
+  /** When it does not parse: the id its "id:" line names, read leniently (sniffId). */
+  sniff?: string;
+  /** The record key the file is linked to (.links/), by its file identity or its path. Not cached: links change. */
+  linked?: string;
 }
 
 interface PendingJournalLine {
@@ -314,6 +344,14 @@ export class FileMemoryStore implements MemoryPort {
   readonly #deletionPaths = new Map<string, string[]>();
   /** Records the journal has a line for (namespace, id), by record key: what Nova knew existed, even after its files are gone. */
   readonly #journalKnown = new Map<string, { namespace: Namespace; id: string }>();
+  /** Which files are a record's, by record key: path -> file identity ("" when unknown). Kept in .links/<key>.json. */
+  readonly #links = new Map<string, Map<string, string>>();
+  readonly #linkByPath = new Map<string, string>(); // rel -> record key
+  readonly #linkByFile = new Map<string, string>(); // file identity -> record key
+  /** A link file could not be read: no record is taken for removed at open (one of its files may be the unlinked one). */
+  #linksIncomplete = false;
+  /** Records whose files are gone while a file in their namespace folder cannot be parsed (it may be theirs): not served, not tombstoned, reported. */
+  readonly #heldMissing = new Map<string, { namespace: Namespace; id: string }>();
   #lock: Promise<unknown> = Promise.resolve();
 
   private constructor(options: FileMemoryStoreOptions) {
@@ -332,14 +370,16 @@ export class FileMemoryStore implements MemoryPort {
     await mkdir(join(options.root, ".tmp"), { recursive: true });
     await store.#loadTombstones();
     await store.#loadDeletionPaths();
+    await store.#loadLinks();
+    // Before the files: a broken file is recognised as a known record's by the id its "id:" line names.
+    await store.#loadJournalKnown();
     await store.#scan(null, false);
     const live = [...store.#files.values()].flatMap((f) => (f.record && !store.#blocked(f.rel) ? [f.record] : []));
     for (const [name, index] of Object.entries(options.indexes)) {
       const r = await index.rebuildFrom(live);
       if (!r.ok) store.#log(`index ${name}: rebuild failed: ${r.error.code}`);
     }
-    await store.#loadJournalKnown();
-    await store.#vanishedWhileStopped();
+    await store.#settleVanished(null, false);
     for (const t of [...store.#tombstones.values()]) {
       if (t.deletion.state === "deleting") await store.#propagate(t);
     }
@@ -451,6 +491,7 @@ export class FileMemoryStore implements MemoryPort {
     if (notServed > 0) parts.push(`${notServed} files not served (see scan)`);
     if (blocked > 0) parts.push(`${blocked} files or folders cannot be read or are symbolic links: their memories are not served and none is treated as deleted (see scan)`);
     if (badTombs > 0) parts.push(`${badTombs} deletion records cannot be read: those memories stay hidden (see scan)`);
+    if (this.#heldMissing.size > 0) parts.push(`${this.#heldMissing.size} memories whose files are missing are not treated as deleted while a file in their folder cannot be parsed (see scan)`);
     if (pending > 0) parts.push(`${pending} deletions still propagating`);
     if (backlog > 0) parts.push(`${backlog} journal lines not written yet (the journal could not be appended to; retried on the next call)`);
     return { status, checkedAt: this.#now().toISOString(), message: parts.join("; ") };
@@ -552,6 +593,7 @@ export class FileMemoryStore implements MemoryPort {
     const entry: FileEntry = { rel, namespace: input.namespace, id, sig: st ? sigOf(st) : "", sha: record.contentSha256!, record, extra, provNs: input.namespace };
     this.#files.set(rel, entry);
     this.#byKey.set(recordKey(input.namespace, id), rel);
+    if (st) await this.#link(recordKey(input.namespace, id), rel, st);
     await this.#indexUpsert(record);
     await this.#journalLine(record.namespace, "memory.written", id, rel, roleOf(input.provenance.author));
     await this.#publishWritten(record);
@@ -645,7 +687,7 @@ export class FileMemoryStore implements MemoryPort {
   /** Every root-relative path the catalog links to a record, with those an unfinished deletion of it already kept. */
   #knownPaths(namespace: Namespace, id: string): string[] {
     const key = recordKey(namespace, id);
-    const paths = new Set(this.#deletionPaths.get(key) ?? []);
+    const paths = new Set([...(this.#deletionPaths.get(key) ?? []), ...(this.#links.get(key)?.keys() ?? [])]);
     for (const f of this.#files.values()) if (f.id === id && f.namespace === namespace) paths.add(f.rel);
     const rel = this.#byKey.get(key);
     if (rel !== undefined) paths.add(rel);
@@ -760,7 +802,7 @@ export class FileMemoryStore implements MemoryPort {
     if (removedOnDisk(tomb)) {
       // The owner (or a sync peer) removed the file; Nova removes nothing more. Copies stay theirs.
       this.#forget(ns, id);
-      return (await this.#sweepTemp(key)) === 0;
+      return (await this.#sweepTemp(key)) === 0 && (await this.#dropLinks(key));
     }
     let found: Located;
     try {
@@ -818,6 +860,7 @@ export class FileMemoryStore implements MemoryPort {
         done = false;
       }
     }
+    if (done) done = await this.#dropLinks(key);
     if (done) {
       for (const k of [...this.#unreadable.keys()]) if (k.startsWith(`${ns}/`) && k.endsWith(`/${id}.md`)) this.#unreadable.delete(k);
     }
@@ -918,9 +961,11 @@ export class FileMemoryStore implements MemoryPort {
     for (const k of [...this.#unreadable.keys()]) if (within(k) || outside(k)) this.#unreadable.delete(k);
 
     const seen = new Set<string>();
+    const breathe = breather();
     const look = async (rel: string, area: Namespace[] | null) => {
       if (!rel.endsWith(".md")) return;
       seen.add(rel);
+      await breathe();
       // A file whose memory is another namespace's (a parent's file inside a child's folder) is left to that namespace's scans.
       const changed = await this.#refreshFile(rel, announce, area);
       const now = this.#files.get(rel);
@@ -951,6 +996,8 @@ export class FileMemoryStore implements MemoryPort {
       // Gone from its path: moved by hand (followed), or removed by hand or by a sync peer (a deletion).
       if (await this.#fileGone(entry)) report.removed.push(entry.id);
     }
+    // Records held back because a file in their folder could not be parsed: settled once it can be (or is gone).
+    if (announce) report.removed.push(...(await this.#settleVanished(namespaces, true)));
     for (const f of this.#files.values()) {
       if (!f.problem) continue;
       // A record's file is that record's namespace's; a note or copy is its folder's (and its provenance's, if it names one).
@@ -959,6 +1006,14 @@ export class FileMemoryStore implements MemoryPort {
     }
     for (const p of this.#problems.values()) if (visible(p.file, p.provNs)) report.problems.push({ file: p.file, problem: p.problem });
     for (const [k, p] of this.#unreadable) if (within(k) || outside(k)) report.problems.push(p);
+    for (const h of this.#heldMissing.values()) {
+      if (inArea(h.namespace) && within(h.namespace)) {
+        report.problems.push({
+          file: h.namespace,
+          problem: `the file of memory ${h.id} is missing, and a file in this folder cannot be parsed (it may be that memory's file); the memory is not served, and not treated as deleted until that file can be read`,
+        });
+      }
+    }
     return report;
   }
 
@@ -967,9 +1022,11 @@ export class FileMemoryStore implements MemoryPort {
     const entries = await readdir(this.#o.root, { withFileTypes: true }).catch(() => [] as Dirent[]);
     const out: string[] = [];
     for (const e of entries) {
-      if (e.name.startsWith(".") || !inNoNamespace(e.name)) continue;
-      if (e.isDirectory() || e.isSymbolicLink()) out.push(e.name);
-      else if (e.isFile() && e.name.endsWith(".md")) out.push(e.name);
+      if (e.name.startsWith(".")) continue;
+      // A folder named like a namespace is that namespace's (scanned for its callers), never a stray.
+      if (e.isDirectory() || e.isSymbolicLink()) {
+        if (!TOP_NAMESPACE.test(e.name)) out.push(e.name);
+      } else if (e.isFile() && e.name.endsWith(".md")) out.push(e.name);
     }
     return out.sort();
   }
@@ -1016,23 +1073,39 @@ export class FileMemoryStore implements MemoryPort {
     const sig = sigOf(st);
     if (prev && prev.sig === sig) return false;
 
-    // Who the file is, until its frontmatter says: the record it held before, else the one Nova's own
-    // layout path names (<ns>/<yyyy>/<mm>/<id>.md). Any other name says nothing: a note named <id>.md is a note.
-    let id = prev?.id || (parseLayout(rel)?.id ?? "");
-    let ns = prev?.namespace ?? guess;
+    // Who the file is, until its frontmatter says: the record it held before, else the record it is linked
+    // to (.links/: by its file identity, which a rename keeps, or its path). Its name says nothing: a note
+    // named <id>.md, even at Nova's own layout path, is a note.
+    const linked = prev?.id ? null : this.#linkedTo(rel, st);
+    const from = prev?.id ? prev : linked;
+    let id = from?.id ?? "";
+    let ns = from?.namespace ?? guess;
     /** The namespace the file's provenance names, once it is read (a note's or copy's too). */
     let provNs: string | null = null;
     const named = () => (provNs !== null ? { provNs } : {});
-    const fail = async (problem: string, sha = ""): Promise<false> => {
+    const fail = async (problem: string, sha = "", unparsed = false): Promise<false> => {
       if (prev?.record) await this.#indexRemove(prev.namespace, prev.id);
       if (prev?.record && announce) await this.#journalLine(prev.namespace, "memory.unreadable", prev.id, rel);
-      this.#files.set(rel, { rel, namespace: ns, id, sig, sha, extra: [], problem, ...named() });
-      if (id !== "" && !this.#byKey.has(recordKey(ns, id))) this.#byKey.set(recordKey(ns, id), rel);
+      this.#files.set(rel, { rel, namespace: ns, id, sig, sha, extra: [], problem, ...named(), ...(unparsed ? { unparsed: true as const } : {}) });
+      if (id !== "") {
+        if (!this.#byKey.has(recordKey(ns, id))) this.#byKey.set(recordKey(ns, id), rel);
+        await this.#link(recordKey(ns, id), rel, st);
+      }
       return false;
+    };
+    /** A broken file whose "id:" line names a record Nova knows in the folder's namespace is that record's file. */
+    const recognise = (head: string) => {
+      if (id !== "") return;
+      const known = this.#sniffOwner(rel, sniffId(head));
+      if (known) ({ id, namespace: ns } = known);
     };
     if (!mine(ns)) return false;
     if (!st.isFile()) return fail("not a regular file");
-    if (st.size > this.#maxBytes) return fail(`larger than ${sizeName(this.#maxBytes)}, the limit for one memory; not read`);
+    const tooBig = `larger than ${sizeName(this.#maxBytes)}, the limit for one memory; not read`;
+    if (st.size > this.#maxBytes) {
+      recognise((await readHead(abs, MAX_FRONTMATTER_BYTES + 16).catch(() => null))?.toString("utf8") ?? "");
+      return mine(ns) ? fail(tooBig, "", true) : false;
+    }
     let bytes: Buffer | null;
     try {
       bytes = await readCapped(abs, this.#maxBytes);
@@ -1046,7 +1119,10 @@ export class FileMemoryStore implements MemoryPort {
       this.#unreadable.set(rel, { file: rel, problem: code === "ELOOP" ? LINK_PROBLEM : cannotRead(code) });
       return false;
     }
-    if (bytes === null) return fail(`larger than ${sizeName(this.#maxBytes)}, the limit for one memory; not read`);
+    if (bytes === null) {
+      recognise((await readHead(abs, MAX_FRONTMATTER_BYTES + 16).catch(() => null))?.toString("utf8") ?? "");
+      return mine(ns) ? fail(tooBig, "", true) : false;
+    }
     const sha = sha256(bytes);
     if (prev && prev.sha === sha && !prev.problem) {
       prev.sig = sig;
@@ -1057,10 +1133,14 @@ export class FileMemoryStore implements MemoryPort {
     const parsed = parseMemoryFile(text);
     const fid = parsed.ok && typeof parsed.file.id === "string" ? parsed.file.id : null;
     provNs = parsed.ok ? provenanceNamespace(parsed.file.provenance) : null;
-    this.#remember(st, { id: fid, ns: provNs, parsed: parsed.ok });
+    const sniffed = parsed.ok ? null : sniffId(text);
+    this.#remember(st, { id: fid, ns: provNs, parsed: parsed.ok, ...(sniffed !== null ? { sniff: sniffed } : {}) });
     // A memory's file whose frontmatter id was removed or made invalid by hand is still that memory's file, with a problem.
-    const lostId = parsed.ok && !(fid !== null && validId(fid)) && prev !== undefined && prev.id !== "" && !RESERVED_IDS.has(fid ?? "");
+    const lostId = parsed.ok && !(fid !== null && validId(fid)) && from != null && from.id !== "" && !RESERVED_IDS.has(fid ?? "");
     if (parsed.ok && !lostId) id = fid !== null && validId(fid) ? fid : "";
+    if (!parsed.ok) recognise(text);
+    /** Its frontmatter is there but cannot be read: it may be any memory's (a file with no frontmatter is a note). */
+    const unparsed = !parsed.ok && hasFrontmatter(text);
     // The record's namespace is the one its provenance names (a child namespace's folder lies inside its parent's).
     if (provNs !== null) ns = provNs;
     if (!mine(ns)) {
@@ -1075,8 +1155,11 @@ export class FileMemoryStore implements MemoryPort {
     // The file at this path is no longer the memory it was (its id or namespace was changed by hand): that memory's file is gone from here.
     if (prev?.record && (prev.id !== id || prev.namespace !== ns)) await this.#fileGone(prev);
 
-    const note = (problem: string): false => {
-      this.#files.set(rel, { rel, namespace: guess, id: "", sig, sha, extra: [], problem, ...named() });
+    const note = async (problem: string): Promise<false> => {
+      this.#files.set(rel, { rel, namespace: guess, id: "", sig, sha, extra: [], problem, ...named(), ...(unparsed ? { unparsed: true as const } : {}) });
+      // No longer any record's file (it holds no memory id now, or is a copy).
+      const was = this.#linkByPath.get(rel);
+      if (was !== undefined) await this.#unlinkPath(was, rel);
       return false;
     };
     if (id === "") {
@@ -1136,13 +1219,22 @@ export class FileMemoryStore implements MemoryPort {
     if (owner !== undefined && owner !== rel && this.#files.get(owner)?.record) {
       // Two paths, one record (same id, same namespace: `owner` is in this namespace too): a genuine duplicate
       // unless the other file is known to be gone; otherwise it moved here.
-      if ((await pathState(this.#o.root, owner)).kind !== "missing") return fail(`id ${id} is already used by ${owner}`, sha);
+      if ((await pathState(this.#o.root, owner)).kind !== "missing") return fail(`id ${id} is already used by ${owner}`, sha, unparsed);
       this.#files.delete(owner);
+      this.#byKey.delete(key);
+      await this.#unlinkPath(key, owner);
+      if (problem !== undefined || record === undefined) {
+        // It moved here and broke on the way: still the record's file, not served.
+        await this.#indexRemove(ns, id);
+        if (announce) await this.#journalLine(ns, "memory.unreadable", id, rel);
+      }
     }
-    if (problem !== undefined || record === undefined) return fail(problem ?? "it cannot be read", sha);
+    if (problem !== undefined || record === undefined) return fail(problem ?? "it cannot be read", sha, unparsed);
 
     this.#files.set(rel, { rel, namespace: record.namespace, id, sig, sha, record, extra: parsed.ok ? parsed.file.extra : [], provNs: record.namespace });
     this.#byKey.set(key, rel);
+    this.#heldMissing.delete(key);
+    await this.#link(key, rel, st);
     if (restored) {
       await this.#indexUpsert(record);
       await this.#journalLine(record.namespace, "memory.restored-on-disk", record.id, rel);
@@ -1186,7 +1278,14 @@ export class FileMemoryStore implements MemoryPort {
     const key = recordKey(entry.namespace, entry.id);
     this.#files.delete(entry.rel);
     if (this.#byKey.get(key) === entry.rel) this.#byKey.delete(key);
-    if (!entry.record) return false;
+    // A note, or a record's file that is not its only one (a duplicate): nothing follows from it.
+    if (entry.id === "" || this.#hidden(key)) return false;
+    if (!entry.record) {
+      await this.#unlinkPath(key, entry.rel);
+      // A record's file that could not be parsed is gone: the record goes the way a vanished file does, unless another file holds it.
+      const other = this.#byKey.get(key);
+      if (other !== undefined && other !== entry.rel) return false;
+    }
     // Only a file holding this record (its id and its namespace) is where it moved; another namespace's same id is not.
     const found = await this.#locate(entry.id, [""], { namespace: entry.namespace, unreadableAnywhere: true });
     const own = (r: string) => r.startsWith(`${entry.namespace}/`);
@@ -1202,6 +1301,7 @@ export class FileMemoryStore implements MemoryPort {
       return false;
     }
     if (elsewhere.length > 0) {
+      await this.#unlinkPath(key, entry.rel);
       for (const rel of elsewhere) {
         this.#files.delete(rel); // re-read it as the record's file, not as a duplicate
         await this.#refreshFile(rel);
@@ -1273,19 +1373,40 @@ export class FileMemoryStore implements MemoryPort {
   }
 
   /**
-   * On open: a record the journal knows whose files are all gone (removed
-   * while the hub was not running; at most copies of it are left), with no
-   * tombstone, is removed on disk exactly as if the hub had seen it go. Not
-   * while any path under the root cannot be read: it may have moved there.
+   * On open (`heldOnly` false): a record the journal knows whose files are
+   * all gone (removed while the hub was not running; at most copies of it
+   * are left), with no tombstone, is removed on disk exactly as if the hub
+   * had seen it go. Not while any path under the root cannot be read or a
+   * link file cannot be read (it may have moved there), and not while a file
+   * in its namespace folder has frontmatter that cannot be parsed (it may be
+   * that record's file, renamed and broken by hand): such a record is held
+   * (not served, not tombstoned, reported by scan) until that file parses or
+   * is gone. A scan (`heldOnly`) settles the held records in its area.
+   * Returns the ids removed.
    */
-  async #vanishedWhileStopped(): Promise<void> {
-    if (this.#unreadable.size > 0) return;
+  async #settleVanished(area: Namespace[] | null, heldOnly: boolean): Promise<string[]> {
+    if (this.#unreadable.size > 0 || this.#linksIncomplete) return [];
     const catalogued = new Set<string>();
-    for (const f of this.#files.values()) if (f.id !== "") catalogued.add(recordKey(f.namespace, f.id));
-    for (const [key, { namespace, id }] of this.#journalKnown) {
-      if (this.#hidden(key) || catalogued.has(key) || this.#byKey.has(key)) continue;
-      await this.#removedOnDisk(namespace, id);
+    const broken: string[] = [];
+    for (const f of this.#files.values()) {
+      if (f.id !== "") catalogued.add(recordKey(f.namespace, f.id));
+      else if (f.unparsed) broken.push(f.rel);
     }
+    const removed: string[] = [];
+    for (const [key, { namespace, id }] of heldOnly ? [...this.#heldMissing] : [...this.#journalKnown]) {
+      if (area !== null && !inNamespaces(namespace, area)) continue;
+      if (this.#hidden(key) || catalogued.has(key) || this.#byKey.has(key)) {
+        this.#heldMissing.delete(key);
+        continue;
+      }
+      if (broken.some((rel) => rel.startsWith(`${namespace}/`))) {
+        this.#heldMissing.set(key, { namespace, id });
+        continue;
+      }
+      this.#heldMissing.delete(key);
+      if (await this.#removedOnDisk(namespace, id)) removed.push(id);
+    }
+    return removed;
   }
 
   /**
@@ -1372,12 +1493,14 @@ export class FileMemoryStore implements MemoryPort {
     const children = ns === undefined ? [] : [...this.#knownNamespaces()].filter((k) => k.startsWith(`${ns}/`));
     const ownFolder = (rel: string) => inside(rel) && !children.some((c) => rel.startsWith(`${c}/`));
     const counts = (rel: string) => options.unreadableAnywhere === true || inside(rel);
+    const breathe = breather();
     for (const dir of dirs) {
       const w = await walk(this.#o.root, dir);
       out.unreadable.push(...w.unreadable.filter((u) => counts(u.dir)));
       for (const rel of w.files) {
         const name = basename(rel);
         if (!name.endsWith(".md")) continue;
+        await breathe();
         const copy = name !== `${id}.md` && name.startsWith(`${id}.`);
         if (copy && !options.copies) continue; // a copy is never where the record went
         const who = await this.#identify(rel);
@@ -1385,7 +1508,13 @@ export class FileMemoryStore implements MemoryPort {
           if (counts(rel)) out.unreadable.push({ dir: rel, code: who.code });
           continue;
         }
-        const holds = who.id === id && (ns === undefined || who.ns === ns || (who.ns === null && ownFolder(rel)));
+        // A file linked to the record (by its file identity or path) that holds no memory of its own: renamed and broken by hand.
+        const link = who.linked !== undefined ? parseRecordKey(who.linked) : null;
+        const ownId = who.parsed && who.id !== null && validId(who.id);
+        const linkedHere = link !== null && link.id === id && (ns === undefined || link.namespace === ns) && !ownId;
+        // A broken file whose "id:" line names this record, in a folder where this namespace is the deepest that knows the id.
+        const sniffed = !who.parsed && ns !== undefined && who.sniff === id && this.#sniffOwner(rel, who.sniff)?.namespace === ns;
+        const holds = (who.id === id && (ns === undefined || who.ns === ns || (who.ns === null && ownFolder(rel)))) || linkedHere || sniffed;
         const strayConflict = copy && ownFolder(rel) && isSyncConflictOf(name, id) && ns !== undefined && !holdsAnother(who, ns, id);
         if (holds || strayConflict) out.files.push(rel);
       }
@@ -1405,21 +1534,173 @@ export class FileMemoryStore implements MemoryPort {
       return code === "ENOENT" ? none : { code };
     }
     if (!st.isFile()) return none;
+    const linkKey = this.#linkByFile.get(fileIdOf(st)) ?? this.#linkByPath.get(rel);
+    const linked = linkKey !== undefined ? { linked: linkKey } : {};
     const known = this.#idCatalogue.get(contentKey(st));
-    if (known) return known;
-    if (st.size > this.#maxBytes) return none;
-    let bytes: Buffer | null;
+    if (known) return { ...known, ...linked };
+    let bytes: Buffer | null = null;
     try {
-      bytes = await readCapped(abs, this.#maxBytes);
+      if (st.size <= this.#maxBytes) bytes = await readCapped(abs, this.#maxBytes);
+      // Too big to read whole: only its head, for the id its "id:" line names.
+      if (bytes === null) {
+        const head = await readHead(abs, MAX_FRONTMATTER_BYTES + 16);
+        const sniff = sniffId(head.toString("utf8"));
+        return { ...this.#remember(st, { ...none, ...(sniff !== null ? { sniff } : {}) }), ...linked };
+      }
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code ?? "error";
       return code === "ENOENT" ? none : { code };
     }
-    if (bytes === null) return none;
-    const parsed = parseMemoryFile(bytes.toString("utf8"));
+    const text = bytes.toString("utf8");
+    const parsed = parseMemoryFile(text);
     const fid = parsed.ok && typeof parsed.file.id === "string" ? parsed.file.id : null;
     const ns = parsed.ok ? provenanceNamespace(parsed.file.provenance) : null;
-    return this.#remember(st, { id: fid, ns, parsed: parsed.ok });
+    const sniff = parsed.ok ? null : sniffId(text);
+    return { ...this.#remember(st, { id: fid, ns, parsed: parsed.ok, ...(sniff !== null ? { sniff } : {}) }), ...linked };
+  }
+
+  /**
+   * The record a broken file's "id:" line names: in the deepest namespace
+   * folder holding the file where Nova knows a record with that id (served,
+   * journaled, linked or tombstoned). Null when the id names none: a broken
+   * file Nova never knew as a memory is a note.
+   */
+  #sniffOwner(rel: string, sniffed: string | null): { namespace: Namespace; id: string } | null {
+    if (sniffed === null || !validId(sniffed)) return null;
+    const seg = rel.split("/");
+    for (let i = seg.length - 1; i >= 1; i--) {
+      const namespace = seg.slice(0, i).join("/");
+      if (!NAMESPACE.test(namespace)) continue;
+      const key = recordKey(namespace, sniffed);
+      if (this.#byKey.has(key) || this.#journalKnown.has(key) || this.#links.has(key) || this.#tombstones.has(key)) return { namespace, id: sniffed };
+    }
+    return null;
+  }
+
+  // ---- links (.links/) --------------------------------------------------
+
+  /** The record a file is linked to: by its file identity (a rename keeps it), else by its path. */
+  #linkedTo(rel: string, st: Stats): { namespace: Namespace; id: string } | null {
+    const key = this.#linkByFile.get(fileIdOf(st)) ?? this.#linkByPath.get(rel);
+    return key === undefined ? null : parseRecordKey(key);
+  }
+
+  /**
+   * Links a file to a record (its path and file identity), on disk too. The
+   * path or file linked to another record before is that record's no more;
+   * the same file under an older path (renamed) is linked at its new path only.
+   * Never links a record whose deletion finished (nothing of it is kept).
+   */
+  async #link(key: string, rel: string, st: Stats): Promise<void> {
+    if (this.#badTombstones.has(key) || this.#tombstones.get(key)?.deletion.state === "deleted") return;
+    const fid = fileIdOf(st);
+    const mine = this.#links.get(key) ?? new Map<string, string>();
+    if (mine.get(rel) === fid) return;
+    const touched = new Set<string>([key]);
+    for (const other of [this.#linkByPath.get(rel), this.#linkByFile.get(fid)]) {
+      if (other === undefined || other === key) continue;
+      const theirs = this.#links.get(other);
+      for (const [p, f] of theirs ?? []) if (p === rel || f === fid) this.#dropLinkEntry(other, p);
+      touched.add(other);
+    }
+    for (const [p, f] of [...mine]) if (p !== rel && f === fid) this.#dropLinkEntry(key, p);
+    const old = mine.get(rel);
+    if (old !== undefined && this.#linkByFile.get(old) === key) this.#linkByFile.delete(old);
+    mine.set(rel, fid);
+    this.#links.set(key, mine);
+    this.#linkByPath.set(rel, key);
+    this.#linkByFile.set(fid, key);
+    for (const k of touched) await this.#saveLink(k);
+  }
+
+  /** The path is not the record's any more (it moved away, or holds something else now). */
+  async #unlinkPath(key: string, rel: string): Promise<void> {
+    if (!this.#links.get(key)?.has(rel)) return;
+    this.#dropLinkEntry(key, rel);
+    await this.#saveLink(key);
+  }
+
+  #dropLinkEntry(key: string, rel: string): void {
+    const mine = this.#links.get(key);
+    const fid = mine?.get(rel);
+    if (fid === undefined) return;
+    mine!.delete(rel);
+    if (this.#linkByPath.get(rel) === key) this.#linkByPath.delete(rel);
+    if (this.#linkByFile.get(fid) === key) this.#linkByFile.delete(fid);
+    if (mine!.size === 0) this.#links.delete(key);
+  }
+
+  /** Writes .links/<key>.json (atomically), or removes it when the record has no linked file. A failure is logged by code; the link stays in memory. */
+  async #saveLink(key: string): Promise<void> {
+    const mine = this.#links.get(key);
+    try {
+      if (mine === undefined || mine.size === 0) await rm(join(this.#o.root, ".links", `${key}.json`), { force: true });
+      else await this.#atomicWrite(`.links/${key}.json`, `${JSON.stringify({ key, files: [...mine].sort().map(([path, file]) => ({ path, file })) })}\n`, key);
+    } catch (e) {
+      this.#log(`keeping which files are ${parseRecordKey(key)?.id ?? "a memory"}'s failed: ${errorCode(e)}`);
+    }
+  }
+
+  /** Forgets every link of a record and removes its .links/ file: true once the file is gone. */
+  async #dropLinks(key: string): Promise<boolean> {
+    for (const rel of [...(this.#links.get(key)?.keys() ?? [])]) this.#dropLinkEntry(key, rel);
+    this.#links.delete(key);
+    try {
+      await rm(join(this.#o.root, ".links", `${key}.json`), { force: true });
+      return true;
+    } catch (e) {
+      this.#log(`deletion of ${parseRecordKey(key)?.id ?? "a memory"}: removing its link file failed: ${errorCode(e)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Loads every link. A .links/ folder that exists but cannot be read stops
+   * open(), as for .deleting/: without it, a record's file renamed and broken
+   * by hand would be taken for removed. One link file that cannot be read is
+   * reported (to the owner's scan), and no record is taken for removed at
+   * open while it is. A link of a record whose deletion finished is removed.
+   */
+  async #loadLinks(): Promise<void> {
+    const dir = join(this.#o.root, ".links");
+    const where = await pathState(this.#o.root, ".links");
+    if (where.kind === "missing") return;
+    const fail = (code: string) =>
+      new NovaUnavailableError(`which files are which memory's (.links) cannot be read (${code}); the memory store does not start, because a memory whose file was renamed and broken could otherwise be taken for removed. Fix the folder and restart.`);
+    if (where.kind !== "ok") throw fail(where.kind === "link" ? "ELOOP" : where.code);
+    const names = await readdir(dir).catch((e: NodeJS.ErrnoException) => Promise.reject(fail(e.code ?? "error")));
+    for (const name of names.sort()) {
+      if (!name.endsWith(".json")) continue;
+      const rel = `.links/${name}`;
+      const key = name.slice(0, -".json".length);
+      if (parseRecordKey(key) === null) continue;
+      if (this.#badTombstones.has(key) || this.#tombstones.get(key)?.deletion.state === "deleted") {
+        await rm(join(dir, name), { force: true }).catch((e: unknown) => this.#log(`removing a deleted memory's link file failed: ${errorCode(e)}`));
+        continue;
+      }
+      let files: unknown = null;
+      try {
+        const bytes = await readCapped(join(dir, name), 1024 * 1024);
+        files = bytes === null ? null : (JSON.parse(bytes.toString("utf8")) as { files?: unknown }).files;
+      } catch {
+        files = null;
+      }
+      const valid =
+        Array.isArray(files) &&
+        files.every((f) => f !== null && typeof f === "object" && typeof (f as { path?: unknown }).path === "string" && safeRel((f as { path: string }).path) && typeof (f as { file?: unknown }).file === "string");
+      if (!valid) {
+        this.#linksIncomplete = true;
+        this.#problems.set(rel, { file: rel, problem: "this link file (which files are a memory's) cannot be read; until it is fixed or removed, no memory whose file is missing is treated as deleted" });
+        continue;
+      }
+      const mine = new Map<string, string>();
+      for (const { path, file } of files as { path: string; file: string }[]) {
+        mine.set(path, file);
+        this.#linkByPath.set(path, key);
+        if (file !== "") this.#linkByFile.set(file, key);
+      }
+      if (mine.size > 0) this.#links.set(key, mine);
+    }
   }
 
   /** Catalogues which memory a file's content holds, keyed by its stat (kept by a rename). */
@@ -1705,6 +1986,18 @@ async function readCapped(abs: string, max: number): Promise<Buffer | null> {
       n += bytesRead;
     }
     return n > max ? null : buf.subarray(0, n);
+  } finally {
+    await fh.close();
+  }
+}
+
+/** At most the first `max` bytes of a file. Never follows a symbolic link. */
+async function readHead(abs: string, max: number): Promise<Buffer> {
+  const fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const buf = Buffer.alloc(max);
+    const { bytesRead } = await fh.read(buf, 0, max, 0);
+    return buf.subarray(0, bytesRead);
   } finally {
     await fh.close();
   }

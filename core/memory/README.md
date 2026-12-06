@@ -33,10 +33,19 @@ The Beelink mini PC is the always-on hub.
   back as YAML; comments and layout in the block are not kept). Refused as a
   problem, never a crash or a hang: YAML tags (`!!binary`, `!!str`, `!x`),
   duplicate keys, keys that are not text, more than 16 alias expansions (an alias
-  bomb), nesting deeper than 32. Parser: `frontmatter.ts`.
+  bomb), nesting deeper than 32, a block larger than 64 KiB (the body has its own
+  limit, below), more than 1,000 top-level properties, more than 10,000 values.
+  The limits are checked on the text before it is parsed (size, properties) and
+  while it is (values), and duplicate keys are found in linear time, so a hostile
+  file costs milliseconds, never the hub's attention for minutes; a scan also lets
+  other requests (`/health`) run between files. The block ends at the next line
+  `---` **at column 0**: an indented `---` is inside a value (a multi-line
+  property), so a property Nova writes back reads back the same. Parser:
+  `frontmatter.ts`.
 - Edit a file by hand and Nova picks it up on the next read/search/scan (change is
   detected by content hash). A file Nova cannot parse is reported by
-  `POST /api/memory/scan`, is not served, and is never deleted.
+  `POST /api/memory/scan`, is not served, and is never deleted, unless it is a
+  memory's file and you delete that memory (below).
 - Nova writes new memories in the layout above, but **a memory is the `id` in a
   file's frontmatter, not the file's name**: any `.md` file inside its namespace's
   folder, at any depth, under any name. Its namespace is the one its `provenance`
@@ -84,11 +93,23 @@ The Beelink mini PC is the always-on hub.
   `<id>.sync-conflict-*.md` that holds no other memory) and removes it, answering
   `deleted`. It answers not found only when nothing is left.
 - A memory's file whose frontmatter you break by hand (it no longer parses, it is
-  over the size limit, or its `id` is removed or not a valid id) is still that
-  memory's file while Nova runs: reported by `scan`, not served, and removed by a
-  delete of that memory. A file Nova never read as a memory, outside its own
-  layout, is not one: a broken file you named `dell.md` yourself is a note
-  until it parses.
+  over the size limit, its `id` is removed or not a valid id, or the frontmatter
+  is gone) is still that memory's file, also after a restart and also when you
+  renamed it as well: reported by `scan`, not served, never taken for a deletion,
+  and removed by a delete of that memory. Fix it and the memory is served again.
+  Nova knows it by the link it keeps in `.links/` (the file's path and its
+  identity on disk, which a rename keeps), and a broken file whose `id:` line
+  still names a memory Nova knows in that folder's namespace is that memory's
+  file too. A file Nova never linked is not a memory's because of its name or
+  place: a plain note (no frontmatter) at `personal/2026/12/standup.md` is a
+  note, and `delete("standup")` answers not found and leaves it; a broken file
+  you named `dell.md` yourself is a note until it parses.
+- When Nova starts, a memory whose file is gone is not treated as removed while
+  a file in its namespace's folder has frontmatter Nova cannot parse (it may be
+  that memory's file, renamed and broken while the hub was down): the memory is
+  not served, `scan` reports it (on the namespace folder) next to the broken
+  file, and it is settled on a later scan once that file parses (the memory is
+  back) or is gone (the memory was removed on disk).
 - `.md` files that hold no memory id (notes) are reported and not served (by
   count in the logs; only `scan` names them). Symbolic links are never followed at any depth: a linked
   namespace, year or month folder, or a linked file, is reported by `scan` and
@@ -177,6 +198,7 @@ In-process writers (chat, agents) set their own provenance through the port.
 | `.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl` | Append-only journal, one `JournalEntry` per line. No content, ever (see below), and no name you typed: a line's `ref.path` is written only when the file sits exactly where Nova writes (`<namespace>/<yyyy>/<mm>/<id>.md`); a file you moved or renamed by hand is journaled by id alone. |
 | `.tombstones/<key>.json` | Deletion tombstones: id, namespace and deletion state only. `<key>` is `<id>@<namespace>` with `/` in the namespace written as `.` (`pin@personal.json`, `pin@client.acme.json`; neither part can hold `@` or `.`). A file for a memory whose deletion was asked for that comes back (an old backup) stays hidden and is reported; one whose file was only removed by hand comes back with its file. |
 | `.deleting/<key>.json` | While a delete you or an agent asked for is unfinished: the paths Nova knew for the memory when it was asked (paths only, no content). Removed when the deletion's `store` target confirms. One that cannot be read stops `open()`. |
+| `.links/<key>.json` | Which files are the memory's: each one's path and its identity on disk (device, inode, birth time), so a file you renamed and broke is still known as the memory's after a restart. No content, but a path can be a name you typed (`personal/My bank pin.md`), so it never reaches the journal or the logs. Written atomically when a memory's file is written, moved or renamed; removed when the memory is deleted (a delete you asked for, or a file you removed by hand), like `.deleting/`. A `.links/` that cannot be read stops `open()`; one link file that cannot be read is reported to the owner's `scan`, and until it is fixed no memory is taken for removed at start. |
 | `.tmp/<key>.<random>.tmp` | Temp files for atomic writes (write, fsync, rename), named by the memory's key, never by its file's name (which can be one you typed). A failed write removes its temp file; `open()` empties the folder; a deletion removes any temp file for its key. |
 
 ## Deletion is checked, not assumed
@@ -194,11 +216,14 @@ removed, when:
 1. its frontmatter holds the memory's id **and** its provenance names the
    memory's namespace, wherever it sits and whatever its name (`<id>.md`, a file
    you renamed, a copy such as `<id>.orig.md`); or
-2. it is a path Nova had linked to the memory: a file it read as this memory, or
-   Nova's own layout path `<namespace>/<yyyy>/<mm>/<id>.md`, even if its
-   frontmatter broke since (no longer parses, over 1 MiB, id removed). Paths
-   linked when the delete was asked for are kept in `.deleting/`, so a restart
-   still knows them. A linked path that now holds another memory is left alone; or
+2. it is a file Nova had linked to the memory (`.links/`: a file it wrote or
+   read as this memory, found by its path or, renamed since, by its identity on
+   disk), even if its frontmatter broke since (no longer parses, over 1 MiB, id
+   removed, frontmatter gone), also after a restart; or a broken file whose
+   `id:` line names the memory, inside its namespace's folder. Paths linked when
+   the delete was asked for are kept in `.deleting/`, so a restart during the
+   deletion still knows them. A linked path that now holds another memory is
+   left alone; or
 3. it is a Syncthing conflict copy, `<id>.sync-conflict-<date>-<time>-<device>.md`,
    inside the namespace's own folder (not inside a child namespace's folder:
    deleting `personal`'s `pin` never touches `personal/taxes/`), that holds no

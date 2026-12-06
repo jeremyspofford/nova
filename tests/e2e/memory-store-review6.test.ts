@@ -291,7 +291,8 @@ describe("3/4. logs and errors carry error codes, never a path", () => {
     } finally {
       chmodSync(folder, 0o755);
     }
-    expect(filesHolding("PINMARK").filter((f) => f.startsWith("."))).toEqual([]);
+    // The live memory's link file (.links/, review 8) holds its path by design, until the memory is deleted; nothing else does.
+    expect(filesHolding("PINMARK").filter((f) => f.startsWith(".") && !f.startsWith(".links/"))).toEqual([]);
     expect(logs.filter((l) => l.includes("PINMARK") || l.includes(root))).toEqual([]);
   });
 
