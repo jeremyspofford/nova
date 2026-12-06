@@ -1,6 +1,6 @@
 # Nova — Development Plan (MVP → Production) & Builder Starter Prompts
 
-Written 2026-12-05. Companions: `13-build-vs-integrate-map-v3.md` (v3.2, the spec) and `14-repo-structure-and-contracts.md` (repo structure, ports & adapters).
+Written 2026-12-05; amended 2026-12-06 (operating model: `19-operating-model-fix.md`; interim PWA: Phase 1 item 3a). Companions: `13-build-vs-integrate-map-v3.md` (v3.2, the spec) and `14-repo-structure-and-contracts.md` (repo structure, ports & adapters).
 
 ## Who builds what
 
@@ -40,6 +40,7 @@ Definition of done for every item: works in daily use, tests pass (incl. contrac
 1. novad + pairing + Tailscale/Headscale mesh — machines see each other.
 2. Memory as files + journal + retrieval (grep/vector) + Syncthing sync.
 3. Chat console (design-system built) — sessions per machine/agent/project; LiteLLM gateway underneath; Claude/Codex/Gemini/local seats; seat picker that says which seat and why.
+   - **3a.** *(Added 2026-12-06, owner amendment.)* Interim phone client for the early build stages: the console ships as an installable PWA. Sequenced right after the LLM gateway lands and a model reply streams into the console. Web app manifest (name; icons from the owner's Nova icon artwork; theme colours from the design-system tokens only). A service worker caches the app shell so it opens fast and shows the designed offline screen when the hub is unreachable. No offline data sync: the hub is the only source of truth. It works installed from Safari on iOS (Add to Home Screen) and is fully usable at phone size; the designed phone layouts and the one-scroll-region rule already apply. The screenshot gate includes the installed-PWA phone view, light and dark. Tailnet only, behind Nova's existing sign-in: no public exposure, no new auth system. Non-goals: background execution, push-notification promises beyond what the platform allows a PWA, on-phone model fallback; those remain native-app territory. This is interim: the native clients in Phase 3 item 2 remain the end state. See `13-build-vs-integrate-map-v3.md`, Amendments.
 4. Background agent runtime — parallel workers, coordinator, limits, Activity view, checkpoint/resume.
 5. Backup/restore (restic) + recovery page — wipe-and-restore proven in this phase, not later.
 6. First integrations only: Ollama, SearXNG, Vaultwarden, ntfy.
@@ -59,7 +60,7 @@ Definition of done for every item: works in daily use, tests pass (incl. contrac
 ### Phase 3 — Production quality
 
  1. Security hardening — Jev/Noul screener live; skill signing/audit; Langfuse traces + verifier scores; scheduled self-audit.
- 2. Native mobile clients + hub-down fallback tiers (cloud API, then local models).
+ 2. Native mobile clients + hub-down fallback tiers (cloud API, then local models). *(2026-12-06: unchanged by the interim PWA in Phase 1 item 3a; native replaces it here.)*
  3. Marketplace stages 1–2 — external sources, then the Nova catalogue.
  4. Inbound control — Nova as MCP server / A2A agent; scoped tokens; read-only first.
  5. Phone calling (Dograh), remote desktop (RustDesk), finance (Actual Budget), photos (Immich).
