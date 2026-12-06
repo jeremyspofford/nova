@@ -95,7 +95,8 @@ describe("review 5: run records always fit the schema", () => {
       yield { type: "progress", note: "" };
       await new Promise(() => {});
     });
-    const rt = await h.open({ workers: [w] });
+    // The worker never answers its abort: close() waits abortDrainMs for it.
+    const rt = await h.open({ workers: [w], abortDrainMs: 20 });
     const run = must(await rt.spawn(spawnReq("p", { goal: "g".repeat(1500) })));
     await settle();
     expect(must(await rt.get(run.id)).run.progress).toBe("g".repeat(1024));

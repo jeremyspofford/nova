@@ -61,6 +61,16 @@
 // - Spend is written once, in the run record; the day's pacing count and a
 //   coordinator's share of its subagents' spend are rebuilt from the records
 //   at open. Handoffs are kept until an onHandoff handler takes them.
+// - close() aborts every call and waits, at most abortDrainMs in all, for
+//   every call and workspace request in flight to settle, writing the final
+//   spend and leases they report in that time. Then the run files are sealed
+//   (RunFiles.seal): after close() returns this runtime writes nothing.
+// - A run holding a workspace stays on the machine it was acquired on: it
+//   moves only between seats there until the workspace is released.
+// - An error a worker or the workspace provider returns is kept by its code
+//   and a fixed summary only (foreignError); a raw exception by its class
+//   name. Their words never reach the run record or the hub API. A workspace
+//   request carries the run id as its purpose, never the goal.
 // - The log carries run ids, statuses, seats and codes, never owner text
 //   (goal, notes, question, answer, summary, error message).
 
@@ -77,6 +87,7 @@ import {
   NovaTimeoutError,
   NovaUnavailableError,
   NovaUpstreamError,
+  fromWire,
   type JsonValue,
 } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
@@ -323,14 +334,43 @@ function isHandoff(e: BaseEvent): e is AgentHandoffEvent {
 }
 
 /**
+ * An error a worker or the workspace provider returned, as the run record
+ * keeps it: its code, its retryable flag, a fixed summary, and only the
+ * details whose values come from a fixed set or are numbers (a wait, a
+ * limit, a status code, a permission reason or tier). Its message, an
+ * upstream summary, input issues, a namespace or capability are dropped:
+ * they are the other side's words, may quote a path, a file or the owner's
+ * text, and the run record is read back over the hub API.
+ */
+function foreignError(e: NovaError, from: "agent-worker" | "workspace-provider"): NovaError {
+  const wire = e.toWire();
+  const d: { [key: string]: JsonValue | undefined } = { ...(wire.details ?? {}) };
+  const keep: Record<string, readonly string[]> = {
+    timeout: ["timeoutMs"],
+    "rate-limited": ["retryAfterMs"],
+    "budget-exceeded": ["limitCents", "spentCents"],
+    "permission-denied": ["reason", "requiredTier", "heldTier"],
+  };
+  const details: { [key: string]: JsonValue } = {};
+  for (const k of keep[wire.code] ?? []) if (d[k] !== undefined) details[k] = d[k]!;
+  if (wire.code === "upstream-error") {
+    const c = d["cause"];
+    const status = c !== null && typeof c === "object" && !Array.isArray(c) ? c["status"] : undefined;
+    details["cause"] = { service: from, ...(typeof status === "number" ? { status } : {}) };
+  }
+  const who = from === "agent-worker" ? "the worker" : "the workspace provider";
+  return fromWire({ code: wire.code, message: `${who} failed (${wire.code})`, retryable: wire.retryable, details });
+}
+
+/**
  * A worker's failure as a NovaError. A NovaError is the worker's own,
- * deliberate report and is kept. Anything else (a raw exception) is recorded
+ * deliberate report: its code is kept (foreignError), not its words. Anything else (a raw exception) is recorded
  * by its kind only, the class name or the value's type: its message may
  * quote a path, a file's contents or a credential, and the run record is
  * read back over the hub API.
  */
 function toNovaError(e: unknown): NovaError {
-  if (e instanceof NovaError) return e;
+  if (e instanceof NovaError) return foreignError(e, "agent-worker");
   const name = e instanceof Error ? e.constructor.name || e.name : e === null ? "null" : typeof e;
   const kind = /^[A-Za-z0-9_$]{1,64}$/.test(name) ? name : "Error";
   return new NovaUpstreamError("the worker failed", { service: "agent-worker", summary: kind });
@@ -378,6 +418,12 @@ export class AgentRuntime implements AgentRuntimePort {
   readonly #childrenOf = new Map<string, Set<string>>();
   /** Abandoned worker calls still being drained for their spend. */
   readonly #drains = new Set<Promise<void>>();
+  /**
+   * Every call of worker.run() the runtime has started and not finished with
+   * (#execute, from its workspace request to its drain). close() waits for
+   * these, bounded by abortDrainMs.
+   */
+  readonly #inflight = new Set<Promise<void>>();
   /** Seat id -> resting until (ms). */
   readonly #cooldowns = new Map<string, number>();
   readonly #leases = new Map<string, Lease>();
@@ -543,6 +589,7 @@ export class AgentRuntime implements AgentRuntimePort {
   }
 
   async pause(runId: string): Promise<Result<Run>> {
+    if (this.#closed) return err(new NovaConflictError("the agent runtime is shut down"));
     const live = this.#runs.get(runId);
     if (!live) return err(new NovaNotFoundError(`no run "${runId}"`));
     const status = live.file.run.status;
@@ -562,6 +609,7 @@ export class AgentRuntime implements AgentRuntimePort {
   }
 
   async resume(runId: string): Promise<Result<Run>> {
+    if (this.#closed) return err(new NovaConflictError("the agent runtime is shut down"));
     const live = this.#runs.get(runId);
     if (!live) return err(new NovaNotFoundError(`no run "${runId}"`));
     const run = live.file.run;
@@ -583,6 +631,7 @@ export class AgentRuntime implements AgentRuntimePort {
   }
 
   async stop(runId: string): Promise<Result<Run>> {
+    if (this.#closed) return err(new NovaConflictError("the agent runtime is shut down"));
     const live = this.#runs.get(runId);
     if (!live) return err(new NovaNotFoundError(`no run "${runId}"`));
     if (!TERMINAL.has(live.file.run.status)) {
@@ -595,6 +644,7 @@ export class AgentRuntime implements AgentRuntimePort {
   }
 
   async answer(runId: string, answer: string): Promise<Result<Run>> {
+    if (this.#closed) return err(new NovaConflictError("the agent runtime is shut down"));
     const live = this.#runs.get(runId);
     if (!live) return err(new NovaNotFoundError(`no run "${runId}"`));
     const run = live.file.run;
@@ -747,7 +797,16 @@ export class AgentRuntime implements AgentRuntimePort {
     return { status: "healthy", checkedAt };
   }
 
-  /** Stops pulling work and timers. Run files keep their state, so the next open() resumes. */
+  /**
+   * Stops pulling work and timers. Run files keep their state, so the next
+   * open() resumes. Every call in flight is aborted, and close() waits for
+   * all of them, and for every workspace request in flight, to settle, at
+   * most abortDrainMs (real time) in all: the final spend an aborted call
+   * reports in that time, and a lease a request returns in it, are written.
+   * Then the run files are sealed: nothing this runtime does later (spend
+   * reported after the wait, a lease returned after it) is written, and the
+   * files are the next runtime's.
+   */
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
@@ -755,9 +814,29 @@ export class AgentRuntime implements AgentRuntimePort {
     for (const t of this.#retryTimers) this.#clock.clearTimer(t);
     this.#retryTimers.clear();
     for (const live of this.#runs.values()) this.#deactivate(live);
-    // Abandoned calls get their bounded time to report what they spent.
-    await Promise.allSettled([...this.#drains]);
+    // Calls that answer their abort only now join #drains on the way, so
+    // the sets are read again after each wait.
+    const deadline = Date.now() + this.#abortDrainMs;
+    for (;;) {
+      const pending = [...this.#inflight, ...this.#drains];
+      if (pending.length === 0) break;
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        this.#log(`close(): ${pending.length} worker call(s) or workspace request(s) did not settle within ${this.#abortDrainMs} ms; what they report later is not written (after-close)`);
+        break;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, left);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+    }
     this.#shut = true;
+    this.#files.seal();
   }
 
   /** Re-runs scheduling and housekeeping now (also runs on a timer). */
@@ -1153,15 +1232,19 @@ export class AgentRuntime implements AgentRuntimePort {
     if (!worker) return { waiting: { code: "worker-unregistered", worker: live.file.worker } };
     if (this.#pacing.overCap()) return { waiting: { code: "daily-budget" } };
     if (!worker.requires?.seat) return wait(this.#blockedBySlots(run.machine, undefined), undefined);
+    const pin = this.#pinnedMachine(live);
     if (run.seat !== undefined) {
       const seat = this.#seats.get(run.seat);
-      if (!seat) return { waiting: { code: "seat-unknown", seat: run.seat } };
+      // A seat configured onto another machine since is not the seat this run's workspace is on.
+      if (!seat || (pin !== undefined && seat.machine !== pin)) return { waiting: { code: "seat-unknown", seat: run.seat } };
       const resting = this.#restingUntil(run.seat);
       if (resting !== undefined) return { waiting: { code: "seat-resting", seat: run.seat, until: new Date(resting).toISOString() } };
       return wait(this.#blockedBySlots(seat.machine, run.seat), { machine: seat.machine, seat: seat.id });
     }
     let why: RunWaiting | undefined;
-    for (const s of this.#eligibleSeats(worker)) {
+    const seats = this.#eligibleSeats(worker).filter((s) => pin === undefined || s.machine === pin);
+    if (seats.length === 0 && pin !== undefined) return { waiting: { code: "seat-unknown", machine: pin } };
+    for (const s of seats) {
       if (this.#restingUntil(s.id) !== undefined) continue;
       const b = this.#blockedBySlots(s.machine, s.id);
       if (b === undefined) return { place: { machine: s.machine, seat: s.id } };
@@ -1203,7 +1286,9 @@ export class AgentRuntime implements AgentRuntimePort {
       case "machine-unknown":
         return `machine ${w.machine} is not configured on this hub; waiting until it is (or stop the run)`;
       case "seat-unknown":
-        return `seat ${w.seat} is not configured on this hub; waiting until it is (or stop the run)`;
+        return w.seat !== undefined
+          ? `seat ${w.seat} is not configured on this hub (on the machine its workspace is on); waiting until it is (or stop the run)`
+          : `no seat it may use is configured on ${w.machine}, where its workspace is; waiting until one is (or stop the run)`;
       case "daily-budget":
         return `waiting: the daily background budget of ${dollars(this.#pacing.capCents)} is used up`;
       case "owner-live-work":
@@ -1239,6 +1324,17 @@ export class AgentRuntime implements AgentRuntimePort {
     return until;
   }
 
+  /**
+   * The machine a run is pinned to: the one its workspace was acquired on,
+   * while it holds one (a lease's path means nothing on another machine).
+   * Such a run moves only between seats on that machine; once the workspace
+   * is released it is free again. Undefined when it holds none.
+   */
+  #pinnedMachine(live: Live): string | undefined {
+    if (!live.file.workspace || live.file.workspaceReleased) return undefined;
+    return live.file.run.machine ?? this.#defaultMachine;
+  }
+
   #eligibleSeats(worker: AgentWorker): SeatConfig[] {
     const providers = worker.requires?.seat?.providers;
     return [...this.#seats.values()].filter((s) => !providers || providers.includes(s.provider));
@@ -1256,7 +1352,7 @@ export class AgentRuntime implements AgentRuntimePort {
     const gen = live.generation;
     const call: Call = { machine: live.file.run.machine ?? this.#defaultMachine, ...(live.file.run.seat !== undefined ? { seat: live.file.run.seat } : {}), settled: false };
     live.call = call;
-    this.#execute(live, gen, call)
+    const running = this.#execute(live, gen, call)
       .catch((e: unknown) => this.#storageFault(live, gen, e, call))
       .finally(() => {
         call.settled = true;
@@ -1270,6 +1366,8 @@ export class AgentRuntime implements AgentRuntimePort {
           this.#pump();
         });
       });
+    this.#inflight.add(running);
+    void running.finally(() => this.#inflight.delete(running));
   }
 
   /**
@@ -1324,11 +1422,22 @@ export class AgentRuntime implements AgentRuntimePort {
       }
       let lease: Result<WorkspaceLease>;
       try {
-        lease = await provider.acquire({ runId: live.file.run.id, namespace: live.file.run.namespace, purpose: live.file.run.goal });
+        // The run's id, never its goal: the purpose is shown wherever the
+        // provider lists workspaces (a branch name, a sandbox label).
+        lease = await provider.acquire({ runId: live.file.run.id, namespace: live.file.run.namespace, purpose: `agent run ${live.file.run.id}` });
       } catch (e) {
         lease = err(e instanceof NovaError ? e : new NovaUpstreamError("the workspace provider failed", { service: "workspace-provider" }));
       }
       if (lease.ok) {
+        if (this.#shut) {
+          // close() has returned: the files are the next runtime's. A run
+          // that can still run gets this same lease there (acquire is
+          // idempotent per run) and releases it when it ends; one that had
+          // finished never runs again, so nobody else would release it.
+          this.#log(`${live.file.run.id}: a workspace request answered after close(); not written (after-close)`);
+          if (TERMINAL.has(live.file.run.status)) void provider.release(lease.value.ref).catch(() => {});
+          return;
+        }
         // Recorded also when the run moved on meanwhile: a lease the record
         // does not name could never be released.
         live.file.workspace = lease.value;
@@ -1339,7 +1448,7 @@ export class AgentRuntime implements AgentRuntimePort {
         this.#write(live);
       } else {
         if (stale()) return;
-        this.#finish(live, { status: "failed", error: lease.error });
+        this.#finish(live, { status: "failed", error: foreignError(lease.error, "workspace-provider") });
         this.#pump();
         return;
       }
@@ -1677,7 +1786,9 @@ export class AgentRuntime implements AgentRuntimePort {
       const retryAfter = (error instanceof NovaRateLimitedError ? error.retryAfterMs : undefined) ?? this.#seatCooldownMs;
       this.#cooldowns.set(from, this.#clock.now() + retryAfter);
       const worker = this.#workers.get(live.file.worker)!;
-      const to = this.#eligibleSeats(worker).find((s) => s.id !== from && this.#restingUntil(s.id) === undefined);
+      // A run holding a workspace moves only to a seat on its machine (#pinnedMachine).
+      const pin = this.#pinnedMachine(live);
+      const to = this.#eligibleSeats(worker).find((s) => s.id !== from && this.#restingUntil(s.id) === undefined && (pin === undefined || s.machine === pin));
       if (to) {
         this.#transition(live, { status: "queued" }, `seat ${from} hit its usage limit; moving to ${to.id}`, (f) => {
           f.run.seat = to.id;

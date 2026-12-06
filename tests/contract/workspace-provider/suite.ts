@@ -7,12 +7,14 @@
 // Each obligation is also exported as a check returning its violations, so
 // tests/contract/workspace-provider/broken.test.ts can prove a bad provider fails.
 
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 
 export type MakeProvider = () => WorkspaceProviderPort | Promise<WorkspaceProviderPort>;
 
-const req = (runId: string) => ({ runId, namespace: "personal", purpose: `test ${runId}` });
+const req = (runId: string) => ({ runId, namespace: "personal", purpose: `agent run ${runId}` });
 
 /** acquire is idempotent per run: a resumed run keeps its workspace. */
 export async function checkIdempotentAcquire(make: MakeProvider): Promise<string[]> {
@@ -47,6 +49,34 @@ export async function checkRelease(make: MakeProvider): Promise<string[]> {
   return v;
 }
 
+/**
+ * release() keeps work the run left that nobody took: a file the run wrote
+ * in its workspace is there again when the run's workspace is acquired after
+ * the release (the owner has neither accepted nor discarded it).
+ */
+export async function checkReleaseKeepsChanges(make: MakeProvider): Promise<string[]> {
+  const p = await make();
+  const a = await p.acquire(req("run-keep"));
+  if (!a.ok) return ["acquire failed"];
+  const file = "left-by-the-run.txt";
+  const text = "work nobody took yet\n";
+  try {
+    writeFileSync(join(a.value.path, file), text);
+  } catch {
+    return ["the workspace path cannot be written to"];
+  }
+  if (!(await p.release(a.value.ref)).ok) return ["release failed"];
+  const again = await p.acquire(req("run-keep"));
+  if (!again.ok) return ["acquiring the run's workspace again after release failed"];
+  let found: string | undefined;
+  try {
+    found = readFileSync(join(again.value.path, file), "utf8");
+  } catch {
+    found = undefined;
+  }
+  return found === text ? [] : ["release threw away changes nobody took"];
+}
+
 /** Reports a known health status. */
 export async function checkHealth(make: MakeProvider): Promise<string[]> {
   const p = await make();
@@ -59,6 +89,7 @@ export function workspaceProviderContract(name: string, make: MakeProvider): voi
     it("acquire is idempotent per run: a resumed run keeps its workspace", async () => expect(await checkIdempotentAcquire(make)).toEqual([]));
     it("two runs never share a path", async () => expect(await checkSeparateRuns(make)).toEqual([]));
     it("release is idempotent and accepts an unknown ref", async () => expect(await checkRelease(make)).toEqual([]));
+    it("release keeps changes nobody took", async () => expect(await checkReleaseKeepsChanges(make)).toEqual([]));
     it("reports health", async () => expect(await checkHealth(make)).toEqual([]));
   });
 }

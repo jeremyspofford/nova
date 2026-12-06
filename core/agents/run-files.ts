@@ -134,8 +134,17 @@ export class RunRecordInvalidError extends Error {
   }
 }
 
+/** A write asked of RunFiles after seal(): the runtime that owned the files has shut down. */
+export class RunFilesSealedError extends Error {
+  readonly code = "sealed";
+  constructor() {
+    super("the run files are sealed: the agent runtime that wrote them has shut down");
+  }
+}
+
 export class RunFiles {
   readonly dir: string;
+  #sealed = false;
   readonly #runs: string;
   readonly #checkpoints: string;
   readonly #validateRun: ((input: unknown) => Result<Run>) | undefined;
@@ -148,6 +157,19 @@ export class RunFiles {
     this.#checkpoints = join(dir, "checkpoints");
     mkdirSync(this.#runs, { recursive: true });
     mkdirSync(this.#checkpoints, { recursive: true });
+  }
+
+  /**
+   * After this, every write (record, checkpoint, delete, probe) throws
+   * RunFilesSealedError and touches nothing: the files are the next
+   * runtime's. The one guard every write path goes through.
+   */
+  seal(): void {
+    this.#sealed = true;
+  }
+
+  #writable(): void {
+    if (this.#sealed) throw new RunFilesSealedError();
   }
 
   #check(id: string): string {
@@ -192,6 +214,7 @@ export class RunFiles {
 
   /** Writes a run record. Throws RunRecordInvalidError (writing nothing) when its run fails the validator. */
   save(record: RunRecordFile): void {
+    this.#writable();
     if (this.#validateRun) {
       const v = this.#validateRun(record.run);
       if (!v.ok) throw new RunRecordInvalidError(v.error.code);
@@ -201,6 +224,7 @@ export class RunFiles {
 
   /** Throws when a run record could not be written now (the directory is read-only, full or gone). */
   probe(): void {
+    this.#writable();
     const path = join(this.#runs, ".probe");
     writeJsonAtomic(path, { probe: true });
     rmSync(path, { force: true });
@@ -216,17 +240,20 @@ export class RunFiles {
    * (relative to the data dir). It counts only once a run record names it.
    */
   saveCheckpoint(runId: string, checkpoint: CheckpointFile): string {
+    this.#writable();
     writeJsonAtomic(this.#checkpointPath(runId, checkpoint.seq), checkpoint);
     return `checkpoints/${runId}.${checkpoint.seq}.json`;
   }
 
   /** Deletes one checkpoint file (the one a newer commit replaced). Missing is fine. */
   removeCheckpoint(runId: string, seq: number): void {
+    this.#writable();
     rmSync(this.#checkpointPath(runId, seq), { force: true });
   }
 
   /** Deletes a run's checkpoint files other than number keep (0: all of them). */
   pruneCheckpoints(runId: string, keep: number): void {
+    this.#writable();
     this.#check(runId);
     for (const name of readdirSync(this.#checkpoints)) {
       const m = CHECKPOINT_NAME.exec(name);
@@ -240,6 +267,7 @@ export class RunFiles {
    * Runs in `keepAll` (unreadable records) keep every file.
    */
   pruneUncommitted(committed: ReadonlyMap<string, number>, keepAll: ReadonlySet<string>): void {
+    this.#writable();
     for (const name of readdirSync(this.#checkpoints)) {
       const m = CHECKPOINT_NAME.exec(name);
       if (!m) {
@@ -255,6 +283,7 @@ export class RunFiles {
 
   /** Deletes a run's record and checkpoints (retention). Missing files are fine. */
   remove(runId: string): void {
+    this.#writable();
     this.pruneCheckpoints(runId, 0);
     rmSync(join(this.#runs, `${this.#check(runId)}.json`), { force: true });
   }

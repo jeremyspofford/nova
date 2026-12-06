@@ -2,7 +2,12 @@ import type { Namespace, Result, ServiceHealth } from "./primitives.ts";
 export interface WorkspaceRequest {
     runId: string;
     namespace: Namespace;
-    /** Plain words, e.g. the run's goal. Shown wherever the workspace is listed. */
+    /**
+     * A label shown wherever the workspace is listed (a branch name, a sandbox
+     * label). The runtime passes a fixed label naming the run ("agent run
+     * <runId>"), never the owner's goal: owner text does not leave the hub's
+     * run records for another service.
+     */
     purpose: string;
 }
 export interface WorkspaceLease {

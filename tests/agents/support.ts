@@ -3,7 +3,7 @@
 // a real in-process event bus (with real event validation) whose agent
 // events are collected.
 
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NovaRateLimitedError, NovaUnavailableError, type JsonValue } from "@nova/contracts/errors/errors";
@@ -109,8 +109,16 @@ export function counter(id: string, pacer: Pacer, requires?: WorkerRequirements)
   return { worker: w, starts };
 }
 
+/**
+ * A workspace provider fake: each run gets a real directory under a temp
+ * root. release() ends the hold and keeps the directory (the work a run left
+ * there that nobody took), so acquiring the run again finds it.
+ */
 export class FakeWorkspaces implements WorkspaceProviderPort {
+  readonly root = mkdtempSync(join(tmpdir(), "nova-fake-worktrees-"));
   leases = new Map<string, WorkspaceLease>();
+  /** Every acquire() request, in order. */
+  requests: WorkspaceRequest[] = [];
   released: string[] = [];
   /** Every release() call, also those that failed. */
   releaseCalls = 0;
@@ -118,10 +126,12 @@ export class FakeWorkspaces implements WorkspaceProviderPort {
   /** release() fails (the backing service is unreachable). */
   releaseDown = false;
   async acquire(r: WorkspaceRequest): Promise<Result<WorkspaceLease>> {
+    this.requests.push({ ...r });
     if (this.down) return err(new NovaUnavailableError("workspace host is down"));
     let lease = this.leases.get(r.runId);
     if (!lease) {
-      lease = { ref: `ws-${r.runId}`, path: `/tmp/fake-worktrees/${r.runId}` };
+      lease = { ref: `ws-${r.runId}`, path: join(this.root, r.runId) };
+      mkdirSync(lease.path, { recursive: true });
       this.leases.set(r.runId, lease);
     }
     return ok({ ...lease });

@@ -92,12 +92,21 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
   demo worker's summary has no path. Port docs (comments only):
   awaitSubagent slot rule, runtime releases workspaces, release() keeps
   changes nobody took.
+- PR #6 sixth review fixes (2026-12-06): `close()` waits, at most
+  `abortDrainMs` in all, for every call in flight (`#inflight`) and every
+  drain, so a mid-step run's final spend is written; later spend is dropped
+  (`after-close`). `RunFiles.seal()` after close: no write of any kind.
+  A lease returned after close is not written; released only if the run had
+  finished. Worker and workspace-provider errors keep code + fixed summary +
+  fixed-set/numeric details only (`foreignError`). Workspace `purpose` is
+  `agent run <id>`. A run holding a workspace is pinned to its machine.
+  Contract check `checkReleaseKeepsChanges` + broken provider.
 - Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
   `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
   third review: read-only runs/ repros, port Results, live work and budget
   stops under a failing disk, slot holds, handoff seq, slotless steps,
   running time), `review4.test.ts` (9, fourth review), `review5.test.ts` (11,
-  fifth review), `run-files.test.ts`
+  fifth review), `review6.test.ts` (18, sixth review), `run-files.test.ts`
   (4, directory fsync), `crash.test.ts` (2:
   a crash after every write, spend exact, no duplicate subagent), API e2e,
   `tests/contract/agent-runtime/` (runtime port suite, 14 incl. "no run
@@ -212,7 +221,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
   9. Workspace leases ARE released when a run finishes and its last call has ended (changed
      in the fifth PR #6 review; retention waits for the release). The workspace port says
      release() keeps changes nobody took, so the Runs engine #19 accept/reject still decides
-     what happens to them. Default max concurrent per machine = 4.
+     what happens to them. A run holding a workspace stays on its machine until it is
+     released (sixth review). Default max concurrent per machine = 4.
   12. Handoffs are at-least-once (a handler may see one twice; dedupe by runId + kind). A result
      whose own spend crosses the run's envelope or the daily cap is kept (succeeds); the limit
      applies from the next step.

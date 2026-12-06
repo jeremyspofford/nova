@@ -355,7 +355,7 @@ describe("isolation: workers that write files need a workspace", () => {
     const rt = await open(h, { workers: [coder()], workspaces: ws });
     const run = must(await rt.spawn(spawnReq("coder")));
     await settle();
-    expect(must(await rt.get(run.id)).result?.summary).toBe(`wrote in /tmp/fake-worktrees/${run.id}`);
+    expect(must(await rt.get(run.id)).result?.summary).toBe(`wrote in ${join(ws.root, run.id)}`);
     const file = JSON.parse(readFileSync(join(h.dir, "runs", `${run.id}.json`), "utf8")) as { workspace?: { ref: string } };
     expect(file.workspace?.ref).toBe(`ws-${run.id}`);
   });
