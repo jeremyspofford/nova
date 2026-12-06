@@ -197,6 +197,19 @@ export interface MemoryFileProblem {
   problem: string;
 }
 
+/** Options for scan(). */
+export interface MemoryScanOptions {
+  /**
+   * The caller is the owner (set by the hub from the signed-in principal,
+   * never from a request field). A scan reports a file only to a caller whose
+   * namespaces hold the folder it is in and, when its frontmatter names a
+   * namespace, that namespace too; files in no namespace's folder (at the
+   * memory root, or in a folder whose name is not a namespace) are reported
+   * only to an owner's scan.
+   */
+  owner?: boolean;
+}
+
 export interface MemoryScanReport {
   /** Files looked at. */
   files: number;
@@ -217,6 +230,6 @@ export interface MemoryPort {
   /** Real deletion (see above). Returns the tombstone. */
   delete(scope: MemoryScope, id: MemoryRecordId, requestedBy: Actor, options?: MemoryRecordOptions): Promise<Result<DeletedMemoryRecord>>;
   /** Looks for files changed, added or removed by hand in the scope and brings the indexes in line. */
-  scan(scope: MemoryScope): Promise<Result<MemoryScanReport>>;
+  scan(scope: MemoryScope, options?: MemoryScanOptions): Promise<Result<MemoryScanReport>>;
   health(): Promise<ServiceHealth>;
 }

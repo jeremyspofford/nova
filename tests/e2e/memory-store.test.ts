@@ -48,7 +48,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("memory file format", () => {
   it("round-trips, keeps unknown keys, and accepts plain hand-written values", () => {
-    const f = { id: "m-1", title: 'Dell: "the big one"', tags: ["hardware"], provenance: provenance("personal"), body: "\nLine one.\n\nLine two.\n", extra: ["aliases: [\"the Dell\"]"] };
+    const f = { id: "m-1", title: 'Dell: "the big one"', tags: ["hardware"], provenance: provenance("personal"), body: "\nLine one.\n\nLine two.\n", extra: [["aliases", ["the Dell"]]] as [string, unknown][] };
     const parsed = parseMemoryFile(serializeMemoryFile(f));
     expect(parsed).toEqual({ ok: true, file: f });
     const hand = parseMemoryFile(`---\nid: m-2\ntitle: Beelink is the hub\ntags: hub, hardware\nprovenance: {"a":1}\n---\nbody`);
@@ -59,7 +59,7 @@ describe("memory file format", () => {
     expect(parseMemoryFile("just text")).toEqual({ ok: false, problem: expect.stringMatching(/no frontmatter/) });
     expect(parseMemoryFile("---\nid: x\n")).toEqual({ ok: false, problem: expect.stringMatching(/not closed/) });
     expect(parseMemoryFile("---\nid: x\n---\n")).toEqual({ ok: false, problem: expect.stringMatching(/provenance/) });
-    expect(parseMemoryFile("---\nid: x\nprovenance: {broken\n---\n")).toEqual({ ok: false, problem: expect.stringMatching(/not valid JSON/) });
+    expect(parseMemoryFile("---\nid: x\nprovenance: {broken\n---\n")).toEqual({ ok: false, problem: expect.stringMatching(/not valid YAML/) });
     expect(parseMemoryFile("---\n  - nested yaml\n---\n")).toEqual({ ok: false, problem: expect.stringMatching(/key: value/) });
   });
 });

@@ -214,8 +214,11 @@ describe("a misfiled file belongs to the namespace its provenance names", () => 
     expect(sp.ok && JSON.stringify(sp.value)).not.toContain(rec.id);
     expect(await hits(store, PERSONAL, "WORKMARK")).toEqual([]);
 
+    // Misfiled: reported only to a caller who can see both its folder and its namespace (review 7).
     const sw = await store.scan(WORK);
-    expect(sw.ok && sw.value.problems).toEqual([{ file: `personal/inbox/${rec.id}.md`, problem: expect.stringMatching(/namespace/) }]);
+    expect(sw.ok && sw.value.problems).toEqual([]);
+    const sb = await store.scan({ namespaces: ["personal", "work"] });
+    expect(sb.ok && sb.value.problems).toEqual([{ file: `personal/inbox/${rec.id}.md`, problem: expect.stringMatching(/namespace/) }]);
     const dw = await store.delete(WORK, rec.id, OWNER);
     expect(dw.ok && dw.value.deletion.state).toBe("deleted");
     expect(existsSync(misfiled)).toBe(false);

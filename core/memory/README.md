@@ -22,10 +22,18 @@ provenance: {"source":{"kind":"owner-edit","ref":"hub-api"},"createdAt":"2026-12
 The Beelink mini PC is the always-on hub.
 ```
 
-- One `key: value` per line; a value starting with `"`, `[` or `{` is JSON, anything
-  else is plain text (`tags: hub, hardware` works too). `id` and `provenance` are
-  required. Other keys (e.g. Obsidian's `aliases`) are kept. The block is valid
-  YAML, so Obsidian reads the same files. Parser: `frontmatter.ts`.
+- The frontmatter is YAML 1.2 (core schema), read with the `yaml` package, so
+  **Obsidian can edit properties**: its Properties panel rewrites the block in
+  block style (`tags:` with `- hub` items, nested maps, quoted or plain strings)
+  and the memory stays the same memory. Nova writes its own keys one per line as
+  JSON values (valid YAML). `id` and `provenance` are required; `id`, `title` and
+  tags are text (`title: 2026` is the text "2026"; `tags: hub, hardware` works too);
+  a timestamp stays the text it is. Other keys (e.g. Obsidian's `aliases`,
+  `cssclasses`) are kept with their values when Nova rewrites the file (written
+  back as YAML; comments and layout in the block are not kept). Refused as a
+  problem, never a crash or a hang: YAML tags (`!!binary`, `!!str`, `!x`),
+  duplicate keys, keys that are not text, more than 16 alias expansions (an alias
+  bomb), nesting deeper than 32. Parser: `frontmatter.ts`.
 - Edit a file by hand and Nova picks it up on the next read/search/scan (change is
   detected by content hash). A file Nova cannot parse is reported by
   `POST /api/memory/scan`, is not served, and is never deleted.
@@ -34,8 +42,9 @@ The Beelink mini PC is the always-on hub.
   folder, at any depth, under any name. Its namespace is the one its `provenance`
   names (a child namespace's folder, `taxes/2026/`, lies inside its parent's, so the
   folder alone cannot say). A file outside that namespace's folder is reported to
-  that namespace only, not served, and never deleted; nobody whose namespaces do
-  not include the record's own can read or delete it through the misplaced file.
+  any caller whose namespaces hold both that folder and the record's namespace
+  only, not served, and never deleted; nobody whose namespaces do not include the
+  record's own can read or delete it through the misplaced file.
 - Moving or renaming by hand is never a deletion while a file holding the memory's
   id is left anywhere under the memory root: Obsidian's inline-title rename
   (`<id>.md` to `Dell tailnet.md`), `personal/archive/`, a year folder renamed to
@@ -67,7 +76,13 @@ The Beelink mini PC is the always-on hub.
   it creates), the memory comes back (journal `memory.restored-on-disk`, event
   `memory.written`). A delete you or an agent ask for is final (see below), and
   asking to delete a memory whose file you removed by hand is such a delete: it
-  removes the copies the hand removal left you.
+  removes the copies the hand removal left you. That holds across restarts: a
+  memory the journal knows whose files are gone when Nova starts (removed while
+  the hub was down) is removed from Nova the same way, as if it had seen the file
+  go; and a delete of an id Nova serves nothing of still looks for what it left
+  in the caller's namespaces (a copy holding its id and namespace, or a
+  `<id>.sync-conflict-*.md` that holds no other memory) and removes it, answering
+  `deleted`. It answers not found only when nothing is left.
 - A memory's file whose frontmatter you break by hand (it no longer parses, it is
   over the size limit, or its `id` is removed or not a valid id) is still that
   memory's file while Nova runs: reported by `scan`, not served, and removed by a
@@ -88,7 +103,17 @@ The Beelink mini PC is the always-on hub.
   reported and never read, so the catalog and every index hold at most that much
   per record.
 - Problem reports (scan, logs) name the file and a reason (a line number, a schema
-  path), never what the file says.
+  path, a YAML error code), never what the file says.
+- **Who is told about a file.** `scan` lists a file only to a caller whose
+  namespaces hold the folder it is in and, when its frontmatter names a namespace
+  (or it is a known memory's file), that namespace too: a personal memory filed in
+  `work/` is reported only to a caller who sees both. Files in no namespace's
+  folder (at the memory root, or in a top folder whose name is not a namespace,
+  e.g. `My Stuff/`) are reported only to the owner's scan (the hub sets
+  `owner` from the signed-in principal).
+- **`read` and `write` errors carry the memory's id and an error code, never a
+  path or a file name**: "the file for memory `<id>` has a problem" (`scan` says
+  which file and why), "cannot be read right now (EACCES)".
 - **Logs and errors carry error codes only.** When a file operation fails (a
   read-only folder, a full disk), the log line and the error a caller gets say
   `EACCES` or `ENOSPC`, never the system's message: that message names the
@@ -175,7 +200,9 @@ removed, when:
    linked when the delete was asked for are kept in `.deleting/`, so a restart
    still knows them. A linked path that now holds another memory is left alone; or
 3. it is a Syncthing conflict copy, `<id>.sync-conflict-<date>-<time>-<device>.md`,
-   inside the namespace's folder, that holds no other memory, even one that
+   inside the namespace's own folder (not inside a child namespace's folder:
+   deleting `personal`'s `pin` never touches `personal/taxes/`), that holds no
+   other memory, even one that
    cannot be parsed at all. Syncthing names a conflict copy after the file it
    copies, so such a file plausibly holds the memory's content; keeping it would
    keep what you deleted. The safe side is to remove it. (One that holds another
@@ -184,7 +211,9 @@ removed, when:
 Nothing else is removed. A plain note named `<id>.md` with no frontmatter, a
 `<id>.backup.md` that does not hold the memory, another memory whose file name
 starts with the id, the same id in another namespace (`pin` in `work` when
-`personal`'s `pin` is deleted): all stay as they are. If that fails (a read-only folder, a
+`personal`'s `pin` is deleted): all stay as they are. A finished deletion of `pin`
+in one namespace does not stand in the way of a later delete of `pin` in another:
+a caller who reaches both deletes (and reads) the live one. If that fails (a read-only folder, a
 crash between the tombstone and the removal), the deletion stays `deleting`, the
 hub's health says so, and the next `delete()` of that id or the next start carries
 it on. `memory.deleted` is published once, when the state is `deleted`. A file that

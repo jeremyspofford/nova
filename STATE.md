@@ -124,6 +124,23 @@ index keyed by (ns, id). Logs and returned errors carry error codes only (no Nod
 message, no absolute or owner-typed path). Semver import parser: side-effect import no
 longer swallows declarations. Tests: `tests/e2e/memory-store-review6.test.ts`.
 
+### PR #5 review 7 fixes (2026-12-06)
+
+1. Delete after the main file was removed while the hub was down: `open()` reads the
+   journal's (namespace, id) pairs and turns a known record whose files are all gone
+   into a removed-on-disk tombstone; `delete()` with no live record and no tombstone
+   looks for copies left in the caller's namespaces (`#leftBehind`: a copy holding the
+   id + namespace, an `<id>.sync-conflict-*.md` holding no other memory, or a journal
+   line) and runs a real deletion. 2. Frontmatter parsed with `yaml` 2.9.1 (dependency of
+   `@nova/core`): core schema, no explicit tags, uniqueKeys, stringKeys, maxAliasCount 16,
+   depth 32, no timestamps; extra keys kept as `[key, value][]` and written back as YAML.
+   3. read/update errors carry id + code only; scan lists a file only to a caller who
+   sees its folder and its provenance namespace; files in no namespace's folder only to
+   `scan(scope, { owner: true })` (hub sets it from the principal; `MemoryScanOptions`,
+   port still 1.0.0, not on main). 4. A `deleted` tombstone no longer makes a later delete
+   ambiguous next to a live record. 5. Conflict-copy matching excludes child namespace
+   folders (known namespaces). Tests: `tests/e2e/memory-store-review7.test.ts`.
+
 ## Done (Phase 0)
 
 - Contracts (versions in `contracts/versions.json`):
@@ -162,7 +179,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #5 phase1/memory-files -> main. Memory as files, journal, grep retrieval. Review 6 (3 blockers + 3) fixed and pushed; awaiting re-review.
+- #5 phase1/memory-files -> main. Memory as files, journal, grep retrieval. Review 7 (2 blockers + 3) fixed and pushed; awaiting re-review.
 - #6 phase1/agent-runtime (on #4). Background agent runtime.
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
 - #8 phase1/console (on #7, merges #3). Console chat UI.

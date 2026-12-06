@@ -386,7 +386,7 @@ export function createHubServer(options: HubServerOptions): Server {
       return r.ok ? send(res, 200, { hits: r.value }) : sendError(res, r.error);
     }
     if (rest.length === 1 && id === "scan" && method === "POST") {
-      const r = await memory.scan(scope);
+      const r = await memory.scan(scope, { owner: principal.kind === "owner" });
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }
     if (rest.length === 0 && method === "POST") {
