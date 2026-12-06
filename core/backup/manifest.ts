@@ -11,7 +11,21 @@
 // their sha256-of-path (never the path) in <stateDir>/snapshots/<id>.json.
 //
 // Paths are "<source>/<relative path>". The manifest holds the owner's file
-// names, so it lives only inside the encrypted snapshot, never in plain text.
+// names, so it is kept only inside the encrypted snapshot: the backup writes
+// it to <stateDir>/meta/ (0700) for the engine to read and removes that
+// folder as soon as the snapshot is taken (or failed). What stays in the
+// state folder is sha256 of paths, never a path.
+//
+// A regular file with more than one name (a hard link, nlink > 1) is flagged
+// (`links`): restic restores such a pair as a pair, and a restore and the
+// restore-proof turn each name into its own copy before checking it
+// (folders.ts prepareStagedTree).
+//
+// Checking a restored tree: a file known to have changed while the backup
+// ran (unstable), or any file when that list is unknown (the newest snapshot
+// on a new machine), is checked by schema when the caller has a rule for it
+// (SchemaCheck: devices.json, journals, run records: files the hub rewrites
+// in place), instead of by checksum; every other file by checksum.
 
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, readlink } from "node:fs/promises";
@@ -26,6 +40,8 @@ export interface ManifestEntry {
   size?: number;
   sha256?: string;
   target?: string;
+  /** A regular file's link count when it has more than one name (a hard link). */
+  links?: number;
 }
 
 export interface Manifest {
@@ -64,7 +80,7 @@ export async function buildManifest(sources: readonly BackupSource[]): Promise<M
           if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
           throw e;
         }
-        out.push({ path, type: "file", mode: st.mode & 0o777, size: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+        out.push({ path, type: "file", mode: st.mode & 0o777, size: data.length, sha256: createHash("sha256").update(data).digest("hex"), ...(st.nlink > 1 ? { links: st.nlink } : {}) });
       }
     };
     await walk(s.path, "");
@@ -91,50 +107,99 @@ export function unstablePaths(before: readonly ManifestEntry[], after: readonly 
 /** sha256 of a path: what the hub keeps outside the snapshot, never the path itself. */
 export const pathKey = (p: string) => createHash("sha256").update(p).digest("hex");
 
+/**
+ * Whether a file's bytes are valid for what it is (its schema), by its
+ * manifest path: true or false, or undefined when there is no rule for that
+ * path (it is then checked by checksum, or skipped when known unstable).
+ */
+export type SchemaCheck = (path: string, bytes: Buffer) => boolean | undefined;
+
 export interface TreeCheck {
   /** Regular files checked (folders and links are checked too, not counted here). */
   checked: number;
   mismatched: number;
   missing: number;
+  /** Unstable files with no schema rule: not checked. */
   skipped: number;
+  /** Files checked by schema instead of checksum (unstable ones, or volatile ones when the unstable list is unknown). */
+  schemaChecked: number;
   /** Paths that failed (for the owner's restore report on the hub machine only; never logged or stored). */
   failedPaths: string[];
 }
 
-/** Checks a restored tree (laid out as <root>/<source>/...) against the manifest. Entries whose pathKey is in `skip` are not checked. */
-export async function checkTree(root: string, entries: readonly ManifestEntry[], skip: ReadonlySet<string>): Promise<TreeCheck> {
-  const r: TreeCheck = { checked: 0, mismatched: 0, missing: 0, skipped: 0, failedPaths: [] };
+/**
+ * Checks a restored tree (laid out as <root>/<source>/...) against the
+ * manifest. `unstable`: pathKeys of the files that changed while the backup
+ * ran; undefined when that is not known. A file in it is checked by schema
+ * when `schema` has a rule (else skipped); a file whose checksum differs is
+ * accepted by schema only when `unstable` is unknown (it may have changed
+ * while the backup ran); when `unstable` is known, a difference is damage.
+ */
+export async function checkTree(root: string, entries: readonly ManifestEntry[], unstable: ReadonlySet<string> | undefined, schema?: SchemaCheck): Promise<TreeCheck> {
+  const r: TreeCheck = { checked: 0, mismatched: 0, missing: 0, skipped: 0, schemaChecked: 0, failedPaths: [] };
+  const fail = (e: ManifestEntry) => {
+    r.mismatched++;
+    r.failedPaths.push(e.path);
+  };
   for (const e of entries) {
-    if (skip.has(pathKey(e.path))) {
+    // The manifest comes from the snapshot: a path that would leave the restored tree is a mismatch, never looked at.
+    if (typeof e.path !== "string" || e.path.split("/").some((p) => p === "" || p === "." || p === "..")) {
+      if (e.type === "file") r.checked++;
+      r.mismatched++;
+      continue;
+    }
+    const known = unstable?.has(pathKey(e.path)) === true;
+    if (known && e.type !== "file") {
       r.skipped++;
       continue;
     }
     if (e.type === "file") r.checked++;
-    // The manifest comes from the snapshot: a path that would leave the restored tree is a mismatch, never looked at.
-    if (typeof e.path !== "string" || e.path.split("/").some((p) => p === "" || p === "." || p === "..")) {
-      r.mismatched++;
-      continue;
-    }
     const abs = join(root, ...e.path.split("/"));
     let st;
     try {
       st = await lstat(abs);
     } catch {
+      if (known) {
+        // Removed while the backup ran: nothing to hold against it.
+        r.checked--;
+        r.skipped++;
+        continue;
+      }
       r.missing++;
       r.failedPaths.push(e.path);
       continue;
     }
-    let good: boolean;
-    if (e.type === "link") good = st.isSymbolicLink() && (await readlink(abs)) === e.target;
-    else if (e.type === "dir") good = st.isDirectory() && (st.mode & 0o777) === e.mode;
-    else {
-      good = st.isFile() && (st.mode & 0o777) === e.mode && st.size === e.size;
-      if (good) good = createHash("sha256").update(await readFile(abs)).digest("hex") === e.sha256;
+    if (e.type === "link") {
+      if (!(st.isSymbolicLink() && (await readlink(abs)) === e.target)) fail(e);
+      continue;
     }
-    if (!good) {
-      r.mismatched++;
-      r.failedPaths.push(e.path);
+    if (e.type === "dir") {
+      if (!(st.isDirectory() && (st.mode & 0o777) === e.mode)) fail(e);
+      continue;
     }
+    if (!st.isFile()) {
+      fail(e);
+      continue;
+    }
+    const bytes = await readFile(abs);
+    const bySchema = () => {
+      const v = schema?.(e.path, bytes);
+      if (v === true) r.schemaChecked++;
+      return v;
+    };
+    if (known) {
+      const v = bySchema();
+      if (v === false) fail(e);
+      else if (v === undefined) {
+        r.checked--;
+        r.skipped++;
+      }
+      continue;
+    }
+    const exact = (st.mode & 0o777) === e.mode && st.size === e.size && createHash("sha256").update(bytes).digest("hex") === e.sha256;
+    if (exact) continue;
+    if (unstable === undefined && (st.mode & 0o777) === e.mode && bySchema() === true) continue;
+    fail(e);
   }
   return r;
 }

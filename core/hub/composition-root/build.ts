@@ -77,7 +77,7 @@ import { BackupService } from "../../backup/service.ts";
 import { acquireDataLock, type DataLock } from "../../backup/lock.ts";
 import { restoreInterrupted } from "../../backup/restore.ts";
 import { removeRestoringLeftovers, removeStagingLeftovers } from "../../backup/folders.ts";
-import { backupSettingProblems, hubBackupSources, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
+import { backupSettingProblems, hubBackupSources, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 
 export interface BuildOptions {
   /** Switch on dev sign-in. Only honoured when the hub listens on a loopback address. */
@@ -172,6 +172,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
       ...(config.configFile ? { hubConfigFile: config.configFile } : {}),
       ...(soulFile ? { soulFile } : {}),
       validateStatus: validateBackupStatus,
+      schemaCheck: hubSchemaCheck,
       log,
     });
   }

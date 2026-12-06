@@ -26,6 +26,12 @@
 //   restores only those sources; `paths` only those "<source>/<relative
 //   path>" files or folders (with everything under them). Restoring the same
 //   snapshot twice gives the same tree.
+// - A `paths` entry or a `sources` name the snapshot does not hold restores
+//   nothing for it and is not an error (Ok, with what the others restored).
+//   A restore reads the deletion records (tombstones, journals,
+//   devices.json: ids and times, no content) of EVERY snapshot newer than
+//   the one it puts back with `paths`, and a newer snapshot can be another
+//   hub's, or older than a folder, so the same paths are asked of all.
 // - On an Err, what restore() left in the target is not to be used (the
 //   caller restores into a staging folder and discards it).
 // - A snapshot is data from outside (a damaged or hostile repository):

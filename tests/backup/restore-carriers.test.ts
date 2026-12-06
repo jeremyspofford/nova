@@ -57,7 +57,7 @@ describe("memory carrier", () => {
     writeFileSync(join(staged, ".tombstones", `${key}.json`), JSON.stringify({ id, namespace: "personal", deletion: { state: "deleted", requestedAt: at, requestedBy: { kind: "owner", id: "file-removed-on-disk" }, completedAt: at, pending: [] } }));
     expect((await m.delete(scope, id, owner)).ok).toBe(true);
 
-    expect(await memoryCarrier.carry(live, staged)).toBe(1);
+    expect(await memoryCarrier.carry([live], staged)).toBe(1);
     const t = JSON.parse(readFileSync(join(staged, ".tombstones", `${key}.json`), "utf8")) as { deletion: { state: string; requestedBy: { id: string } } };
     expect(t.deletion).toMatchObject({ state: "deleted", requestedBy: { id: "dev-owner" } });
     expect(grepTree(staged, "5e5e-marker")).toEqual([]);
@@ -74,7 +74,7 @@ describe("memory carrier", () => {
       mkdirSync(join(root, ".tombstones"), { recursive: true });
       writeFileSync(join(root, ".tombstones", "m-1@personal.json"), tomb(by));
     }
-    await memoryCarrier.carry(newer, staged);
+    await memoryCarrier.carry([newer], staged);
     expect(readFileSync(join(staged, ".tombstones", "m-1@personal.json"), "utf8")).toContain('"dev-owner"');
   });
 
@@ -87,7 +87,7 @@ describe("memory carrier", () => {
     symlinkSync(outside, join(newer, ".tombstones"));
     const staged = join(work, "staged");
     mkdirSync(staged);
-    expect(await memoryCarrier.carry(newer, staged)).toBe(0);
+    expect(await memoryCarrier.carry([newer], staged)).toBe(0);
     expect(existsSync(join(staged, ".tombstones", "m-2@personal.json"))).toBe(false);
   });
 });
@@ -105,8 +105,8 @@ describe("chat carrier", () => {
     expect((await store.deleteMessage(s.value, msg.value.id, owner)).ok).toBe(true);
 
     const carrier = makeChatCarrier({ validateJournal: validateJournalEntry });
-    expect(await carrier.carry(live, staged)).toBe(1);
-    expect(await carrier.carry(live, staged)).toBe(0);
+    expect(await carrier.carry([live], staged)).toBe(1);
+    expect(await carrier.carry([live], staged)).toBe(0);
     expect(grepTree(staged, "8a8a-marker")).toEqual([]);
     const lines = grepTree(join(staged, ".journal"), '"message.deleted"');
     expect(lines.length).toBe(1);
@@ -123,24 +123,41 @@ describe("chat carrier", () => {
 
 describe("devices carrier", () => {
   const identity = (pub: string) => JSON.stringify({ publicKey: pub, privateKey: "k" });
-  const devices = (ids: string[]) => JSON.stringify({ devices: ids.map((deviceId) => ({ deviceId })), lastAccepted: Object.fromEntries(ids.map((i) => [`device:${i}`, 1])) });
+  const rec = (deviceId: string, fingerprint: string, pairedAt: string) => ({ deviceId, fingerprint, pairedAt });
+  const registry = (devices: ReturnType<typeof rec>[], unpaired: { deviceId: string; fingerprint: string; unpairedAt: string }[] = []) =>
+    JSON.stringify({ devices, lastAccepted: Object.fromEntries(devices.map((d) => [`device:${d.deviceId}`, 1])), unpaired });
+  const read = (dir: string) => JSON.parse(readFileSync(join(dir, "devices.json"), "utf8")) as { devices: { deviceId: string }[]; lastAccepted: Record<string, number>; unpaired: { deviceId: string }[] };
 
-  it("a device unpaired since the snapshot is dropped from the staged registry; a registry of another hub teaches nothing", async () => {
+  it("an unpairing recorded in any newer registry drops the device, whatever hub key that registry has, and is carried", async () => {
+    const staged = join(work, "staged");
+    const sameHub = join(work, "same");
+    const freshHub = join(work, "fresh");
+    for (const d of [staged, sameHub, freshHub]) mkdirSync(d);
+    writeFileSync(join(staged, "hub-identity.json"), identity("A"));
+    writeFileSync(join(staged, "devices.json"), registry([rec("d-1", "f-1", "2026-12-01T00:00:00.000Z"), rec("d-2", "f-2", "2026-12-01T00:00:00.000Z"), rec("d-3", "f-3", "2026-12-01T00:00:00.000Z")]));
+    writeFileSync(join(sameHub, "hub-identity.json"), identity("A"));
+    writeFileSync(join(sameHub, "devices.json"), registry([], [{ deviceId: "d-1", fingerprint: "f-1", unpairedAt: "2026-12-02T00:00:00.000Z" }]));
+    // A fresh hub (another key) that unpaired the machine with key f-3 (a lost laptop).
+    writeFileSync(join(freshHub, "hub-identity.json"), identity("B"));
+    writeFileSync(join(freshHub, "devices.json"), registry([], [{ deviceId: "z-9", fingerprint: "f-3", unpairedAt: "2026-12-03T00:00:00.000Z" }]));
+    expect(await carryDeviceUnpairings([sameHub, freshHub], staged)).toBe(2);
+    const after = read(staged);
+    expect(after.devices.map((d) => d.deviceId)).toEqual(["d-2"]);
+    expect(Object.keys(after.lastAccepted)).toEqual(["device:d-2"]);
+    expect(after.unpaired.map((u) => u.deviceId).sort()).toEqual(["d-1", "z-9"]);
+    expect(await carryDeviceUnpairings([sameHub, freshHub], staged)).toBe(0);
+    expect(read(staged).unpaired).toHaveLength(2);
+  });
+
+  it("a machine paired again after it was unpaired stays paired; a registry with no records teaches nothing", async () => {
     const staged = join(work, "staged");
     const newer = join(work, "newer");
     for (const d of [staged, newer]) mkdirSync(d);
-    writeFileSync(join(staged, "hub-identity.json"), identity("A"));
-    writeFileSync(join(staged, "devices.json"), devices(["d-1", "d-2"]));
-    writeFileSync(join(newer, "hub-identity.json"), identity("A"));
-    writeFileSync(join(newer, "devices.json"), devices(["d-2", "d-3"]));
-    expect(await carryDeviceUnpairings(newer, staged)).toBe(1);
-    const after = JSON.parse(readFileSync(join(staged, "devices.json"), "utf8")) as { devices: { deviceId: string }[]; lastAccepted: Record<string, number> };
-    expect(after.devices.map((d) => d.deviceId)).toEqual(["d-2"]);
-    expect(Object.keys(after.lastAccepted)).toEqual(["device:d-2"]);
-
-    writeFileSync(join(newer, "hub-identity.json"), identity("B")); // a fresh hub made on a new machine
-    writeFileSync(join(newer, "devices.json"), devices([]));
-    expect(await carryDeviceUnpairings(newer, staged)).toBe(0);
-    expect((JSON.parse(readFileSync(join(staged, "devices.json"), "utf8")) as { devices: unknown[] }).devices.length).toBe(1);
+    writeFileSync(join(staged, "devices.json"), registry([rec("d-5", "f-5", "2026-12-04T00:00:00.000Z")]));
+    writeFileSync(join(newer, "devices.json"), registry([], [{ deviceId: "d-4", fingerprint: "f-5", unpairedAt: "2026-12-03T00:00:00.000Z" }]));
+    expect(await carryDeviceUnpairings([newer], staged)).toBe(0);
+    writeFileSync(join(newer, "devices.json"), registry([]));
+    expect(await carryDeviceUnpairings([newer], staged)).toBe(0);
+    expect(read(staged).devices.map((d) => d.deviceId)).toEqual(["d-5"]);
   });
 });

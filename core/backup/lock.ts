@@ -12,11 +12,19 @@
 // EEXIST when data.lock exists, so two takers can never both succeed, and a
 // lock file is never seen half written.
 //
-// The lock names its holder: { holder, pid, token, startedAt, bootId,
-// procStart }. A holder is provably dead when the machine has restarted
-// since (another boot id), or no process has its pid, or the process with
-// its pid started at another time (the pid was reused). Otherwise it counts
-// as alive.
+// The lock names its holder and where it runs: { holder, pid, token,
+// startedAt, procStart, bootId, machineId, hostname, pidNs, containerId }
+// (each place field when the system tells it: /proc/sys/kernel/random/boot_id,
+// /etc/machine-id, the host name, /proc/self/ns/pid, the container id in
+// /proc/self/cgroup or /proc/self/mountinfo). A holder is provably dead only
+// when:
+// - this machine (same machine id) has restarted since (another boot id), or
+// - it ran in this very pid space (same host name, pid namespace and
+//   container, same boot) and no process has its pid, or the process with
+//   its pid started at another time (the pid was reused).
+// A holder in another container, pid namespace or on another machine (a
+// state folder on a shared disk) cannot be proven dead from here: it counts
+// as alive ("unknown"), and is never taken over.
 //
 // A lock whose holder is provably dead:
 // - left by a hub (it crashed, or the power went): taken over, and said so.
@@ -33,7 +41,8 @@
 // so two processes that both find a dead lock cannot both take it.
 
 import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { NovaConflictError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
@@ -43,20 +52,31 @@ const TAKEOVER_FILE = "data.lock.takeover";
 
 export type LockHolder = "hub" | "restore";
 
-export interface LockInfo {
+/** Where a process runs, as far as the system tells it. */
+export interface LockPlace {
+  /** /proc/sys/kernel/random/boot_id (Linux). */
+  bootId?: string;
+  /** /etc/machine-id. */
+  machineId?: string;
+  hostname?: string;
+  /** /proc/self/ns/pid, e.g. "pid:[4026531836]" (Linux). */
+  pidNs?: string;
+  /** The container id (64 hex digits) when the process runs in one. */
+  containerId?: string;
+}
+
+export interface LockInfo extends LockPlace {
   holder: LockHolder;
   pid: number;
   token: string;
   startedAt: string;
-  /** /proc/sys/kernel/random/boot_id when the lock was taken (Linux). */
-  bootId?: string;
   /** The holder's start time in clock ticks since boot (/proc/<pid>/stat field 22, Linux). */
   procStart?: string;
 }
 
 export type LockState =
   | { kind: "free" }
-  | { kind: "held"; info: LockInfo; alive: "yes" | "dead"; why?: string }
+  | { kind: "held"; info: LockInfo; alive: "yes" | "dead" | "unknown"; why?: string }
   /** The file is there but does not say who holds it (written by something else): never taken over. */
   | { kind: "unreadable" };
 
@@ -76,6 +96,45 @@ export function currentBootId(): string | undefined {
   }
 }
 
+const readTrim = (file: string): string | undefined => {
+  try {
+    const t = readFileSync(file, "utf8").trim();
+    return t === "" ? undefined : t;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The container id this process runs in, when there is one (docker, podman, containerd). */
+function containerIdOf(): string | undefined {
+  for (const f of ["/proc/self/cgroup", "/proc/self/mountinfo"]) {
+    const text = readTrim(f);
+    const m = text ? /(?:docker|libpod|cri-containerd|containers)[-/]([0-9a-f]{64})/.exec(text) : null;
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
+/** Where this process runs (for a lock, and for telling whether a lock's holder can be checked from here). */
+export function lockIdentity(): LockPlace {
+  let pidNs: string | undefined;
+  try {
+    pidNs = readlinkSync("/proc/self/ns/pid");
+  } catch {
+    pidNs = undefined;
+  }
+  const bootId = currentBootId();
+  const machineId = readTrim("/etc/machine-id");
+  const containerId = containerIdOf();
+  return {
+    ...(bootId !== undefined ? { bootId } : {}),
+    ...(machineId !== undefined ? { machineId } : {}),
+    hostname: hostname(),
+    ...(pidNs !== undefined ? { pidNs } : {}),
+    ...(containerId !== undefined ? { containerId } : {}),
+  };
+}
+
 /** When the process with this pid started (clock ticks since boot), when the system tells it. */
 function procStartOf(pid: number): string | undefined {
   try {
@@ -92,23 +151,36 @@ function parseInfo(text: string): LockInfo | undefined {
   try {
     const v = JSON.parse(text) as Partial<LockInfo>;
     if ((v.holder !== "hub" && v.holder !== "restore") || typeof v.pid !== "number" || !Number.isInteger(v.pid) || v.pid <= 0 || typeof v.token !== "string") return undefined;
+    const str = (k: keyof LockInfo) => (typeof v[k] === "string" ? { [k]: v[k] } : {});
     return {
       holder: v.holder,
       pid: v.pid,
       token: v.token,
       startedAt: typeof v.startedAt === "string" ? v.startedAt : "",
-      ...(typeof v.bootId === "string" ? { bootId: v.bootId } : {}),
-      ...(typeof v.procStart === "string" ? { procStart: v.procStart } : {}),
+      ...str("bootId"),
+      ...str("procStart"),
+      ...str("machineId"),
+      ...str("hostname"),
+      ...str("pidNs"),
+      ...str("containerId"),
     };
   } catch {
     return undefined;
   }
 }
 
-/** Whether the lock's holder is provably dead, and why. */
-function liveness(info: LockInfo): { alive: "yes" | "dead"; why?: string } {
-  const boot = currentBootId();
-  if (info.bootId !== undefined && boot !== undefined && info.bootId !== boot) return { alive: "dead", why: "the machine restarted since" };
+/** Whether the lock's holder is provably dead ("dead"), running ("yes"), or cannot be checked from here ("unknown"). */
+function liveness(info: LockInfo): { alive: "yes" | "dead" | "unknown"; why?: string } {
+  const here = lockIdentity();
+  // This machine restarted since: every process of the old boot is gone.
+  if (info.bootId !== undefined && here.bootId !== undefined && info.bootId !== here.bootId && info.machineId !== undefined && info.machineId === here.machineId) {
+    return { alive: "dead", why: "the machine restarted since" };
+  }
+  // A pid means something only in the pid space it was taken in.
+  const same = (k: keyof LockPlace) => info[k] === here[k];
+  if (!same("hostname") || !same("pidNs") || !same("containerId") || !same("bootId")) {
+    return { alive: "unknown", why: "it ran in another container, pid namespace or machine, so whether it still runs cannot be told from here" };
+  }
   try {
     process.kill(info.pid, 0);
   } catch (e) {
@@ -116,7 +188,7 @@ function liveness(info: LockInfo): { alive: "yes" | "dead"; why?: string } {
   }
   if (info.procStart !== undefined) {
     const now = procStartOf(info.pid);
-    if (now === undefined && boot !== undefined) return { alive: "dead", why: `no process ${info.pid} is running` };
+    if (now === undefined && here.bootId !== undefined) return { alive: "dead", why: `no process ${info.pid} is running` };
     if (now !== undefined && now !== info.procStart) return { alive: "dead", why: `process ${info.pid} is another program now` };
   }
   return { alive: "yes" };
@@ -169,6 +241,11 @@ function heldError(info: LockInfo, by: LockHolder): NovaConflictError {
   );
 }
 
+const unknownError = (info: LockInfo) =>
+  new NovaConflictError(
+    `${describeHolder(info)} holds the data lock and ran in another container, pid namespace or machine${info.hostname ? ` (host ${info.hostname})` : ""}: this process cannot tell whether it still runs, so it is not taken over. Stop it there; if you are sure it is not running, npm run hub:restore -- --clear-lock removes the lock.`,
+  );
+
 const interruptedError = (why: string) =>
   new NovaConflictError(`a restore was interrupted (${why}); nothing starts on the data until it is put back: run npm run hub:restore -- --recover`);
 
@@ -181,14 +258,13 @@ const interruptedError = (why: string) =>
 export function acquireDataLock(stateDir: string, holder: LockHolder, log: (line: string) => void = () => {}, options: { recovering?: boolean } = {}): Result<DataLock> {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const file = join(stateDir, LOCK_FILE);
-  const boot = currentBootId();
   const procStart = procStartOf(process.pid);
   const info: LockInfo = {
     holder,
     pid: process.pid,
     token: randomBytes(12).toString("hex"),
     startedAt: new Date().toISOString(),
-    ...(boot !== undefined ? { bootId: boot } : {}),
+    ...lockIdentity(),
     ...(procStart !== undefined ? { procStart } : {}),
   };
   const text = `${JSON.stringify(info)}\n`;
@@ -210,6 +286,7 @@ export function acquireDataLock(stateDir: string, holder: LockHolder, log: (line
     if (state.kind === "free") continue; // released meanwhile: try again
     if (state.kind === "unreadable") return err(new NovaConflictError("the data lock is there but does not say who holds it; if no hub or restore is running, npm run hub:restore -- --clear-lock removes it"));
     if (state.alive === "yes") return err(heldError(state.info, holder));
+    if (state.alive === "unknown") return err(unknownError(state.info));
     if (state.info.holder === "restore" && !options.recovering) return err(interruptedError(state.why ?? "its process is gone"));
     // Provably dead: take it over, one taker at a time.
     const taken = takeOver(stateDir, state.info, text);
@@ -224,7 +301,7 @@ export function acquireDataLock(stateDir: string, holder: LockHolder, log: (line
 function takeOver(stateDir: string, dead: LockInfo, text: string): Result<void> {
   const file = join(stateDir, LOCK_FILE);
   const guard = join(stateDir, TAKEOVER_FILE);
-  const guardText = `${JSON.stringify({ holder: "restore", pid: process.pid, token: randomBytes(12).toString("hex"), startedAt: new Date().toISOString(), ...(currentBootId() ? { bootId: currentBootId() } : {}) })}\n`;
+  const guardText = `${JSON.stringify({ holder: "restore", pid: process.pid, token: randomBytes(12).toString("hex"), startedAt: new Date().toISOString(), ...lockIdentity(), ...(procStartOf(process.pid) !== undefined ? { procStart: procStartOf(process.pid) } : {}) })}\n`;
   try {
     createExclusive(guard, guardText);
   } catch (e) {
@@ -250,17 +327,48 @@ function takeOver(stateDir: string, dead: LockInfo, text: string): Result<void> 
   }
 }
 
-/** Removes a lock whose holder is provably dead (npm run hub:restore -- --clear-lock); refuses a live one. */
-export function clearDataLock(stateDir: string): Result<{ cleared: LockInfo | undefined }> {
+/** What can be said of a lock file that does not say who holds it: its size, when it was last written, its owner. */
+export function describeUnreadableLock(stateDir: string): { bytes: number; modifiedAt: string; uid: number } | undefined {
+  try {
+    const st = lstatSync(join(stateDir, LOCK_FILE));
+    return { bytes: st.size, modifiedAt: st.mtime.toISOString(), uid: st.uid };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Removes a lock whose holder is provably dead (npm run hub:restore --
+ * --clear-lock), under the takeover guard so no taker races it; refuses a
+ * live one. A holder that cannot be checked from here (another container or
+ * machine), or a lock that does not say who holds it, is removed only with
+ * `confirmed` (the owner typed it, having seen what is known).
+ */
+export function clearDataLock(stateDir: string, options: { confirmed?: boolean } = {}): Result<{ cleared: LockInfo | undefined; needsConfirmation?: false } | { cleared: undefined; needsConfirmation: true; state: LockState }> {
   const file = join(stateDir, LOCK_FILE);
   const state = inspectFile(file);
   if (state.kind === "free") return ok({ cleared: undefined });
-  if (state.kind === "unreadable") {
-    rmSync(file, { force: true });
-    return ok({ cleared: undefined });
+  if (state.kind === "held" && state.alive === "yes") return err(new NovaConflictError(`${describeHolder(state.info)} holds the data lock and is running; stop it first`));
+  if ((state.kind === "unreadable" || state.alive === "unknown") && !options.confirmed) return ok({ cleared: undefined, needsConfirmation: true, state });
+  const guard = join(stateDir, TAKEOVER_FILE);
+  const guardText = `${JSON.stringify({ holder: "restore", pid: process.pid, token: randomBytes(12).toString("hex"), startedAt: new Date().toISOString(), ...lockIdentity() })}\n`;
+  try {
+    createExclusive(guard, guardText);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") return err(new NovaConflictError("the data lock cannot be cleared"));
+    const g = inspectFile(guard);
+    if (!(g.kind === "held" && g.alive === "dead") && !options.confirmed) return err(new NovaConflictError("another process is taking the data lock over; try again"));
+    rmSync(guard, { force: true });
+    return clearDataLock(stateDir, options);
   }
-  if (state.alive === "yes") return err(new NovaConflictError(`${describeHolder(state.info)} holds the data lock and is running; stop it first`));
-  rmSync(file, { force: true });
-  rmSync(join(stateDir, TAKEOVER_FILE), { force: true });
-  return ok({ cleared: state.info });
+  try {
+    // Only the lock that was looked at: one that changed hands meanwhile is left alone.
+    const now = inspectFile(file);
+    const sameLock = now.kind === state.kind && (now.kind !== "held" || (state.kind === "held" && now.info.token === state.info.token));
+    if (!sameLock) return err(new NovaConflictError("the data lock changed hands while it was being cleared; look again"));
+    rmSync(file, { force: true });
+    return ok({ cleared: state.kind === "held" ? state.info : undefined });
+  } finally {
+    rmSync(guard, { force: true });
+  }
 }

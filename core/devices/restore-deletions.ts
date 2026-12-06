@@ -1,21 +1,29 @@
 // An unpairing wins over an older backup: a machine the owner unpaired
 // after the snapshot being restored (a lost laptop) must not get its key
-// back. The registry (devices.json) keeps no tombstones, but within one hub
-// (the same hub-identity.json key pair) devices are only ever removed by an
-// unpairing. So a device the restored registry holds that the newer
-// registry (the devices folder being replaced, if it is still there, and
-// the newest snapshot's) does not hold was unpaired since: it is dropped
-// from the restored registry, with its replay floor. A newer registry of
-// another hub (a fresh one started on a new machine before the restore)
-// teaches nothing and is ignored. Files are read without following links.
+// back. The registry records every unpairing in devices.json ("unpaired":
+// device id, key fingerprint, time; registry.ts). Before a restored devices
+// folder goes live, every unpairing record in newer knowledge (the devices
+// folder of every newer snapshot, then the one being replaced, if it is
+// still there) is carried into the restored registry, and every device it
+// covers (the same device id or key fingerprint, paired before the
+// unpairing) is dropped with its replay floor.
+//
+// The records are read from newer registries whatever their hub key: a
+// newer snapshot can be of a hub set up again after the disk was lost (its
+// own key), and a restore onto a fresh hub brings back the snapshot's hub
+// key with it, so "the same hub" is not something a record can rely on. A
+// record matches by device id or key fingerprint, never by hub key: an
+// unpaired key stays unpaired on any hub restored from these backups. Files
+// are read without following links.
 
 import { constants } from "node:fs";
 import { open, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { unpairedBy, unpairingRecords, type UnpairingRecord } from "./registry.ts";
 
 /** What under the devices folder a restore reads from newer knowledge, relative to it. */
-export const DEVICE_DELETION_PATHS = ["devices.json", "hub-identity.json"] as const;
+export const DEVICE_DELETION_PATHS = ["devices.json"] as const;
 
 async function readJson(file: string): Promise<unknown> {
   let fh;
@@ -34,30 +42,37 @@ async function readJson(file: string): Promise<unknown> {
   }
 }
 
-const publicKeyOf = (v: unknown) => (v !== null && typeof v === "object" && typeof (v as { publicKey?: unknown }).publicKey === "string" ? (v as { publicKey: string }).publicKey : undefined);
-const idsOf = (v: unknown): Set<string> | undefined => {
-  const list = v !== null && typeof v === "object" ? (v as { devices?: unknown }).devices : undefined;
-  if (!Array.isArray(list)) return undefined;
-  return new Set(list.map((d) => (d !== null && typeof d === "object" ? (d as { deviceId?: unknown }).deviceId : undefined)).filter((x): x is string => typeof x === "string"));
-};
+const recordsOf = (v: unknown) => unpairingRecords(v !== null && typeof v === "object" ? (v as { unpaired?: unknown }).unpaired : undefined);
+const keyOf = (u: UnpairingRecord) => `${u.deviceId} ${u.fingerprint} ${u.unpairedAt}`;
 
-/** Drops from `stagedRoot`'s registry every device `newerRoot`'s registry of the same hub no longer holds. Answers how many. */
-export async function carryDeviceUnpairings(newerRoot: string, stagedRoot: string): Promise<number> {
-  const [newerKey, stagedKey] = [publicKeyOf(await readJson(join(newerRoot, "hub-identity.json"))), publicKeyOf(await readJson(join(stagedRoot, "hub-identity.json")))];
-  if (newerKey === undefined || newerKey !== stagedKey) return 0;
-  const newer = idsOf(await readJson(join(newerRoot, "devices.json")));
-  const raw = (await readJson(join(stagedRoot, "devices.json"))) as { devices?: unknown[]; lastAccepted?: Record<string, unknown> } | undefined;
-  const staged = idsOf(raw);
-  if (!newer || !staged || !raw) return 0;
-  const gone = [...staged].filter((id) => !newer.has(id));
-  if (gone.length === 0) return 0;
-  const devices = (raw.devices ?? []).filter((d) => !gone.includes((d as { deviceId?: string }).deviceId ?? ""));
-  const lastAccepted = Object.fromEntries(Object.entries(raw.lastAccepted ?? {}).filter(([k]) => !gone.some((id) => k === `device:${id}`)));
+/**
+ * Carries every unpairing record of `newerRoots` into `stagedRoot`'s registry
+ * and drops the devices they cover. Answers how many devices were dropped.
+ */
+export async function carryDeviceUnpairings(newerRoots: readonly string[], stagedRoot: string): Promise<number> {
+  const raw = (await readJson(join(stagedRoot, "devices.json"))) as { devices?: unknown[]; lastAccepted?: Record<string, unknown>; unpaired?: unknown } | undefined;
+  if (raw === undefined || raw === null || typeof raw !== "object") return 0;
+  const records = recordsOf(raw);
+  const have = new Set(records.map(keyOf));
+  let added = 0;
+  for (const root of newerRoots) {
+    for (const u of recordsOf(await readJson(join(root, "devices.json")))) {
+      if (have.has(keyOf(u))) continue;
+      have.add(keyOf(u));
+      records.push(u);
+      added++;
+    }
+  }
+  const before = Array.isArray(raw.devices) ? raw.devices : [];
+  const devices = before.filter((d) => !(d !== null && typeof d === "object" && unpairedBy(d as Record<string, unknown>, records)));
+  const gone = new Set(before.filter((d) => !devices.includes(d)).map((d) => (d as { deviceId?: unknown }).deviceId).filter((x): x is string => typeof x === "string"));
+  if (gone.size === 0 && added === 0) return 0;
+  const lastAccepted = Object.fromEntries(Object.entries(raw.lastAccepted ?? {}).filter(([k]) => !gone.has(k.slice("device:".length))));
   const file = join(stagedRoot, "devices.json");
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(tmp, `${JSON.stringify({ ...raw, devices, lastAccepted }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  await writeFile(tmp, `${JSON.stringify({ ...raw, devices, lastAccepted, unpaired: records }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   await rename(tmp, file);
-  return gone.length;
+  return gone.size;
 }
 
 /** The devices carrier a restore runs (core/backup/restore.ts). */

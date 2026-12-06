@@ -3,7 +3,7 @@
 // after-delete backup and one-operation-at-a-time.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/backup/manifest";
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
-import { acquireDataLock, clearDataLock, currentBootId, inspectDataLock } from "@nova/core/backup/lock";
+import { acquireDataLock, clearDataLock, inspectDataLock, lockIdentity } from "@nova/core/backup/lock";
 import { checkStagedTree } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
@@ -148,12 +148,12 @@ describe("the data lock (one holder: the hub or a restore)", () => {
   it("a lock whose hub is provably dead (another boot, or no such process) is taken over and said so", () => {
     const logs: string[] = [];
     mkdirSync(dir(), { recursive: true });
-    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t1", startedAt: new Date().toISOString(), bootId: "another-boot" }));
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t1", startedAt: new Date().toISOString(), ...lockIdentity(), bootId: "another-boot" }));
     const a = acquireDataLock(dir(), "hub", (l) => logs.push(l));
     expect(a.ok).toBe(true);
     expect(logs.join("\n")).toMatch(/left by a hub .* not running .*machine restarted/);
     if (a.ok) a.value.release();
-    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: 2 ** 22 + 12345, token: "t2", startedAt: new Date().toISOString() }));
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: 2 ** 22 + 12345, token: "t2", startedAt: new Date().toISOString(), ...lockIdentity() }));
     const b = acquireDataLock(dir(), "restore", (l) => logs.push(l));
     expect(b.ok).toBe(true);
     if (b.ok) b.value.release();
@@ -161,9 +161,9 @@ describe("the data lock (one holder: the hub or a restore)", () => {
 
   it("a lock left by a dead restore stops the hub and names the way out; a live holder is never taken over", () => {
     mkdirSync(dir(), { recursive: true });
-    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token: "t3", startedAt: new Date().toISOString() }));
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token: "t3", startedAt: new Date().toISOString(), ...lockIdentity() }));
     expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringMatching(/npm run hub:restore -- --recover/) } });
-    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t4", startedAt: new Date().toISOString(), bootId: currentBootId() }));
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t4", startedAt: new Date().toISOString(), ...lockIdentity() }));
     const r = acquireDataLock(dir(), "restore");
     expect(r).toMatchObject({ ok: false, error: { message: expect.stringMatching(/--clear-lock/) } });
     expect(inspectDataLock(dir())).toMatchObject({ kind: "held", alive: "yes" });
@@ -171,9 +171,9 @@ describe("the data lock (one holder: the hub or a restore)", () => {
 
   it("clearDataLock removes a lock whose holder is dead, never a live one", () => {
     mkdirSync(dir(), { recursive: true });
-    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t5", startedAt: new Date().toISOString(), bootId: currentBootId() }));
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t5", startedAt: new Date().toISOString(), ...lockIdentity() }));
     expect(clearDataLock(dir())).toMatchObject({ ok: false });
-    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: 2 ** 22 + 12345, token: "t6", startedAt: new Date().toISOString() }));
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: 2 ** 22 + 12345, token: "t6", startedAt: new Date().toISOString(), ...lockIdentity() }));
     expect(clearDataLock(dir())).toMatchObject({ ok: true });
     expect(inspectDataLock(dir())).toEqual({ kind: "free" });
   });
@@ -337,5 +337,190 @@ describe("the restore command without what it needs", () => {
     writeFileSync(key, "k\n", { mode: 0o600 });
     const r = await run(parseHubConfig({ dataDir: join(work, "hub"), backup: { repository: "/srv/x", passwordFile: key, timeZone: "UTC" } }, work));
     expect(r).toMatchObject({ code: 2, out: expect.stringContaining("No backup engine is installed in this build yet") });
+  });
+});
+
+// ---- review 2 of #26 ---------------------------------------------------------
+
+const schedule = { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" };
+
+describe("review 2: what a backup reads, and the proof's checks", () => {
+  it("E: a symlinked source root is backed up as the folder it points at; a hard-linked pair is flagged and proven", async () => {
+    const realMem = join(work, "real-mem");
+    mkdirSync(join(realMem, "personal"), { recursive: true });
+    writeFileSync(join(realMem, "personal", "note.md"), "E-body");
+    symlinkSync(realMem, join(work, "mem"));
+    const hl = join(work, "hl");
+    mkdirSync(hl);
+    writeFileSync(join(hl, "a.md"), "hard");
+    linkSync(join(hl, "a.md"), join(hl, "b.md"));
+    const f = await referenceFixture();
+    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: join(work, "mem") }, { name: "chat", path: hl }], stateDir: join(work, "state"), schedule, validateStatus: validateBackupStatus });
+    await s.start();
+    const b = await s.backupNow("manual");
+    expect(b).toMatchObject({ ok: true, value: { files: 3, hardLinks: 2 } });
+    expect(b.ok && b.value.links).toBeUndefined();
+    expect(await s.proofNow()).toMatchObject({ ok: true, value: { outcome: "passed", checkedFiles: 3 } });
+    const h = await s.health();
+    expect(h.status).toBe("healthy");
+    expect(h.message).toContain("2 hard-linked file(s)");
+    const t = join(work, "probe");
+    expect((await f.port.restore({ snapshotId: (b.ok && b.value.snapshotId) || "", target: t })).ok).toBe(true);
+    expect(lstatSync(join(t, "memory")).isDirectory()).toBe(true);
+    expect(lstatSync(join(t, "memory", "personal", "note.md")).isFile()).toBe(true);
+    expect(readFileSync(join(t, "memory", "personal", "note.md"), "utf8")).toBe("E-body");
+    s.close();
+  });
+
+  it("the proof refuses what a restore refuses: a snapshot holding a symbolic link fails it with its own code", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src);
+    writeFileSync(join(src, "a.md"), "a");
+    symlinkSync("a.md", join(src, "alias.md"));
+    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule, validateStatus: validateBackupStatus });
+    await s.start();
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(await s.proofNow()).toMatchObject({ ok: true, value: { outcome: "failed", code: "symbolic-link" } });
+    expect(s.status().provenSnapshot).toBeUndefined();
+    s.close();
+  });
+
+  it("4: the meta staging (manifest, config and SOUL copies) is gone from the state folder after a backup", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src);
+    writeFileSync(join(src, "named-9q9q.md"), "a");
+    const soul = join(work, "SOUL.md");
+    writeFileSync(soul, "soul 9s9s");
+    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule, soulFile: soul, validateStatus: validateBackupStatus });
+    await s.start();
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(existsSync(join(work, "state", "meta"))).toBe(false);
+    const all = readdirSync(join(work, "state"), { recursive: true }).map(String);
+    for (const n of all) {
+      const p = join(work, "state", n);
+      if (statSync(p).isFile()) {
+        const text = readFileSync(p, "utf8");
+        expect(text).not.toContain("9q9q");
+        expect(text).not.toContain("9s9s");
+      }
+    }
+    s.close();
+  });
+});
+
+describe("review 2: unstable files are checked by schema, stable files by checksum", () => {
+  const schema = (path: string, bytes: Buffer): boolean | undefined => {
+    if (!path.endsWith(".json")) return undefined;
+    try {
+      return typeof (JSON.parse(bytes.toString("utf8")) as { devices?: unknown }).devices === "object";
+    } catch {
+      return false;
+    }
+  };
+
+  it("a changed volatile file passes when valid, fails when not; a changed stable file always fails", async () => {
+    const src = join(work, "src");
+    mkdirSync(src);
+    writeFileSync(join(src, "devices.json"), '{"devices":[]}');
+    writeFileSync(join(src, "m.md"), "memory");
+    const entries = await buildManifest([{ name: "devices", path: src }]);
+    const restored = join(work, "restored");
+    mkdirSync(join(restored, "devices"), { recursive: true });
+    chmodSync(join(restored, "devices"), entries[0]!.mode!);
+    writeFileSync(join(restored, "devices", "devices.json"), '{"devices":[], "x": 1}');
+    chmodSync(join(restored, "devices", "devices.json"), entries[1]!.mode!);
+    writeFileSync(join(restored, "devices", "m.md"), "memory");
+    chmodSync(join(restored, "devices", "m.md"), entries[2]!.mode!);
+    // Not knowing what changed during the backup (a new machine): a valid volatile file is accepted.
+    expect(await checkTree(restored, entries, undefined, schema)).toMatchObject({ checked: 2, mismatched: 0, schemaChecked: 1 });
+    // Known unstable: checked by schema instead of skipped.
+    expect(await checkTree(restored, entries, new Set([pathKey("devices/devices.json")]), schema)).toMatchObject({ mismatched: 0, schemaChecked: 1, skipped: 0 });
+    // Knowing it did NOT change during the backup: a difference is damage.
+    expect(await checkTree(restored, entries, new Set(), schema)).toMatchObject({ mismatched: 1 });
+    writeFileSync(join(restored, "devices", "devices.json"), "not json");
+    expect(await checkTree(restored, entries, undefined, schema)).toMatchObject({ mismatched: 1, schemaChecked: 0 });
+    writeFileSync(join(restored, "devices", "devices.json"), '{"devices":[]}');
+    writeFileSync(join(restored, "devices", "m.md"), "memorY");
+    expect(await checkTree(restored, entries, undefined, schema)).toMatchObject({ mismatched: 1 });
+  });
+});
+
+describe("review 2: scheduled runs and the after-delete backup", () => {
+  it("2: a scheduled proof that finds a backup running retries with back-off the same day", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src);
+    writeFileSync(join(src, "a.md"), "a");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let first = true;
+    const slow = new Proxy(f.port, {
+      get: (t, k) =>
+        k === "backup"
+          ? async (req: Parameters<typeof f.port.backup>[0]) => {
+              if (first) {
+                first = false;
+                await gate;
+              }
+              return t.backup(req);
+            }
+          : (t as unknown as Record<string, (...a: unknown[]) => unknown>)[k as string]!.bind(t),
+    }) as typeof f.port;
+    const s = new BackupService({ engine: slow, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule, validateStatus: validateBackupStatus, retryDelaysMs: [20, 20, 20, 20, 20] });
+    await s.start();
+    const running = s.backupNow("manual");
+    const proof = s.runScheduled("proof");
+    await new Promise((r) => setTimeout(r, 30));
+    release();
+    await running;
+    expect(await proof).toMatchObject({ ok: true, value: { outcome: "passed" } });
+    s.close();
+  });
+
+  it("3: an after-delete backup still pending at close runs first at the next start", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src);
+    writeFileSync(join(src, "a.md"), "a");
+    const make = () => new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule, afterDeleteMs: 60_000, validateStatus: validateBackupStatus });
+    const a = make();
+    await a.start();
+    a.noteDeletion();
+    a.close();
+    const b = make();
+    await b.start();
+    for (let i = 0; i < 100 && b.status().lastBackup === undefined; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(b.status().lastBackup).toMatchObject({ outcome: "ok", trigger: "after-delete" });
+    b.close();
+    const c = make();
+    await c.start();
+    await new Promise((r) => setTimeout(r, 50));
+    const list = await c.snapshots();
+    expect(list.ok && list.value.length).toBe(1); // done once, not again
+    c.close();
+  });
+});
+
+describe("review 2: the data lock proves death or does not take over", () => {
+  const dir = () => join(work, "state");
+
+  it("6: the lock records where its holder runs (pid namespace, container, host); a holder in another pid namespace is never taken over", () => {
+    const a = acquireDataLock(dir(), "hub");
+    expect(a.ok).toBe(true);
+    const info = JSON.parse(readFileSync(join(dir(), "data.lock"), "utf8")) as Record<string, unknown>;
+    expect(typeof info["hostname"]).toBe("string");
+    expect(typeof info["pidNs"]).toBe("string");
+    if (a.ok) a.value.release();
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ ...info, token: "x1", pid: 2 ** 22 + 12345, pidNs: "pid:[1]" }));
+    const b = acquireDataLock(dir(), "hub");
+    expect(b).toMatchObject({ ok: false, error: { code: "conflict", message: expect.stringMatching(/cannot tell/) } });
+    expect(inspectDataLock(dir())).toMatchObject({ kind: "held", alive: "unknown" });
+    // Another boot of THIS machine: dead, whatever the pid space.
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ ...info, token: "x2", pid: 2 ** 22 + 12345, pidNs: "pid:[1]", bootId: "another-boot" }));
+    const c = acquireDataLock(dir(), "hub");
+    expect(c.ok).toBe(true);
+    if (c.ok) c.value.release();
   });
 });

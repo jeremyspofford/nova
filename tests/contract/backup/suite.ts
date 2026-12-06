@@ -234,6 +234,34 @@ export async function checkSubset(make: MakeBackup): Promise<string[]> {
   return v;
 }
 
+/**
+ * Reading deletion records from many snapshots (a restore reads them from every
+ * snapshot newer than the one it puts back): `paths` and `sources` the snapshot
+ * does not hold restore nothing and are not an error, so a snapshot of another
+ * hub (or one taken before a folder existed) can be asked for the same paths.
+ */
+export async function checkAbsentPaths(make: MakeBackup): Promise<string[]> {
+  const f = await make();
+  const root = scratch("absent");
+  const { dir } = makeSource(root);
+  const snap = await backedUp(f, [{ name: "data", path: dir }]);
+  const v: string[] = [];
+  const t1 = join(root, "absent-path");
+  const r1 = await f.port.restore({ snapshotId: snap.id, target: t1, paths: ["data/.tombstones", "data/personal/2026", "other/.journal"] });
+  if (!r1.ok) return [`restore of paths some of which the snapshot does not hold failed: ${r1.error.code}`];
+  if (!existsSync(join(t1, "data", "personal", "2026", "12", "m-1.md"))) v.push("restoring held and absent paths together left out the held one");
+  if (existsSync(join(t1, "data", ".tombstones")) || existsSync(join(t1, "other"))) v.push("restoring an absent path made something for it");
+  const t2 = join(root, "absent-only");
+  const r2 = await f.port.restore({ snapshotId: snap.id, target: t2, paths: ["data/.tombstones"] });
+  if (!r2.ok) v.push(`restore of only absent paths failed: ${r2.error.code}`);
+  else if (r2.value.files !== 0) v.push("restore of only absent paths wrote files");
+  const t3 = join(root, "absent-source");
+  const r3 = await f.port.restore({ snapshotId: snap.id, target: t3, sources: ["other"] });
+  if (!r3.ok) v.push(`restore of a source the snapshot does not hold failed: ${r3.error.code}`);
+  else if (existsSync(t3) && readdirSync(t3).length > 0) v.push("restore of a source the snapshot does not hold wrote something");
+  return v;
+}
+
 /** No byte of the repository holds a backed-up file's content or name in plain text. */
 export async function checkEncryptedAtRest(make: MakeBackup): Promise<string[]> {
   const f = await make();
@@ -462,6 +490,7 @@ export function backupContract(name: string, make: MakeBackup): void {
     it("leaves excluded paths out", async () => expect(await checkExclude(make)).toEqual([]));
     it("restores only into a missing or empty target", async () => expect(await checkTargetMustBeEmpty(make)).toEqual([]));
     it("restores only the sources and paths asked for", async () => expect(await checkSubset(make)).toEqual([]));
+    it("a path or source the snapshot does not hold restores nothing, without an error", async () => expect(await checkAbsentPaths(make)).toEqual([]));
     it("stores nothing in plain text", async () => expect(await checkEncryptedAtRest(make)).toEqual([]));
     it("never shows its key; a wrong key reads nothing", async () => expect(await checkKeyNeverLeaks(make)).toEqual([]));
     it("never restores damaged data as good; verify reports damage", async () => expect(await checkIntegrity(make)).toEqual([]));
