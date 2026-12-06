@@ -310,7 +310,7 @@ describe("BackupService", () => {
     const f = await referenceFixture();
     const src = join(work, "memory");
     mkdirSync(src, { recursive: true });
-    const leaky = { ...f.port, init: () => f.port.init(), snapshots: () => f.port.snapshots(), backup: async () => err(new NovaUnavailableError(`cannot reach sftp://user:pw@host${f.repoDir}`)) } as unknown as BackupPort;
+    const leaky = { ...f.port, init: () => f.port.init(), open: () => f.port.open(), snapshots: () => f.port.snapshots(), backup: async () => err(new NovaUnavailableError(`cannot reach sftp://user:pw@host${f.repoDir}`)) } as unknown as BackupPort;
     const s = new BackupService({ engine: leaky, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus });
     await s.start();
     const r = await s.backupNow("manual");
@@ -971,6 +971,195 @@ describe("review 5 (6): a source folder that is not there", () => {
     expect(r).toMatchObject({ ok: false, error: { message: expect.stringContaining("the memory folder is not there") } });
     expect(s.status().lastBackup).toMatchObject({ outcome: "failed", code: "source-missing" });
     expect(asked).toBe(0);
+    await s.close();
+  });
+});
+
+// ---- review 6 of #26 ---------------------------------------------------------
+
+describe("review 6 (B1): a backup repository that is gone, is another one, or lost its newest backups", () => {
+  const schedule = { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" };
+  async function set(o: { now?: () => Date; log?: (l: string) => void; checkMs?: { ready: number; bad: number }; engine?: (p: BackupPort) => BackupPort } = {}) {
+    const f = await referenceFixture();
+    mkdirSync(join(work, "memory"), { recursive: true });
+    writeFileSync(join(work, "memory", "a.md"), "a");
+    const logs: string[] = [];
+    const make = (stateDir = join(work, "state")) =>
+      new BackupService({ engine: o.engine ? o.engine(f.port) : f.port, sources: () => [{ name: "memory", path: join(work, "memory") }], stateDir, schedule, validateStatus: validateBackupStatus, log: (l) => logs.push(l), ...(o.now ? { now: o.now } : {}), ...(o.checkMs ? { checkMs: o.checkMs } : {}) });
+    const away = `${f.repoDir}-away`;
+    return { f, make, logs, away };
+  }
+  const onDisk = () => JSON.parse(readFileSync(join(work, "state", "backup-status.json"), "utf8")) as { repository?: { state: string }; snapshots: number };
+  /** Backed up twice, proven, and stopped. */
+  async function history(x: Awaited<ReturnType<typeof set>>) {
+    const s = x.make();
+    await s.start();
+    for (let i = 0; i < 2; i++) expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(await s.proofNow()).toMatchObject({ value: { outcome: "passed" } });
+    expect(await s.health()).toMatchObject({ status: "healthy" });
+    await s.close();
+  }
+
+  it("gone while the hub runs: said by itself; back: used again by itself, and the backup it missed is made", async () => {
+    const x = await set({ checkMs: { ready: 20, bad: 20 } });
+    await history(x);
+    const s = x.make();
+    await s.start();
+    renameSync(x.f.repoDir, x.away);
+    await vi.waitFor(async () => expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringMatching(/backup repository is not there.*backup disk connected/) }));
+    await vi.waitFor(() => expect(onDisk().repository?.state).toBe("missing"));
+    expect(onDisk().snapshots).toBe(2); // as last listed
+    expect(await s.backupNow("scheduled")).toMatchObject({ ok: false });
+    expect(s.status().lastBackup).toMatchObject({ outcome: "failed", code: "repository-missing" });
+    expect(await s.proofNow()).toMatchObject({ value: { outcome: "failed", code: "repository-missing" } });
+    expect(existsSync(x.f.repoDir)).toBe(false);
+    renameSync(x.away, x.f.repoDir);
+    await vi.waitFor(async () => expect(await s.health()).toMatchObject({ status: "healthy" }), { timeout: 3000 });
+    expect(s.status()).toMatchObject({ snapshots: 3, repository: { state: "ready" }, lastBackup: { outcome: "ok" }, lastProof: { outcome: "passed" } });
+    expect(x.logs.join("\n")).not.toContain(x.f.repoDir);
+    await s.close();
+  });
+
+  const lost: Record<string, [(x: Awaited<ReturnType<typeof set>>) => Promise<void>, string]> = {
+    "the status file lost": [async () => rmSync(join(work, "state", "backup-status.json")), "missing"],
+    "repository.json lost": [async () => rmSync(join(work, "state", "repository.json")), "missing"],
+    "both damaged": [async () => ["backup-status.json", "repository.json"].forEach((n) => writeFileSync(join(work, "state", n), "{")), "missing"],
+  };
+  for (const [what, [change, state]] of Object.entries(lost)) {
+    it(`gone at start, ${what}: no new one is made`, async () => {
+      const x = await set();
+      await history(x);
+      await change(x);
+      renameSync(x.f.repoDir, x.away);
+      const s = x.make();
+      await s.start();
+      expect(s.status().repository?.state).toBe(state);
+      expect((await s.health()).status).toBe("degraded");
+      expect((await s.backupNow("manual")).ok).toBe(false);
+      expect(existsSync(x.f.repoDir)).toBe(false);
+      await s.close();
+      renameSync(x.away, x.f.repoDir);
+      const again = x.make();
+      await again.start();
+      expect(again.status()).toMatchObject({ repository: { state: "ready" }, snapshots: 2 });
+      expect((await again.backupNow("manual")).ok).toBe(true);
+      await again.close();
+    });
+  }
+
+  const other: Record<string, [string, (x: Awaited<ReturnType<typeof set>>) => Promise<void>]> = {
+    "another repository": ["changed", async (x) => {
+      renameSync(x.f.repoDir, x.away);
+      expect((await x.f.port.init()).ok).toBe(true);
+      expect((await x.f.port.backup({ sources: [{ name: "memory", path: join(work, "memory") }] })).ok).toBe(true);
+    }],
+    "an emptied one": ["older", async (x) => readdirSync(join(x.f.repoDir, "snapshots")).forEach((n) => rmSync(join(x.f.repoDir, "snapshots", n)))],
+    "an older copy": ["older", async (x) => {
+      const list = await x.f.port.snapshots();
+      rmSync(join(x.f.repoDir, "snapshots", `${list.ok && list.value.at(-1)!.id}.snap`));
+    }],
+  };
+  for (const [what, [state, change]] of Object.entries(other)) {
+    it(`${what} in its place: said, and nothing is backed up to it`, async () => {
+      const x = await set();
+      await history(x);
+      await change(x);
+      const count = async () => ((await x.f.port.snapshots()) as { value: unknown[] }).value.length;
+      const before = await count();
+      const s = x.make();
+      await s.start();
+      expect(s.status()).toMatchObject({ repository: { state }, snapshots: 2 });
+      const h = await s.health();
+      expect(h).toMatchObject({ status: "degraded", message: expect.stringContaining("--use-repository") });
+      expect(h.message).not.toContain(x.f.repoDir);
+      expect((await s.backupNow("manual")).ok).toBe(false);
+      expect(s.status().lastBackup).toMatchObject({ code: `repository-${state}` });
+      expect(await count()).toBe(before);
+      await s.close();
+    });
+  }
+
+  it("retention, also another hub's that removes every backup this one made, is no alarm", async () => {
+    const x = await set();
+    await history(x);
+    // The other hub: one backup of its own, keeping only the newest.
+    await x.f.port.backup({ sources: [{ name: "memory", path: join(work, "memory") }] });
+    await x.f.port.forget({ last: 1 });
+    const s = x.make();
+    await s.start();
+    expect(s.status()).toMatchObject({ repository: { state: "ready" }, snapshots: 1 });
+    expect((await s.health()).status).toBe("healthy");
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    await s.close();
+  });
+
+  it("a wrong key is degraded from the start, and fine again once it is right", async () => {
+    const x = await set();
+    await history(x);
+    writeFileSync(x.f.keyFile, "wrong\n");
+    const s = x.make();
+    await s.start();
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("the backup key does not open the backup repository") });
+    expect(s.status().repository?.state).toBe("wrong-key");
+    expect(await s.backupNow("manual")).toMatchObject({ error: { code: "permission-denied" } });
+    writeFileSync(x.f.keyFile, `${x.f.key}\n`);
+    expect((await s.snapshots()).ok).toBe(true);
+    expect(s.status().repository?.state).toBe("ready");
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect((await s.health()).status).toBe("healthy");
+    await s.close();
+  });
+
+  it("a listing that fails, or an engine that throws, is degraded", async () => {
+    let how = "ok";
+    const x = await set({ engine: (p) => new Proxy(p, { get: (t, k) => (k === "snapshots" && how !== "ok" ? async () => { if (how === "throw") throw new Error("boom /secret/place"); return err(new NovaUnavailableError("x")); } : (t as unknown as Record<string, (...a: unknown[]) => unknown>)[k as string]!.bind(t)) }) });
+    await history(x);
+    for (how of ["fail", "throw"]) {
+      const s = x.make();
+      await s.start();
+      expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("cannot be reached") });
+      await s.close();
+    }
+    expect(x.logs.join()).not.toContain("/secret");
+  });
+
+  it("a wiped state folder: the repository there is taken up again; with none there a new one is made and said", async () => {
+    const x = await set();
+    await history(x);
+    const s = x.make(join(work, "state-2"));
+    await s.start();
+    expect(s.status()).toMatchObject({ snapshots: 2, repository: { state: "ready" } });
+    expect(s.status().repository?.createdAt).toBeUndefined();
+    await s.close();
+    renameSync(x.f.repoDir, x.away);
+    const fresh = x.make(join(work, "state-3"));
+    await fresh.start();
+    expect(await fresh.health()).toMatchObject({ status: "degraded", message: expect.stringMatching(/no backup has been made yet.*a new backup repository was made on .*backup disk/) });
+    expect((await fresh.backupNow("manual")).ok).toBe(true);
+    expect(await fresh.health()).toMatchObject({ status: "healthy", message: expect.stringContaining("a new backup repository was made on") });
+    // The disk is back: its history is not the repository this state folder knows.
+    rmSync(x.f.repoDir, { recursive: true });
+    renameSync(x.away, x.f.repoDir);
+    await fresh.snapshots();
+    expect(fresh.status().repository?.state).toBe("changed");
+    await fresh.close();
+  });
+
+  it("a clock moved back, and a status file that cannot be saved, are said", async () => {
+    let now = new Date("2026-12-06T12:00:00Z");
+    const x = await set({ now: () => now });
+    await history(x);
+    const s = x.make();
+    await s.start();
+    now = new Date("2026-11-01T12:00:00Z");
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("the clock was moved back") });
+    now = new Date("2026-12-06T12:30:00Z");
+    expect((await s.health()).status).toBe("healthy");
+    mkdirSync(join(work, "x"));
+    renameSync(join(work, "state", "backup-status.json"), join(work, "x", "s"));
+    mkdirSync(join(work, "state", "backup-status.json", "in-the-way"), { recursive: true });
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("status file cannot be saved") });
     await s.close();
   });
 });

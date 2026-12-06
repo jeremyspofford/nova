@@ -84,6 +84,7 @@ import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
 import type { BackupSchedule, BackupStatus, RestoreRun } from "@nova/contracts/schemas/backup-status";
 import { findLeftovers, openFolders, placeTree, prepareStagedTree, problemCode, removeRestoringLeftovers, removeStagingLeftovers, removeTree, resolveSourceRoot, sourcePlaces, mountsUnder, stampOf, systemMountPoints, unrestorable, type FolderModes, type MountList } from "./folders.ts";
+import { checkRepository, knownRepository, rememberRepository } from "./repository.ts";
 import type { SchemaCheck } from "./manifest.ts";
 import { acquireDataLock, type DataLock } from "./lock.ts";
 import { META_FILES, META_SOURCE, engineError, knownUnstable, verifyRestored } from "./service.ts";
@@ -345,7 +346,12 @@ export function cannotReplace(sources: readonly BackupSource[], snapshot: { sour
   };
   const where = (path: string) => (mounts ? ` (${mountsUnder(path, mounts).join(", ")})` : "");
   const found = sources.map(resolveSourceRoot).flatMap((s) => {
-    const why = snapshot.sources.includes(s.name) ? unrestorable(s.path, mounts) : undefined;
+    let why: ReturnType<typeof unrestorable>;
+    try {
+      why = snapshot.sources.includes(s.name) ? unrestorable(s.path, mounts) : undefined;
+    } catch (e) {
+      return [`the ${s.name} folder cannot be looked into (${codeOf(e)}); check its permissions and those of the folders it is in`];
+    }
     if (why === "holds-mount") return [`the ${s.name} folder ${words[why]}${where(s.path)}: a restore would move it away together with the folder, and what is mounted there is not Nova's to replace; unmount it, restore, then mount it again`];
     return why ? [`the ${s.name} folder ${words[why]}`] : [];
   });
@@ -605,8 +611,8 @@ async function restoreLocked(
     const carrier = o.carriers?.[s.name];
     if (!carrier) continue;
     // Oldest first: every newer snapshot, then the folder being replaced (the newest knowledge).
-    const from = [...newerRoots.map((r) => join(r, s.name)), s.path].filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory());
     try {
+      const from = [...newerRoots.map((r) => join(r, s.name)), s.path].filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory());
       carried[s.name] = from.length > 0 ? await carrier.carry(from, join(staging, s.name)) : 0;
       if (s.name === "memory" && from.length > 0) returnedMemories = (await carrier.cameBack?.(from, join(staging, s.name))) ?? 0;
       unreadableDeletions += (await carrier.hiddenUnread?.(join(staging, s.name))) ?? 0;
@@ -703,6 +709,16 @@ async function restoreLocked(
     clearMarker(o.stateDir);
   } catch (e) {
     warnings.push(`the restore's journal of steps could not be removed (${codeOf(e)}); run npm run hub:restore -- --recover before starting the hub`);
+  }
+
+  // A wiped machine: from now on this is the repository its backups go to (never replaced by a new one when it is gone).
+  try {
+    if (knownRepository(o.stateDir, readStatus(o.stateDir, o.validateStatus)) === undefined) {
+      const c = await checkRepository(o.engine, undefined);
+      if (c.state === "ready") rememberRepository(o.stateDir, { id: c.id, newest: c.list.at(-1) });
+    }
+  } catch (e) {
+    log(`restore: the repository could not be noted (${codeOf(e)})`);
   }
 
   const hiddenMemories = carried["memory"] ?? 0;

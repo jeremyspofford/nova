@@ -25,7 +25,7 @@
 // and any service env values in records are in the snapshot, which the engine
 // encrypts; the repository key is in passwordFile, read only by the engine.
 
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { ok } from "@nova/contracts/errors/result";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import { memoryValidators, validateJournalEntry } from "@nova/shared/memory-validator";
@@ -185,4 +185,21 @@ export function backupSettingProblems(config: HubConfig): string[] {
   }
   if (inside(b.passwordFile, b.stateDir)) problems.push("backup.passwordFile is inside backup.stateDir");
   return problems;
+}
+
+/** How many of the run records in `dir` (<dataDir>/agents/runs) are of runs that carry on by themselves when the hub starts (core/agents runtime). */
+export function runsThatCarryOn(dir: string): number {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw e;
+  }
+  return names.filter((n) => {
+    if (!n.endsWith(".json")) return false;
+    const r = parseJson(readFileSync(join(dir, n)));
+    const run = isObject(r) && isObject(r["run"]) ? r["run"] : {};
+    return run["status"] === "queued" || run["status"] === "running" || (run["status"] === "paused" && run["pauseReason"] !== "owner");
+  }).length;
 }

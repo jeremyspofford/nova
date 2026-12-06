@@ -3,6 +3,8 @@
 //   backup-status.json      BackupStatus (contracts/schemas/backup-status): ids, times,
 //                           counts, codes. Read by novad's recovery page, so it is
 //                           there when the hub is down. 0600.
+//   repository.json         which repository the backups go to (repository.ts): its id and its
+//                           newest snapshot's. 0600.
 //   snapshots/<id>.json     { unstable: [sha256 of path] }: files that changed while
 //                           that snapshot was taken (never the paths). 0600.
 //   meta/                   staging for the snapshot's "meta" source (manifest.json,

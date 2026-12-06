@@ -6,7 +6,8 @@
 // owner's authority here, as for novad pair; there is no new sign-in.
 //
 // Every mode that changes something takes the data lock first (lock.ts) and
-// holds it until it is done, so none runs beside the hub or another restore:
+// holds it until it is done, so none runs beside the hub or another restore
+// (--use-repository, which changes which repository is backed up to, too):
 // the restore itself and --remove-replaced take it as a restore; --recover
 // takes over the lock an interrupted restore left; --clear-lock removes a
 // lock under the takeover guard. Each refuses while a restore is
@@ -24,13 +25,18 @@
 
 import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline";
+import { randomBytes } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { BackupPort, BackupSnapshot } from "@nova/contracts/ports/backup.port";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
-import { findLeftovers, findReplacedFolders, leftoverWords, mountsUnder, removeTree, sourcePlaces, systemMountPoints } from "../../backup/folders.ts";
+import { findLeftovers, findReplacedFolders, leftoverWords, mountsUnder, prepareStagedTree, removeTree, sourcePlaces, systemMountPoints } from "../../backup/folders.ts";
 import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
 import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
+import { checkRepository, knownRepository, rememberRepository, repositoryWords } from "../../backup/repository.ts";
 import { engineError } from "../../backup/service.ts";
-import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
+import { readStatus, writeStatus } from "../../backup/state.ts";
+import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, installedBackupEngine, runsThatCarryOn, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 import type { HubConfig } from "./config.ts";
 
 export interface RestoreCommandOptions {
@@ -47,6 +53,8 @@ export interface RestoreCommandOptions {
   clearLock?: boolean;
   /** Remove the folders earlier restores replaced (--remove-replaced), after the typed word "remove". */
   removeReplaced?: boolean;
+  /** Start over with a new backup repository, or take up the one that is there now (--use-repository), after a typed word. */
+  useRepository?: boolean;
   engine?: BackupEngineFactory;
   input: Readable;
   output: Writable;
@@ -220,10 +228,14 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     const list = await engine.snapshots();
     if (!list.ok) {
       const e = engineError(list.error);
-      say(`The backup repository cannot be read (${e.code}): ${e.message}`);
+      say(`The backup repository cannot be read (${e.code}): ${e.message}.${e.code === "unavailable" || e.code === "not-found" ? " Is the backup disk connected?" : ""}`);
     }
     return list;
   };
+  const known = () => knownRepository(b.stateDir, readStatus(b.stateDir, validateBackupStatus));
+
+  if (o.useRepository) return withLock(o, b.stateDir, schedule, say, (_lock, cancel) => useRepository(engine, b.stateDir, known(), say, ask, cancel));
+
   if (o.list) {
     const list = await readList();
     if (!list.ok) return 1;
@@ -245,6 +257,9 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
       say(`Nothing was restored: ${blocked}.`);
       return 1;
     }
+    const there = await checkRepository(engine, known());
+    const notTheOne = there.state === "changed" || there.state === "older" ? there.state : undefined;
+    const runs = await countRuns(engine, snap, b.stateDir);
     const newer = list.value.length - 1 - list.value.indexOf(snap);
     say(`This puts back the hub's data from the backup taken ${snap.time} (snapshot ${snap.id}):`);
     say("memory, chat, background runs, paired devices and the hub's key, installed services.");
@@ -252,6 +267,13 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     say(
       `Deletions and unpairings made after that backup are carried over: the deletion records ${newer > 0 ? `of the ${newer} newer backup(s) and ` : ""}of the folders there now are read first, and the restore ${o.acceptUnreadNewer ? "lists what cannot be read and asks again before it goes on (--accept-unread-newer)" : "stops if one cannot be read"}. Memory files removed by hand since then come back.`,
     );
+    if (notTheOne) {
+      say(
+        `Note: ${notTheOne === "changed" ? "this is another backup repository than the one Nova backs up to" : "the backup repository no longer holds the newest backups (it was emptied, or it is an older copy)"}. Is the right backup disk connected? Deletions recorded only in backups that are not here are not known, unless the folders there now hold them.`,
+      );
+    }
+    if (runs === undefined) say("Background runs that were not finished in that backup carry on when the hub starts, also those you stopped since; they could not be counted. Stop them again in Activity.");
+    else if (runs > 0) say(`${runs} background run(s) that were not finished in that backup carry on when the hub starts, also those you stopped since. Stop them again in Activity.`);
     if ((await ask('Type the word "restore" to go on: ')) !== "restore") {
       say("Nothing was restored.");
       return 1;
@@ -313,6 +335,80 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     say("Start the hub again. Paired machines keep their keys and reconnect on their own.");
     return 0;
   });
+}
+
+/** How many background runs in a snapshot carry on once it is restored; undefined when that cannot be read. */
+async function countRuns(engine: BackupPort, snap: BackupSnapshot, stateDir: string): Promise<number | undefined> {
+  if (!snap.sources.includes("agents")) return 0;
+  const work = join(stateDir, `restore-${randomBytes(6).toString("hex")}`); // a name cleaned up like any staging
+  try {
+    const target = join(work, "runs");
+    const r = await engine.restore({ snapshotId: snap.id, target, paths: ["agents/runs"] });
+    if (!r.ok || !(await prepareStagedTree(target)).ok) return undefined;
+    return runsThatCarryOn(join(target, "agents", "runs"));
+  } catch {
+    return undefined;
+  } finally {
+    removeTree(work, { novaOnly: true });
+  }
+}
+
+/** --use-repository: the owner starts over with a new repository, or takes up the one there now. */
+async function useRepository(engine: BackupPort, stateDir: string, known: ReturnType<typeof knownRepository>, say: (l: string) => void, ask: (prompt: string) => Promise<string>, cancel: Cancel): Promise<number> {
+  let c = await checkRepository(engine, known);
+  if (c.state === "ready") {
+    say("The backup repository there is already the one Nova uses. Nothing was changed.");
+    return 0;
+  }
+  if (c.state === "missing") {
+    if (!known) {
+      say("No backup repository is there, and no backup was made from here yet: the hub makes one when it starts. Nothing was changed.");
+      return 0;
+    }
+    say("No backup repository is there. Most likely the disk it is on is not connected: is the backup disk connected? Once it is, backups go on by themselves.");
+    say("To start over, Nova makes a new, empty one there. The backups made so far are then only where they were: keep that disk to be able to restore them.");
+    if ((await ask('Type the word "new" to make a new backup repository: ')) !== "new") {
+      say("Nothing was changed.");
+      return 1;
+    }
+    cancel.off();
+    const init = await engine.init();
+    if (!init.ok) {
+      say(`No backup repository could be made (${init.error.code}).`);
+      return 1;
+    }
+    c = await checkRepository(engine, undefined);
+  } else if (c.state === "changed" || c.state === "older") {
+    say(c.state === "changed" ? "Another backup repository is there than the one Nova backed up to." : "The backup repository no longer holds the newest backups (it was emptied, or it is an older copy).");
+    const newest = c.list.at(-1);
+    say(`It holds ${c.list.length} backup(s)${newest ? `, the newest of ${newest.time}` : ""}. If that is not what you expect, check that the right backup disk is connected.`);
+    say("Once Nova uses it, new backups go there, and old ones there are removed as your backup settings say (backup.keep).");
+    if ((await ask('Type the word "use" to back up to it from now on: ')) !== "use") {
+      say("Nothing was changed.");
+      return 1;
+    }
+    cancel.off();
+    const seen = c;
+    c = await checkRepository(engine, undefined);
+    if (c.state === "ready" && (c.id !== seen.id || c.list.length !== seen.list.length)) {
+      say("The repository changed while you were asked; run this again. Nothing was changed.");
+      return 1;
+    }
+  }
+  if (c.state !== "ready") {
+    say(`The repository cannot be used: ${c.state === "changed" || c.state === "older" ? c.state : repositoryWords[c.state]}.`);
+    return 1;
+  }
+  rememberRepository(stateDir, { id: c.id, newest: c.list.at(-1) });
+  // What the status says of backups is of the other repository: nothing looks backed up until it is.
+  const status = readStatus(stateDir, validateBackupStatus);
+  if (status) {
+    for (const k of ["repository", "lastBackup", "lastProof", "provenSnapshot", "latestSnapshot", "unprovenSnapshots", "proofStaleAt"] as const) delete status[k];
+    const newest = c.list.at(-1);
+    writeStatus(stateDir, { ...status, snapshots: c.list.length, ...(newest ? { latestSnapshot: { id: newest.id, time: newest.time } } : {}), updatedAt: new Date().toISOString() }, validateBackupStatus);
+  }
+  say("Done. Nova backs up there from now on. Start the hub, and back up now rather than wait for tonight.");
+  return 0;
 }
 
 /**

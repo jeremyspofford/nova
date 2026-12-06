@@ -13,6 +13,15 @@ export interface SnapshotRef {
     id: SnapshotId;
     time: Timestamp;
 }
+/** ready: it can be used. Any other: nothing is being backed up, and health is degraded. missing: none is there (a backup disk that is not connected?); Nova makes no new one once it has backed up. unreachable: it cannot be reached or listed. wrong-key: the key does not open it. damaged: its data is damaged. changed: another repository is in its place. older: it no longer holds the newest backups (emptied, or an older copy). */
+export type RepositoryState = "ready" | "missing" | "unreachable" | "wrong-key" | "damaged" | "changed" | "older";
+/** The backup repository as last looked at (at hub start, before every backup and restore-proof, and every few minutes). Never its location. */
+export interface RepositoryStatus {
+    state: RepositoryState;
+    checkedAt: Timestamp;
+    /** When Nova made it, new and empty. */
+    createdAt?: Timestamp;
+}
 /** The last backup. ok: snapshotId holds it. failed: code says why (an error code from contracts/errors, or a Nova code such as engine-missing). */
 export interface BackupRun {
     startedAt: Timestamp;
@@ -100,6 +109,7 @@ export interface BackupStatus {
     /** How many snapshots the repository holds, as last listed. */
     snapshots: number;
     latestSnapshot?: SnapshotRef;
+    repository?: RepositoryStatus;
     lastBackup?: BackupRun;
     lastProof?: ProofRun;
     lastRestore?: RestoreRun;
@@ -148,6 +158,9 @@ export declare const backupStatusSchema: {
         };
         readonly latestSnapshot: {
             readonly $ref: "#/$defs/SnapshotRef";
+        };
+        readonly repository: {
+            readonly $ref: "#/$defs/RepositoryStatus";
         };
         readonly lastBackup: {
             readonly $ref: "#/$defs/BackupRun";
@@ -236,6 +249,31 @@ export declare const backupStatusSchema: {
                     readonly $ref: "#/$defs/SnapshotId";
                 };
                 readonly time: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+            };
+        };
+        readonly RepositoryState: {
+            readonly title: "RepositoryState";
+            readonly description: "ready: it can be used. Any other: nothing is being backed up, and health is degraded. missing: none is there (a backup disk that is not connected?); Nova makes no new one once it has backed up. unreachable: it cannot be reached or listed. wrong-key: the key does not open it. damaged: its data is damaged. changed: another repository is in its place. older: it no longer holds the newest backups (emptied, or an older copy).";
+            readonly type: "string";
+            readonly enum: readonly ["ready", "missing", "unreachable", "wrong-key", "damaged", "changed", "older"];
+        };
+        readonly RepositoryStatus: {
+            readonly title: "RepositoryStatus";
+            readonly description: "The backup repository as last looked at (at hub start, before every backup and restore-proof, and every few minutes). Never its location.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["state", "checkedAt"];
+            readonly properties: {
+                readonly state: {
+                    readonly $ref: "#/$defs/RepositoryState";
+                };
+                readonly checkedAt: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+                readonly createdAt: {
+                    readonly description: "When Nova made it, new and empty.";
                     readonly $ref: "common.schema.json#/$defs/Timestamp";
                 };
             };

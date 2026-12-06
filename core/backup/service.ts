@@ -28,12 +28,17 @@
 //   (after-delete-pending, a time only) until a backup taken after it
 //   succeeds, so one still pending when the hub stops runs first at the next
 //   start.
+// - The repository (repository.ts): looked at when the hub starts, before every
+//   backup and proof, and every few minutes (checkMs). One that is gone, is
+//   another one or lost its newest snapshots is never replaced nor backed up
+//   to: health says so until it is back, and the backup it missed is made then.
 // - health(): the "backup" component of /health, in plain words: a backup
 //   older than a day, a failed backup or proof, no proof passed for two proof
 //   intervals (48 hours), snapshots made since the last passed proof, links in
 //   the backed-up folders (a restore refuses them), folders a restore
-//   replaced that are still kept (deletion does not reach them), and plain
-//   text Nova made that it could not remove (degraded until it is gone).
+//   replaced that are still kept (deletion does not reach them), plain
+//   text Nova made that it could not remove (degraded until it is gone), and a
+//   repository that cannot be used. Every case: the design note's table.
 // - Cleaning up never throws: a scratch folder that cannot be removed is said
 //   (the log, health, the status), and the service goes on.
 // - The status file (state.ts) after every backup and proof, for /health,
@@ -50,6 +55,7 @@ import { join } from "node:path";
 import { NovaConflictError, NovaNotFoundError, NovaPermissionDeniedError, NovaUnavailableError, NovaUpstreamError, NovaNotSupportedError, NovaInvalidInputError, type NovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupSnapshot, BackupSource, RetentionPolicy } from "@nova/contracts/ports/backup.port";
+import { checkRepository, knownRepository, rememberRepository, repositoryWords, type RepositoryCheck } from "./repository.ts";
 import type { BackupRun, BackupSchedule, BackupStatus, ProofRun } from "@nova/contracts/schemas/backup-status";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
 import { buildManifest, checkTree, pathKey, unstablePaths, type Manifest, type SchemaCheck } from "./manifest.ts";
@@ -71,6 +77,15 @@ export const RETRY_DELAYS_MS = [1, 2, 5, 10, 20, 30, 60, 120, 180].map((m) => m 
 
 /** How long close() waits for a backup or restore-proof that is running. */
 export const CLOSE_WAIT_MS = 20_000;
+
+/** How often the repository is looked at while it can be used, and while it cannot. */
+export const CHECK_MS = { ready: 15 * 60_000, bad: 60_000 };
+
+/** A new repository Nova made is mentioned in health for this long. */
+const NEW_REPOSITORY_MS = 7 * 86_400_000;
+
+/** A run dated this much later than now: the clock was moved back. */
+const CLOCK_SLACK_MS = 3600_000;
 
 /** The state folder's note that a deletion waits for its backup (an ISO time, nothing else). */
 export const AFTER_DELETE_PENDING = "after-delete-pending";
@@ -122,6 +137,8 @@ export interface BackupServiceOptions {
   schemaCheck?: SchemaCheck;
   /** Default RETRY_DELAYS_MS. */
   retryDelaysMs?: readonly number[];
+  /** Default CHECK_MS. */
+  checkMs?: { ready: number; bad: number };
   log?: (line: string) => void;
   now?: () => Date;
 }
@@ -147,6 +164,11 @@ export class BackupService {
   #idle: (() => void)[] = [];
   #wakers = new Set<() => void>();
   #closed = false;
+  /** Repository checks run one after another. */
+  #checking: Promise<unknown> = Promise.resolve();
+  /** The repository could not be used and can be now: what it missed is made up for. */
+  #cameBack = false;
+  #saveFailed: string | undefined;
 
   constructor(options: BackupServiceOptions) {
     this.#o = options;
@@ -174,12 +196,8 @@ export class BackupService {
     // No restore runs beside the hub: a note of one is of a restore that died before it moved anything.
     delete this.#status.restoreInProgress;
     if (this.#o.engine) {
-      const init = await this.#o.engine.init();
-      if (!init.ok) this.#log(`backup: the repository cannot be opened (${init.error.code})`);
-      else {
-        if (init.value.created) this.#log("backup: made a new backup repository");
-        await this.#refreshSnapshots();
-      }
+      await this.#check();
+      this.#watch();
     } else {
       this.#log("backup: backups are set up but no backup engine is installed; nothing is being backed up");
     }
@@ -256,8 +274,13 @@ export class BackupService {
 
   async snapshots(): Promise<Result<BackupSnapshot[]>> {
     if (!this.#o.engine) return err(new NovaUnavailableError("no backup engine is installed"));
-    const r = await this.#o.engine.snapshots();
-    return r.ok ? r : err(engineError(r.error));
+    if (this.#busy) {
+      const r = await this.#o.engine.snapshots();
+      return r.ok ? r : err(engineError(r.error));
+    }
+    const c = await this.#check();
+    if (!this.#closed) this.#save();
+    return c.state === "ready" ? ok(c.list) : err(this.#unusable(c).error);
   }
 
   /** A deletion landed: back up after afterDeleteMs (one backup for a burst of deletions). */
@@ -345,6 +368,13 @@ export class BackupService {
         done({ outcome: "failed", code: "engine-missing" });
         return err(new NovaUnavailableError("no backup engine is installed, so nothing can be backed up"));
       }
+      const repository = await this.#check();
+      if (repository.state !== "ready") {
+        const u = this.#unusable(repository);
+        this.#log(`backup: failed (${u.code})`);
+        done({ outcome: "failed", code: u.code });
+        return err(u.error);
+      }
       const sources = this.#o.sources().map(resolveSourceRoot);
       const missing = sources.filter((s) => !existsSync(s.path)).map((s) => s.name);
       if (missing.length > 0) {
@@ -375,6 +405,7 @@ export class BackupService {
         done({ outcome: "failed", code: snap.error.code });
         return err(engineError(snap.error));
       }
+      this.#remember(repository.id, snap.value);
       const after = await buildManifest(sources);
       const unstable = unstablePaths(before, after);
       mkdirSync(join(this.#o.stateDir, "snapshots"), { recursive: true, mode: 0o700 });
@@ -387,7 +418,7 @@ export class BackupService {
           for (const id of f.value.removed) this.#dropFile("snapshots", `${id}.json`);
         } else if (f.error.code !== "not-supported") this.#log(`backup: removing old snapshots failed (${f.error.code})`);
       }
-      await this.#refreshSnapshots();
+      await this.#refreshSnapshots(repository.id);
       const files = before.filter((e) => e.type === "file");
       const links = before.filter((e) => e.type === "link").length;
       const hardLinks = files.filter((e) => (e.links ?? 1) > 1).length;
@@ -436,9 +467,9 @@ export class BackupService {
     try {
       const engine = this.#o.engine;
       if (!engine) return ok(done({ outcome: "failed", code: "engine-missing" }));
-      const list = await engine.snapshots();
-      if (!list.ok) return ok(done({ outcome: "failed", code: list.error.code }));
-      const latest = list.value.at(-1);
+      const repository = await this.#check();
+      if (repository.state !== "ready") return ok(done({ outcome: "failed", code: this.#unusable(repository).code }));
+      const latest = repository.list.at(-1);
       if (!latest) return ok(done({ outcome: "failed", code: "no-snapshot" }));
       if (!this.#cleanUp("proof-scratch")) throw Object.assign(new Error("in the way"), { code: "cleanup-failed" });
       const r = await engine.restore({ snapshotId: latest.id, target: scratch });
@@ -452,7 +483,7 @@ export class BackupService {
       const passed = c.mismatched === 0 && c.missing === 0;
       if (passed) {
         this.#status.provenSnapshot = { id: latest.id, time: latest.time, provenAt: this.#now().toISOString() };
-        await this.#refreshSnapshots();
+        this.#listed(repository.list);
       }
       return ok(
         done({
@@ -492,9 +523,15 @@ export class BackupService {
     if (s.leftovers) notes.push(leftoverWords(s.leftovers as Leftover[]));
     const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message: withNotes(message) });
     if (s.engine === "missing") return degraded("backups are set up but no backup engine is installed, so nothing is being backed up");
+    const made = s.repository?.createdAt;
+    if (made && this.#now().getTime() - Date.parse(made) < NEW_REPOSITORY_MS) notes.push(`a new backup repository was made on ${made.slice(0, 10)}; if you had backups before, check that the right backup disk is connected`);
+    if (s.repository && s.repository.state !== "ready") return degraded(repositoryWords[s.repository.state]);
+    if (this.#saveFailed) return degraded(`the backup status file cannot be saved (${this.#saveFailed}): is the disk full? The recovery page shows old information`);
     const last = s.lastBackup;
     if (!last) return degraded("no backup has been made yet");
-    if (last.outcome === "failed") return degraded(`the last backup failed (${last.code ?? "error"})`);
+    if (last.outcome === "failed") return degraded(`the last backup failed (${last.code === "source-missing" ? "source-missing: a data folder is not there; is its disk connected?" : (last.code ?? "error")})`);
+    const ahead = [last.finishedAt, s.lastProof?.finishedAt, s.provenSnapshot?.provenAt].some((t) => t !== undefined && Date.parse(t) > this.#now().getTime() + CLOCK_SLACK_MS);
+    if (ahead) return degraded("the last backup or restore-proof is dated in the future: the clock was moved back, so whether one is overdue cannot be told until the next one");
     const age = this.#now().getTime() - Date.parse(last.finishedAt);
     if (age > STALE_AFTER_MS) return degraded(`the last backup is ${Math.round(age / 3600_000)} hours old`);
     if (last.links) return degraded(`${last.links} symbolic link(s) in the backed-up folders: a restore refuses a snapshot that holds one; replace them with the files they point at`);
@@ -521,19 +558,104 @@ export class BackupService {
 
   // --- internals
 
-  async #refreshSnapshots(): Promise<void> {
+  /** Looks at the repository, and takes over what it holds when it is the right one. Makes one only when no backup was ever made from here. */
+  #check(): Promise<RepositoryCheck> {
+    const run = this.#checking.then(() => this.#checkNow());
+    this.#checking = run.catch(() => {});
+    return run;
+  }
+
+  async #checkNow(): Promise<RepositoryCheck> {
+    const engine = this.#o.engine!;
+    const known = knownRepository(this.#o.stateDir, this.#status);
+    let createdAt = this.#status.repository?.createdAt;
+    let c: RepositoryCheck | undefined;
+    if (!known) {
+      try {
+        const init = await engine.init();
+        if (!init.ok) this.#log(`backup: the repository cannot be opened (${init.error.code})`);
+        else if (init.value.created) {
+          createdAt = this.#now().toISOString();
+          this.#log("backup: made a new backup repository");
+        }
+      } catch {
+        c = { state: "unreachable", error: undefined };
+      }
+    }
+    c ??= await checkRepository(engine, known);
+    if (this.#closed) return c;
+    const was = this.#status.repository?.state;
+    this.#status.repository = { state: c.state, checkedAt: this.#now().toISOString(), ...(createdAt ? { createdAt } : {}) };
+    if (c.state !== (was ?? "ready")) this.#log(c.state === "ready" ? "backup: the repository can be used again" : `backup: the repository cannot be used (${c.state})`);
+    if (c.state !== "ready") return c;
+    if (was !== undefined && was !== "ready") this.#cameBack = true;
+    this.#listed(c.list);
+    const newest = c.list.at(-1);
+    if (newest) this.#remember(c.id, newest);
+    return c;
+  }
+
+  #remember(id: string, newest: { id: string; time: string }): void {
+    try {
+      rememberRepository(this.#o.stateDir, { id, newest });
+    } catch (e) {
+      this.#log(`backup: the repository could not be noted (${codeOf(e)})`);
+    }
+  }
+
+  /** Why a repository that is not ready stops a backup or proof: a code for its run, and the error. */
+  #unusable(c: Exclude<RepositoryCheck, { state: "ready" }>): { code: string; error: NovaError } {
+    const gone = c.state === "missing" || c.state === "changed" || c.state === "older";
+    const error = c.state === "wrong-key" || c.state === "damaged" ? engineError(c.error!) : new NovaUnavailableError(repositoryWords[c.state]);
+    return { code: gone ? `repository-${c.state}` : (c.error?.code ?? "unavailable"), error };
+  }
+
+  /** Looks at the repository every so often; once it is back, makes up for the backup and the proof that failed without it. */
+  #watch(): void {
+    if (this.#closed) return;
+    const ms = this.#o.checkMs ?? CHECK_MS;
+    const t = setTimeout(
+      async () => {
+        this.#timers = this.#timers.filter((x) => x !== t);
+        if (!this.#busy && !this.#closed) await this.#quietly(this.#look());
+        this.#watch();
+      },
+      this.#status.repository?.state === "ready" && !this.#cameBack ? ms.ready : ms.bad,
+    );
+    t.unref?.();
+    this.#timers.push(t);
+  }
+
+  async #look(): Promise<void> {
+    const c = await this.#check();
+    if (this.#closed) return;
+    this.#save();
+    if (c.state !== "ready" || !this.#cameBack) return;
+    this.#cameBack = false;
+    const last = this.#status.lastBackup;
+    if (last && (last.outcome === "failed" || this.#now().getTime() - Date.parse(last.finishedAt) > STALE_AFTER_MS)) await this.runScheduled("backup");
+    if (this.#status.lastProof?.outcome === "failed" && !this.#closed) await this.runScheduled("proof");
+  }
+
+  async #refreshSnapshots(repositoryId: string): Promise<void> {
     const list = await this.#o.engine?.snapshots();
     if (!list?.ok) return;
-    this.#status.snapshots = list.value.length;
-    const latest = list.value.at(-1);
+    this.#listed(list.value);
+    const newest = list.value.at(-1);
+    if (newest) this.#remember(repositoryId, newest);
+  }
+
+  #listed(list: BackupSnapshot[]): void {
+    this.#status.snapshots = list.length;
+    const latest = list.at(-1);
     if (latest) this.#status.latestSnapshot = { id: latest.id, time: latest.time };
     else delete this.#status.latestSnapshot;
     // Snapshots made after the one the last passed proof checked have never been proven.
     const proven = this.#status.provenSnapshot;
-    const provenAt = proven ? list.value.findIndex((x) => x.id === proven.id) : -1;
-    this.#status.unprovenSnapshots = provenAt >= 0 ? list.value.length - 1 - provenAt : proven ? list.value.filter((x) => x.time > proven.time).length : list.value.length;
+    const provenAt = proven ? list.findIndex((x) => x.id === proven.id) : -1;
+    this.#status.unprovenSnapshots = provenAt >= 0 ? list.length - 1 - provenAt : proven ? list.filter((x) => x.time > proven.time).length : list.length;
     // A proof is due within two proof intervals of the last one that passed (or of the first snapshot).
-    const base = proven?.provenAt ?? list.value[0]?.time;
+    const base = proven?.provenAt ?? list[0]?.time;
     if (base) this.#status.proofStaleAt = new Date(Date.parse(base) + PROOF_STALE_AFTER_MS).toISOString();
     else delete this.#status.proofStaleAt;
   }
@@ -600,7 +722,9 @@ export class BackupService {
     this.#refreshFolders();
     try {
       writeStatus(this.#o.stateDir, this.#status, this.#o.validateStatus);
+      this.#saveFailed = undefined;
     } catch (e) {
+      this.#saveFailed = codeOf(e);
       this.#log(`backup: the status file could not be written (${codeOf(e)})`);
     }
   }

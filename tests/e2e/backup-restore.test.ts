@@ -1741,3 +1741,154 @@ describe("review 5: a chat journal emptied, and what --accept-unread-newer waive
     expect(r.code, r.out).toBe(0);
   });
 });
+
+// ---- review 6 of #26 ---------------------------------------------------------
+
+describe("review 6 (B1): the backup repository is gone, on a real hub", () => {
+  type Health = { status: string; components: Record<string, { status: string; message?: string }> };
+  const backupHealth = async () => (await json<Health>(api("/health"))).components["backup"]!;
+  type Api = { status: { snapshots: number; repository: { state: string } }; health: { status: string; message?: string }; snapshots: unknown[] };
+  const fileStatus = () => (JSON.parse(readFileSync(join(stateDir, "backup-status.json"), "utf8")) as Api["status"]);
+
+  async function history() {
+    await startHub();
+    await writeMemory("kept 6a6a", "x");
+    await snap();
+    const s = await snap();
+    expect(await json(postJson("/api/backup/proof", {}))).toMatchObject({ outcome: "passed" });
+    await stopHub();
+    renameSync(repoDir, `${repoDir}-away`);
+    return s;
+  }
+
+  it("no new one is made; /health, the API and the status file say so; it works again once the disk is back", async () => {
+    await history();
+    await startHub();
+    const a = await json<Api>(api("/api/backup"));
+    const h = await backupHealth();
+    expect(h).toMatchObject({ status: "degraded", message: expect.stringContaining("is the backup disk connected?") });
+    expect(a).toMatchObject({ status: { repository: { state: "missing" } }, health: { status: "degraded", message: h.message }, snapshots: [] });
+    expect(fileStatus().repository.state).toBe("missing");
+    const run = await postJson("/api/backup/run", {});
+    expect(run.status).toBe(503);
+    expect(await postJson("/api/backup/proof", {}).then((r) => r.json())).toMatchObject({ outcome: "failed", code: "repository-missing" });
+    expect(`${JSON.stringify([a, h])}${await run.text()}`).not.toContain(repoDir);
+    expect(existsSync(repoDir)).toBe(false);
+    await stopHub();
+    for (const o of [{ list: true }, {}]) {
+      const r = await runCommand(["restore"], o);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("backup disk connected");
+    }
+    expect(existsSync(repoDir)).toBe(false);
+    await startHub();
+    renameSync(`${repoDir}-away`, repoDir);
+    expect(await json<Api>(api("/api/backup"))).toMatchObject({ status: { repository: { state: "ready" }, snapshots: 2 } });
+    expect((await snap()).outcome).toBe("ok");
+    expect(fileStatus()).toMatchObject({ repository: { state: "ready" }, snapshots: 3 });
+  });
+
+  it("--use-repository starts over only after the typed word; then nothing looks backed up until it is", async () => {
+    await history();
+    await startHub();
+    const running = await runCommand(["new"], { useRepository: true });
+    expect(running.out).toContain("The hub is running");
+    await stopHub();
+    const no = await runCommand([""], { useRepository: true });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain("is the backup disk connected?");
+    expect(existsSync(repoDir)).toBe(false);
+    const yes = await runCommand(["new"], { useRepository: true });
+    expect(yes.code, yes.out).toBe(0);
+    expect(existsSync(repoDir)).toBe(true);
+    await startHub();
+    expect(await backupHealth()).toMatchObject({ status: "degraded", message: expect.stringContaining("no backup has been made yet") });
+    expect((await snap()).outcome).toBe("ok");
+    expect((await backupHealth()).status).toBe("healthy");
+    await stopHub();
+    // The old disk is back: another repository than the one in use now. It can be taken up again.
+    rmSync(repoDir, { recursive: true });
+    renameSync(`${repoDir}-away`, repoDir);
+    const back = await runCommand(["use"], { useRepository: true });
+    expect(back.code, back.out).toBe(0);
+    expect(back.out).toContain("holds 2 backup(s)");
+    await startHub();
+    expect(await json<Api>(api("/api/backup"))).toMatchObject({ status: { repository: { state: "ready" }, snapshots: 2 } });
+    await stopHub();
+    const same = await runCommand([], { useRepository: true });
+    expect(same.code).toBe(0);
+    expect(same.out).toContain("already");
+  });
+
+  it("a restore from a repository that lost its newest backups says so before it asks", async () => {
+    await startHub();
+    await writeMemory("kept 6b6b", "x");
+    await snap();
+    const s2 = await snap();
+    await stopHub();
+    rmSync(join(repoDir, "snapshots", `${s2.snapshotId}.snap`));
+    const r = await runCommand([""], {});
+    expect(r.out).toMatch(/no longer holds the newest backups[\s\S]*Type the word "restore"/);
+  });
+
+  it("a hub restored on a wiped machine remembers the repository: gone later, no new one is made", async () => {
+    await startHub();
+    await writeMemory("kept 6c6c", "x");
+    await snap();
+    await stopHub();
+    wipeAll();
+    expect((await runRestore("restore")).code).toBe(0);
+    renameSync(repoDir, `${repoDir}-away`);
+    await startHub();
+    expect((await backupHealth()).status).toBe("degraded");
+    expect(existsSync(repoDir)).toBe(false);
+  });
+  const wipeAll = () => [dataDir, stateDir].forEach((d) => rmSync(d, { recursive: true, force: true }));
+});
+
+describe("review 6: what a restore says and survives", () => {
+  it("N4: the runs that carry on are counted before the owner confirms", async () => {
+    await startHub();
+    await writeMemory("x", "x");
+    await stopHub();
+    const runs = join(dataDir, "agents", "runs");
+    mkdirSync(runs, { recursive: true });
+    const put = (id: string, status: string, pauseReason?: string) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ format: 1, run: { id, status, ...(pauseReason ? { pauseReason } : {}) } }));
+    put("r1", "running");
+    put("r2", "queued");
+    put("r3", "paused", "preempted");
+    put("r4", "paused", "paced");
+    put("r5", "paused", "owner");
+    put("r6", "parked");
+    put("r7", "succeeded");
+    expect((await engine.backup({ sources: ["memory", "chat", "agents", "devices", "services"].map((name) => ({ name, path: name === "memory" ? config.memory.root : name === "chat" ? config.chat.root : join(dataDir, name) })) })).ok).toBe(true);
+    const r = await runCommand([""], {});
+    expect(r.out).toMatch(/4 background run\(s\) that were not finished in that backup carry on[\s\S]*Type the word "restore"/);
+    expect(readdirSync(stateDir).filter((n) => n.startsWith("restore-"))).toEqual([]);
+    const broken = wrapped({ restore: async (req, real) => (req.paths ? err(new NovaUnavailableError("x")) : real(req)) });
+    expect((await runCommand([""], { engine: () => broken })).out).toMatch(/could not be counted[\s\S]*Type the word "restore"/);
+  });
+
+  it("N5: a data folder that cannot be looked into is an error in plain words, not a stack trace", async () => {
+    await startHub();
+    await writeMemory("x", "x");
+    const s = await snap();
+    await stopHub();
+    // Looked into fine until the deletions are carried.
+    const locked = wrapped({
+      restore: async (req, real) => {
+        const r = await real(req);
+        if (!req.paths) chmodSync(dataDir, 0o600);
+        return r;
+      },
+    });
+    try {
+      const r = await runCommand(["restore", "accept"], { snapshotId: s.snapshotId, engine: () => locked, acceptUnreadNewer: true });
+      expect(r.code).toBe(1);
+      expect(r.out).toMatch(/Restore failed \(unavailable\).*eacces/);
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+    expect(existsSync(join(stateDir, "restore-in-progress.json"))).toBe(false);
+  });
+});

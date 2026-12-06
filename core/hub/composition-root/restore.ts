@@ -3,6 +3,7 @@
 //   npm run hub:restore -- --config <file> --recover          put back what an interrupted restore moved (asks first when its lock cannot be checked)
 //   npm run hub:restore -- --config <file> --clear-lock       remove a data lock whose holder is not running
 //   npm run hub:restore -- --config <file> --remove-replaced  remove the folders restores replaced
+//   npm run hub:restore -- --config <file> --use-repository   back up to a new repository, or the one there now, when the one used is gone
 //
 // Run it on the hub machine with the hub stopped. See restore-command.ts and
 // docs/plans/phase1-backup-restore.md.
@@ -21,6 +22,7 @@ const { values } = parseArgs({
     "accept-unread-newer": { type: "boolean", default: false },
     recover: { type: "boolean", default: false },
     "clear-lock": { type: "boolean", default: false },
+    "use-repository": { type: "boolean", default: false },
     "remove-replaced": { type: "boolean", default: false },
   },
 });
@@ -34,6 +36,7 @@ const code = await restoreCommand({
   recover: values.recover,
   clearLock: values["clear-lock"],
   removeReplaced: values["remove-replaced"],
+  useRepository: values["use-repository"],
   input: process.stdin,
   output: process.stdout,
   interrupts: processInterrupts,

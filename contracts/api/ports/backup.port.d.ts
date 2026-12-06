@@ -55,9 +55,21 @@ export interface VerifyReport {
     damagedSnapshots?: string[];
 }
 export interface BackupPort {
-    /** Creates the repository when it does not exist; checks the key opens it. Idempotent. */
+    /** Creates the repository when it does not exist; checks the key opens it. Idempotent. The only call that ever creates one. */
     init(): Promise<Result<{
         created: boolean;
+    }>>;
+    /**
+     * Checks that the repository is there and the key opens it; changes
+     * nothing. Answers the repository's own id, made with it: the same for as
+     * long as it exists (a copy of it has it too), another for any other
+     * repository; letters, digits, "-", at most 64 (restic: the "id" of
+     * `restic cat config`). No repository there (restic exit code 10; a disk not
+     * mounted looks the same) is NovaNotFoundError, a wrong key (exit code 12)
+     * NovaPermissionDeniedError, one that cannot be reached NovaUnavailableError.
+     */
+    open(): Promise<Result<{
+        repositoryId: string;
     }>>;
     backup(request: BackupRequest): Promise<Result<BackupSnapshot>>;
     /** Every snapshot, oldest first. */

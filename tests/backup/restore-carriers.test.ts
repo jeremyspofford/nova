@@ -3,7 +3,7 @@
 // stay carried in later backups, removes what they cover, and never reads
 // through a link.
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -407,5 +407,81 @@ describe("review 5 (2): the deletion records are gone, the journal still holds t
     expect(await served(other, t.id)).toBe(true);
     expect(await memoryCarrier.carry([deleted, t.live], t.staged)).toBe(1);
     expect(grepTree(t.staged, "2k2k")).toEqual([]);
+  });
+});
+
+describe("review 6: what a carried deletion removes, and what stays hidden", () => {
+  const prov = () => ({ source: { kind: "owner-edit" as const, ref: "hub-api" }, createdAt: new Date().toISOString(), namespace: "personal", author: owner });
+  async function start(body: string) {
+    const live = join(work, "live");
+    const m = await openMemory(live);
+    const w = await m.write(scope, { namespace: "personal", body, provenance: prov() });
+    if (!w.ok) throw w.error;
+    const staged = join(work, "staged");
+    cpSync(live, staged, { recursive: true });
+    return { live, staged, m, id: w.value.id, key: recordKey("personal", w.value.id), file: grepTree(join(live, "personal"), body)[0]!.slice(live.length + 1) };
+  }
+  const served = async (root: string, id: string) => (await (await openMemory(root)).read(scope, id)).ok;
+
+  it("N1: an owner's plain note is not removed because a deleted memory had that path in a newer backup", async () => {
+    const t = await start("body n1n1");
+    const note = join("personal", "shopping.md");
+    writeFileSync(join(t.staged, note), "milk and eggs\n"); // in the restored backup: a plain note
+    renameSync(join(t.live, t.file), join(t.live, note)); // later: the memory's file has that name
+    await t.m.scan(scope);
+    const newer = join(work, "newer");
+    cpSync(t.live, newer, { recursive: true });
+    expect(existsSync(join(newer, ".links", `${t.key}.json`))).toBe(true);
+    mkdirSync(join(newer, ".deleting"), { recursive: true });
+    writeFileSync(join(newer, ".deleting", `${t.key}.json`), JSON.stringify({ key: t.key, paths: [note] }));
+    expect((await t.m.delete(scope, t.id, owner)).ok).toBe(true);
+    expect(await memoryCarrier.carry([newer, t.live], t.staged)).toBe(1);
+    expect(grepTree(t.staged, "n1n1")).toEqual([]);
+    expect(readFileSync(join(t.staged, note), "utf8")).toBe("milk and eggs\n");
+  });
+
+  it("N2: a memory un-hidden in a later root stays visible; one still hidden, being deleted or with records that cannot be listed does not", async () => {
+    const t = await start("body n2n2");
+    const hid = join(work, "hid");
+    cpSync(t.live, hid, { recursive: true });
+    mkdirSync(join(hid, ".tombstones"), { recursive: true });
+    writeFileSync(join(hid, ".tombstones", `${t.key}.json`), "{}");
+    const fresh = (n: string) => {
+      const d = join(work, n);
+      cpSync(t.staged, d, { recursive: true });
+      return d;
+    };
+    const back = fresh("s-back");
+    await memoryCarrier.carry([hid, t.live], back);
+    expect(await served(back, t.id)).toBe(true);
+
+    const variants: Record<string, (root: string) => void> = {
+      deleting: (r) => {
+        mkdirSync(join(r, ".deleting"), { recursive: true });
+        writeFileSync(join(r, ".deleting", `${t.key}.json`), JSON.stringify({ key: t.key, paths: [t.file] }));
+      },
+      unlisted: (r) => {
+        rmSync(join(r, ".tombstones"), { recursive: true, force: true });
+        symlinkSync(join(hid, ".tombstones"), join(r, ".tombstones"));
+      },
+      "no-link": (r) => rmSync(join(r, ".links"), { recursive: true }),
+    };
+    for (const [n, change] of Object.entries(variants)) {
+      const later = fresh(`later-${n}`);
+      change(later);
+      const s = fresh(`s-${n}`);
+      await memoryCarrier.carry([hid, later], s);
+      expect(await served(s, t.id), n).toBe(false);
+    }
+    // The other way round: live, then hidden. And a real deletion wins over any later life.
+    const s3 = fresh("s3");
+    await memoryCarrier.carry([t.live, hid], s3);
+    expect(await served(s3, t.id)).toBe(false);
+    const deleted = join(work, "deleted");
+    cpSync(t.live, deleted, { recursive: true });
+    expect((await (await openMemory(deleted)).delete(scope, t.id, owner)).ok).toBe(true);
+    const s4 = fresh("s4");
+    expect(await memoryCarrier.carry([deleted, hid, t.live], s4)).toBe(1);
+    expect(grepTree(s4, "n2n2")).toEqual([]);
   });
 });

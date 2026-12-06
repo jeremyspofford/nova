@@ -91,6 +91,15 @@ export class ReferenceBackupRepo implements BackupPort {
     });
   }
 
+  async open(): Promise<Result<{ repositoryId: string }>> {
+    return this.#guard(() => {
+      const cfg = join(this.#o.repository, "config.json");
+      if (!existsSync(cfg)) throw new NovaNotFoundError("there is no backup repository there");
+      this.#keys();
+      return { repositoryId: Buffer.from((JSON.parse(readFileSync(cfg, "utf8")) as { salt: string }).salt, "base64").toString("hex") };
+    });
+  }
+
   async backup(request: BackupRequest): Promise<Result<BackupSnapshot>> {
     if (request.sources.length === 0) return err(new NovaInvalidInputError("at least one source is needed"));
     const names = new Set<string>();

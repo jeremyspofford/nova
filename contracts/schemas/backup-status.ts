@@ -21,6 +21,17 @@ export interface SnapshotRef {
   time: Timestamp;
 }
 
+/** ready: it can be used. Any other: nothing is being backed up, and health is degraded. missing: none is there (a backup disk that is not connected?); Nova makes no new one once it has backed up. unreachable: it cannot be reached or listed. wrong-key: the key does not open it. damaged: its data is damaged. changed: another repository is in its place. older: it no longer holds the newest backups (emptied, or an older copy). */
+export type RepositoryState = "ready" | "missing" | "unreachable" | "wrong-key" | "damaged" | "changed" | "older";
+
+/** The backup repository as last looked at (at hub start, before every backup and restore-proof, and every few minutes). Never its location. */
+export interface RepositoryStatus {
+  state: RepositoryState;
+  checkedAt: Timestamp;
+  /** When Nova made it, new and empty. */
+  createdAt?: Timestamp;
+}
+
 /** The last backup. ok: snapshotId holds it. failed: code says why (an error code from contracts/errors, or a Nova code such as engine-missing). */
 export interface BackupRun {
   startedAt: Timestamp;
@@ -115,6 +126,7 @@ export interface BackupStatus {
   /** How many snapshots the repository holds, as last listed. */
   snapshots: number;
   latestSnapshot?: SnapshotRef;
+  repository?: RepositoryStatus;
   lastBackup?: BackupRun;
   lastProof?: ProofRun;
   lastRestore?: RestoreRun;
@@ -172,6 +184,9 @@ export const backupStatusSchema = {
     },
     "latestSnapshot": {
       "$ref": "#/$defs/SnapshotRef"
+    },
+    "repository": {
+      "$ref": "#/$defs/RepositoryStatus"
     },
     "lastBackup": {
       "$ref": "#/$defs/BackupRun"
@@ -267,6 +282,42 @@ export const backupStatusSchema = {
           "$ref": "#/$defs/SnapshotId"
         },
         "time": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "RepositoryState": {
+      "title": "RepositoryState",
+      "description": "ready: it can be used. Any other: nothing is being backed up, and health is degraded. missing: none is there (a backup disk that is not connected?); Nova makes no new one once it has backed up. unreachable: it cannot be reached or listed. wrong-key: the key does not open it. damaged: its data is damaged. changed: another repository is in its place. older: it no longer holds the newest backups (emptied, or an older copy).",
+      "type": "string",
+      "enum": [
+        "ready",
+        "missing",
+        "unreachable",
+        "wrong-key",
+        "damaged",
+        "changed",
+        "older"
+      ]
+    },
+    "RepositoryStatus": {
+      "title": "RepositoryStatus",
+      "description": "The backup repository as last looked at (at hub start, before every backup and restore-proof, and every few minutes). Never its location.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "checkedAt"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/RepositoryState"
+        },
+        "checkedAt": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "createdAt": {
+          "description": "When Nova made it, new and empty.",
           "$ref": "common.schema.json#/$defs/Timestamp"
         }
       }

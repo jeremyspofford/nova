@@ -123,13 +123,65 @@ that could not be removed is logged, makes `/health` degraded and is in the stat
 (`leftovers`: which folder, no path) until it is gone; the hub starts, backs up and restores
 meanwhile.
 
-`/health` `backup` is `degraded` when: no engine is installed, no backup yet, the last
-backup failed, the last backup is older than 26 hours, the backed-up folders hold a
-symbolic link (a restore refuses a snapshot holding one), the last restore-proof failed,
-or no restore-proof has passed for two proof intervals (48 hours; `proofStaleAt` in the
-status file). Its message also names, while healthy, the snapshots made since the last
-passed proof ("2 newer snapshot(s) not proven yet") and the folders a restore replaced that
-are still kept, with their age (see D4).
+### Health: every way backups can stop protecting you
+
+`/health` (component `backup`), `health` in `GET /api/backup` and the status file come from the
+same state; the recovery page reads the status file (`repository.state`, `lastBackup`,
+`lastProof`, `proofStaleAt`) and works out "overdue" from its times. No message or log names
+where the repository is.
+
+| What happened | `/health` | How soon, and how it clears |
+|---|---|---|
+| Backups not set up (no `backup` config) | no `backup` component | - |
+| No engine installed | degraded: "no backup engine is installed, so nothing is being backed up" | at start |
+| Never ran | degraded: "no backup has been made yet" | at start; the first backup |
+| The last backup failed (full disk, any engine error) | degraded: "the last backup failed (code)" | at that backup; the next good one |
+| A data folder is missing | degraded: "... source-missing: a data folder is not there; is its disk connected?" | as above |
+| Backup overdue (hub off at night, a timer or the engine stuck) | degraded: "the last backup is N hours old" | 26 hours after the last good one |
+| Repository gone | degraded: "the backup repository is not there ... is the backup disk connected?" | at start, at a backup or proof, else within 15 minutes; back: within a minute, and the backup and proof that failed meanwhile are run |
+| Repository unreachable, or listing it fails | degraded: "cannot be reached ..." | as above |
+| Wrong key | degraded: "the backup key does not open the backup repository ..." | as above |
+| Repository damaged where opening or listing shows it | degraded: "the backup repository is damaged ..." | as above |
+| Another repository in its place | degraded: "another backup repository is in the place ..." | as above, or `--use-repository` |
+| Emptied, or an older copy | degraded: "no longer holds the newest backups ..." | as above, or `--use-repository` |
+| A new repository was made (first start, or a wiped state folder) | a note for 7 days, also while healthy: "a new backup repository was made on ..." | by itself |
+| The last proof failed (damage, a link, a special file, could not run) | degraded: "the last restore-proof failed: ..." | the next proof that passes |
+| Proof overdue | degraded: "no restore-proof has passed for N hours" | 48 hours after the last |
+| Not proven yet | healthy, with a note | the next proof |
+| Clock moved back | degraded: "... dated in the future: the clock was moved back ..." | the next backup and proof, or the clock set right |
+| The status file cannot be saved (state disk full) | degraded: "the backup status file cannot be saved ..." | the next save |
+| A symbolic link in the data | degraded: "... replace them with the files they point at" | the next backup |
+| Plain text Nova could not remove | degraded, naming the folder | once it is gone |
+| A restore's kept folders | healthy, with a note | `--remove-replaced` |
+
+Not seen by health: damage in an older snapshot, until `verify()` is scheduled (Deferred);
+retention that fails (logged; a disk it fills fails the backup); a hub that is down altogether
+(the recovery page).
+
+### The repository is never replaced by itself
+
+`core/backup/repository.ts`. Only `init()` creates a repository (port), and the hub calls it only
+until the first snapshot is known. From then on `<stateDir>/repository.json` holds the repository's own id
+(`open()`) and its newest snapshot; that file lost, the status file or `snapshots/` still say
+that backups were made. The hub looks at the repository at start, before every backup and
+proof, and every 15 minutes (every minute while it cannot be used).
+
+- *Another repository:* another id. *Emptied or an older copy:* the newest snapshot last seen is
+  gone and no later one is there. Retention always keeps the newest one, so neither this hub's
+  retention nor another hub's on the same repository raises this. Removing the newest snapshot
+  by hand does, and so can another hub whose clock is behind.
+- Nothing is backed up to such a repository: one backup later it would look right.
+- **Starting over** is `npm run hub:restore -- --use-repository`, with the hub stopped. None there:
+  it asks whether the disk is connected and makes a new one when the owner types `new`. Another
+  or an older one there: it says what that one holds and takes it up when the owner types `use`.
+  What the status said of earlier backups goes, so nothing looks backed up until it is.
+- The restore command never makes one, and says before it asks when the repository is another
+  one or lost its newest backups.
+- **A wiped state folder** knows nothing of earlier backups. The first start takes up the repository
+  that is there. With the backup disk absent, it makes a new one in its place (it cannot be told from a first
+  run), and health says so for a week. Once the disk is back it is another repository than the one
+  in use: degraded, and `--use-repository` takes it up. A restore on a wiped machine notes the
+  repository it read.
 
 An engine's error never reaches a log, the API or the status file in the engine's own
 words (they can name the repository, whose location can hold a credential): the hub
@@ -139,7 +191,8 @@ answers a fixed message for the error's code (`engineError` in `core/backup/serv
 
 `npm run hub:restore -- --config <hub config> [--snapshot <id>] [--list] [--accept-unverified] [--accept-unread-newer]`,
 on the hub machine, with the hub stopped. Also: `--recover` (after an interrupted restore),
-`--clear-lock` (a lock whose holder is not running), `--remove-replaced` (D4). Every mode
+`--clear-lock` (a lock whose holder is not running), `--remove-replaced` (D4),
+`--use-repository` (see "The repository is never replaced by itself"). Every mode
 but `--list` takes the data lock and refuses while a restore is interrupted, except
 `--recover`, which is the way out.
 
@@ -163,7 +216,9 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    is known (holder, host, container; or the file's size, time and owner) and the owner
    types `clear`. There is no restore route in the hub API.
 2. **Typed word.** The command says what it will replace and from when, and goes on only
-   when the owner types `restore` (spec 10, top approval tier). Ctrl-C up to the first folder
+   when the owner types `restore` (spec 10, top approval tier). Before that it counts the
+   background runs the backup holds unfinished: they carry on when the hub starts, also those
+   the owner stopped since. Ctrl-C up to the first folder
    being moved leaves nothing behind (no lock, no staging). Before asking, it refuses a folder
    it could not replace: a link that points nowhere, a mount point (it cannot be renamed), or a folder with
    something mounted inside it, also a folder of the same disk (`mount --bind`): that would move
@@ -203,7 +258,8 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
      name (one that is gone, while that folder's journal holds the request to delete and nothing
      says the memory is live again, is carried the same way): the memory stays hidden after the restore, as it is in the live store (memory port),
      and the report says how many. It might be a removal by hand (D6) or a delete; nobody can
-     tell, so it stays hidden, and nothing of it is removed.
+     tell, so it stays hidden, and nothing of it is removed. A later
+     backup or folder that serves the memory again (the owner un-hid it) settles it.
    - Anything else: `devices.json`, the `.tombstones/` folder itself, `.deleting/`, a journal
      file or folder, a chat journal file with nothing in it (Nova makes one with its first line:
      it was emptied, or a crash lost that line), a chat journal line that could have been a deletion (one torn by a crash
@@ -232,7 +288,8 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    - Memory (`core/memory/restore-deletions.ts`): a deletion the owner or an agent asked for
      goes into the restored `.tombstones/` (also replacing a weaker removed-on-disk or
      unfinished one there), as
-     unfinished, with every path the restored tree knew for the record, and the memory
+     unfinished, with every path the restored tree itself knew for the record (never a path only a newer
+     backup had for it: here that can be a note of the owner's), and the memory
      store is opened on the restored tree to finish it with its own rules: the record's
      file wherever it sits, copies (`<id>.*.md`), conflict copies, a linked file renamed
      and broken by hand. The deleted content is not in the data folder after the restore,
@@ -337,8 +394,8 @@ wipe-and-restore proof).
 - `contracts/ports/backup.port.ts` 1.0.0 (new): `init`, `backup`, `snapshots`, `restore`
   (with `sources`/`paths` subsets), `verify`, `forget` (optional capability
   `backup.forget`), `health`. Guarantees in the file; suite `tests/contract/backup/`
-  (15 cases, among them "never shows the repository's location" and "refuses a malicious
-  snapshot": its fixture plants raw snapshots) + 14 broken variants. Additive: no ADR
+  (16 cases, among them "never shows the repository's location" and "refuses a malicious
+  snapshot": its fixture plants raw snapshots) + 16 broken variants. Additive: no ADR
   needed.
 - `contracts/schemas/backup-status.schema.json` 1.0.0 (new): the status file novad reads.
 - Reference engine: `tests/contract/backup/reference-repo.ts` (test only, AES-256-GCM,

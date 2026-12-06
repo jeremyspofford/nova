@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore, review 5 fixes)
+Updated: 2026-12-06 (backup/restore, review 6 fixes)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
@@ -101,6 +101,16 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   and asks for `accept`. A missing source folder fails the backup (`source-missing`).
 - Left for the coordinator to file: no override for a known-unstable mismatch; hub start waits
   on the engine.
+
+### Done (review 6 of #26)
+
+- B1: a backup repository that is gone, cannot be opened, is another one or lost its newest
+  backups is degraded (`status.repository`), never made anew, never backed up to; it is used again by
+  itself once it is back. `--use-repository` starts over. Port: `open()`, only `init()` creates. The health table
+  is in the design note.
+- A carried deletion removes only paths the restored tree knew (N1). A memory un-hidden later
+  stays visible (N2). The restore counts the runs that carry on before it asks (N4). A data folder
+  that cannot be looked into is an error in plain words (N5).
 
 ### Next
 

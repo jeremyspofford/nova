@@ -356,7 +356,7 @@ function electTaker(stateDir: string, token: string | undefined, confirmed = fal
 }
 
 /** A temp file of the state folder's own files (state.ts, viaTemp); a lock's, or any other. */
-const TEMP_FILE = /^(?:(data\.lock)|restore-in-progress\.json|backup-status\.json|after-delete-pending)(?:\.takeover-[0-9a-f]+)?\.[0-9a-f]{12}\.tmp$/;
+const TEMP_FILE = /^(?:(data\.lock)|restore-in-progress\.json|backup-status\.json|after-delete-pending|repository\.json)(?:\.takeover-[0-9a-f]+)?\.[0-9a-f]{12}\.tmp$/;
 /** A process taking the lock writes its temp file and links it at once; one this old was left by a crash. */
 const OLD_TEMP_MS = 10 * 60_000;
 

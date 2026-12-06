@@ -29,7 +29,9 @@ if (mode === "signal-in-swap") {
 const { processInterrupts, restoreCommand } = await import("@nova/core/hub/composition-root/restore-command");
 const engine = new ReferenceBackupRepo({ repository: config.backup!.repository, passwordFile: config.backup!.passwordFile });
 if (mode === "slow-engine") {
+  const real = engine.restore.bind(engine);
   engine.restore = async (req) => {
+    if (req.paths) return real(req); // what it looks at before it asks
     fs.mkdirSync(req.target, { recursive: true });
     fs.writeFileSync(`${req.target}/half-read`, "x");
     process.stdout.write("ENGINE-RESTORING\n");
