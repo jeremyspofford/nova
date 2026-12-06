@@ -115,6 +115,30 @@ export declare class NovaNotSupportedError extends NovaError {
  * second line of defence: adapters must not put secrets in messages at all.
  */
 export declare function redactSecrets(text: string): string;
+export declare const isSecretKey: (key: string) => boolean;
+export declare const REDACTED = "[redacted]";
+export declare const TRUNCATED = "[truncated]";
+/** Size caps on error details, so an error cannot carry a payload. */
+export declare const DETAILS_LIMITS: {
+    /** Nesting below the top-level details object. */
+    readonly maxDepth: 6;
+    /** Keys per object / items per array (one slot is the truncation marker). */
+    readonly maxEntries: 50;
+    /** Values in the whole details tree. */
+    readonly maxNodes: 500;
+    /** Characters per string. */
+    readonly maxString: 1024;
+    /** Characters per key. */
+    readonly maxKey: 128;
+};
+/**
+ * Makes arbitrary error details safe to log, store and send: plain JSON only,
+ * every string passed through redactSecrets, every value under a
+ * secret-looking key replaced by "[redacted]", and depth, breadth, total size
+ * and string length capped ("[truncated]" marks what was cut). Idempotent.
+ * Anything that is not a plain object returns {}.
+ */
+export declare function sanitizeDetails(details: unknown): ErrorDetails;
 /** Rebuilds a typed error from its wire form (e.g. received from a Python sidecar). */
 export declare function fromWire(wire: NovaErrorWire): NovaError;
 export declare function isNovaError(e: unknown): e is NovaError;

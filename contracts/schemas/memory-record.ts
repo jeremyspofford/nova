@@ -27,14 +27,28 @@ export interface LiveMemoryRecord {
 /** A place a deletion must reach before it is complete. */
 export type DeletionTarget = "store" | "index" | "graph" | "sync" | "backups";
 
-/** 'deleting': requested, still propagating to 'pending' targets. 'deleted': gone from every target. */
-export interface DeletionState {
-  state: "deleting" | "deleted";
+/** Requested, still propagating to the 'pending' targets. Not complete, so no completion time. */
+export interface DeletingState {
+  state: "deleting";
   requestedAt: Timestamp;
   requestedBy: Actor;
-  completedAt?: Timestamp;
+  completedAt?: never;
+  /** Targets the deletion has not reached yet. */
   pending: DeletionTarget[];
 }
+
+/** Gone from every target: nothing pending, and a completion time. */
+export interface DeletedState {
+  state: "deleted";
+  requestedAt: Timestamp;
+  requestedBy: Actor;
+  completedAt: Timestamp;
+  /** Targets the deletion has not reached yet. */
+  pending: [];
+}
+
+/** Where a deletion is. One of two states, told apart by 'state'. */
+export type DeletionState = DeletingState | DeletedState;
 
 /** Tombstone. No content survives deletion. */
 export interface DeletedMemoryRecord {
@@ -173,7 +187,7 @@ export const memoryRecordSchema = {
     },
     "DeletionState": {
       "title": "DeletionState",
-      "description": "'deleting': requested, still propagating to 'pending' targets. 'deleted': gone from every target.",
+      "description": "Where a deletion is. One of two states, told apart by 'state'.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -200,6 +214,7 @@ export const memoryRecordSchema = {
           "$ref": "common.schema.json#/$defs/Timestamp"
         },
         "pending": {
+          "description": "Targets the deletion has not reached yet.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/DeletionTarget"
@@ -207,31 +222,36 @@ export const memoryRecordSchema = {
           "uniqueItems": true
         }
       },
-      "if": {
-        "properties": {
-          "state": {
-            "const": "deleted"
+      "oneOf": [
+        {
+          "title": "DeletingState",
+          "description": "Requested, still propagating to the 'pending' targets. Not complete, so no completion time.",
+          "properties": {
+            "state": {
+              "const": "deleting"
+            },
+            "pending": {
+              "minItems": 1
+            },
+            "completedAt": false
+          }
+        },
+        {
+          "title": "DeletedState",
+          "description": "Gone from every target: nothing pending, and a completion time.",
+          "required": [
+            "completedAt"
+          ],
+          "properties": {
+            "state": {
+              "const": "deleted"
+            },
+            "pending": {
+              "maxItems": 0
+            }
           }
         }
-      },
-      "then": {
-        "required": [
-          "completedAt"
-        ],
-        "properties": {
-          "pending": {
-            "maxItems": 0
-          }
-        }
-      },
-      "else": {
-        "properties": {
-          "pending": {
-            "minItems": 1
-          },
-          "completedAt": false
-        }
-      }
+      ]
     }
   }
 } as const;

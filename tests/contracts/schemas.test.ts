@@ -10,7 +10,7 @@ import { baseEventsSchema, type BaseEvent } from "../../contracts/events/base-ev
 import { envelopeSchema, type EventEnvelope } from "../../contracts/events/envelope.ts";
 import { commonSchema } from "../../contracts/schemas/common.ts";
 import { journalEntrySchema, type JournalEntry } from "../../contracts/schemas/journal-entry.ts";
-import { memoryRecordSchema, type LiveMemoryRecord, type MemoryRecord } from "../../contracts/schemas/memory-record.ts";
+import { memoryRecordSchema, type DeletionState, type LiveMemoryRecord, type MemoryRecord } from "../../contracts/schemas/memory-record.ts";
 import { novaErrorSchema } from "../../contracts/schemas/nova-error.ts";
 import { runSchema, type Run } from "../../contracts/schemas/run.ts";
 import { NovaBudgetExceededError } from "../../contracts/errors/errors.ts";
@@ -94,6 +94,25 @@ describe("memory record", () => {
     expect(validate.memory({ ...deleted, deletion: { ...d, completedAt: undefined } })).toBe(false);
     const g = (deleting as { deletion: object }).deletion;
     expect(validate.memory({ ...deleting, deletion: { ...g, pending: [] } })).toBe(false);
+  });
+
+  // Type-level: the generated DeletionState is a discriminated union, so the
+  // states the schema rejects do not typecheck either (`npm run typecheck`
+  // fails if any @ts-expect-error below stops being an error). Each value is
+  // also run through the schema to prove both layers agree.
+  it("the generated type rejects what the schema rejects for deletion states", () => {
+    const by = { kind: "owner", id: "jeremy" } as const;
+    const bad: unknown[] = [
+      // @ts-expect-error a deleted record needs a completion time
+      { id: "m", namespace: "personal", deletion: { state: "deleted", requestedAt: "2026-12-06T08:00:00Z", requestedBy: by, pending: [] } } satisfies MemoryRecord,
+      // @ts-expect-error a deleted record has nothing pending
+      { id: "m", namespace: "personal", deletion: { state: "deleted", requestedAt: "2026-12-06T08:00:00Z", requestedBy: by, completedAt: "2026-12-06T08:00:09Z", pending: ["backups"] } } satisfies MemoryRecord,
+      // @ts-expect-error a deletion still in progress has no completion time
+      { id: "m", namespace: "personal", deletion: { state: "deleting", requestedAt: "2026-12-06T08:00:00Z", requestedBy: by, completedAt: "2026-12-06T08:00:09Z", pending: ["index"] } } satisfies MemoryRecord,
+    ];
+    for (const r of bad) expect(validate.memory(r)).toBe(false);
+    const narrow = (s: DeletionState): string => (s.state === "deleted" ? s.completedAt : s.pending.join(","));
+    expect(narrow((deleted as { deletion: DeletionState }).deletion)).toBe("2026-12-06T08:00:09Z");
   });
 
   it.each(["/etc/passwd", "../other-namespace/x.md", "a/../../x.md", "notes/.."])("rejects the path %j", (path) => {

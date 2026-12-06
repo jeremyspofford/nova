@@ -3,7 +3,7 @@
 
 import type { Identifier, NamespaceAccess, Permissions, Semver, Timestamp } from "./common.ts";
 
-/** Trust level of a source, highest first. 'first-party' is Nova's own; 'verified' is signed by a key Nova knows; 'community' is a known source without a known key; 'unverified' is anything else. */
+/** Trust level of a source, highest first. 'first-party' is Nova's own; 'verified' is signed by a key Nova knows; 'community' is a known source without a known key; 'unverified' is anything else. 'verified' and 'first-party' are DERIVED at install time from a signature that verifies against a key Nova holds; a manifest's own claim is never trusted, and a manifest claiming either without a signature is rejected. */
 export type TrustLevel = "first-party" | "verified" | "community" | "unverified";
 
 /** Where the package came from and how far that source is trusted. */
@@ -144,6 +144,60 @@ export const packageManifestSchema = {
       "$ref": "#/$defs/PackageSignature"
     }
   },
+  "$comment": "Signing rule. A package from the Nova catalogue, or one whose source claims 'verified' or 'first-party' trust, must carry a signature. Unsigned packages from other external sources ('community' / 'unverified' trust) are still accepted for now: whether stage-1 external sources may install unsigned is a pending owner decision (docs/spec/13-build-vs-integrate-map-v3.md, Marketplace #47). The schema only checks that a signature is present; the installer verifies it.",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "properties": {
+              "type": {
+                "const": "nova-catalogue"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "required": [
+          "signature"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "properties": {
+              "trust": {
+                "enum": [
+                  "verified",
+                  "first-party"
+                ]
+              }
+            },
+            "required": [
+              "trust"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "required": [
+          "signature"
+        ]
+      }
+    }
+  ],
   "$defs": {
     "PackageSource": {
       "title": "PackageSource",
@@ -180,7 +234,7 @@ export const packageManifestSchema = {
     },
     "TrustLevel": {
       "title": "TrustLevel",
-      "description": "Trust level of a source, highest first. 'first-party' is Nova's own; 'verified' is signed by a key Nova knows; 'community' is a known source without a known key; 'unverified' is anything else.",
+      "description": "Trust level of a source, highest first. 'first-party' is Nova's own; 'verified' is signed by a key Nova knows; 'community' is a known source without a known key; 'unverified' is anything else. 'verified' and 'first-party' are DERIVED at install time from a signature that verifies against a key Nova holds; a manifest's own claim is never trusted, and a manifest claiming either without a signature is rejected.",
       "type": "string",
       "enum": [
         "first-party",

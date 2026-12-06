@@ -88,8 +88,28 @@ describe("validatePackageManifest", () => {
     expect(r.ok ? [] : r.error.issues).toEqual([]);
   });
 
-  it("accepts an unsigned package (signature is optional; integrity is not)", () => {
-    expect(validatePackageManifest(variant(PACKAGE, (m) => delete m.signature)).ok).toBe(true);
+  // Unsigned external sources stay installable for now (pending owner
+  // decision); integrity is required either way.
+  it.each(["community", "unverified"])("accepts an unsigned package from an external source with %s trust", (trust) => {
+    const r = validatePackageManifest(variant(PACKAGE, (m) => { delete m.signature; m.source.trust = trust; }));
+    expect(r.ok ? [] : r.error.issues).toEqual([]);
+  });
+
+  it.each<[string, (m: any) => void]>([
+    ["from the Nova catalogue", (m) => (m.source = { type: "nova-catalogue", location: "nova:morning-briefing", trust: "community" })],
+    ["claiming verified trust", (m) => (m.source.trust = "verified")],
+    ["claiming first-party trust", (m) => (m.source.trust = "first-party")],
+  ])("rejects an unsigned package %s", (_name, edit) => {
+    const found = issues(validatePackageManifest(variant(PACKAGE, (m) => { edit(m); delete m.signature; })));
+    expect(found).toContainEqual({ path: "", message: "must have required property 'signature'" });
+  });
+
+  it.each<[string, (m: any) => void]>([
+    ["from the Nova catalogue", (m) => (m.source = { type: "nova-catalogue", location: "nova:morning-briefing", trust: "verified" })],
+    ["claiming verified trust", (m) => (m.source.trust = "verified")],
+  ])("accepts a signed package %s", (_name, edit) => {
+    const r = validatePackageManifest(variant(PACKAGE, edit));
+    expect(r.ok ? [] : r.error.issues).toEqual([]);
   });
 
   it("rejects a package with no integrity pin", () => {

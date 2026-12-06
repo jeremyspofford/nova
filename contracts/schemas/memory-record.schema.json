@@ -62,7 +62,7 @@
     },
     "DeletionState": {
       "title": "DeletionState",
-      "description": "'deleting': requested, still propagating to 'pending' targets. 'deleted': gone from every target.",
+      "description": "Where a deletion is. One of two states, told apart by 'state'.",
       "type": "object",
       "additionalProperties": false,
       "required": ["state", "requestedAt", "requestedBy", "pending"],
@@ -72,14 +72,25 @@
         "requestedBy": { "$ref": "common.schema.json#/$defs/Actor" },
         "completedAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
         "pending": {
+          "description": "Targets the deletion has not reached yet.",
           "type": "array",
           "items": { "$ref": "#/$defs/DeletionTarget" },
           "uniqueItems": true
         }
       },
-      "if": { "properties": { "state": { "const": "deleted" } } },
-      "then": { "required": ["completedAt"], "properties": { "pending": { "maxItems": 0 } } },
-      "else": { "properties": { "pending": { "minItems": 1 }, "completedAt": false } }
+      "oneOf": [
+        {
+          "title": "DeletingState",
+          "description": "Requested, still propagating to the 'pending' targets. Not complete, so no completion time.",
+          "properties": { "state": { "const": "deleting" }, "pending": { "minItems": 1 }, "completedAt": false }
+        },
+        {
+          "title": "DeletedState",
+          "description": "Gone from every target: nothing pending, and a completion time.",
+          "required": ["completedAt"],
+          "properties": { "state": { "const": "deleted" }, "pending": { "maxItems": 0 } }
+        }
+      ]
     }
   }
 }

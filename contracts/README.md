@@ -32,8 +32,36 @@ The generator (`infra/ci/contracts-gen.ts`) understands a deliberate subset of
 JSON Schema and fails on anything else. Every schema a `$ref` points at needs a
 `title`; the title is the type name. Shared shapes go in `common.schema.json`.
 
+A state machine in a schema is written as a discriminated object union: an
+object with the shared `properties` plus a `oneOf` whose branches only narrow
+them (each fixes a shared required property with a distinct `const`, may
+forbid a property with `false` or require more). The generator emits one TS
+union member per branch, so the TS type rejects the same states the schema
+does (`DeletionState` in `memory-record.schema.json` is the example).
+
 Manifests are validated at runtime by `packages/shared/src/manifest-validator.ts`
 (it needs Ajv, so it cannot live here).
+
+## Package trust and signatures
+
+`package-manifest.schema.json` requires a `signature` on any package from the
+Nova catalogue and on any package whose source claims `verified` or
+`first-party` trust. That is a presence check only. Trust is **derived at
+install time**: the installer verifies the signature against a key Nova holds
+and sets the trust level from that result; a manifest's own `trust` claim is
+never believed. The installer that enforces this is future Track B work and
+does not exist yet. Unsigned packages from external sources (`community` /
+`unverified`) are still accepted for now; whether stage-1 sources may install
+unsigned at all is a pending owner decision.
+
+## Error details
+
+`NovaError` details are sanitised when an error is built, when it is
+serialised (`toWire()`), and when one is received (`fromWire()`): every string
+goes through `redactSecrets`, values under secret-looking keys (password,
+secret, token, api key, authorization, cookie, credential, private key,
+session) become `"[redacted]"`, and depth, size and string length are capped.
+This is a backstop; adapters must still never put credentials in an error.
 
 ## Adding a port
 

@@ -14,6 +14,16 @@
 // so a schema never silently means more than its generated types say, and the
 // same subset stays easy to generate Python/Go stubs from later.
 //
+// Discriminated unions: an object schema with "properties" and a "oneOf" of
+// branches that only narrow those properties (a `const` per branch on a shared
+// required property, `false` to forbid one, extra "required", extra
+// validation keywords) becomes a TS union with one member per branch, each the
+// base properties with that branch's narrowing applied. So a state machine
+// in a schema is a state machine in TS, not one loose interface. Any other mix
+// of oneOf/anyOf with "type" throws.
+//
+// Arrays: "maxItems": 0 generates the empty tuple `[]`.
+//
 // Naming: every schema with a "title" becomes a named, exported type in the
 // file that contains it. A $ref to a titled schema in another file becomes an
 // `import type`. A $ref target without a title is an error.
@@ -161,7 +171,13 @@ function typeOf(ctx: Ctx, s: Schema, path: string, isDeclRoot = false, indent = 
   }
   const parts: string[] = [];
 
-  if ("$ref" in s) {
+  const alternatives = s["oneOf"] ?? s["anyOf"];
+  if (alternatives !== undefined && ("type" in s || "properties" in s || "const" in s || "enum" in s || "$ref" in s)) {
+    if (s["type"] !== "object" || !Array.isArray(s["oneOf"]) || "anyOf" in s || "allOf" in s) {
+      fail(ctx, `at ${path}: oneOf/anyOf next to other type keywords is only supported as a discriminated object union (type "object" + properties + oneOf)`);
+    }
+    parts.push(discriminatedUnion(ctx, s, path, indent));
+  } else if ("$ref" in s) {
     parts.push(refType(ctx, String(s["$ref"]), path));
   } else if ("const" in s) {
     parts.push(literal(s["const"]!));
@@ -199,6 +215,7 @@ function typeKeyword(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: s
       return "null";
     case "array": {
       const items = s["items"];
+      if (s["maxItems"] === 0) return "[]";
       if (items === undefined) return "unknown[]";
       return `${paren(typeOf(ctx, items as Schema, `${path}/items`, false, indent))}[]`;
     }
@@ -234,6 +251,84 @@ function objectType(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: st
   }
   if (lines.length === 0) return "{}";
   return `{\n${lines.join("\n")}\n${indent}}`;
+}
+
+/** Keywords a discriminated-union branch may use: it narrows the base, it does not reshape it. */
+const BRANCH_KEYWORDS = new Set(["title", "description", "$comment", "properties", "required"]);
+/** Keywords a branch property may set on top of the base property. */
+const BRANCH_PROPERTY_STRUCTURAL = new Set(["const"]);
+
+/**
+ * `type: "object"` + `properties` + `oneOf: [branch, ...]`. Each branch is
+ * merged into the base (branch property keywords layered over the base
+ * property; `false` forbids the property) and generated as its own object
+ * type. Requires a discriminant: a property every branch makes required and
+ * fixes with a distinct `const`.
+ */
+function discriminatedUnion(ctx: Ctx, s: { [k: string]: Json }, path: string, indent: string): string {
+  if (s["additionalProperties"] !== false) fail(ctx, `at ${path}: a discriminated object union needs "additionalProperties": false`);
+  const baseProps = isObj(s["properties"]) ? s["properties"] : fail(ctx, `at ${path}: a discriminated object union needs "properties"`);
+  const baseRequired = Array.isArray(s["required"]) ? s["required"].map(String) : [];
+  const branches = s["oneOf"] as Json[];
+  if (branches.length < 2) fail(ctx, `at ${path}: oneOf needs at least two branches`);
+
+  const merged = branches.map((b, i) => {
+    const where = `${path}/oneOf/${i}`;
+    if (!isObj(b)) return fail(ctx, `at ${where}: a branch must be an object schema`);
+    for (const k of Object.keys(b)) {
+      if (!BRANCH_KEYWORDS.has(k)) fail(ctx, `unsupported keyword "${k}" in a discriminated union branch at ${where}`);
+    }
+    const props: { [k: string]: Json } = { ...baseProps };
+    for (const [key, sub] of Object.entries(isObj(b["properties"]) ? b["properties"] : {})) {
+      const base = baseProps[key];
+      if (base === undefined) fail(ctx, `at ${where}/properties/${key}: a branch may only narrow a property the base declares`);
+      if (sub === false) {
+        props[key] = false;
+        continue;
+      }
+      if (!isObj(sub) || !isObj(base)) fail(ctx, `at ${where}/properties/${key}: only object or false property schemas are supported`);
+      checkKeywords(ctx, sub, `${where}/properties/${key}`);
+      for (const k of Object.keys(sub)) {
+        if (STRUCTURAL.has(k) && !BRANCH_PROPERTY_STRUCTURAL.has(k)) {
+          fail(ctx, `at ${where}/properties/${key}: a branch may narrow with "const" or validation keywords, not "${k}"`);
+        }
+      }
+      if ("const" in sub && Array.isArray(base["enum"]) && !base["enum"].some((v) => v === sub["const"])) {
+        fail(ctx, `at ${where}/properties/${key}: const ${JSON.stringify(sub["const"])} is not in the base enum`);
+      }
+      props[key] = { ...base, ...sub };
+    }
+    const required = [...new Set([...baseRequired, ...(Array.isArray(b["required"]) ? b["required"].map(String) : [])])];
+    for (const r of required) if (!(r in props)) fail(ctx, `at ${where}: required "${r}" is not a declared property`);
+    const schema: { [k: string]: Json } = { type: "object", additionalProperties: false, required, properties: props };
+    if (typeof b["title"] === "string") schema["title"] = b["title"];
+    if (typeof b["description"] === "string") schema["description"] = b["description"];
+    return schema;
+  });
+
+  const discriminants = Object.keys(baseProps).filter((key) =>
+    merged.every((m) => {
+      const p = (m["properties"] as { [k: string]: Json })[key];
+      return isObj(p) && "const" in p && (m["required"] as string[]).includes(key);
+    }),
+  );
+  const distinct = discriminants.find((key) => {
+    const values = merged.map((m) => JSON.stringify(((m["properties"] as { [k: string]: Json })[key] as { [k: string]: Json })["const"]));
+    return new Set(values).size === values.length;
+  });
+  if (distinct === undefined) {
+    fail(ctx, `at ${path}: oneOf branches need a discriminant, a required property each branch fixes with a distinct "const"`);
+  }
+
+  return merged
+    .map((m, i) => {
+      if (typeof m["title"] === "string") {
+        declareNamed(ctx, m["title"], m, `${path}/oneOf/${i}`);
+        return m["title"];
+      }
+      return typeOf(ctx, m, `${path}/oneOf/${i}`, true, indent);
+    })
+    .join(" | ");
 }
 
 /** Map of absolute output path -> generated file text. */
