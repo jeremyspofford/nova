@@ -1,0 +1,25 @@
+{
+  "description": "Shared vectors for the device identity rules in contracts/ports/device-registry.port.ts. The key is RFC 8032 test 1. Every implementation (TS hub, Go novad) must reproduce them.",
+  "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+  "publicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+  "fingerprint": "21fe-31df-a154-a261-626b-f854-046f-d227",
+  "request": {
+    "method": "POST",
+    "path": "/api/device/heartbeat",
+    "keyId": "device:dev-0123456789",
+    "ts": "1765000000000",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+    "bodySha256Hex": "cfb3ee10badd18fead5533dfde767f342c60e29a10890c05a8d3d96c8ddb6b1b",
+    "body": "{\"hello\":\"nova\"}",
+    "message": "nova-device-sig-v1\nPOST\n/api/device/heartbeat\ndevice:dev-0123456789\n1765000000000\nAAAAAAAAAAAAAAAAAAAAAA\ncfb3ee10badd18fead5533dfde767f342c60e29a10890c05a8d3d96c8ddb6b1b",
+    "signature": "dnKYNKgVSdR-2S1hK0RGOeagDX3GNZIcJnjJjb4QW7CmQVGW3NIYwOK8ivSkmIY5iDtFMXZdKWVJquqWHkW1DA"
+  },
+  "claim": {
+    "pairingId": "pair-abcdefghjk",
+    "devicePublicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    "nonce": "BBBBBBBBBBBBBBBBBBBBBB",
+    "fingerprint": "21fe-31df-a154-a261-626b-f854-046f-d227",
+    "message": "nova-hub-claim-v1\npair-abcdefghjk\n11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\nBBBBBBBBBBBBBBBBBBBBBB\n21fe-31df-a154-a261-626b-f854-046f-d227",
+    "signature": "NDqtpzqKlWE8kqiHHlFcYwfYFpZDbTEJfQpIfJWf8N9tsqFqsBqrk4AR5LaGCuyLvLUf5lRoNa4BV-qMnLvgDA"
+  }
+}
