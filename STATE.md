@@ -165,7 +165,11 @@ Worktree `.worktrees/p1-9-activity`. Built: console Activity list and run page
 Prose, Actions, navigation badge. No hub or contract change. Screenshots and
 gates: `apps/console/screenshots/` (`activity-*`, `run-*`), `perf.md` "Activity".
 
-Next: review; after #8 merges, change the PR's base to main.
+Review 1 (PR #30): B1-B4, N1-N6 and N8 fixed, each with a test that failed
+first. N7 (an event stream per tab) and N9 (one malformed run fails the list)
+are the coordinator's to file.
+
+Next: a fresh review; after #8 merges, change the PR's base to main.
 
 Owner questions (defaults in code):
 - "Keep paused" on a run Nova paused itself turns it into an owner pause.
@@ -174,8 +178,10 @@ Owner questions (defaults in code):
   (re-sorting live measured CLS 0.35 on a phone).
 - Finished shows 10 runs, then "Show older".
 - Spec 13's "2-3 variants, owner picks" was not done for this screen.
-- The answer route takes no question id: the console re-checks the question
-  just before sending, which leaves a small race. Closing it is a hub change.
+- The answer route takes no question id. The console ties typed text to the
+  question, but a question that changes while the answer is on its way is still
+  answered. Proposed: an optional `expected` marker on the answer route; the hub
+  answers 409 when it does not match.
 
 ## Merged milestone: seat driving hardening (#23 MERGED 25578e8)
 

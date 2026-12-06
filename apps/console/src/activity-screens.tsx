@@ -169,7 +169,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
   const other = instead(state, onRetry);
   const meta = noRuntime(state.problem) ? "Not on this hub" : state.views === null ? (state.problem ? "Couldn't load" : "Asking the hub") : stale ? capital(staleMeta(state, now)) : summary(views);
   const sort = held.moved ? <Button variant="quiet" icon={ArrowDownUp} onClick={resort}>{held.groups.added.length > 0 ? "Show new" : "Sort"}</Button> : undefined;
-  const header = <Header actions={stale && state.views !== null && held.places.order.size > 0 ? <RetryButton onRetry={onRetry} /> : sort} mark={<Orb state={offline ? "offline" : !stale && views.some((v) => v.run.status === "running") ? "working" : "idle"} />} title="Activity" meta={<span role="status">{meta}</span>} />;
+  const header = <Header oneLine actions={stale && state.views !== null && held.places.order.size > 0 ? <RetryButton onRetry={onRetry} /> : sort} mark={<Orb state={offline ? "offline" : !stale && views.some((v) => v.run.status === "running") ? "working" : "idle"} />} title="Activity" meta={<span role="status">{meta}</span>} />;
   if (other) {
     return (
       <>
@@ -341,7 +341,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const words = v ? runWords(v, seat, now) : null;
   const op = state.ops.get(id);
   const title = !words ? "Background run" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : words.short.split(": ")[0];
-  const header = <Header back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : op ? undefined : words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : undefined} />;
+  const header = <Header oneLine back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : op ? undefined : words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : undefined} />;
   const parent = v?.run.parentRunId !== undefined ? state.views?.find((x) => x.run.id === v.run.parentRunId) : undefined;
   const key = answerKey(id);
   const parked = v?.run.status === "parked";

@@ -480,31 +480,43 @@ was unconfirmed. Hub, novad, fake Claude Code CLI and the stored message are
 real; a proxy in front of the hub reset the connection after the hub stored
 it.
 
-## Activity (2026-12-06)
+## Activity (2026-12-06, after review 1)
 
-`check-gates.js` gates 8, 9 and 10, headed Chromium, dev build, against a real
-hub and agent runtime with scripted workers. All passed:
-- 8 layout: 60 checks (six views at ten sizes, 1440x1200 to 568x320): at most
-  one scroll region, nothing past the edge, 44px targets on phones, the answer
-  field whole.
+All gates on the production build in headed Chromium, against real hubs.
+Gates 1-7 (chat): 229 ok, 0 failed, with a paired novad stopped (no seat
+connected); CLS 0 and INP 16 ms. Gates 8-10, against an agent runtime with
+scripted workers: 98 ok, 0 failed.
+- 8 layout: six views at ten sizes, 1440x1200 to 568x320: at most one scroll
+  region, nothing past the edge, the answer field whole. 44px targets wherever
+  the phone layout shows. A phone on its side (844x390) gets the desktop
+  layout; there Pause, Resume, Stop and the stop question are 44px on a touch
+  screen. The answer field's Send, shared with chat, and the navigation are
+  not, and neither is checked.
 - 9 contrast, light and dark, phone and desktop: lowest 5.55:1 (the badge).
-- 10 CLS 0 and INP at most 24 ms: live updates, a run paused and one stopped
-  from elsewhere, the hub going away, the owner's own pause and stop, an answer
-  typed. Before rows held their place, a stopped family of three measured CLS
-  0.354 on a phone; after, at most 0.0023.
+- 10 CLS 0 and INP at most 16 ms: live updates, a run paused and a family
+  stopped from elsewhere, the hub going away, the owner's own pause and stop,
+  an answer typed. Before rows held their place, a stopped family of three
+  measured CLS 0.354 on a phone.
 - The event stream stayed open through 75 quiet seconds (the hub's
-  keep-alives), against the client's 50 s limit.
+  keep-alives), against the client's 50 s limit. Dev build, before review 1.
 
 Screenshots (`shoot-activity.js`). Real hub and runtime, scripted workers (the
 runs are made up for the pictures; their states are the runtime's own):
 activity, activity-finished, activity-stop-confirm, activity-paced,
 activity-empty (hub:agents-demo), activity-signed-out, and every `run-*` not
 named `simulated`: running, coordinator, question, usage limit, paused by the
-owner, preempted, seat resting, succeeded, failed at its budget, stopped.
+owner, preempted, seat resting, succeeded, failed at its budget, stopped,
+signing out with an answer typed.
 
 Simulated with `page.route` (`*-simulated-*`): loading, runtime absent (404),
 error (503), hub away (cold and with a last known list), not the owner (403),
-a pause and an answer whose outcome is unknown, an answer refused, a run that
-stopped waiting while an answer was typed, a run that ended while the list was
-open (Sort). A hub killed and restarted was
-walked for real on the demo hub, without screenshots.
+a pause and an answer whose outcome is unknown, a lost answer that most likely
+arrived, an answer refused, a run that stopped waiting or asked something else
+while an answer was typed, a run that ended (Sort) or started (New) while the
+list was open.
+
+Every chat scene above was retaken with the Activity destination showing, on
+the production build: the same states, on new hubs through a proxy that drops
+connections. In hub-offline-*, chat-unconfirmed-* and seat-hub-unreachable the
+hub runs and the proxy (or, for hub-offline-cold, the browser) refuses to reach
+it.

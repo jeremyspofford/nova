@@ -1,6 +1,6 @@
 // The Activity view's screenshots, with shoot() from shoot.js (paste both).
-// shootActivity(page, hub, { token, base, out }), once per hub, the console's
-// dev server pointed at that hub:
+// shootActivity(page, hub, { token, base, out }), once per hub, the console
+// pointed at that hub:
 //   "mixed"  a hub with one run per state (perf.md "Activity" lists them)
 //   "paced"  a hub whose daily background budget is used up
 //   "empty"  a hub with the agent runtime and no runs (hub:agents-demo)
@@ -43,6 +43,15 @@ async function shootActivity(page, hub, { token, base, out, only }) {
   for (const [name, s] of [["succeeded", "succeeded"], ["failed", "failed"], ["stopped", "cancelled"]]) await scene(`run-${name}`, `#activity/${status(s)}`);
   await scene("run-not-found", "#activity/no-such-run");
   await scene("activity-signed-out", "#activity", { token: null });
+
+  await scene("run-sign-out", `#activity/${question}`, {
+    prepare: async () => {
+      await page.fill("textarea", "Count the four records only.");
+      await page.evaluate(() => { location.hash = "#sessions"; });
+      await page.click("button[aria-label='Sign out of the hub']");
+      await wait(300);
+    },
+  });
 
   // Simulated failures.
   const answer = (code, error) => (r) => r.fulfill({ status: code, contentType: "application/json", body: JSON.stringify({ error: { message: "simulated", retryable: false, ...error } }) });
@@ -97,6 +106,49 @@ async function shootActivity(page, hub, { token, base, out, only }) {
       });
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
       await wait(900);
+    },
+  });
+  // The list as the hub would give it after `change`.
+  const then = async (change) => {
+    await page.route(list, async (r) => {
+      const res = await r.fetch();
+      const body = await res.json();
+      change(body.agents);
+      await r.fulfill({ response: res, json: body });
+    });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await wait(900);
+  };
+  const at = (agents) => agents.find((v) => v.run.id === question);
+  // The run asks something else while an answer is typed.
+  await sim("run-question-changed", `#activity/${question}`, {
+    prepare: async () => {
+      await page.fill("textarea", "Count the four records only.");
+      await then((agents) => Object.assign(at(agents).run, { parkedQuestion: "Should the drafts folder be deleted as well?", updatedAt: new Date().toISOString() }));
+    },
+  });
+  // An answer's outcome is lost, and the list then shows the run going on.
+  await sim("run-answer-likely", `#activity/${question}`, {
+    routes: [["**/api/agents/*/answer", async (r) => { await page.route("**/api/**", (x) => x.abort()); await r.abort("connectionreset"); }]],
+    prepare: async () => {
+      await type("Count the four records only.");
+      await page.unroute("**/api/**");
+      await then((agents) => {
+        Object.assign(at(agents).run, { status: "running", updatedAt: new Date().toISOString() });
+        delete at(agents).run.parkedQuestion;
+        at(agents).doing = "counted 1 of 4 files";
+      });
+    },
+  });
+  // A run starts while the list is open: it goes under New, at the end.
+  await sim("activity-new", "#activity", {
+    prepare: async () => {
+      await then((agents) => {
+        const v = structuredClone(agents.find((x) => x.run.id === running));
+        Object.assign(v.run, { id: "run-made-up-new", goal: "Count every file under tests", createdAt: new Date().toISOString() });
+        agents.push(v);
+      });
+      await end();
     },
   });
   return done;

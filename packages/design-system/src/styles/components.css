@@ -920,6 +920,8 @@ html, body {
   .nova-notice-action { flex-basis: 100%; padding-left: 24px; }
 }
 
+.nova-header-meta[data-one-line] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- Short phone windows ----------
    A phone on its side (667x375, 740x360, 568x320) or a phone with little
    height (390x500): the frame gives the content more room. The tab bar is

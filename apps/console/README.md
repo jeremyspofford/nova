@@ -125,17 +125,30 @@ spent, with pause, resume, stop and answer. Reference: Things 3.
   tab, and a poll (4 s on Activity, 15 s elsewhere) each fetch the list again.
   When a refresh fails, or the list is older than 35 s, the header says "Last
   known" and when, times stop, the controls are off and the badge goes.
-- **Nothing moves by itself**: while the list is open a run that ends or asks
-  something changes its words in place (a Stop button never moves under a
-  finger). The header then offers Sort; leaving and coming back sorts too.
+- **Rows hold their place** while the list is open: a run that ends or asks
+  something changes its words where it is, a run the hub no longer lists says
+  so, and a run that starts goes under "New" at the end. The header offers Sort
+  or Show new; leaving and coming back sorts too. What can still move: the
+  stop question and a refusal open under their own row, and on a phone a row's
+  line may take a second line, so the rows below shift by that much. The view
+  never scrolls or moves the focus by itself.
 - **Pause, resume, stop**: only what the run's state allows. Stop asks first,
   in place, and says how many subagents stop with it. When the answer is lost,
   "not confirmed yet" until the hub's list says what happened. A refusal
   (403: only the owner) is said under the run.
 - **Answering**: the text leaves the field only once the hub has accepted it.
-  Refused: "Not sent". Lost: the console asks for the run; unchanged is "Not
-  sent", anything else "Not confirmed". If the run stops waiting meanwhile,
-  the text stays until "Discard my text".
+  Refused: "Not sent". Lost: "Not confirmed", and every list after that is
+  checked until the run has moved on; the console then says it most likely has
+  the answer.
+- **An answer belongs to its question**: typed text is kept with the question
+  it was typed under (its words and the run's `updatedAt`). When the run asks
+  something else, the text stays but cannot be sent until "It still fits" or
+  "Discard my text". The hub gives a question no id, and `updatedAt` also
+  changes when a finished subagent's spend is added to its coordinator, so the
+  console sometimes asks when nothing changed. It cannot rule out a question
+  that changes while the answer is on its way.
+- **Signing out** forgets typed answers, after a warning. A sign-in that ran
+  out (401) keeps them.
 
 ## Screenshots and gates
 

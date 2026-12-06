@@ -55,7 +55,8 @@
 //    routes aborted, a running run's page, and a waiting run's page (plain,
 //    and with a 12-line draft and a "Not sent" line): at most one scroll
 //    region, nothing past the main area or the window's width; on phones every
-//    button and link in view is at least 44px tall and buttons 44px wide; the
+//    button and link in view is at least 44px tall and buttons 44px wide (and
+//    Pause, Stop and the like on an 844x390 touch screen); the
 //    answer field is whole, inside the window and unobscured.
 // 9. Activity, contrast >= 4.5:1 for the same views, light and dark.
 // 10. Activity, CLS <= 0.1 and INP <= 200ms, desktop and phone: 12 s of live
@@ -213,6 +214,22 @@ async (page, opts = {}) => {
         result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} ${name}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
         await done();
       }
+    }
+    // A phone on its side is wider than the phone layout, and still a finger.
+    if (run(8)) {
+      const touch = await page.context().browser().newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+      const p = await touch.newPage();
+      await p.goto(base);
+      await p.evaluate((t) => sessionStorage.setItem("nova-hub-token", t), token);
+      for (const hash of ["#activity", `#activity/${running.run.id}`]) {
+        await p.goto(base + hash);
+        await p.reload();
+        await p.waitForTimeout(900);
+        const small = await p.locator(".nova-activity-actions button, .nova-actions button").evaluateAll((els) => els.map((el) => [el.getBoundingClientRect(), el.getAttribute("aria-label") ?? el.textContent]).filter(([r]) => r.width < 43.5 || r.height < 43.5).map(([r, name]) => `${r.width}x${r.height} ${name}`));
+        if (small.length > 0) result.activityFailures++;
+        result.activity.push(`${small.length === 0 ? "ok  " : "FAIL"} 844x390 touch ${hash}${small.length > 0 ? `: small ${small.join("; ")}` : ""}`);
+      }
+      await touch.close();
     }
     for (const theme of run(9) ? ["light", "dark"] : []) {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
