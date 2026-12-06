@@ -1,16 +1,36 @@
 // Contract semver check (rule 4, docs/architecture/14-repo-structure-and-contracts.md):
-// "A breaking change to a port = major version bump + an ADR in docs/adr/."
+// "A breaking change to a port = major version bump + an ADR in docs/adr/.
+// Old adapters keep working against the old contract during a deprecation
+// window."
 //
 // Compares each contracts module's committed API snapshot on this branch with
 // the base branch:
 //   - unchanged API      -> version must not change
-//   - lines only added   -> version must go up (minor or major)
-//   - any line removed or changed, or the module deleted -> breaking:
-//                           major version up AND a new docs/adr/*.md in the diff
-// A line-level diff is deliberately conservative: renaming a field reads as a
-// removal, so it is treated as breaking. Adding a required member to a port
-// interface is not caught here; typechecking every adapter against the new
-// port catches that.
+//   - additive change    -> version must go up (minor or major)
+//   - breaking change    -> major version up AND a new docs/adr/*.md in the diff
+//   - module removed     -> allowed only when the BASE snapshot already marks
+//                           the module deprecated, AND a new ADR is in the diff
+//   - module newly deprecated -> additive (minor bump) AND a new ADR
+//
+// Breaking means: any line removed or changed (a line-level diff is
+// deliberately conservative: renaming a field reads as a removal), or a
+// REQUIRED member added inside an interface or an object type (`type X = {`),
+// at any nesting depth, because every adapter implementing that type stops
+// compiling. Optional members (`name?:`, `name?(`), comments and JSDoc, and
+// members added to a class body stay additive.
+//
+// Deprecating a module: put this block at the very top of the contract file,
+// directly above the first exported declaration:
+//
+//   /**
+//    * @module
+//    * @deprecated <what replaces it>, see docs/adr/NNNN-....md
+//    */
+//
+// TypeScript keeps it in the emitted declarations, so the snapshot in
+// contracts/api/ starts with it; isDeprecatedModule() reads exactly that. The
+// `@module` tag is what tells a module-level deprecation apart from a
+// deprecation of the first declaration only.
 //
 // Usage: node infra/ci/contract-semver.ts [base-ref]   (default origin/main)
 
@@ -46,6 +66,101 @@ export function removedLines(before: string, after: string): string[] {
   return removed;
 }
 
+/**
+ * True when the snapshot opens with a module-level deprecation: its first
+ * non-blank content is a JSDoc block carrying both `@module` and
+ * `@deprecated` tags.
+ */
+export function isDeprecatedModule(snapshot: string): boolean {
+  const m = /^\s*\/\*\*([\s\S]*?)\*\//.exec(snapshot);
+  if (!m) return false;
+  const body = m[1]!;
+  return /(^|\s)@module\b/.test(body) && /(^|\s)@deprecated\b/.test(body);
+}
+
+type BlockKind = "interface" | "object" | "class" | "other";
+
+const isCommentLine = (t: string): boolean =>
+  t.startsWith("/*") || t.startsWith("*") || t.startsWith("//");
+
+/** What kind of block a line ending in `{` opens, given the enclosing block. */
+function openedKind(line: string, parent: BlockKind | undefined): BlockKind {
+  const t = line.replace(/^[}\s]+/, "");
+  if (/(^|\s)interface\s/.test(t)) return "interface";
+  if (/(^|\s)class\s/.test(t)) return "class";
+  if (/(^|\s)type\s+[\w$]+[^=]*=/.test(t)) return "object";
+  if (/^[|&]/.test(t)) return parent === undefined ? "other" : parent; // `} | {` continues a union arm
+  if (parent === "interface" || parent === "object") return "object"; // nested object type
+  return "other";
+}
+
+/**
+ * Splits a snapshot into (context, line) entries. The context is the chain of
+ * lines that opened each enclosing block, so the same line inside two
+ * different interfaces counts as two different members, and reordering does
+ * not read as a change. `memberOf` is the kind of the innermost block.
+ */
+export function entries(
+  snapshot: string,
+): { key: string; context: string; line: string; memberOf: BlockKind | undefined }[] {
+  const out: { key: string; context: string; line: string; memberOf: BlockKind | undefined }[] = [];
+  const stack: { opener: string; kind: BlockKind }[] = [];
+  for (const raw of snapshot.split("\n")) {
+    const t = raw.trim();
+    if (!t) continue;
+    const context = stack.map((b) => b.opener).join(" > ");
+    if (isCommentLine(t)) {
+      out.push({ key: `${context} | ${t}`, context, line: t, memberOf: undefined });
+      continue;
+    }
+    const memberOf = stack.at(-1)?.kind;
+    out.push({ key: `${context} | ${t}`, context, line: t, memberOf });
+    let popped: BlockKind | undefined;
+    for (const ch of t) {
+      if (ch !== "}") break;
+      popped = stack.pop()?.kind ?? popped;
+    }
+    if (t.endsWith("{")) stack.push({ opener: t, kind: openedKind(t, popped ?? stack.at(-1)?.kind) });
+  }
+  return out;
+}
+
+/** An added line that is a required member (not optional, not a brace or comment). */
+function isRequiredMember(line: string): boolean {
+  if (line.startsWith("}")) return false;
+  const optional = /^(readonly\s+)?(["']?[\w$#-]+["']?|\[[^\]]+\])\?\s*[:(<]/;
+  return !optional.test(line);
+}
+
+/**
+ * Lines added inside an interface or object type (at any depth) that declare
+ * a required member. Each one breaks every implementer of that type.
+ *
+ * Only blocks that already existed on the base count: the members of a newly
+ * added type break nobody (nothing implements it yet). If the new type is
+ * then used as a required member of an existing type, that member line is
+ * itself flagged.
+ */
+export function addedRequiredMembers(before: string, after: string): string[] {
+  const counts = new Map<string, number>();
+  const contexts = new Set<string>();
+  for (const e of entries(before)) {
+    counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+    contexts.add(e.context);
+  }
+  const added: string[] = [];
+  for (const e of entries(after)) {
+    const n = counts.get(e.key) ?? 0;
+    if (n > 0) {
+      counts.set(e.key, n - 1);
+      continue;
+    }
+    if (!contexts.has(e.context)) continue; // inside a block that is new in this change
+    if ((e.memberOf === "interface" || e.memberOf === "object") && isRequiredMember(e.line)) added.push(e.line);
+  }
+  return added;
+}
+
 export interface Side {
   snapshots: Map<string, string>;
   versions: Record<string, string>;
@@ -65,7 +180,16 @@ export function semverProblems(base: Side, head: Side, adrAdded: boolean): strin
 
     if (before === undefined) continue; // new module: contract-api.ts checks it has a version
     if (after === undefined) {
-      if (!adrAdded) problems.push(`${id}: module removed (breaking) — add an ADR in docs/adr/`);
+      if (!isDeprecatedModule(before)) {
+        problems.push(
+          `${id}: module removed without a deprecation window. Removal takes two PRs: ` +
+            `(1) deprecate it — add a \`/** @module @deprecated ... */\` block at the top of the file, ` +
+            `bump its version minor, add an ADR; (2) after that is merged and the window has passed, ` +
+            `remove it in a later PR with another ADR`,
+        );
+      } else if (!adrAdded) {
+        problems.push(`${id}: removing a deprecated module needs an ADR in docs/adr/`);
+      }
       continue;
     }
     if (vBefore === undefined || vAfter === undefined) continue; // reported by contract-api.ts
@@ -76,23 +200,29 @@ export function semverProblems(base: Side, head: Side, adrAdded: boolean): strin
       continue;
     }
     const removed = removedLines(before, after);
-    if (removed.length > 0) {
+    const required = addedRequiredMembers(before, after);
+    if (removed.length > 0 || required.length > 0) {
+      const what =
+        removed.length > 0
+          ? `${removed.length} line(s) removed or changed. First removed line: ${removed[0]!.trim()}`
+          : `required member added to an interface or object type, which breaks every implementer. ` +
+            `First added: ${required[0]!} (make it optional to keep the change additive)`;
       if (parse(vAfter)[0] <= parse(vBefore)[0]) {
-        problems.push(
-          `${id}: breaking change (${removed.length} line(s) removed or changed) needs a major bump; ` +
-            `${vBefore} -> ${vAfter}. First removed line: ${removed[0]!.trim()}`,
-        );
+        problems.push(`${id}: breaking change needs a major bump; ${vBefore} -> ${vAfter}. ${what}`);
       }
       if (!adrAdded) problems.push(`${id}: breaking change needs an ADR in docs/adr/`);
     } else if (cmp <= 0) {
       problems.push(`${id}: API grew but version did not go up (${vBefore} -> ${vAfter}); bump minor`);
+    }
+    if (!isDeprecatedModule(before) && isDeprecatedModule(after) && !adrAdded) {
+      problems.push(`${id}: deprecating a module needs an ADR in docs/adr/ (what replaces it, the window)`);
     }
   }
   return problems;
 }
 
 function git(args: string[]): string {
-  return execFileSync("git", args, { encoding: "utf8" });
+  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
 function readBase(ref: string): Side {
