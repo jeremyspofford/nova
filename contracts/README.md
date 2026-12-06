@@ -8,7 +8,7 @@ Background: `docs/architecture/14-repo-structure-and-contracts.md`.
 | Folder | What lives there |
 |---|---|
 | `schemas/` | JSON Schemas (draft 2020-12), the cross-language truth: service manifest, package manifest, skill manifest, memory record, journal entry, run, error wire form, and `common` (namespace, approval tier, provenance, permissions, service health, budget envelope). |
-| `events/` | Event-bus envelope and the first event types (`service.health-changed`, `agent.spawned`, `agent.finished`, `memory.written`, `memory.deleted`), also as schemas. |
+| `events/` | Event-bus envelope (the base, never publishable on its own), the first event types (`service.health-changed`, `agent.spawned`, `agent.finished`, `memory.written`, `memory.deleted`) as the `BaseEvent` union, and `known.ts`: the known types and the fail-closed lookup every event validator uses. |
 | `errors/` | The error taxonomy every port returns instead of vendor errors (`NovaTimeoutError`, `NovaUpstreamError`, ...) and `Result<T>`. |
 | `ports/` | One file per capability interface. `primitives.ts` re-exports what every port uses. Ports are added one at a time, right before their first adapter. |
 | `api/` | Committed API snapshots (generated, do not edit). |
@@ -34,13 +34,72 @@ JSON Schema and fails on anything else. Every schema a `$ref` points at needs a
 
 A state machine in a schema is written as a discriminated object union: an
 object with the shared `properties` plus a `oneOf` whose branches only narrow
-them (each fixes a shared required property with a distinct `const`, may
-forbid a property with `false` or require more). The generator emits one TS
-union member per branch, so the TS type rejects the same states the schema
-does (`DeletionState` in `memory-record.schema.json` is the example).
+them (fix a property with `const` or an `enum` subset, forbid one with
+`false`, narrow a nested object's properties, require more). The branches
+must exclude each other: they differ on a required property's values, or one
+requires a property another forbids. The generator emits one TS union member
+per branch, so the TS type rejects the same states the schema does
+(`DeletionState` in `memory-record.schema.json` is the example). Independent
+rules go in `allOf` as several `oneOf` groups, and the TS type is their
+product (`Run` in `run.schema.json`: one group by status, one by kind).
+
+A union of closed objects (a `oneOf` of `$ref`s to objects with
+`additionalProperties: false`, like `MemoryRecord`) must name every property
+of every member in every member, `false` where a member forbids it; `false`
+generates `?: never`. TS checks excess properties loosely across a union, so
+without it `{ ...live, deletion: deleted }` would typecheck as a tombstone.
+The generator throws if a member leaves a property out.
+
+An object that composes a base with `allOf: [{ "$ref": base }]` and
+redeclares some of its properties replaces them (`Omit<Base, "type" |
+"payload"> & { ... }`), so the envelope's open `payload` cannot widen an
+event's closed one. A redeclared property must narrow the base one: the
+same JSON type, values inside the base's enum and passing its pattern,
+length and range, and not an object or array whose shape (properties,
+closedness, items, length) the base constrains. It keeps the base's
+required-ness. A `required` key next to `allOf` must be declared on the
+object itself or already required by a member.
+
+`if` / `then` / `else` are not supported: a TS type cannot follow a
+conditional, so the schema would reject values its type accepts. Write the
+rule as a union instead.
+
+The generator also throws, rather than generate a type that says something
+else than the schema, on:
+
+- an `allOf` member with no `type` or `$ref` (a member that only adds
+  `required` or a `const` would be missing from the type);
+- `minItems` / `maxItems` in a union branch over a `$ref` base property
+  (the referenced type is used as it is; an array with `minItems` and no
+  `items` generates a non-empty tuple of `unknown`);
+- `properties` / `required` / `additionalProperties` without `"type":
+  "object"`, or `items` without `"type": "array"` (the schema would accept any
+  other type, the type would be `unknown`);
+- a plain `oneOf` / `anyOf` whose members can overlap: members must differ in
+  JSON type, in their `const`/`enum` values, or (objects in the same file) on
+  a required property's values / one requiring what the other forbids;
+- `allOf` over a closed base (`additionalProperties: false`) that adds a
+  property or requires one the base does not declare, and
+  `additionalProperties: false` next to `allOf` (both reject every value).
+
+A closed empty object generates `Record<string, never>` (`{}` would accept
+any non-nullish value).
 
 Manifests are validated at runtime by `packages/shared/src/manifest-validator.ts`
 (it needs Ajv, so it cannot live here).
+
+## Events fail closed
+
+An event bus validates every event against its **type's own schema** and
+refuses an event whose type has none; it never checks an event against the
+envelope alone (the envelope's payload is open). `eventSchemaRef(type,
+registered)` in `events/known.ts` is that lookup: a core type resolves to its
+`BaseEvent` member schema, an extension type to the schema registered for it,
+anything else to `undefined` (refuse). Publishers take `BaseEvent`, not
+`EventEnvelope`. An adapter, service or package that emits its own event type
+declares it in its manifest's `events` (`{ type, schema }`) and ships the
+schema; the installer registers it, and it can never replace a core type.
+ADR 0001 has the reasoning.
 
 ## Package trust and signatures
 
@@ -56,12 +115,38 @@ unsigned at all is a pending owner decision.
 
 ## Error details
 
-`NovaError` details are sanitised when an error is built, when it is
-serialised (`toWire()`), and when one is received (`fromWire()`): every string
-goes through `redactSecrets`, values under secret-looking keys (password,
-secret, token, api key, authorization, cookie, credential, private key,
-session) become `"[redacted]"`, and depth, size and string length are capped.
-This is a backstop; adapters must still never put credentials in an error.
+Details **fail closed**. Each error code names the detail keys it may carry
+and the type of each (`ERROR_DETAIL_RULES` / `ERROR_DETAIL_KEYS` in
+`errors/errors.ts`, e.g. `timeout` -> `timeoutMs`, `upstream-error` -> `cause:
+{ service, status, summary }`, `unavailable` -> nothing). Every other key is
+dropped, whatever it holds, when an error is built, when it is serialised
+(`toWire()`) and when one is received (`fromWire()`); the constructors take
+no free-form details at all. The wire schema says the same: a `oneOf` on
+`code` allows each code only its own keys (a test keeps it in step with
+`ERROR_DETAIL_RULES`), so another language's error is rejected the same way.
+Identifier fields (`namespace`, `capability`, `cause.service`) must match the
+schema's `Namespace` / `CapabilityId` / `Identifier` pattern, or they are
+dropped. Adding a key is a contract change.
+
+Why an allow-list: pattern redaction can never recognise every credential,
+and it cannot recognise the owner's text at all, so it is not what keeps
+details clean. It is still applied on top: allowed strings go through
+`redactSecrets` and a length cap, and the typed fields (`info.namespace`,
+`issues[].path`, `upstream.service`, `capability`) are read back from the
+cleaned details. Messages are free text and only pattern-redacted
+(`redactSecrets`: PEM/PGP keys, auth headers, `name=value` secrets including
+JSON-escaped ones, credential query parameters (`key=`, OAuth `code=`, Firebase
+`auth=`) and an opaque `code=` after a space, PINs, multi-word passwords after `:` or `=`, a secret word
+followed by an opaque-looking value (`the token is 9f8e7d6c`), well-known token
+prefixes, Telegram bot tokens, webhook URLs, URL passwords including ones with
+`/` or `@`); every pattern is linear-time. `fromWire()` never throws on malformed input and maps an
+unknown code to `NovaUpstreamError` with no details. Adapters must never put
+credentials or content in an error message.
+
+`sanitizeDetails` (generic: plain JSON, size caps, secret-looking keys such as
+`apiKeys`, `pinCode`, `seedPhrase`, `webhookUrl`, `dsn` redacted, `__proto__`
+/ `constructor` / `prototype` keys skipped) runs before the allow-list and is
+exported for other structured logs.
 
 ## Ports and their first adapters
 

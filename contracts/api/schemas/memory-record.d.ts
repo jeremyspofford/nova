@@ -26,7 +26,7 @@ export interface DeletingState {
     requestedBy: Actor;
     completedAt?: never;
     /** Targets the deletion has not reached yet. */
-    pending: DeletionTarget[];
+    pending: [DeletionTarget, ...DeletionTarget[]];
 }
 /** Gone from every target: nothing pending, and a completion time. */
 export interface DeletedState {
@@ -39,10 +39,17 @@ export interface DeletedState {
 }
 /** Where a deletion is. One of two states, told apart by 'state'. */
 export type DeletionState = DeletingState | DeletedState;
-/** Tombstone. No content survives deletion. */
+/** Tombstone. No content survives deletion. Every live-only field is named here as forbidden (false), so the generated TS type forbids it too: a deleted record that keeps a body, title, path, tags, hash, provenance or update time does not typecheck. */
 export interface DeletedMemoryRecord {
     id: MemoryRecordId;
     namespace: Namespace;
+    path?: never;
+    title?: never;
+    body?: never;
+    tags?: never;
+    contentSha256?: never;
+    provenance?: never;
+    updatedAt?: never;
     deletion: DeletionState;
 }
 /** One memory. Files are truth: a live record is the content and metadata of one plain file in its namespace's memory folder. Provenance on every memory. Real deletion: a deleted record keeps no content, title, tags or provenance, only what is needed to propagate the delete to indexes, graph, sync peers and future backups. */
@@ -127,7 +134,7 @@ export declare const memoryRecordSchema: {
         };
         readonly DeletedMemoryRecord: {
             readonly title: "DeletedMemoryRecord";
-            readonly description: "Tombstone. No content survives deletion.";
+            readonly description: "Tombstone. No content survives deletion. Every live-only field is named here as forbidden (false), so the generated TS type forbids it too: a deleted record that keeps a body, title, path, tags, hash, provenance or update time does not typecheck.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["id", "namespace", "deletion"];
@@ -138,6 +145,13 @@ export declare const memoryRecordSchema: {
                 readonly namespace: {
                     readonly $ref: "common.schema.json#/$defs/Namespace";
                 };
+                readonly path: false;
+                readonly title: false;
+                readonly body: false;
+                readonly tags: false;
+                readonly contentSha256: false;
+                readonly provenance: false;
+                readonly updatedAt: false;
                 readonly deletion: {
                     readonly $ref: "#/$defs/DeletionState";
                 };

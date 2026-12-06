@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nova.invalid/contracts/events/base-events.schema.json",
   "title": "BaseEvent",
-  "description": "The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and payload.",
+  "description": "The first events the hub needs: service health status, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
   "oneOf": [
     { "$ref": "#/$defs/ServiceHealthChangedEvent" },
     { "$ref": "#/$defs/AgentSpawnedEvent" },
@@ -13,53 +13,77 @@
   "$defs": {
     "ServiceHealthChangedPayload": {
       "title": "ServiceHealthChangedPayload",
+      "description": "A service's health status changed. Statuses and capability ids only: no health message (free text that can quote a failing request); read it from the service's health() when needed.",
       "type": "object",
       "additionalProperties": false,
       "required": ["serviceId", "previous", "current"],
       "properties": {
         "serviceId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" },
         "previous": { "$ref": "../schemas/common.schema.json#/$defs/HealthStatus" },
-        "current": { "$ref": "../schemas/common.schema.json#/$defs/ServiceHealth" }
+        "current": { "$ref": "../schemas/common.schema.json#/$defs/HealthStatus" },
+        "missingCapabilities": {
+          "description": "Optional capabilities unavailable now, so core can degrade gracefully.",
+          "type": "array",
+          "items": { "$ref": "../schemas/common.schema.json#/$defs/CapabilityId" },
+          "maxItems": 64,
+          "uniqueItems": true
+        }
       }
     },
     "AgentSpawnedPayload": {
       "title": "AgentSpawnedPayload",
       "type": "object",
       "additionalProperties": false,
-      "required": ["runId", "kind", "goal", "approvalTier", "budget"],
+      "description": "A background run started. No goal: the goal is the owner's words and lives in the run record (read it through runId), which is deleted with the run.",
+      "required": ["runId", "kind", "approvalTier", "budget"],
       "properties": {
-        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "runId": { "$ref": "../schemas/run.schema.json#/$defs/RunId" },
         "kind": { "type": "string", "enum": ["subagent", "worker", "scheduled", "idle"] },
-        "goal": { "type": "string", "minLength": 1, "maxLength": 2048 },
-        "parentRunId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "parentRunId": { "$ref": "../schemas/run.schema.json#/$defs/RunId" },
         "approvalTier": { "$ref": "../schemas/common.schema.json#/$defs/ApprovalTier" },
         "budget": { "$ref": "../schemas/common.schema.json#/$defs/BudgetEnvelope" },
-        "machine": { "type": "string", "minLength": 1, "maxLength": 128 }
-      }
+        "machine": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]+$" }
+      },
+      "oneOf": [
+        { "description": "A subagent names the coordinator run it reports to (as in the run record).", "required": ["parentRunId"], "properties": { "kind": { "const": "subagent" } } },
+        { "properties": { "kind": { "enum": ["worker", "scheduled", "idle"] } } }
+      ]
     },
     "AgentFinishedPayload": {
       "title": "AgentFinishedPayload",
       "type": "object",
       "additionalProperties": false,
+      "description": "A background run finished. No summary and no error text: both live in the run record (read it through runId), which is deleted with the run. A failed run says why by error code only.",
       "required": ["runId", "status", "spentCents"],
       "properties": {
-        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "runId": { "$ref": "../schemas/run.schema.json#/$defs/RunId" },
         "status": { "type": "string", "enum": ["succeeded", "failed", "cancelled"] },
         "spentCents": { "type": "integer", "minimum": 0 },
-        "summary": { "description": "Plain-words result, handed off to the session that asked.", "type": "string", "maxLength": 4096 },
-        "error": { "$ref": "../schemas/nova-error.schema.json" }
-      }
+        "error": {
+          "title": "RunFailure",
+          "description": "Why the run failed: the error code and whether a retry may help. The message and details stay in the run record.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "retryable"],
+          "properties": {
+            "code": { "$ref": "../schemas/nova-error.schema.json#/$defs/NovaErrorCode" },
+            "retryable": { "type": "boolean" }
+          }
+        }
+      },
+      "oneOf": [
+        { "description": "A failed run carries its error code.", "required": ["error"], "properties": { "status": { "const": "failed" } } },
+        { "description": "A run that did not fail has no error.", "properties": { "status": { "enum": ["succeeded", "cancelled"] }, "error": false } }
+      ]
     },
     "MemoryWrittenPayload": {
       "title": "MemoryWrittenPayload",
-      "description": "A memory was created or changed. Carries no content; subscribers read it through the memory port.",
+      "description": "A memory was created or changed. Carries the id only: no content, title, path or provenance (a path and a provenance source ref are free text that can hold what the memory says), so the event log cannot keep anything a later deletion removes (ADR 0001). Subscribers read the memory through the memory port.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["recordId", "path", "provenance"],
+      "required": ["recordId"],
       "properties": {
-        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
-        "provenance": { "$ref": "../schemas/common.schema.json#/$defs/Provenance" }
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
       }
     },
     "MemoryDeletedPayload": {
@@ -69,7 +93,7 @@
       "additionalProperties": false,
       "required": ["recordId", "state"],
       "properties": {
-        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
         "state": { "type": "string", "enum": ["deleting", "deleted"] }
       }
     },

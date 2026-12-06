@@ -13,6 +13,19 @@ export type Semver = string;
 /** A stable machine id: lower-case letters, digits and single hyphens, e.g. 'search-searxng'. */
 export type Identifier = string;
 
+/** An optional port capability, '<port>.<capability>', e.g. 'search.extract'. */
+export type CapabilityId = string;
+
+/** An event-bus event type, '<family>.<event>', lower-case, hyphens inside words, e.g. 'agent.spawned'. */
+export type EventType = string;
+
+/** An event type an adapter, service or package emits, and the JSON Schema of the whole event that ships with it. The installer registers the schema with the bus's event validator; the bus refuses any event whose type has no registered schema (ADR 0001). The schema must compose the envelope and close its payload: identifiers, never the owner's text. */
+export interface EventDeclaration {
+  type: EventType;
+  /** Path of the event's schema file inside the package, e.g. 'events/sync-done.schema.json'. Relative, no '.' or '..' segments. */
+  schema: string;
+}
+
 /** An RFC 3339 date-time with an explicit offset, e.g. '2026-12-05T14:03:00Z'. */
 export type Timestamp = string;
 
@@ -59,7 +72,7 @@ export interface NetworkPermissions {
 }
 
 export interface SecretPermissions {
-  /** Secret references it may ask the secrets broker for. References only; values never appear in a manifest. */
+  /** Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest. The pattern only enforces the shape of a reference (lower case, a '/', no '_' or spaces), which rejects many pasted credentials; it cannot recognise a credential that happens to have that shape, so it is not a secret detector. */
   scope: string[];
 }
 
@@ -86,7 +99,7 @@ export interface ServiceHealth {
   /** Plain-words reason when not healthy. Never contains secrets. */
   message?: string;
   /** Optional capabilities that are currently unavailable, so core can degrade gracefully. */
-  missingCapabilities?: string[];
+  missingCapabilities?: CapabilityId[];
 }
 
 /** Money a unit of work may spend, in integer US cents. A child can never be given more than its parent has left. */
@@ -139,6 +152,44 @@ export const commonSchema = {
       "minLength": 1,
       "maxLength": 64,
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "CapabilityId": {
+      "title": "CapabilityId",
+      "description": "An optional port capability, '<port>.<capability>', e.g. 'search.extract'.",
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "EventType": {
+      "title": "EventType",
+      "description": "An event-bus event type, '<family>.<event>', lower-case, hyphens inside words, e.g. 'agent.spawned'.",
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z]+(-[a-z]+)*(\\.[a-z]+(-[a-z]+)*)+$"
+    },
+    "EventDeclaration": {
+      "title": "EventDeclaration",
+      "description": "An event type an adapter, service or package emits, and the JSON Schema of the whole event that ships with it. The installer registers the schema with the bus's event validator; the bus refuses any event whose type has no registered schema (ADR 0001). The schema must compose the envelope and close its payload: identifiers, never the owner's text.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "schema"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/EventType"
+        },
+        "schema": {
+          "description": "Path of the event's schema file inside the package, e.g. 'events/sync-done.schema.json'. Relative, no '.' or '..' segments.",
+          "type": "string",
+          "minLength": 13,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*\\.schema\\.json$"
+        }
+      }
     },
     "Timestamp": {
       "title": "Timestamp",
@@ -318,12 +369,13 @@ export const commonSchema = {
           ],
           "properties": {
             "scope": {
-              "description": "Secret references it may ask the secrets broker for. References only; values never appear in a manifest.",
+              "description": "Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest. The pattern only enforces the shape of a reference (lower case, a '/', no '_' or spaces), which rejects many pasted credentials; it cannot recognise a credential that happens to have that shape, so it is not a secret detector.",
               "type": "array",
               "items": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 256
+                "minLength": 3,
+                "maxLength": 128,
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)+$"
               },
               "uniqueItems": true
             }
@@ -392,9 +444,9 @@ export const commonSchema = {
           "description": "Optional capabilities that are currently unavailable, so core can degrade gracefully.",
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1
+            "$ref": "#/$defs/CapabilityId"
           },
+          "maxItems": 64,
           "uniqueItems": true
         }
       }

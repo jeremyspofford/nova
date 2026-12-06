@@ -1,6 +1,6 @@
 # Nova — Development Plan (MVP → Production) & Builder Starter Prompts
 
-Written 2026-12-05. Companions: `13-build-vs-integrate-map-v3.md` (v3.2, the spec) and `14-repo-structure-and-contracts.md` (repo structure, ports & adapters).
+Written 2026-12-05; amended 2026-12-06 (operating model: `19-operating-model-fix.md`; interim PWA: Phase 1 item 3a). Companions: `13-build-vs-integrate-map-v3.md` (v3.2, the spec) and `14-repo-structure-and-contracts.md` (repo structure, ports & adapters).
 
 ## Who builds what
 
@@ -19,7 +19,7 @@ Mechanics:
 
 - Work is issued as **milestones**, not tasks. One milestone = one shippable feature, acceptance criteria copied from the spec.
 - Parallel work inside a track is done by that session's own subagents, coordinated by the parent session; the owner never manages subagents directly.
-- Every milestone: work in an isolated worktree → tests (incl. contract suites) pass → PR → the *other* tool's session cross-reviews and merges it (Integrator function) → design changes include screenshots that reach the owner. Nobody merges their own PR.
+- Every milestone: work in an isolated worktree → tests (incl. contract suites) pass → PR → a fresh-context reviewer subagent returns no blocking findings → the builder merges it (gate in `docs/spec/19-operating-model-fix.md`, which overrides the prompts below where they conflict) → design changes include screenshots that reach the owner.
 - Builders continue through milestones autonomously until done, blocked, or the owner says stop. Stopping at each milestone to ask "what's next?" is banned.
 - A question addressed to the owner is a labelled decision item with a plain-words explanation and a concrete example. Builders never answer owner questions for him.
 - Plan recommendations (Dec 2026, check before purchase — tiers/prices change): Claude Max $100/mo (5x) minimum for the primary builder, Ultra $200/mo (formerly Max 20x) during heavy build phases; ChatGPT Plus $20/mo is enough for Codex as cross-checker/second track, Pro $100 (5x) only if Codex becomes a daily parallel builder; Gemini AI Pro $19.99/mo is enough for the reviewer seat — no Ultra tier needed for reviews.
@@ -40,6 +40,7 @@ Definition of done for every item: works in daily use, tests pass (incl. contrac
 1. novad + pairing + Tailscale/Headscale mesh — machines see each other.
 2. Memory as files + journal + retrieval (grep/vector) + Syncthing sync.
 3. Chat console (design-system built) — sessions per machine/agent/project; LiteLLM gateway underneath; Claude/Codex/Gemini/local seats; seat picker that says which seat and why.
+   - **3a.** *(Added 2026-12-06, owner amendment.)* Interim phone client for the early build stages: the console ships as an installable PWA. Sequenced right after the LLM gateway lands and a model reply streams into the console. Web app manifest (name; icons from the owner's Nova icon artwork; theme colours from the design-system tokens only). A service worker caches the app shell so it opens fast and shows the designed offline screen when the hub is unreachable. No offline data sync: the hub is the only source of truth. It works installed from Safari on iOS (Add to Home Screen) and is fully usable at phone size; the designed phone layouts and the one-scroll-region rule already apply. The screenshot gate includes the installed-PWA phone view, light and dark. Tailnet only, behind Nova's existing sign-in: no public exposure, no new auth system. Non-goals: background execution, push-notification promises beyond what the platform allows a PWA, on-phone model fallback; those remain native-app territory. This is interim: the native clients in Phase 3 item 2 remain the end state. See `13-build-vs-integrate-map-v3.md`, Amendments.
 4. Background agent runtime — parallel workers, coordinator, limits, Activity view, checkpoint/resume.
 5. Backup/restore (restic) + recovery page — wipe-and-restore proven in this phase, not later.
 6. First integrations only: Ollama, SearXNG, Vaultwarden, ntfy.
@@ -59,7 +60,7 @@ Definition of done for every item: works in daily use, tests pass (incl. contrac
 ### Phase 3 — Production quality
 
  1. Security hardening — Jev/Noul screener live; skill signing/audit; Langfuse traces + verifier scores; scheduled self-audit.
- 2. Native mobile clients + hub-down fallback tiers (cloud API, then local models).
+ 2. Native mobile clients + hub-down fallback tiers (cloud API, then local models). *(2026-12-06: unchanged by the interim PWA in Phase 1 item 3a; native replaces it here.)*
  3. Marketplace stages 1–2 — external sources, then the Nova catalogue.
  4. Inbound control — Nova as MCP server / A2A agent; scoped tokens; read-only first.
  5. Phone calling (Dograh), remote desktop (RustDesk), finance (Actual Budget), photos (Immich).

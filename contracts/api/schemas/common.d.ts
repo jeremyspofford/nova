@@ -6,6 +6,16 @@ export type ApprovalTier = 0 | 1 | 2 | 3;
 export type Semver = string;
 /** A stable machine id: lower-case letters, digits and single hyphens, e.g. 'search-searxng'. */
 export type Identifier = string;
+/** An optional port capability, '<port>.<capability>', e.g. 'search.extract'. */
+export type CapabilityId = string;
+/** An event-bus event type, '<family>.<event>', lower-case, hyphens inside words, e.g. 'agent.spawned'. */
+export type EventType = string;
+/** An event type an adapter, service or package emits, and the JSON Schema of the whole event that ships with it. The installer registers the schema with the bus's event validator; the bus refuses any event whose type has no registered schema (ADR 0001). The schema must compose the envelope and close its payload: identifiers, never the owner's text. */
+export interface EventDeclaration {
+    type: EventType;
+    /** Path of the event's schema file inside the package, e.g. 'events/sync-done.schema.json'. Relative, no '.' or '..' segments. */
+    schema: string;
+}
 /** An RFC 3339 date-time with an explicit offset, e.g. '2026-12-05T14:03:00Z'. */
 export type Timestamp = string;
 /** Who did something: the owner, an agent, a device, or a service. */
@@ -46,7 +56,7 @@ export interface NetworkPermissions {
     egress: string[];
 }
 export interface SecretPermissions {
-    /** Secret references it may ask the secrets broker for. References only; values never appear in a manifest. */
+    /** Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest. The pattern only enforces the shape of a reference (lower case, a '/', no '_' or spaces), which rejects many pasted credentials; it cannot recognise a credential that happens to have that shape, so it is not a secret detector. */
     scope: string[];
 }
 /** What an installed thing may touch. Default deny: every list is required, and an empty list means none. */
@@ -69,7 +79,7 @@ export interface ServiceHealth {
     /** Plain-words reason when not healthy. Never contains secrets. */
     message?: string;
     /** Optional capabilities that are currently unavailable, so core can degrade gracefully. */
-    missingCapabilities?: string[];
+    missingCapabilities?: CapabilityId[];
 }
 /** Money a unit of work may spend, in integer US cents. A child can never be given more than its parent has left. */
 export interface BudgetEnvelope {
@@ -115,6 +125,41 @@ export declare const commonSchema: {
             readonly minLength: 1;
             readonly maxLength: 64;
             readonly pattern: "^[a-z0-9]+(-[a-z0-9]+)*$";
+        };
+        readonly CapabilityId: {
+            readonly title: "CapabilityId";
+            readonly description: "An optional port capability, '<port>.<capability>', e.g. 'search.extract'.";
+            readonly type: "string";
+            readonly minLength: 3;
+            readonly maxLength: 128;
+            readonly pattern: "^[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*$";
+        };
+        readonly EventType: {
+            readonly title: "EventType";
+            readonly description: "An event-bus event type, '<family>.<event>', lower-case, hyphens inside words, e.g. 'agent.spawned'.";
+            readonly type: "string";
+            readonly minLength: 3;
+            readonly maxLength: 64;
+            readonly pattern: "^[a-z]+(-[a-z]+)*(\\.[a-z]+(-[a-z]+)*)+$";
+        };
+        readonly EventDeclaration: {
+            readonly title: "EventDeclaration";
+            readonly description: "An event type an adapter, service or package emits, and the JSON Schema of the whole event that ships with it. The installer registers the schema with the bus's event validator; the bus refuses any event whose type has no registered schema (ADR 0001). The schema must compose the envelope and close its payload: identifiers, never the owner's text.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["type", "schema"];
+            readonly properties: {
+                readonly type: {
+                    readonly $ref: "#/$defs/EventType";
+                };
+                readonly schema: {
+                    readonly description: "Path of the event's schema file inside the package, e.g. 'events/sync-done.schema.json'. Relative, no '.' or '..' segments.";
+                    readonly type: "string";
+                    readonly minLength: 13;
+                    readonly maxLength: 256;
+                    readonly pattern: "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*\\.schema\\.json$";
+                };
+            };
         };
         readonly Timestamp: {
             readonly title: "Timestamp";
@@ -257,12 +302,13 @@ export declare const commonSchema: {
                     readonly required: readonly ["scope"];
                     readonly properties: {
                         readonly scope: {
-                            readonly description: "Secret references it may ask the secrets broker for. References only; values never appear in a manifest.";
+                            readonly description: "Secret references it may ask the secrets broker for, as '<service>/<name>' (e.g. 'tavily/api-key', 'smtp/main.password'). References only; values never appear in a manifest. The pattern only enforces the shape of a reference (lower case, a '/', no '_' or spaces), which rejects many pasted credentials; it cannot recognise a credential that happens to have that shape, so it is not a secret detector.";
                             readonly type: "array";
                             readonly items: {
                                 readonly type: "string";
-                                readonly minLength: 1;
-                                readonly maxLength: 256;
+                                readonly minLength: 3;
+                                readonly maxLength: 128;
+                                readonly pattern: "^[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)+$";
                             };
                             readonly uniqueItems: true;
                         };
@@ -317,9 +363,9 @@ export declare const commonSchema: {
                     readonly description: "Optional capabilities that are currently unavailable, so core can degrade gracefully.";
                     readonly type: "array";
                     readonly items: {
-                        readonly type: "string";
-                        readonly minLength: 1;
+                        readonly $ref: "#/$defs/CapabilityId";
                     };
+                    readonly maxItems: 64;
                     readonly uniqueItems: true;
                 };
             };

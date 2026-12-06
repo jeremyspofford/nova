@@ -111,8 +111,9 @@ nova/
 │
 ├── tests/
 │   ├── contract/              # one suite per port; CI runs every adapter against its port's suite
+│   ├── schemas/               # contracts/ data schemas vs their generated types (Ajv + tsc); not a port suite
 │   ├── e2e/                   # end-to-end flows against real (dev) services
-│   └── fixtures/              # shared test data, recorded service responses
+│   └── fixtures/              # shared test data, recorded service responses (schemas/: manifest examples)
 │
 ├── infra/
 │   ├── compose/               # dev/local deployment of the integrated services (Docker)
