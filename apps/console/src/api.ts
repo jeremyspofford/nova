@@ -1,6 +1,11 @@
 // The console's only way to the hub: HTTP, through an injected fetch (tests
 // pass their own; the app passes window.fetch). Paths are the hub's own; in
 // development Vite proxies them to the local hub (vite.config.ts).
+//
+// Every request carries the sign-in token as `Authorization: Bearer <token>`
+// (the hub answers 401 without it), and every request with a body says
+// `Content-Type: application/json` (the hub answers 415 otherwise). The
+// token comes from the sign-in screen (auth.ts); the hub never hands it out.
 
 import { readChatStream } from "./sse.ts";
 import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Session, WireError } from "./wire.ts";
@@ -28,8 +33,21 @@ export const problemOf = (e: unknown): HubProblem =>
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+export interface HubClientOptions {
+  /** Prefix for the hub's paths; "" when the page is served next to the hub (or through the dev proxy). */
+  base?: string;
+  /** The sign-in token, read for every request; null when signed out. */
+  token?: () => string | null;
+}
+
 export interface HubClient {
   health(): Promise<Health>;
+  /**
+   * Asks the hub whether it accepts `token` (GET /health with it). Resolves
+   * when it does; rejects with a HubRequestError otherwise: signed-out for a
+   * token it refuses, offline when it does not answer.
+   */
+  checkToken(token: string): Promise<void>;
   seats(query?: { namespace: string }): Promise<SeatsResponse>;
   sessions(): Promise<Session[]>;
   session(id: string): Promise<Session>;
@@ -72,11 +90,20 @@ export async function problemFromResponse(res: Response): Promise<HubProblem> {
   return { kind: "error", status: res.status, error: wire ?? { code: "upstream-error", message: `The hub answered ${res.status} without saying why.`, retryable: false } };
 }
 
-export function createHubClient(fetchImpl: Fetch, base = ""): HubClient {
-  async function call(path: string, init?: RequestInit): Promise<Response> {
+export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}): HubClient {
+  const base = options.base ?? "";
+  async function call(path: string, init?: RequestInit, token = options.token?.() ?? null): Promise<Response> {
     let res: Response;
     try {
-      res = await fetchImpl(base + path, { ...init, headers: { accept: "application/json", ...(init?.body ? { "content-type": "application/json" } : {}), ...init?.headers } });
+      res = await fetchImpl(base + path, {
+        ...init,
+        headers: {
+          accept: "application/json",
+          ...(init?.body ? { "content-type": "application/json" } : {}),
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(init?.headers as Record<string, string> | undefined),
+        },
+      });
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") throw e;
       throw new HubRequestError({ kind: "offline" });
@@ -94,6 +121,9 @@ export function createHubClient(fetchImpl: Fetch, base = ""): HubClient {
 
   return {
     health: () => json<Health>("/health"),
+    async checkToken(token) {
+      await call("/health", undefined, token);
+    },
     seats: (q) => json<SeatsResponse>(q ? `/api/seats?task=chat&namespace=${enc(q.namespace)}` : "/api/seats"),
     sessions: async () => (await json<{ sessions: Session[] }>("/api/sessions")).sessions,
     session: (id) => json<Session>(`/api/sessions/${enc(id)}`),

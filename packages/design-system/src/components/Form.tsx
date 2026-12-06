@@ -13,10 +13,12 @@ export interface FieldProps {
   placeholder?: string;
   autoFocus?: boolean;
   disabled?: boolean;
+  /** "password" hides what is typed: a sign-in token, never shown on screen. */
+  type?: "text" | "password";
 }
 
 /** One labelled text field. The label is always visible; the error says how to fix it. */
-export function Field({ label, name, value, onChange, hint, error, placeholder, autoFocus, disabled }: FieldProps) {
+export function Field({ label, name, value, onChange, hint, error, placeholder, autoFocus, disabled, type = "text" }: FieldProps) {
   const id = `nova-field-${name}`;
   const note = error ?? hint;
   return (
@@ -27,6 +29,7 @@ export function Field({ label, name, value, onChange, hint, error, placeholder, 
       <input
         id={id}
         className="nova-field-input"
+        type={type}
         name={name}
         value={value}
         placeholder={placeholder}

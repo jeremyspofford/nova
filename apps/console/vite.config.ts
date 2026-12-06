@@ -4,9 +4,15 @@ import { defineConfig } from "vite";
 // built-in Oxc transform (as the design system gallery does; no React plugin).
 //
 // The dev proxy sends /api and /health to a hub running on this machine
-// (npm run hub -- --dev-auth, listening on 127.0.0.1:7300). It adds no
-// X-Forwarded-* headers (xfwd is off), so the hub's dev sign-in, which only
-// trusts direct loopback requests, sees the proxy's own loopback connection.
+// (npm run hub -- --dev-auth, listening on 127.0.0.1:7300). The hub's browser
+// guards apply to proxied requests too:
+// - changeOrigin rewrites Host to the hub's own address (any other Host is
+//   refused with 421, against DNS rebinding);
+// - the browser's Origin (this dev server, http://127.0.0.1:5200 or
+//   http://localhost:5200) is passed through, so it must be in the hub's
+//   allowedOrigins (core/hub/composition-root/hub.dev.json lists both).
+// Sign-in is the token the owner pastes on the console's sign-in screen; the
+// proxy adds no credentials of its own.
 // Set NOVA_HUB to point it at another hub.
 const hub = process.env["NOVA_HUB"] ?? "http://127.0.0.1:7300";
 
@@ -18,8 +24,8 @@ export default defineConfig({
     strictPort: true,
     host: "127.0.0.1",
     proxy: {
-      "/api": { target: hub, xfwd: false },
-      "/health": { target: hub, xfwd: false },
+      "/api": { target: hub, changeOrigin: true, xfwd: false },
+      "/health": { target: hub, changeOrigin: true, xfwd: false },
     },
   },
 });

@@ -33,6 +33,15 @@ describe("Field", () => {
   });
 });
 
+describe("Field type", () => {
+  it("is a text field unless asked to hide what is typed", () => {
+    expect(renderToStaticMarkup(createElement(Field, { label: "Project", name: "project", value: "", onChange: noop }))).toContain('type="text"');
+    const secret = renderToStaticMarkup(createElement(Field, { label: "Sign-in token", name: "token", value: "abc", onChange: noop, type: "password" }));
+    expect(secret).toContain('type="password"');
+    expect(secret).toMatch(/autocomplete="off"/i);
+  });
+});
+
 describe("Form", () => {
   it("is a labelled form with its actions under the fields", () => {
     const html = renderToStaticMarkup(createElement(Form, { label: "Start a session", onSubmit: noop, actions: createElement("button", null, "Start"), children: createElement("p", null, "fields") }));

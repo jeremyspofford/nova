@@ -5,10 +5,19 @@ Updated: 2026-12-06
 ## Current milestone
 
 Phase 1 item 3, part B — the console (chat UI). Branch `phase1/console`
-(= `phase1/chat-core` + `phase0/design-system` merged), worktree
-`.worktrees/p1-3-console`. Built by a subagent; committed, not pushed, no PR.
+(PR #8, stacked on `phase1/chat-core` #7; `origin/main` with the merged design
+system #3 merged in), worktree `.worktrees/p1-3-console`.
 
 ### Done in this milestone
+
+- 2026-12-06, adapted to the hub review fixes (#4) and the merged design system:
+  sign-in screen (the owner pastes the dev token the hub printed; checked with
+  the hub, kept in sessionStorage for this tab; a 401 later returns to it with
+  why); every request sends `Authorization: Bearer` and JSON content type;
+  Composer's `SendResult` (the console never queues: `{ notSent }` with the
+  reason, text kept) and per-session `draftKey`; vite proxy rewrites Host and
+  `hub.dev.json` allows the console's dev origins; `Field type="password"` added
+  to the design system. Screenshots and gates re-taken on a real dev hub.
 
 - Merge of `phase0/design-system`: lockfile regenerated; the root `tsconfig.json`
   excludes `packages/design-system/**` (it typechecks itself with jsx + DOM via

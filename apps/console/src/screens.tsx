@@ -4,7 +4,7 @@
 // fetching; these only render what they are given, so every state is
 // testable without a browser.
 
-import { ChevronLeft, CircleAlert, CloudOff, Info, LockKeyhole, Plus, RefreshCw, SquarePen } from "lucide-react";
+import { ChevronLeft, CircleAlert, CloudOff, Info, LockKeyhole, LogIn, LogOut, Plus, RefreshCw, SquarePen } from "lucide-react";
 import {
   Button,
   Composer,
@@ -69,7 +69,7 @@ export function ProblemPanel({ problem, what, onRetry }: { problem: HubProblem; 
         kind="error"
         icon={LockKeyhole}
         title="The hub didn't let this device in"
-        body={`${sentence(problem.message)} Console sign-in isn't built yet. On the hub's own machine, start it with ${DEV_AUTH}.`}
+        body={`${sentence(problem.message)} Sign in again with the token the hub printed when it started.`}
         action={retry}
       />
     );
@@ -95,9 +95,11 @@ export interface SessionsViewProps {
   onOpen: (id: string) => void;
   onNew: () => void;
   onRetry: () => void;
+  /** Forgets the sign-in token on this device. */
+  onSignOut?: () => void;
 }
 
-export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew, onRetry }: SessionsViewProps) {
+export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew, onRetry, onSignOut }: SessionsViewProps) {
   const count = groups.reduce((n, g) => n + g.sessions.length, 0);
   const offline = problem?.kind === "offline";
   const meta = loading
@@ -114,7 +116,12 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
       mark={<Orb state={offline ? "offline" : "idle"} />}
       title="Sessions"
       meta={meta}
-      actions={problem && !hasData ? undefined : <Button variant="quiet" icon={SquarePen} label="New session" onClick={onNew} />}
+      actions={
+        <>
+          {problem && !hasData ? null : <Button variant="quiet" icon={SquarePen} label="New session" onClick={onNew} />}
+          {onSignOut ? <Button variant="quiet" icon={LogOut} label="Sign out of the hub" onClick={onSignOut} /> : null}
+        </>
+      }
     />
   );
   if (loading) {
@@ -175,7 +182,7 @@ export interface ChatViewProps {
   loadProblem: HubProblem | null;
   /** The hub stopped answering (from the regular refresh). */
   hubOffline: boolean;
-  /** Why the last send or delete did not happen (for a send: nothing was stored). */
+  /** Why the last delete did not happen. (A send that did not happen is said under the message field, with the text kept.) */
   actionProblem: ActionProblem | null;
   onSend: SendHandler;
   onDelete: (messageId: string) => Promise<unknown>;
@@ -187,16 +194,25 @@ export interface ChatViewProps {
 }
 
 export interface ActionProblem {
-  action: "send" | "delete";
+  action: "delete";
   problem: HubProblem;
 }
 
-export function actionProblemWords({ action, problem: p }: ActionProblem): string {
-  const lead = action === "send" ? "Not sent" : "Not deleted";
-  const tail = action === "send" ? " Your text is still in the box." : "";
-  if (p.kind === "offline") return `${lead}: the hub is not answering.${tail}`;
-  if (p.kind === "signed-out") return `${lead}: the hub didn't let this device in. ${sentence(p.message)}`;
-  return `${lead}: ${p.error.message}${tail}`;
+export function actionProblemWords({ problem: p }: ActionProblem): string {
+  if (p.kind === "offline") return "Not deleted: the hub is not answering.";
+  if (p.kind === "signed-out") return `Not deleted: the hub didn't let this device in. ${sentence(p.message)}`;
+  return `Not deleted: ${p.error.message}`;
+}
+
+/**
+ * Why a message was not sent, as the Composer shows it ("Not sent — <reason>").
+ * The console does not queue: a message the hub did not store is not sent,
+ * and the Composer keeps the text in the field.
+ */
+export function notSentReason(p: HubProblem): string {
+  if (p.kind === "offline") return "the hub is not answering. Your text is still here; send it again once the hub is back.";
+  if (p.kind === "signed-out") return "the hub didn't let this device in. Sign in again; your text is kept.";
+  return p.error.message;
 }
 
 export function ChatView(p: ChatViewProps) {
@@ -240,7 +256,7 @@ export function ChatView(p: ChatViewProps) {
   const failedId = c.failure?.ownerMessageId ?? null;
   const notices = (
     <>
-      {p.hubOffline ? <OfflineNotice>The hub is not answering. Showing the messages this device already has; sending waits until it is back.</OfflineNotice> : null}
+      {p.hubOffline ? <OfflineNotice>The hub is not answering. Showing the messages this device already has; a message can be sent once it is back.</OfflineNotice> : null}
       {p.actionProblem ? (
         <Notice tone={p.actionProblem.problem.kind === "offline" ? "neutral" : "critical"} icon={p.actionProblem.problem.kind === "offline" ? CloudOff : CircleAlert}>
           {actionProblemWords(p.actionProblem)}
@@ -286,7 +302,7 @@ export function ChatView(p: ChatViewProps) {
       ) : (
         <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${seatLabel} on ${machine} answers in this session.`} />
       )}
-      <Composer placeholder={`Message ${seatLabel}`} hint={`${seatLabel} on ${machine} · ${s.namespace} · ${state.words}`} onSend={p.onSend} />
+      <Composer placeholder={`Message ${seatLabel}`} hint={`${seatLabel} on ${machine} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={`session:${s.id}`} />
     </>
   );
 }
@@ -422,6 +438,63 @@ export function NewSessionView(p: NewSessionViewProps) {
             ) : (
               <Facts items={[{ label: "Nova would pick", value: "Type a namespace to see which seat and why." }]} />
             )}
+          </Section>
+        </Form>
+      </Page>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Sign in
+
+export interface SignInViewProps {
+  token: string;
+  onToken: (v: string) => void;
+  /** Why the token could not be used (shown on the field). */
+  error?: string | undefined;
+  /** Why the owner is here again: the saved token stopped working. */
+  reason?: string | undefined;
+  /** The hub did not answer the check. */
+  offline: boolean;
+  checking: boolean;
+  onSubmit: () => void;
+}
+
+export function SignInView(p: SignInViewProps) {
+  return (
+    <>
+      <Header mark={<Orb state={p.offline ? "offline" : "idle"} />} title="Sign in to the hub" meta="Development sign-in" />
+      {p.offline ? <OfflineNotice>The hub is not answering. Check that it is running, then sign in.</OfflineNotice> : null}
+      {p.reason && !p.offline ? (
+        <Notice icon={LockKeyhole}>{p.reason}</Notice>
+      ) : null}
+      <Page width="reading">
+        <Form
+          label="Sign in to the hub"
+          onSubmit={p.onSubmit}
+          actions={
+            <Button variant="primary" type="submit" icon={LogIn} disabled={p.checking || p.token.trim() === ""}>
+              {p.checking ? "Checking" : "Sign in"}
+            </Button>
+          }
+        >
+          <Field
+            label="Sign-in token"
+            name="token"
+            type="password"
+            value={p.token}
+            onChange={p.onToken}
+            error={p.error}
+            hint={`The hub prints it when it starts with ${DEV_AUTH}, and keeps it in dev-auth-token in its data folder. It changes each time the hub starts.`}
+            autoFocus
+          />
+          <Section title="Where it is kept">
+            <Facts
+              items={[
+                { label: "On this device", value: "In this tab only. Closing the tab forgets it." },
+                { label: "Sent to", value: "Only the hub, with each request." },
+              ]}
+            />
           </Section>
         </Form>
       </Page>

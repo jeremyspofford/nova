@@ -37,6 +37,34 @@ const collect = async (it: AsyncIterable<ChatStreamEvent>) => {
 };
 
 describe("HubClient requests", () => {
+  it("sends the sign-in token as a Bearer header on every request, read fresh each time", async () => {
+    const f = fake(() => json(200, { sessions: [] }));
+    let token: string | null = "tok-1";
+    const client = createHubClient(f.fetch, { token: () => token });
+    await client.sessions();
+    token = "tok-2";
+    await client.sessions();
+    token = null;
+    await client.sessions();
+    const auth = f.calls.map((c) => (c.init?.headers as Record<string, string>)["authorization"]);
+    expect(auth).toEqual(["Bearer tok-1", "Bearer tok-2", undefined]);
+  });
+  it("checkToken asks /health with the candidate token: 401 is signed-out, no answer is offline", async () => {
+    const ok = fake(() => json(200, { status: "healthy" }));
+    await createHubClient(ok.fetch, { token: () => "old" }).checkToken("new");
+    expect(ok.calls[0]).toMatchObject({ url: "/health" });
+    expect((ok.calls[0]!.init?.headers as Record<string, string>)["authorization"]).toBe("Bearer new");
+    const refused = fake(() => json(401, { error: { code: "permission-denied", message: "Sign-in required.", retryable: false } }));
+    expect(await problem(createHubClient(refused.fetch).checkToken("bad"))).toEqual({ kind: "signed-out", message: "Sign-in required." });
+    const down = fake(() => Promise.reject(new TypeError("fetch failed")));
+    expect(await problem(createHubClient(down.fetch).checkToken("x"))).toEqual({ kind: "offline" });
+  });
+  it("a message is posted as JSON with the token", async () => {
+    const f = fake(() => new Response(body([sse("owner-message", { message: ownerMessage }), sse("reply", { message: ownerMessage })]), { status: 200 }));
+    await createHubClient(f.fetch, { token: () => "tok" }).send("s-1", "hi");
+    const h = f.calls[0]!.init?.headers as Record<string, string>;
+    expect(h).toMatchObject({ "content-type": "application/json", authorization: "Bearer tok", accept: "text/event-stream" });
+  });
   it("lists sessions from /api/sessions", async () => {
     const f = fake(() => json(200, { sessions: [session] }));
     expect(await createHubClient(f.fetch).sessions()).toEqual([session]);

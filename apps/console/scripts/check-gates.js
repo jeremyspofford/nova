@@ -1,7 +1,9 @@
 // Layout and performance gates for the real console against a real dev hub.
 // Run through the Playwright MCP (browser_run_code_unsafe, filename=<this
 // file>) while `npm run hub -- --dev-auth` and `npm run dev -w @nova/console`
-// run, with at least one session holding messages.
+// run, with at least one session holding messages. Sign in on the console in
+// this tab first (the sign-in token is kept in the tab's sessionStorage, and
+// every page this script opens is in the same tab).
 //
 // 1. One scroll container per view: at 1440x900, 1100x600 and 390x844, for
 //    Sessions, an open chat, the seat page and Start a session, count the
@@ -12,10 +14,14 @@
 //    (the hub answers that no seat is connected).
 async (page) => {
   const base = "http://127.0.0.1:5200/";
-  const sessions = await page.evaluate(async (b) => (await (await fetch(`${b}api/sessions`)).json()).sessions, base);
+  await page.goto(base + "#sessions");
+  const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
+  if (!token) throw new Error("sign in on the console in this tab first");
+  const get = (u) => page.evaluate(async ([u, t]) => (await fetch(u, { headers: { authorization: `Bearer ${t}` } })).json(), [u, token]);
+  const sessions = (await get(`${base}api/sessions`)).sessions;
   if (sessions.length < 2) throw new Error("start at least two sessions first");
   const counts = [];
-  for (const s of sessions) counts.push((await page.evaluate(async (u) => (await (await fetch(u)).json()).messages.length, `${base}api/sessions/${s.id}/messages`)));
+  for (const s of sessions) counts.push((await get(`${base}api/sessions/${s.id}/messages`)).messages.length);
   const withMessages = sessions[counts.findIndex((n) => n > 0)] ?? sessions[0];
   const other = sessions.find((s) => s.id !== withMessages.id);
   const result = { overflow: [], overflowFailures: 0, perf: [] };

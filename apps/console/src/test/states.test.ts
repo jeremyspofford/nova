@@ -4,7 +4,7 @@ import type { ComponentProps, FunctionComponent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { applyChatEvent, emptyConversation } from "../conversation.ts";
-import { ChatView, NewSessionView, SeatView, SessionsView } from "../screens.tsx";
+import { ChatView, NewSessionView, notSentReason, SeatView, SessionsView, SignInView } from "../screens.tsx";
 import { sessionGroups } from "../view.ts";
 import { NO_SEAT, ownerMessage, seats, session } from "./fixtures.ts";
 
@@ -45,7 +45,11 @@ describe("Sessions states", () => {
   it("signed out (401): says what happened and how to get in", () => {
     const t = text(render(SessionsView, { ...base, problem: { kind: "signed-out", message: "Sign-in required." }, hasData: false }));
     expect(t).toContain("The hub didn't let this device in");
-    expect(t).toContain("npm run hub -- --dev-auth");
+    expect(t).toContain("Sign in again");
+  });
+  it("offers sign-out when signed in", () => {
+    expect(render(SessionsView, { ...base, onSignOut: noop })).toContain('aria-label="Sign out of the hub"');
+    expect(render(SessionsView, base)).not.toContain("Sign out");
   });
   it("ready: grouped by machine with quiet status", () => {
     const html = render(SessionsView, { ...base, groups: sessionGroups([session], seats, { now }) });
@@ -64,7 +68,7 @@ describe("Chat states", () => {
     loadProblem: null,
     hubOffline: false,
     actionProblem: null,
-    onSend: () => true,
+    onSend: () => "sent",
     onDelete: async () => {},
     onBack: noop,
     onNew: noop,
@@ -105,9 +109,13 @@ describe("Chat states", () => {
     expect(t).toContain("The hub is not answering. Showing the messages this device already has");
     expect(t).toContain("What changed on the hub today?");
   });
-  it("a send that never reached the hub: not sent, and the draft is kept", () => {
-    const t = text(render(ChatView, { ...base, actionProblem: { action: "send", problem: { kind: "offline" } } }));
-    expect(t).toContain("Not sent: the hub is not answering. Your text is still in the box.");
+  it("a send that never reached the hub: not sent (never queued), said with the text kept", () => {
+    expect(notSentReason({ kind: "offline" })).toBe("the hub is not answering. Your text is still here; send it again once the hub is back.");
+    expect(notSentReason({ kind: "signed-out", message: "x" })).toContain("Sign in again; your text is kept.");
+    expect(notSentReason({ kind: "error", status: 400, error: { code: "invalid-input", message: "text is required", retryable: false } })).toBe("text is required");
+  });
+  it("a delete that did not happen is a notice", () => {
+    expect(text(render(ChatView, { ...base, conversation: emptyConversation([ownerMessage]), actionProblem: { action: "delete", problem: { kind: "offline" } } }))).toContain("Not deleted: the hub is not answering.");
   });
   it("opening fails while signed out", () => {
     expect(text(render(ChatView, { ...base, loadProblem: { kind: "signed-out", message: "Sign-in required." } }))).toContain("The hub didn't let this device in");
@@ -152,5 +160,27 @@ describe("sentence", () => {
     const { sentence } = await import("../screens.tsx");
     expect(sentence("this hub has no sign-in configured yet (#27)")).toBe("This hub has no sign-in configured yet (#27).");
     expect(sentence("Sign-in required.")).toBe("Sign-in required.");
+  });
+});
+
+describe("Sign in", () => {
+  const base: ComponentProps<typeof SignInView> = { token: "", onToken: noop, offline: false, checking: false, onSubmit: noop };
+  it("asks for the token the hub printed, hidden as typed, and says where it is kept", () => {
+    const html = render(SignInView, base);
+    const t = text(html);
+    expect(t).toContain("Sign in to the hub");
+    expect(t).toContain("npm run hub -- --dev-auth");
+    expect(t).toContain("In this tab only. Closing the tab forgets it.");
+    expect(html).toMatch(/<input[^>]*type="password"[^>]*name="token"/);
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
+  });
+  it("a refused token is an error on the field; a stale one says why the owner is back", () => {
+    const t = text(render(SignInView, { ...base, token: "x", error: "The hub did not accept this token.", reason: "The hub no longer accepts the token this tab had." }));
+    expect(t).toContain("The hub did not accept this token.");
+    expect(t).toContain("The hub no longer accepts the token this tab had.");
+  });
+  it("hub offline: said, not mistaken for a bad token", () => {
+    const t = text(render(SignInView, { ...base, token: "x", offline: true }));
+    expect(t).toContain("The hub is not answering. Check that it is running, then sign in.");
   });
 });

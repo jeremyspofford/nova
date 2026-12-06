@@ -4,13 +4,15 @@
 
 import { MessageSquare } from "lucide-react";
 import { AppShell, SessionList, StatusText } from "@nova/design-system";
-import type { Destination, Status } from "@nova/design-system";
+import type { Destination, SendResult, Status } from "@nova/design-system";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HubClient, HubProblem } from "./api.ts";
 import { problemOf } from "./api.ts";
+import { cleanToken } from "./auth.ts";
+import type { TokenStore } from "./auth.ts";
 import { applyChatEvent, emptyConversation, removeMessage } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
-import { ChatView, NewSessionView, SeatView, SessionsView } from "./screens.tsx";
+import { ChatView, NewSessionView, notSentReason, SeatView, SessionsView, SignInView } from "./screens.tsx";
 import type { ActionProblem } from "./screens.tsx";
 import { IDENTIFIER, NAMESPACE, sessionGroups } from "./view.ts";
 import type { ChatStreamEvent, Health, Pick, Seat, Session } from "./wire.ts";
@@ -50,17 +52,22 @@ interface HubState {
   problem: HubProblem | null;
 }
 
-function useHub(client: HubClient) {
+function useHub(client: HubClient, signedIn: boolean) {
   const [hub, setHub] = useState<HubState>({ sessions: null, seats: [], health: null, problem: null });
   const refresh = useCallback(async () => {
+    if (!signedIn) return;
     try {
       const [health, sessions, seats] = await Promise.all([client.health(), client.sessions(), client.seats()]);
       setHub({ health, sessions, seats: seats.seats, problem: null });
     } catch (e) {
       setHub((h) => ({ ...h, problem: problemOf(e) }));
     }
-  }, [client]);
+  }, [client, signedIn]);
   useEffect(() => {
+    if (!signedIn) {
+      setHub({ sessions: null, seats: [], health: null, problem: null });
+      return;
+    }
     void refresh();
     const t = setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
@@ -87,7 +94,7 @@ function hubFooter(hub: HubState): { status: Status; words: string } {
 }
 
 /** An open session: its messages and the reply in progress. */
-function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive: (id: string | null) => void, afterSend: () => void) {
+function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive: (id: string | null) => void, afterSend: () => void, onProblem: (p: HubProblem) => void) {
   const [conv, setConv] = useState<Conversation>(emptyConversation());
   const [loading, setLoading] = useState(false);
   const [loadProblem, setLoadProblem] = useState<HubProblem | null>(null);
@@ -105,11 +112,13 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
       const messages = await client.messages(id);
       if (current.current === id) setConv(emptyConversation(messages));
     } catch (e) {
-      if (current.current === id) setLoadProblem(problemOf(e));
+      const p = problemOf(e);
+      onProblem(p);
+      if (current.current === id) setLoadProblem(p);
     } finally {
       if (current.current === id) setLoading(false);
     }
-  }, [client, id]);
+  }, [client, id, onProblem]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -118,40 +127,48 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
     if (hubUp && loadProblem?.kind === "offline") void load();
   }, [hubUp, loadProblem, load]);
 
+  // "sent" once the hub has stored the owner's message; otherwise not sent,
+  // with the reason, and the Composer keeps the text. Nothing is queued.
   const send = useCallback(
-    async (text: string): Promise<boolean> => {
-      if (!id) return false;
-      setActionProblem(null);
+    async (text: string): Promise<SendResult> => {
+      if (!id) return { notSent: "no session is open" };
       let stream: AsyncIterable<ChatStreamEvent>;
       try {
         stream = await client.send(id, text);
       } catch (e) {
-        setActionProblem({ action: "send", problem: problemOf(e) });
-        return false;
+        const p = problemOf(e);
+        onProblem(p);
+        return { notSent: notSentReason(p) };
       }
-      return new Promise<boolean>((resolve) => {
+      return new Promise<SendResult>((resolve) => {
         let accepted = false;
+        let problem: HubProblem = { kind: "offline" };
         onLive(id);
         void (async () => {
           try {
             for await (const e of stream) {
               if (current.current === id) setConv((c) => applyChatEvent(c, e));
+              // The hub refused before storing the message: its own words.
+              if (e.type === "error" && !accepted) problem = { kind: "error", status: 200, error: e.error };
               if (e.type === "owner-message" && !accepted) {
                 accepted = true;
-                resolve(true);
+                resolve("sent");
               }
             }
           } catch (e) {
-            if (!accepted && current.current === id) setActionProblem({ action: "send", problem: problemOf(e) });
+            problem = problemOf(e);
           } finally {
             onLive(null);
-            if (!accepted) resolve(false);
+            if (!accepted) {
+              onProblem(problem);
+              resolve({ notSent: notSentReason(problem) });
+            }
             afterSend();
           }
         })();
       });
     },
-    [client, id, onLive, afterSend],
+    [client, id, onLive, afterSend, onProblem],
   );
 
   const del = useCallback(
@@ -162,10 +179,12 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
         await client.deleteMessage(id, messageId);
         setConv((c) => removeMessage(c, messageId));
       } catch (e) {
-        setActionProblem({ action: "delete", problem: problemOf(e) });
+        const p = problemOf(e);
+        onProblem(p);
+        setActionProblem({ action: "delete", problem: p });
       }
     },
-    [client, id],
+    [client, id, onProblem],
   );
 
   return { conv, loading, loadProblem, actionProblem, send, del, reload: load };
@@ -262,6 +281,58 @@ function useNewSession(client: HubClient, active: boolean, suggested: string) {
   };
 }
 
+/** Sign-in: the token the owner pasted, checked with the hub before it is kept. */
+function useSignIn(client: HubClient, tokens: TokenStore) {
+  const [signedIn, setSignedIn] = useState(() => tokens.get() !== null);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [reason, setReason] = useState<string | undefined>(undefined);
+  const [offline, setOffline] = useState(false);
+  const [checking, setChecking] = useState(false);
+
+  const submit = async () => {
+    const token = cleanToken(draft);
+    if (token === "") return;
+    setChecking(true);
+    setError(undefined);
+    setOffline(false);
+    try {
+      await client.checkToken(token);
+      tokens.set(token);
+      setDraft("");
+      setReason(undefined);
+      setSignedIn(true);
+    } catch (e) {
+      const p = problemOf(e);
+      if (p.kind === "offline") setOffline(true);
+      else if (p.kind === "signed-out") setError("The hub did not accept this token. Copy it again from the hub's output; it changes each time the hub starts.");
+      else setError(p.error.message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  /** Forgets the token. `why` is shown on the sign-in screen. */
+  const signOut = useCallback(
+    (why?: string) => {
+      tokens.clear();
+      setReason(why);
+      setSignedIn(false);
+    },
+    [tokens],
+  );
+
+  /** Any 401 means the kept token no longer works (the hub restarted, most often). */
+  const onProblem = useCallback(
+    (p: HubProblem) => {
+      if (p.kind === "signed-out" && tokens.get() !== null) signOut("The hub no longer accepts the token this tab had. It makes a new one each time it starts: sign in with the new one.");
+    },
+    [tokens, signOut],
+  );
+
+  return { signedIn, draft, setDraft: (v: string) => (setDraft(v), setError(undefined)), error, reason, offline, checking, submit, signOut, onProblem };
+}
+
 function useRoute(): [Route, (r: Route) => void] {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
   useEffect(() => {
@@ -277,22 +348,27 @@ function useRoute(): [Route, (r: Route) => void] {
   return [route, go];
 }
 
-export function App({ client }: { client: HubClient }) {
+export function App({ client, tokens }: { client: HubClient; tokens: TokenStore }) {
   const [route, go] = useRoute();
-  const { hub, refresh } = useHub(client);
+  const auth = useSignIn(client, tokens);
+  const { hub, refresh } = useHub(client, auth.signedIn);
+  const { onProblem } = auth;
+  useEffect(() => {
+    if (hub.problem) onProblem(hub.problem);
+  }, [hub.problem, onProblem]);
   const [liveId, setLiveId] = useState<string | null>(null);
   const openId = route.name === "session" || route.name === "seat" ? route.id : null;
   const hubUp = hub.problem === null && hub.sessions !== null;
   const offline = hub.problem?.kind === "offline";
-  const session = useSession(client, route.name === "session" ? route.id : null, hubUp, setLiveId, refresh);
+  const session = useSession(client, auth.signedIn && route.name === "session" ? route.id : null, hubUp, setLiveId, refresh, onProblem);
   const suggested = hub.sessions?.[0]?.namespace ?? "";
-  const create = useNewSession(client, route.name === "new", suggested);
+  const create = useNewSession(client, auth.signedIn && route.name === "new", suggested);
 
   // The seat page asks the picker what it would choose for this namespace now.
   const [pickNow, setPickNow] = useState<{ pick: Pick | null; problem: HubProblem | null }>({ pick: null, problem: null });
   const openSession = hub.sessions?.find((s) => s.id === openId) ?? null;
   useEffect(() => {
-    if (route.name !== "seat" || !openSession) return;
+    if (!auth.signedIn || route.name !== "seat" || !openSession) return;
     let stale = false;
     setPickNow({ pick: null, problem: null });
     client.seats({ namespace: openSession.namespace }).then(
@@ -302,18 +378,30 @@ export function App({ client }: { client: HubClient }) {
     return () => {
       stale = true;
     };
-  }, [client, route.name, openSession?.namespace]);
+  }, [client, auth.signedIn, route.name, openSession?.namespace]);
 
   const groups = useMemo(() => sessionGroups(hub.sessions ?? [], hub.seats, { liveId: liveId ?? undefined, offline }), [hub.sessions, hub.seats, liveId, offline]);
   const loadingList = hub.sessions === null && hub.problem === null;
-  const footer = hubFooter(hub);
+  const footer = auth.signedIn ? hubFooter(hub) : { status: "idle" as Status, words: "Hub · not signed in" };
   const seatOf = (s: Session | null) => (s ? hub.seats.find((x) => x.id === s.seatId) : undefined);
   const open = (id: string) => go({ name: "session", id });
 
-  const sidebarEmpty = loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
+  const sidebarEmpty = !auth.signedIn ? "Sign in to see sessions" : loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
 
   let main;
-  if (route.name === "new") {
+  if (!auth.signedIn) {
+    main = (
+      <SignInView
+        token={auth.draft}
+        onToken={auth.setDraft}
+        error={auth.error}
+        reason={auth.reason}
+        offline={auth.offline}
+        checking={auth.checking}
+        onSubmit={() => void auth.submit()}
+      />
+    );
+  } else if (route.name === "new") {
     main = (
       <NewSessionView
         namespace={create.namespace}
@@ -371,7 +459,18 @@ export function App({ client }: { client: HubClient }) {
       />
     );
   } else {
-    main = <SessionsView groups={groups} loading={loadingList} problem={hub.problem} hasData={hub.sessions !== null} onOpen={open} onNew={() => go({ name: "new" })} onRetry={() => void refresh()} />;
+    main = (
+      <SessionsView
+        groups={groups}
+        loading={loadingList}
+        problem={hub.problem}
+        hasData={hub.sessions !== null}
+        onOpen={open}
+        onNew={() => go({ name: "new" })}
+        onRetry={() => void refresh()}
+        onSignOut={() => auth.signOut()}
+      />
+    );
   }
 
   return (

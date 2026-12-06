@@ -10,15 +10,23 @@ HTTP (`src/api.ts`; routes in `core/hub/README.md`) and is assembled only from
 Two terminals, from the repo root:
 
 ```sh
-npm run hub -- --dev-auth          # the hub on 127.0.0.1:7300; DEV ONLY: this machine is the owner
+npm run hub -- --dev-auth          # the hub on 127.0.0.1:7300; DEV ONLY: prints a sign-in token
 npm run dev -w @nova/console       # the console on http://127.0.0.1:5200/
 ```
 
+Open the console and paste the token the hub printed (it is also in
+`dev-auth-token` in the hub's data folder) on the sign-in screen. The hub
+makes a new token each time it starts; the console then shows the sign-in
+screen again, saying why. The token is kept in this tab only
+(sessionStorage) and is sent only to the hub, as `Authorization: Bearer`.
+The hub never hands the token to a page.
+
 The console's dev server proxies `/api` and `/health` to the hub
-(`vite.config.ts`; `NOVA_HUB=http://host:port` for another hub). It adds no
-`X-Forwarded-*` headers, so the hub's loopback-only dev sign-in accepts it.
-Without `--dev-auth` the hub refuses every request and the console shows its
-signed-out state.
+(`vite.config.ts`; `NOVA_HUB=http://host:port` for another hub), rewriting
+Host to the hub's address. The browser's Origin is passed through, so the
+console's dev origins are in the hub's `allowedOrigins`
+(`core/hub/composition-root/hub.dev.json`). Every request with a body is
+`Content-Type: application/json`.
 
 ## What it shows
 
@@ -36,8 +44,13 @@ signed-out state.
   are shown before starting.
 - **Delete** a message: asks in place ("Delete for good?"), then removes the
   message's file on the hub.
-- **States**: loading, empty, hub offline (with and without a last known
-  list), signed out (401), errors in the hub's words.
+- **Sending**: a message is sent once the hub has stored it. The console
+  does not queue: if the hub is not answering or refuses, the message field
+  says "Not sent" with the reason and keeps the text. Each session keeps its
+  own draft (switching sessions or reloading the tab keeps it).
+- **States**: sign in (with why, when a kept token stopped working),
+  loading, empty, hub offline (with and without a last known list), errors
+  in the hub's words.
 
 ## Screenshots and gates
 
