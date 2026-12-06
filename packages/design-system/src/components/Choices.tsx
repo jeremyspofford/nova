@@ -11,8 +11,10 @@ export interface ChoiceOption {
   /** One quiet line: what choosing it means, or why it can't be used now. */
   detail?: ReactNode;
   /**
-   * It can't be used now. It can still be chosen, so the owner can see why
-   * (in `detail`); whatever submits the choice must refuse it.
+   * It can't be used now: shown muted, with its reason (`detail`) in view.
+   * It can still be chosen -- choosing it is how the owner hears the
+   * receiver's own refusal (the hub answers a chosen seat with why not) --
+   * so it is not disabled; whatever submits the choice must refuse it.
    */
   unavailable?: boolean;
 }
@@ -29,6 +31,10 @@ export interface ChoicesProps {
 /**
  * One choice from a short list (radio buttons), each with its state and a
  * plain-words line. For lists of a handful; a long list wants search.
+ *
+ * Each radio is named by its label and status (aria-labelledby) and
+ * described by its detail (aria-describedby), so a screen reader says the
+ * detail once, after the name.
  */
 export function Choices({ legend, name, value, options, onChange }: ChoicesProps) {
   return (
@@ -38,13 +44,27 @@ export function Choices({ legend, name, value, options, onChange }: ChoicesProps
         const id = `nova-choice-${name}-${o.value || "default"}`;
         return (
           <label key={o.value} className="nova-choice" htmlFor={id} data-unavailable={o.unavailable ? "" : undefined}>
-            <input id={id} className="nova-choice-input" type="radio" name={name} value={o.value} checked={o.value === value} onChange={() => onChange(o.value)} aria-describedby={o.detail ? `${id}-detail` : undefined} />
+            <input
+              id={id}
+              className="nova-choice-input"
+              type="radio"
+              name={name}
+              value={o.value}
+              checked={o.value === value}
+              onChange={() => onChange(o.value)}
+              aria-labelledby={o.status ? `${id}-label ${id}-status` : `${id}-label`}
+              aria-describedby={o.detail ? `${id}-detail` : undefined}
+            />
             <span className="nova-choice-text">
-              <span className="nova-choice-label">{o.label}</span>
+              <span id={`${id}-label`} className="nova-choice-label">
+                {o.label}
+              </span>
               {o.status ? (
-                <StatusText dot status={o.status.status}>
-                  {o.status.words}
-                </StatusText>
+                <span id={`${id}-status`} className="nova-choice-status">
+                  <StatusText dot status={o.status.status}>
+                    {o.status.words}
+                  </StatusText>
+                </span>
               ) : null}
               {o.detail ? (
                 <span id={`${id}-detail`} className="nova-choice-detail">

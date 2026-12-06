@@ -573,6 +573,9 @@ html, body {
 .nova-choice-input { flex: none; margin: 3px 0 0; width: 16px; height: 16px; accent-color: var(--nova-color-accent); }
 .nova-choice-text { display: flex; flex-direction: column; gap: var(--nova-space-0-5); min-width: 0; }
 .nova-choice-label { font-weight: var(--nova-weight-medium); overflow-wrap: anywhere; }
+/* Can't be used now: muted, its reason (the detail) still in full view. Still selectable (see Choices). */
+.nova-choice[data-unavailable] { border-style: dashed; }
+.nova-choice[data-unavailable] .nova-choice-label { color: var(--nova-color-text-muted); }
 .nova-choice-detail { font-size: var(--nova-text-sm-size); line-height: var(--nova-text-sm-line); color: var(--nova-color-text-muted); overflow-wrap: anywhere; }
 
 /* ---------- Facts ---------- */
