@@ -7,7 +7,7 @@
 //
 // 1. One scroll container per view: at desktop 1440x900, 1440x600,
 //    1440x768, 1440x1200 and 1100x600, phones 390x844 and 360x640, and
-//    landscape phones 844x390 and 667x375, for Sessions, an open chat, the
+//    landscape phones 844x390, 667x375 and 568x320 (iPhone SE), for Sessions, an open chat, the
 //    seat page and Start a session, count the elements that overflow
 //    vertically and scroll, plus the document. <= 1.
 // 2. CLS (layout shifts without recent input) <= 0.1 and INP (the slowest
@@ -23,7 +23,10 @@
 // 4. The newest message stays in view after a send (review 1, B1): at every
 //    size above, send in the open chat (the hub stores it and answers that no
 //    seat is connected), then the list must be at its bottom and the saved
-//    message above the composer. The message is deleted again afterwards.
+//    message above the composer. Review 3 (B3): the send is made from a
+//    scrolled-up position too (the list scrolled to its top first); sending
+//    must bring the list to the bottom all the same. The messages are
+//    deleted again afterwards.
 // 5. The composer stays whole with every notice combination (review 2, B2):
 //    at every size above, with each combination of the chat's notices
 //    showing (nothing connected, a refused delete, the failure after a real
@@ -34,11 +37,17 @@
 //    the tab bar or anything else). A refused delete and the moves are
 //    simulated with page.route (today's hub refuses no owner's delete and
 //    has no seat to move to); the offline notice is the hub's routes
-//    aborted, then the console's own refresh.
+//    aborted, then the console's own refresh. Review 3 (B4): with a status
+//    line too ("Not confirmed" after a send with the hub's routes aborted,
+//    "Not sent" with the hub's long location-changed refusal), the status
+//    line is inside the window and unobscured, and the hint is either the
+//    same or hidden (display: none) because a status line took its row.
 // 6. Single line breaks show (review 2, B3): a list message and a code-like
 //    message render one line per line of text, indentation kept, at
 //    1440x900 and 390x844. The run posts both and deletes them afterwards.
-async (page) => {
+// opts.only: the gate numbers to run (e.g. [4, 5]); all when left out.
+async (page, opts = {}) => {
+  const run = (n) => !opts.only || opts.only.includes(n);
   const base = "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
   const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
@@ -53,11 +62,11 @@ async (page) => {
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
   const initial = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
   const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [] };
-  const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375]];
+  const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375], [568, 320]];
 
   const views = { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
-  for (const [w, h] of sizes) {
+  for (const [w, h] of run(1) ? sizes : []) {
     await page.setViewportSize({ width: w, height: h });
     for (const [name, hash] of Object.entries(views)) {
       await page.goto(base + hash);
@@ -114,7 +123,7 @@ async (page) => {
       }
       return worst;
     });
-  for (const theme of ["light", "dark"]) {
+  for (const theme of run(3) ? ["light", "dark"] : []) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     for (const [w, h] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {
       await page.setViewportSize({ width: w, height: h });
@@ -134,27 +143,36 @@ async (page) => {
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
 
-  const lastId = async () => (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.at(-1)?.id;
   const del = (id) => page.evaluate(async ([u, t]) => fetch(u, { method: "DELETE", headers: { authorization: `Bearer ${t}` } }), [`${base}api/sessions/${withMessages.id}/messages/${id}`, token]);
-  for (const [w, h] of sizes) {
-    await page.setViewportSize({ width: w, height: h });
-    await page.goto(base + views.chat);
-    await page.reload();
-    await page.waitForTimeout(900);
-    const before = await lastId();
-    await page.fill("textarea[name=message]", `Follow check at ${w}x${h}.`);
-    await page.click("button[aria-label=Send]");
-    await page.waitForTimeout(1200);
-    const r = await page.evaluate(() => {
-      const l = document.querySelector(".nova-message-list");
-      const msgs = l.querySelectorAll(".nova-message");
-      const last = msgs[msgs.length - 1];
-      return { gap: Math.round(l.scrollHeight - l.clientHeight - l.scrollTop), below: Math.round(last.getBoundingClientRect().bottom - l.getBoundingClientRect().bottom), saved: last.textContent.includes("Saved · nothing answered") };
-    });
-    const ok = r.gap <= 2 && r.below <= 0 && r.saved;
-    result.follow.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}: ${r.gap}px from the bottom, last message ${r.below <= 0 ? "in view" : `${r.below}px under the list`}${r.saved ? ", marked Saved · nothing answered" : ", NOT the saved message"}`);
-    const added = await lastId();
-    if (added && added !== before) await del(added);
+  for (const [w, h] of run(4) ? sizes : []) {
+    for (const from of ["the bottom", "scrolled up"]) {
+      await page.setViewportSize({ width: w, height: h });
+      const before = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
+      await page.goto(base + views.chat);
+      await page.reload();
+      await page.waitForTimeout(900);
+      if (from === "scrolled up") {
+        // The reader scrolls up to read, as a wheel or a swipe would.
+        const list = page.locator(".nova-message-list");
+        await list.hover();
+        await page.mouse.wheel(0, -5000);
+        await page.waitForTimeout(400);
+      }
+      const startGap = await page.evaluate(() => { const l = document.querySelector(".nova-message-list"); return Math.round(l.scrollHeight - l.clientHeight - l.scrollTop); });
+      await page.fill("textarea[name=message]", `Follow check at ${w}x${h} from ${from}.`);
+      await page.click("button[aria-label=Send]");
+      await page.waitForTimeout(1200);
+      const r = await page.evaluate(() => {
+        const l = document.querySelector(".nova-message-list");
+        const msgs = l.querySelectorAll(".nova-message");
+        const last = msgs[msgs.length - 1];
+        return { gap: Math.round(l.scrollHeight - l.clientHeight - l.scrollTop), below: Math.round(last.getBoundingClientRect().bottom - l.getBoundingClientRect().bottom), saved: last.textContent.includes("Saved · nothing answered") };
+      });
+      const scrolled = from === "the bottom" || startGap > 50;
+      const ok = r.gap <= 2 && r.below <= 0 && r.saved && scrolled;
+      result.follow.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} from ${from}${from === "scrolled up" ? ` (${startGap}px above the bottom${scrolled ? "" : ": NOT SCROLLED UP"})` : ""}: ${r.gap}px from the bottom, last message ${r.below <= 0 ? "in view" : `${r.below}px under the list`}${r.saved ? ", marked Saved · nothing answered" : ", NOT the saved message"}`);
+      for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!before.has(m.id)) await del(m.id);
+    }
   }
 
   // ---- 5. The composer stays whole with every notice combination.
@@ -167,8 +185,10 @@ async (page) => {
     await first.getByRole("button", { name: /for good$/ }).click({ force: true });
     await page.waitForTimeout(400);
   };
-  const realSend = async (label) => {
-    await page.fill("textarea[name=message]", `Composer check: ${label}.`);
+  /** A draft of 12 lines: the field grows to its cap (200px or 30% of the main area). */
+  const LONG = Array.from({ length: 12 }, (_, i) => `draft line ${i + 1}`).join("\n");
+  const realSend = async (label, long = false) => {
+    await page.fill("textarea[name=message]", long ? `Composer check: ${label}.\n${LONG}` : `Composer check: ${label}.`);
     await page.click("button[aria-label=Send]");
     await page.waitForTimeout(1000);
   };
@@ -179,6 +199,13 @@ async (page) => {
     await page.waitForTimeout(800);
   };
   const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  // The hub's own 409 words (core/chat/service.ts), the longest refusal a send gets: "Not sent — <these words>".
+  const refuseSendLong = () =>
+    page.route("**/api/sessions/*/messages", (r) =>
+      r.request().method() === "POST"
+        ? r.fulfill(hubErr(409, "conflict", "This session's seat, Qwen (local), ran on your own machines when the session recorded it and now runs in the cloud. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved. Start a new session to go on."))
+        : r.continue(),
+    );
   const simulatedMoves = () =>
     page.route("**/api/sessions/*/messages", (r) => {
       if (r.request().method() !== "POST") return r.continue();
@@ -202,8 +229,15 @@ async (page) => {
     "failure + offline": async () => { await realSend("failure then offline"); await goOffline(); },
     "delete refused + offline": async () => { await refuseDelete(); await deleteFirst(); await goOffline(); },
     "moves x2 + failure + delete refused + offline": async () => { await simulatedMoves(); await realSend("every notice"); await page.unroute("**/api/sessions/*/messages"); await refuseDelete(); await deleteFirst(); await goOffline(); },
+    // Review 3 (B4): a status line under the field.
+    "offline + Not confirmed": async () => { await goOffline(); await realSend("not confirmed"); },
+    "failure + delete refused + offline + Not confirmed": async () => { await realSend("failure first"); await refuseDelete(); await deleteFirst(); await goOffline(); await realSend("then not confirmed"); },
+    "Not sent (the hub's long refusal)": async () => { await refuseSendLong(); await realSend("refused"); },
+    // The reviewer's case: a long draft kept in the field (at its cap) with the status line under it.
+    "long draft + offline + Not confirmed": async () => { await goOffline(); await realSend("long draft, not confirmed", true); },
+    "long draft + Not sent (the hub's long refusal)": async () => { await refuseSendLong(); await realSend("long draft, refused", true); },
   };
-  for (const [w, h] of sizes) {
+  for (const [w, h] of run(5) ? sizes : []) {
     await page.setViewportSize({ width: w, height: h });
     for (const [name, make] of Object.entries(combos)) {
       const before = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
@@ -221,7 +255,20 @@ async (page) => {
         const points = [[fr.left + 4, mid], [fr.left + fr.width / 2, mid], [fr.right - 4, mid]];
         const hits = points.map(([x, y]) => { const el = document.elementFromPoint(x, y); return el === f || f.contains(el); });
         const minField = parseFloat(getComputedStyle(field).minHeight) || 0;
+        // The status line and the hint: whole, inside the window, the element at their centre is them.
+        const whole = (el) => {
+          if (!el) return "none";
+          if (getComputedStyle(el).display === "none") return "hidden";
+          const r = el.getBoundingClientRect();
+          if (r.top < 0 || r.bottom > innerHeight + 0.5 || r.left < 0 || r.right > innerWidth + 0.5) return "OUTSIDE";
+          const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return at && (at === el || el.contains(at)) ? "whole" : "OBSCURED";
+        };
+        const status = whole(c.querySelector(".nova-composer-feedback"));
+        const hint = whole(c.querySelector(".nova-composer-hint"));
         return {
+          status,
+          hint,
           notices: document.querySelectorAll(".nova-notice").length,
           squeezed: Math.round(c.scrollHeight - cr.height),
           fieldH: Math.round(field.getBoundingClientRect().height),
@@ -230,9 +277,12 @@ async (page) => {
           hits,
         };
       });
-      const ok = r.squeezed <= 1 && r.fieldH >= r.minField - 1 && r.inside && r.hits.every(Boolean);
+      const wantsStatus = /Not (confirmed|sent)/.test(name);
+      const statusOk = wantsStatus ? r.status === "whole" : r.status === "none";
+      const hintOk = r.hint === "whole" || (r.hint === "hidden" && r.status === "whole");
+      const ok = r.squeezed <= 1 && r.fieldH >= r.minField - 1 && r.inside && r.hits.every(Boolean) && statusOk && hintOk;
       if (!ok) result.composerFailures++;
-      result.composer.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: ${r.notices} notices, field ${r.fieldH}px (min ${r.minField}), ${r.squeezed > 1 ? `SQUEEZED by ${r.squeezed}px` : "not squeezed"}, ${r.inside ? "inside the window" : "OUTSIDE the window"}, ${r.hits.every(Boolean) ? "unobscured" : `OBSCURED at ${r.hits.map((x) => (x ? "-" : "X")).join("")}`}`);
+      result.composer.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: ${r.notices} notices, field ${r.fieldH}px (min ${r.minField}), ${r.squeezed > 1 ? `SQUEEZED by ${r.squeezed}px` : "not squeezed"}, ${r.inside ? "inside the window" : "OUTSIDE the window"}, ${r.hits.every(Boolean) ? "unobscured" : `OBSCURED at ${r.hits.map((x) => (x ? "-" : "X")).join("")}`}, status line ${r.status}${statusOk ? "" : " (WRONG)"}, hint ${r.hint}${hintOk ? "" : " (WRONG)"}`);
       await page.unrouteAll({ behavior: "ignoreErrors" });
       for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!before.has(m.id)) await del(m.id);
     }
@@ -243,9 +293,11 @@ async (page) => {
   const LIST = "Line-break check:\n- one\n- two\n- three";
   const CODE = "Line-break check, code:\n\n    if (ready) {\n      start();\n    }";
   const beforeLines = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  await post(LIST);
-  await post(CODE);
-  for (const [w, h] of [[1440, 900], [390, 844]]) {
+  if (run(6)) {
+    await post(LIST);
+    await post(CODE);
+  }
+  for (const [w, h] of run(6) ? [[1440, 900], [390, 844]] : []) {
     await page.setViewportSize({ width: w, height: h });
     await page.goto(base + views.chat);
     await page.reload();
@@ -297,6 +349,10 @@ async (page) => {
     await page.click("button[aria-label=Send]");
   };
 
+  if (!run(2)) {
+    for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!initial.has(m.id)) await del(m.id);
+    return result;
+  }
   await page.setViewportSize({ width: 1440, height: 900 });
   await measure("desktop open session (sidebar rows)", "#sessions", async () => {
     await row(".nova-sidebar", withMessages).click(); await settle();

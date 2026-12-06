@@ -477,7 +477,7 @@ html, body {
 /* The composer keeps its full height at every size (review 2, B2): its
    field (one line, growing with a draft up to its cap), its status line
    ("Not sent", "Not confirmed") and its hint are always in view above the
-   tab bar (in a short window the hint gives its row to a status line).
+   tab bar (on a phone the hint gives its row to a status line).
    Notices never sit between it and the conversation. */
 .nova-composer {
   /* Never shrinks: notices live in the conversation's scroll region
@@ -545,6 +545,11 @@ html, body {
 @media (max-width: 760px) {
   .nova-composer { padding: 0 var(--nova-space-3) var(--nova-space-2); }
   .nova-composer-field { padding-left: var(--nova-space-3); }
+  /* On a phone a status line ("Not sent", "Not confirmed") says what matters
+     now; the hint (seat and namespace) gives it its row, so the composer
+     stays whole above the tab bar with a long draft at its cap and a long
+     refusal (360x640, 568x320; review 3, B4). */
+  .nova-composer-feedback + .nova-composer-hint { display: none; }
 }
 
 /* ---------- Form, Field ---------- */
@@ -817,9 +822,5 @@ html, body {
   .nova-notice-action { flex-basis: auto; padding-left: 0; }
   .nova-composer { padding-bottom: var(--nova-space-1); }
   .nova-composer-feedback, .nova-composer-hint { margin-top: var(--nova-space-1); }
-  /* A status line ("Not sent", "Not confirmed") says what matters now; the
-     hint (seat and namespace) gives it its row, so the composer stays whole
-     above the tab bar at 568x320 (review 3, B4). */
-  .nova-composer-feedback + .nova-composer-hint { display: none; }
   .nova-composer-field { padding-top: var(--nova-space-1-5); padding-bottom: var(--nova-space-1-5); min-height: calc(var(--nova-size-control) + 2 * var(--nova-space-1-5) + 2px); }
 }

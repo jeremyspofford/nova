@@ -282,10 +282,10 @@ describe("N9: the new CSS takes sizes from tokens where one exists", () => {
   });
 });
 
-describe("B4: at short heights a status line takes the hint's place", () => {
-  it("inside the short-window block, a hint after a status line is hidden", () => {
+describe("B4: on a phone a status line takes the hint's place", () => {
+  it("in a phone-width block, a hint after a status line is hidden", () => {
     const css = readFileSync(join(import.meta.dirname, "../styles/components.css"), "utf8");
-    const block = css.slice(css.indexOf("@media (max-width: 760px) and (max-height: 520px)"));
-    expect(block).toMatch(/\.nova-composer-feedback \+ \.nova-composer-hint \{\s*display:\s*none;?\s*\}/);
+    const blocks = css.split("@media (max-width: 760px) {").slice(1).map((b) => b.split(/\n\}/)[0]);
+    expect(blocks.some((b) => /\.nova-composer-feedback \+ \.nova-composer-hint \{\s*display:\s*none;?\s*\}/.test(b!))).toBe(true);
   });
 });

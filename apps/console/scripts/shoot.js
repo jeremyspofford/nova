@@ -3,7 +3,8 @@
 // body and call shoot(page, scene, hash, { token, prepare, routes, after }).
 // Saves apps/console/screenshots/<scene>-<device>-<light|dark>.png, for the
 // devices asked for: phone 390x844 and desktop 1440x900 by default; small
-// (a 360x640 phone) and landscape (an 844x390 phone on its side) on request.
+// (a 360x640 phone), landscape (an 844x390 phone on its side) and se (an
+// iPhone SE on its side, 568x320) on request.
 //
 // token: the dev sign-in token the hub printed (in <dataDir>/dev-auth-token);
 // it is put in the tab's sessionStorage the way the sign-in screen keeps it.
@@ -22,7 +23,7 @@
 // drives a seat).
 async function shoot(page, scene, hash, { token = null, prepare, routes = [], after, devices = ["phone", "desktop"], themes = ["light", "dark"], simulated = false, base = "http://127.0.0.1:5200/" } = {}) {
   const out = "/home/jeremy/workspace/nova/.worktrees/p1-3-console/apps/console/screenshots";
-  const sizes = { phone: [390, 844], desktop: [1440, 900], small: [360, 640], landscape: [844, 390] };
+  const sizes = { phone: [390, 844], desktop: [1440, 900], small: [360, 640], landscape: [844, 390], se: [568, 320] };
   const done = [];
   for (const device of devices) {
     const [w, h] = sizes[device];
