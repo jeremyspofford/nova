@@ -39,8 +39,8 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `POST /api/devices/:id/unpair` | owner: the device's key is refused from now on |
 
 Chat data lives under `<dataDir>/chat/` (`sessions/<id>/session.json`, one
-`<message id>.md` per message, `.journal/` with content-free lines; see
-`core/chat/store.ts`). Seats and local-only namespaces are configured under
+`<message id>.md` per message, `.journal/` with content-free lines, `.tmp/`
+for atomic writes, named by ids and emptied at start; see `core/chat/store.ts`). Seats and local-only namespaces are configured under
 `seats` and `namespaces` in the hub config (`core/seats/config.ts`).
 
 ### Device routes (novad)

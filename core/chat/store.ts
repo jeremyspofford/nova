@@ -5,7 +5,9 @@
 //   <chat root>/.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl
 //                                                    append-only journal (#18), shard = the
 //                                                    session's machine / seat agent / project
-//   <chat root>/.tmp/                                temp files for atomic writes
+//   <chat root>/.tmp/<key>.<random>.tmp              temp files for atomic writes, named by a
+//                                                    key (the session id, or <session id>.<message id>),
+//                                                    never by a file name; emptied at open
 //
 // Every append writes the message file first (atomically), then a journal
 // line { kind: "message.appended", ref: { kind: "message", id, path } }; no
@@ -13,10 +15,17 @@
 // Deleting a message removes its file and appends "message.deleted" with the
 // id only, so the text is gone from the data root while the journal keeps a
 // content-free trace.
+//
+// Every write is atomic: a temp file in .tmp/ is written and fsynced, renamed
+// over the target, then the target's folder is fsynced so the rename itself
+// survives a crash. A failed write removes its temp file; open() empties
+// .tmp/ (a temp file left by a crash can hold a message's text); deleting a
+// message removes any temp file for it. Errors and log lines carry error
+// codes only, never a path or a message's text.
 
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { NovaInvalidInputError, NovaNotFoundError, NovaUnavailableError, isNovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { LlmUsage } from "@nova/contracts/ports/llm-provider.port";
@@ -34,6 +43,8 @@ export interface ChatStoreOptions {
   root: string;
   validateJournal: JournalValidator;
   now?: () => Date;
+  /** Log lines (codes only, never paths or text). */
+  log?: (line: string) => void;
 }
 
 export interface AppendInput {
@@ -60,6 +71,11 @@ export class ChatStore {
 
   static async open(options: ChatStoreOptions): Promise<ChatStore> {
     const store = new ChatStore(options);
+    // Every temp file is abandoned once no store is running: a write either
+    // renamed its temp file into place or failed. Message text must not survive in them.
+    const tmpDir = join(options.root, ".tmp");
+    await rm(tmpDir, { recursive: true, force: true }).catch((e: unknown) => store.#log(`emptying .tmp failed: ${errorCode(e)}`));
+    await mkdir(tmpDir, { recursive: true });
     const dir = join(options.root, "sessions");
     await mkdir(dir, { recursive: true });
     for (const id of await readdir(dir)) {
@@ -71,6 +87,7 @@ export class ChatStore {
         if (s.id === id) store.#sessions.set(id, s);
       } catch {
         // A broken session file is left alone, not served.
+        store.#log(`session ${id}: session.json is not valid JSON; not served`);
       }
     }
     return store;
@@ -84,7 +101,7 @@ export class ChatStore {
     return this.#locked(async () => {
       const now = this.#now();
       const session: ChatSession = { ...input, id: newId("s", now), createdAt: now.toISOString() };
-      await this.#atomicWrite(join(this.#sessionDir(session.id), "session.json"), `${JSON.stringify(session, null, 2)}\n`);
+      await this.#atomicWrite(join(this.#sessionDir(session.id), "session.json"), `${JSON.stringify(session, null, 2)}\n`, session.id);
       this.#sessions.set(session.id, session);
       const j = await this.#journalLine(session, "owner", "session.created");
       if (!j.ok) return j;
@@ -131,11 +148,12 @@ export class ChatStore {
         path,
       };
       const { path: _p, ...onDisk } = message;
-      await this.#atomicWrite(join(this.#o.root, path), serializeMessage(onDisk));
+      await this.#atomicWrite(join(this.#o.root, path), serializeMessage(onDisk), messageKey(session.id, id));
       const j = await this.#journalLine(session, input.role, "message.appended", { kind: "message", id, path });
       if (!j.ok) {
         // The line could not be written: take the file back so no message exists without its journal line.
         await rm(join(this.#o.root, path), { force: true });
+        await this.#syncDir(this.#sessionDir(session.id));
         return j;
       }
       return ok(message);
@@ -159,11 +177,18 @@ export class ChatStore {
   /** Real deletion: the message's file is removed; the journal records the deletion by id only. */
   deleteMessage(session: ChatSession, messageId: string): Promise<Result<{ id: string; deleted: true }>> {
     return this.#locked(async () => {
-      if (!ID.test(messageId)) return err(new NovaNotFoundError(`no message with id "${messageId}"`));
-      const file = join(this.#sessionDir(session.id), `${messageId}.md`);
-      const text = await readFile(file, "utf8").catch(() => undefined);
-      if (text === undefined) return err(new NovaNotFoundError(`no message with id "${messageId}" in this session`));
+      if (!ID.test(messageId)) return err(new NovaNotFoundError("no message with that id in this session"));
+      const dir = this.#sessionDir(session.id);
+      const file = join(dir, `${messageId}.md`);
+      const there = await readFile(file, "utf8").then(
+        () => true,
+        (e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? false : Promise.reject(e)),
+      );
+      if (!there) return err(new NovaNotFoundError(`no message with id "${messageId}" in this session`));
       await rm(file);
+      await this.#syncDir(dir);
+      // A temp copy of the message (a write that failed and could not clean up) goes too.
+      await this.#sweepTemp(messageKey(session.id, messageId));
       const j = await this.#journalLine(session, "owner", "message.deleted", { kind: "message", id: messageId });
       if (!j.ok) return j;
       return ok({ id: messageId, deleted: true as const });
@@ -194,27 +219,66 @@ export class ChatStore {
   }
 
   #sessionDir(id: string): string {
-    if (!ID.test(id)) throw new NovaNotFoundError(`no session with id "${id}"`);
+    if (!ID.test(id)) throw new NovaNotFoundError("no session with that id");
     return join(this.#o.root, "sessions", id);
   }
 
-  async #atomicWrite(target: string, text: string): Promise<void> {
+  /**
+   * Write to .tmp/<key>.<random>.tmp, fsync it, rename it over the target,
+   * then fsync the target's folder. On any failure the temp file is removed
+   * before the error is passed on. The temp name comes from `key` (ids Nova
+   * made), never from the target's file name.
+   */
+  async #atomicWrite(target: string, text: string, key: string): Promise<void> {
     const tmpDir = join(this.#o.root, ".tmp");
     await mkdir(tmpDir, { recursive: true });
-    const tmp = join(tmpDir, `${basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
-    const fh = await open(tmp, "wx", 0o600);
+    const tmp = join(tmpDir, `${key}.${randomBytes(6).toString("hex")}.tmp`);
     try {
-      await fh.writeFile(text, "utf8");
-      await fh.sync();
-    } finally {
-      await fh.close();
+      const fh = await open(tmp, "wx", 0o600);
+      try {
+        await fh.writeFile(text, "utf8");
+        await fh.sync();
+      } finally {
+        await fh.close();
+      }
+      await mkdir(dirname(target), { recursive: true });
+      await rename(tmp, target);
+    } catch (e) {
+      await rm(tmp, { force: true }).catch((e2: unknown) => this.#log(`removing a temp file after a failed write failed: ${errorCode(e2)}`));
+      throw e;
     }
-    await mkdir(dirname(target), { recursive: true });
-    await rename(tmp, target);
+    await this.#syncDir(dirname(target));
+  }
+
+  /** fsync a folder, so a rename or removal in it is durable. Some file systems refuse it (EINVAL/EISDIR/EPERM); that is logged, not fatal. */
+  async #syncDir(dir: string): Promise<void> {
+    let fh: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      fh = await open(dir, "r");
+      await fh.sync();
+    } catch (e) {
+      this.#log(`syncing a folder failed: ${errorCode(e)}`);
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+
+  /** Removes the temp files for a key; a failure is logged (codes only). */
+  async #sweepTemp(key: string): Promise<void> {
+    const dir = join(this.#o.root, ".tmp");
+    const names = await readdir(dir).catch(() => [] as string[]);
+    for (const name of names) {
+      if (!name.startsWith(`${key}.`)) continue;
+      await rm(join(dir, name), { force: true }).catch((e: unknown) => this.#log(`removing a temp file failed: ${errorCode(e)}`));
+    }
+  }
+
+  #log(line: string): void {
+    (this.#o.log ?? (() => {}))(`chat: ${line}`);
   }
 
   #locked<T>(fn: () => Promise<Result<T>>): Promise<Result<T>> {
-    const run = this.#lock.then(fn).catch((e: unknown) => err(isNovaError(e) ? e : new NovaUnavailableError(`chat store failed: ${e instanceof Error ? e.message : String(e)}`)));
+    const run = this.#lock.then(fn).catch((e: unknown) => err(isNovaError(e) ? e : new NovaUnavailableError(`chat store failed: ${errorCode(e)}`)));
     this.#lock = run;
     return run;
   }
@@ -222,4 +286,13 @@ export class ChatStore {
   #now(): Date {
     return (this.#o.now ?? (() => new Date()))();
   }
+}
+
+/** The temp-file key of a message: <session id>.<message id> (both ids Nova made). */
+const messageKey = (sessionId: string, messageId: string) => `${sessionId}.${messageId}`;
+
+/** A thrown error's code (ENOENT, EACCES, ...), or "error": never its message, which can hold a path. */
+function errorCode(e: unknown): string {
+  const code = e !== null && typeof e === "object" ? (e as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(code) ? code : "error";
 }

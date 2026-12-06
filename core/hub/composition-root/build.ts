@@ -142,7 +142,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
   log(`hub: memory at ${config.memory.root} (${(await memory.health()).message})`);
 
   const seats = new SeatRegistry(config.seats);
-  const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry });
+  const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry, log: (l) => log(l) });
   // No provider adapter exists yet; this is where adapters/llm-litellm/ is wired from config.
   const providers = (_seat: Seat): LlmProviderPort | undefined => undefined;
   const soulFile = config.chat.soulFile;
