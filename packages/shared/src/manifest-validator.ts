@@ -31,7 +31,8 @@ const compiled = {
   skill: ajv.compile(skillManifestSchema),
 };
 
-function issuesFrom(errors: ErrorObject[] | null | undefined): InputIssue[] {
+/** Ajv errors as InputIssues (JSON pointer + message). */
+export function issuesFrom(errors: ErrorObject[] | null | undefined): InputIssue[] {
   return (errors ?? []).map((e) => {
     const extra =
       e.keyword === "additionalProperties"

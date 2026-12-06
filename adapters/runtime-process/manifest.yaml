@@ -1,0 +1,31 @@
+# Process runtime: runs each Nova service version as a local child process.
+# Implements contracts/ports/service-runtime.port.ts. Runs inside the hub
+# process (wired by core/hub/composition-root/), so its health is reported
+# through the hub's own /health rather than an endpoint of its own.
+manifestVersion: 1
+id: runtime-process
+name: Process service runtime
+kind: adapter
+version: 0.1.0
+licence: LicenseRef-Nova
+upstream:
+  name: Node.js child_process
+  version: "26"
+  url: https://nodejs.org/api/child_process.html
+implements:
+  - port: service-runtime
+    contractVersion: 1.0.0
+capabilities: []
+permissions:
+  files:
+    read: []
+    # Optional per-instance log files, under the hub's data dir.
+    write: ["${NOVA_DATA_DIR}/logs/**"]
+  network:
+    # Health checks reach services on loopback only.
+    egress: ["127.0.0.1", "localhost"]
+  secrets:
+    scope: []
+namespaces: []
+health:
+  endpoint: /health

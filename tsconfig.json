@@ -6,6 +6,9 @@
   "include": [
     "infra/**/*.ts",
     "contracts/**/*.ts",
+    "services/**/*.ts",
+    "adapters/**/*.ts",
+    "core/**/*.ts",
     "packages/**/*.ts",
     "tests/**/*.ts",
     "vitest.config.ts"

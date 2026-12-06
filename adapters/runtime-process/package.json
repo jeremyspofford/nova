@@ -1,0 +1,12 @@
+{
+  "name": "@nova/adapter-runtime-process",
+  "private": true,
+  "type": "module",
+  "description": "Service runtime that runs each service version as a local child process (contracts/ports/service-runtime.port.ts).",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@nova/contracts": "*"
+  }
+}

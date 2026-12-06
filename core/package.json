@@ -1,0 +1,15 @@
+{
+  "name": "@nova/core",
+  "private": true,
+  "type": "module",
+  "description": "Nova itself: the hub, and later memory, agents, approvals. Imports contracts and packages/shared only; core/hub/composition-root/ is the one place adapters and services are wired.",
+  "exports": {
+    "./*": "./*.ts"
+  },
+  "dependencies": {
+    "@nova/adapter-runtime-process": "*",
+    "@nova/contracts": "*",
+    "@nova/service-manager": "*",
+    "@nova/shared": "*"
+  }
+}
