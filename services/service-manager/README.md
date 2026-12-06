@@ -9,7 +9,8 @@ Installs, versions, health-checks, updates and rolls back Nova's services
 | Ports it uses | `service-runtime` (runs instances), `event-bus` (publishes `service.health-changed`) |
 | Licence | Nova's own (`LicenseRef-Nova`) |
 | Runs | in-process in the hub, wired by `core/hub/composition-root/` |
-| Tests | `src/health-policy.test.ts`, `tests/e2e/service-manager.test.ts` (real processes, real files) |
+| Contract suite | `tests/contract/service-manager/` (wired in `in-process.test.ts`, on the process runtime) |
+| Tests | `src/health-policy.test.ts`, `tests/e2e/service-manager.test.ts` (record files, health flips, restart recovery) |
 
 ## What it keeps
 
@@ -31,10 +32,21 @@ left untouched, and blocks changes to that service id until someone fixes it.
   start: automatic rollback to the old version; the new one is kept in history
   as `failed` with the reason. The API answers `outcome: "promoted"` or
   `"rolled-back"`.
+- A version that failed is forgotten by the runtime (kept in history), so the
+  same version can be tried again with a corrected manifest. Updating to a
+  `superseded` version is a conflict: use rollback.
 - **Rollback** (one click): back to the newest `superseded` version.
 - One change at a time per service; a second one meanwhile is a conflict.
 - Hub restart mid-change: the change ends on the active version and the
   version being tried is recorded as `failed` ("interrupted by a hub restart").
+- Shutdown (`close()`, awaited by the hub before it stops the runtime): new
+  changes are refused, an update's health gate is cut short and left on disk
+  as interrupted (recovered as above at the next start), and every change in
+  progress finishes before `close()` resolves.
+- **Crash**: when the active version's process stops on its own, the record's
+  state becomes `exited` (not `running`), health `unhealthy`, and the event is
+  published at once. An update (or a hub restart) brings it back; there is no
+  automatic restart yet.
 
 ## Health polling
 

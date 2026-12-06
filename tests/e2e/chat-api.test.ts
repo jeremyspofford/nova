@@ -22,7 +22,12 @@ async function startHub(devAuth = true): Promise<Hub> {
   return hub;
 }
 
-const api = (path: string, init?: RequestInit) => fetch(new URL(path, hub!.url()), init);
+/** The hub's API with the dev sign-in token, as the console would call it. */
+const api = (path: string, init: RequestInit = {}) =>
+  fetch(new URL(path, hub!.url()), {
+    ...init,
+    headers: { ...(hub?.devToken ? { authorization: `Bearer ${hub.devToken}` } : {}), ...(init.headers as Record<string, string>) },
+  });
 const postJson = (path: string, body: unknown) => api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 /** Parses a server-sent-events body into [event, data] pairs. */
@@ -71,6 +76,16 @@ describe("hub chat API", () => {
     for (const [path, method] of [["/api/seats", "GET"], ["/api/sessions", "GET"], ["/api/sessions", "POST"], ["/api/sessions/s-1/messages", "POST"], ["/api/sessions/s-1/messages/m-1", "DELETE"]] as const) {
       expect((await api(path, { method })).status).toBe(401);
     }
+  });
+
+  it("a message body must be JSON (415 otherwise), so a cross-site form cannot post one", async () => {
+    await startHub();
+    const { session } = (await (await postJson("/api/sessions", { namespace: "personal", project: "general" })).json()) as { session: { id: string } };
+    const body = JSON.stringify({ text: "hi" });
+    expect((await api(`/api/sessions/${session.id}/messages`, { method: "POST", headers: { "content-type": "text/plain" }, body })).status).toBe(415);
+    expect((await api("/api/sessions", { method: "POST", body: new Blob([JSON.stringify({ namespace: "personal", project: "general" })]) })).status).toBe(415);
+    const messages = (await (await api(`/api/sessions/${session.id}/messages`)).json()) as { messages: unknown[] };
+    expect(messages.messages).toEqual([]);
   });
 
   it("session, message, honest no-seat answer, delete: the whole round trip", async () => {

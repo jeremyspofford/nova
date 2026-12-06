@@ -1,16 +1,18 @@
 // Contract suite for contracts/ports/request-auth.port.ts. Every request
-// authenticator (Authentik, the break-glass local admin, any later IdP) runs
-// these identical cases. The suite is vendor neutral: it never builds a
-// credential itself. The adapter's harness mints them, in whatever form the
-// adapter reads (bearer token, session cookie, forward-auth headers, ...).
+// authenticator (Authentik, the break-glass local admin, the hub's dev
+// sign-in, deny-all, any later IdP) runs these identical cases. The suite is
+// vendor neutral: it never builds a credential itself. The adapter's harness
+// mints them, in whatever form the adapter reads (bearer token, session
+// cookie, forward-auth headers, ...).
 //
 // Entry point:
 //
 //   import { requestAuthContract } from "../../tests/contract/request-auth/suite.ts";
 //
-//   requestAuthContract("authentik", async () => {
+//   requestAuthContract("authentik", { accepts: "credentials", idpUnreachable: "fails-closed" }, async () => {
 //     const idp = await startTestIdp();            // however the adapter's tests get one
-//     const auth = new AuthentikRequestAuth({ ... });
+//     const logs: string[] = [];
+//     const auth = new AuthentikRequestAuth({ ..., log: (l) => logs.push(l) });
 //     return {
 //       auth,
 //       credentials: {
@@ -20,16 +22,36 @@
 //         malformed: () => [...],
 //       },
 //       makeIdpUnreachable: () => idp.stop(),
+//       logs: () => logs,
 //       cleanup: () => idp.stop(),
 //     };
 //   });
 //
+// The second argument declares, up front, what the implementation documents:
+//
+// - accepts: "credentials" (it signs people in) or "nothing" (it refuses
+//   every request, e.g. deny-all). For "nothing" the accept cases are
+//   reported as skipped, by name, with the reason; every deny case still runs,
+//   and the harness gives no valid() minter.
+// - idpUnreachable: what happens when the identity provider cannot be reached.
+//   "fails-closed": a valid credential gives NovaUnavailableError, health()
+//     is unhealthy.
+//   "cached-keys": within the key cache window a valid credential keeps
+//     working and health() reports degraded; once the cache has expired
+//     (the harness's expireKeyCache()) it fails closed as above.
+//   "no-provider": there is no identity provider to lose (break-glass local
+//     admin, a dev token, deny-all); the unreachable cases are skipped with
+//     that reason, and the suite checks health() is healthy instead.
+// The suite checks the harness matches its declaration.
+//
 // Every minted credential comes back as a MintedRequest: the AuthRequest that
 // carries it, plus `secrets`, the credential values placed in it (token,
 // cookie value, ...). The suite asserts none of those values, nor any long
-// slice of one, appears in a principal (JSON.stringify) or an error
-// (toWire(), message). The suite itself is proven against the reference
-// authenticator in reference-auth.ts (reference.test.ts).
+// slice of one, appears in a principal (JSON.stringify), an error (toWire(),
+// message), health(), or any line the implementation logged (the harness
+// passes it a logger and hands the lines back through logs()). The suite
+// itself is proven against the reference authenticator in reference-auth.ts
+// (reference.test.ts), in both its fails-closed and cached-keys forms.
 //
 // What the suite holds every adapter to (the port's documented guarantees):
 // - A valid credential gives a principal with the expected id, kind and
@@ -37,11 +59,12 @@
 //   namespaces: scoping comes from the credential, not the adapter.
 // - Default deny: missing, malformed, expired and unverifiable credentials
 //   give NovaPermissionDeniedError with reason "permission", never a principal.
-// - An identity provider that cannot be reached gives NovaUnavailableError
-//   for an otherwise valid credential, and health() stops reporting healthy.
+// - An unreachable identity provider is handled as declared (above); it never
+//   lets an unverified credential through.
 // - authenticate() never throws, whatever the request looks like.
-// - No credential value appears in a principal or an error.
+// - No credential value appears in a principal, an error, health() or a log line.
 
+import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { NovaError, NovaPermissionDeniedError, NovaUnavailableError } from "@nova/contracts/errors/errors";
 import type { Result } from "@nova/contracts/errors/result";
@@ -71,10 +94,14 @@ export interface CredentialMinter {
   /**
    * A credential the adapter accepts. "narrow" and "wide" must be two
    * different principals whose namespace sets differ, so the suite can see
-   * that scope comes from the credential.
+   * that scope comes from the credential. Absent exactly when the
+   * implementation is declared to accept nothing.
    */
-  valid(scope: "narrow" | "wide"): Promise<ValidMintedRequest>;
-  /** A credential that verified once but whose lifetime has ended. */
+  valid?(scope: "narrow" | "wide"): Promise<ValidMintedRequest>;
+  /**
+   * A credential that verified once but whose lifetime has ended. An
+   * implementation that accepts nothing mints one shaped like a real one.
+   */
   expired(): Promise<MintedRequest>;
   /** Well formed, but its signature or issuer cannot be verified (forged, wrong key, unknown session). */
   unverifiable(): Promise<MintedRequest>;
@@ -82,11 +109,25 @@ export interface CredentialMinter {
   malformed(): Promise<MintedRequest[]>;
 }
 
+export interface RequestAuthDeclaration {
+  accepts: "credentials" | "nothing";
+  idpUnreachable: "fails-closed" | "cached-keys" | "no-provider";
+  /** Plain words: why accept cases or the unreachable cases do not apply (shown in the skipped test names). */
+  reason?: string;
+}
+
 export interface RequestAuthHarness {
   auth: RequestAuthPort;
   credentials: CredentialMinter;
-  /** From now on the identity provider cannot be reached (stopped, wrong address, network cut). */
-  makeIdpUnreachable(): Promise<void>;
+  /**
+   * From now on the identity provider cannot be reached (stopped, wrong
+   * address, network cut). Required unless the declaration is "no-provider".
+   */
+  makeIdpUnreachable?(): Promise<void>;
+  /** "cached-keys" only, and required there: the key cache window ends now. */
+  expireKeyCache?(): Promise<void>;
+  /** Every line the implementation logged so far (the harness gives it a logger). */
+  logs(): string[];
   /** Stops anything the harness started. */
   cleanup?(): Promise<void>;
 }
@@ -168,26 +209,79 @@ function expectPrincipal(result: Result<Principal>, minted: ValidMintedRequest):
   return p;
 }
 
-export function requestAuthContract(name: string, make: () => Promise<RequestAuthHarness>): void {
+/** Values for odd-shaped headers: distinctive, so a leak of one is found. */
+const oddValue = (): string => `odd-${randomBytes(12).toString("base64url")}`;
+
+export function requestAuthContract(name: string, declared: RequestAuthDeclaration, make: () => Promise<RequestAuthHarness>): void {
+  const acceptsCredentials = declared.accepts === "credentials";
+  const hasProvider = declared.idpUnreachable !== "no-provider";
+  const why = declared.reason ?? "declared by the implementation";
+  const itAccepting = acceptsCredentials ? it : it.skip;
+  const acceptSuffix = acceptsCredentials ? "" : ` (not applicable: accepts nothing; ${why})`;
+  const providerSuffix = hasProvider ? "" : ` (not applicable: no identity provider; ${why})`;
+
   describe(`request auth contract: ${name}`, () => {
     let current: RequestAuthHarness | undefined;
-    const setup = async (): Promise<RequestAuthHarness> => (current = await make());
+    /** Every secret minted or sent in the current test, for the log check. */
+    let seen: string[] = [];
+    const remember = <T extends MintedRequest>(m: T): T => {
+      seen.push(...m.secrets);
+      return m;
+    };
+    const setup = async (): Promise<RequestAuthHarness> => {
+      const h = await make();
+      const c = h.credentials;
+      current = {
+        ...h,
+        credentials: {
+          ...(c.valid ? { valid: async (scope: "narrow" | "wide") => remember(await c.valid!(scope)) } : {}),
+          expired: async () => remember(await c.expired()),
+          unverifiable: async () => remember(await c.unverifiable()),
+          malformed: async () => (await c.malformed()).map(remember),
+        },
+      };
+      return current;
+    };
+    const valid = (h: RequestAuthHarness, scope: "narrow" | "wide") => {
+      if (!h.credentials.valid) expect.fail("harness: valid() is required for an implementation that accepts credentials");
+      return h.credentials.valid(scope);
+    };
     afterEach(async () => {
-      await current?.cleanup?.();
+      const h = current;
       current = undefined;
+      const secrets = seen;
+      seen = [];
+      if (!h) return;
+      try {
+        for (const line of h.logs()) expectNoLeak("a log line", line, secrets);
+      } finally {
+        await h.cleanup?.();
+      }
+    });
+
+    it("the harness matches its declaration", async () => {
+      const h = await setup();
+      expect(typeof h.credentials.valid === "function", "valid() is present exactly when the implementation accepts credentials").toBe(
+        acceptsCredentials,
+      );
+      expect(typeof h.makeIdpUnreachable === "function", "makeIdpUnreachable() is present exactly when there is a provider").toBe(hasProvider);
+      expect(typeof h.expireKeyCache === "function", "expireKeyCache() is present exactly for cached-keys").toBe(
+        declared.idpUnreachable === "cached-keys",
+      );
+      expect(Array.isArray(h.logs())).toBe(true);
     });
 
     describe("accepts", () => {
-      it("a valid credential, as the principal it names, with its namespaces", async () => {
+      itAccepting(`a valid credential, as the principal it names, with its namespaces${acceptSuffix}`, async () => {
         const h = await setup();
-        const minted = await h.credentials.valid("narrow");
+        const minted = await valid(h, "narrow");
         expectPrincipal(await authenticate(h.auth, minted.request), minted);
       });
 
-      it("differently scoped credentials as different principals with their own namespaces", async () => {
+      itAccepting(`differently scoped credentials as different principals with their own namespaces${acceptSuffix}`, async () => {
         const h = await setup();
-        const narrow = await h.credentials.valid("narrow");
-        const wide = await h.credentials.valid("wide");
+        const narrow = await valid(h, "narrow");
+        const wide = await valid(h, "wide");
         expect(new Set(narrow.expected.namespaces), "harness: narrow and wide must differ in namespaces").not.toEqual(
           new Set(wide.expected.namespaces),
         );
@@ -196,17 +290,17 @@ export function requestAuthContract(name: string, make: () => Promise<RequestAut
         expect(new Set(a.namespaces)).not.toEqual(new Set(b.namespaces));
       });
 
-      it("the same credential again, with the same answer", async () => {
+      itAccepting(`the same credential again, with the same answer${acceptSuffix}`, async () => {
         const h = await setup();
-        const minted = await h.credentials.valid("narrow");
+        const minted = await valid(h, "narrow");
         const first = expectPrincipal(await authenticate(h.auth, minted.request), minted);
         const second = expectPrincipal(await authenticate(h.auth, minted.request), minted);
         expect(second).toEqual(first);
       });
 
-      it("returns a principal the caller cannot use to change the adapter's state", async () => {
+      itAccepting(`returns a principal the caller cannot use to change the adapter's state${acceptSuffix}`, async () => {
         const h = await setup();
-        const minted = await h.credentials.valid("narrow");
+        const minted = await valid(h, "narrow");
         const first = expectPrincipal(await authenticate(h.auth, minted.request), minted);
         first.namespaces.push("tampered");
         expectPrincipal(await authenticate(h.auth, minted.request), minted);
@@ -223,9 +317,9 @@ export function requestAuthContract(name: string, make: () => Promise<RequestAut
         expectDenied(await authenticate(h.auth, noPeer), []);
       });
 
-      it("a valid request with its credential removed", async () => {
+      itAccepting(`a valid request with its credential removed${acceptSuffix}`, async () => {
         const h = await setup();
-        const minted = await h.credentials.valid("wide");
+        const minted = await valid(h, "wide");
         expectDenied(await authenticate(h.auth, { ...minted.request, headers: {} }), minted.secrets);
       });
 
@@ -248,61 +342,104 @@ export function requestAuthContract(name: string, make: () => Promise<RequestAut
         expectDenied(await authenticate(h.auth, minted.request), minted.secrets);
       });
 
-      it("odd request shapes without throwing", async () => {
+      it("odd request shapes without throwing, and without echoing what they carried", async () => {
         const h = await setup();
-        const minted = await h.credentials.valid("narrow");
-        const odd: AuthRequest[] = [
+        const minted = h.credentials.valid ? await h.credentials.valid("narrow") : await h.credentials.unverifiable();
+        const odd = [oddValue(), oddValue(), oddValue(), oddValue(), oddValue()];
+        seen.push(...odd);
+        const secrets = [...minted.secrets, ...odd];
+        const requests: AuthRequest[] = [
           bareRequest({ headers: { authorization: undefined, cookie: undefined } }),
           bareRequest({ headers: { authorization: ["", ""], cookie: [""] } }),
-          bareRequest({ headers: { authorization: "x".repeat(64 * 1024) } }),
+          bareRequest({ headers: { authorization: [`Bearer ${odd[0]}`, `Bearer ${odd[1]}`], cookie: [odd[2]!] } }),
+          bareRequest({ headers: { authorization: `${odd[3]}${"x".repeat(64 * 1024)}` } }),
+          bareRequest({ headers: { authorization: `Bearer ${odd[4]}`, "x-forwarded-for": odd[4] } }),
           bareRequest({ method: "", path: "" }),
         ];
-        for (const request of odd) expectDenied(await authenticate(h.auth, request), minted.secrets);
+        for (const request of requests) expectDenied(await authenticate(h.auth, request), secrets);
       });
     });
 
     describe("identity provider unreachable", () => {
-      it("gives unavailable for a valid credential, never a principal", async () => {
-        const h = await setup();
-        const minted = await h.credentials.valid("narrow");
-        await h.makeIdpUnreachable();
-        const r = await authenticate(h.auth, minted.request);
-        expect(r.ok, "a principal was returned while the identity provider was unreachable").toBe(false);
-        if (r.ok) return;
-        expect(r.error).toBeInstanceOf(NovaUnavailableError);
-        expect(r.error.toWire().code).toBe("unavailable");
-        for (const text of errorTexts(r.error)) expectNoLeak("the error", text, minted.secrets);
-      });
+      if (declared.idpUnreachable === "fails-closed") {
+        it("fails closed: unavailable for a valid credential, never a principal", async () => {
+          const h = await setup();
+          const minted = await valid(h, "narrow");
+          await h.makeIdpUnreachable!();
+          expectUnavailable(await authenticate(h.auth, minted.request), minted.secrets);
+        });
 
-      it("is reported by health()", async () => {
-        const h = await setup();
-        const before = await h.auth.health();
-        expect(before.status).toBe("healthy");
-        await h.makeIdpUnreachable();
-        const after = await h.auth.health();
-        expect(after.status).not.toBe("healthy");
-        expect(typeof after.checkedAt).toBe("string");
-        expect(Number.isNaN(Date.parse(after.checkedAt))).toBe(false);
-      });
+        it("fails closed: health() reports unhealthy", async () => {
+          const h = await setup();
+          expect((await h.auth.health()).status).toBe("healthy");
+          await h.makeIdpUnreachable!();
+          expectHealth(await h.auth.health(), "unhealthy");
+        });
+      }
+
+      if (declared.idpUnreachable === "cached-keys") {
+        it("cached keys: a valid credential keeps working within the cache window, and health() reports degraded", async () => {
+          const h = await setup();
+          const minted = await valid(h, "narrow");
+          expectPrincipal(await authenticate(h.auth, minted.request), minted);
+          await h.makeIdpUnreachable!();
+          expectPrincipal(await authenticate(h.auth, minted.request), minted);
+          const wide = await valid(h, "wide");
+          expectPrincipal(await authenticate(h.auth, wide.request), wide);
+          expectHealth(await h.auth.health(), "degraded");
+        });
+
+        it("cached keys: forged and expired credentials are still denied while the provider is unreachable", async () => {
+          const h = await setup();
+          const minted = await valid(h, "narrow");
+          expectPrincipal(await authenticate(h.auth, minted.request), minted);
+          await h.makeIdpUnreachable!();
+          const forged = await h.credentials.unverifiable();
+          expectDenied(await authenticate(h.auth, forged.request), forged.secrets);
+          const expired = await h.credentials.expired();
+          expectDenied(await authenticate(h.auth, expired.request), expired.secrets);
+        });
+
+        it("cached keys: once the cache window ends it fails closed (unavailable, health unhealthy)", async () => {
+          const h = await setup();
+          const minted = await valid(h, "narrow");
+          expectPrincipal(await authenticate(h.auth, minted.request), minted);
+          await h.makeIdpUnreachable!();
+          await h.expireKeyCache!();
+          expectUnavailable(await authenticate(h.auth, minted.request), minted.secrets);
+          expectHealth(await h.auth.health(), "unhealthy");
+        });
+      }
+
+      if (declared.idpUnreachable === "no-provider") {
+        it.skip(`a valid credential while the provider is unreachable${providerSuffix}`, () => {});
+        it.skip(`health() while the provider is unreachable${providerSuffix}`, () => {});
+        it("has no provider to lose: health() is healthy", async () => {
+          const h = await setup();
+          expectHealth(await h.auth.health(), "healthy");
+        });
+      }
     });
 
     describe("never reveals a credential", () => {
       it("in health()", async () => {
         const h = await setup();
         const secrets = [
-          ...(await h.credentials.valid("narrow")).secrets,
+          ...(h.credentials.valid ? (await h.credentials.valid("narrow")).secrets : []),
           ...(await h.credentials.expired()).secrets,
           ...(await h.credentials.unverifiable()).secrets,
         ];
         expectNoLeak("health()", JSON.stringify(await h.auth.health()), secrets);
-        await h.makeIdpUnreachable();
-        expectNoLeak("health()", JSON.stringify(await h.auth.health()), secrets);
+        if (h.makeIdpUnreachable) {
+          await h.makeIdpUnreachable();
+          expectNoLeak("health()", JSON.stringify(await h.auth.health()), secrets);
+        }
       });
 
-      it("in a principal or error, even when another principal's credential was seen first", async () => {
+      itAccepting(`in a principal or error, even when another principal's credential was seen first${acceptSuffix}`, async () => {
         const h = await setup();
-        const narrow = await h.credentials.valid("narrow");
-        const wide = await h.credentials.valid("wide");
+        const narrow = await valid(h, "narrow");
+        const wide = await valid(h, "wide");
         const expired = await h.credentials.expired();
         const all = [...narrow.secrets, ...wide.secrets, ...expired.secrets];
         const a = await authenticate(h.auth, narrow.request);
@@ -315,6 +452,29 @@ export function requestAuthContract(name: string, make: () => Promise<RequestAut
         expect(c.ok).toBe(false);
         if (!c.ok) for (const text of errorTexts(c.error)) expectNoLeak("the error", text, all);
       });
+
+      it("in a log line, whatever was sent (checked after every case)", async () => {
+        const h = await setup();
+        for (const minted of [await h.credentials.expired(), await h.credentials.unverifiable(), ...(await h.credentials.malformed())]) {
+          await authenticate(h.auth, minted.request);
+        }
+        if (h.credentials.valid) await authenticate(h.auth, (await h.credentials.valid("wide")).request);
+        // The check itself runs after each case, over everything this case minted.
+      });
     });
   });
+}
+
+function expectUnavailable(r: Result<Principal>, secrets: string[]): void {
+  expect(r.ok, "a principal was returned while the identity provider was unreachable").toBe(false);
+  if (r.ok) return;
+  expect(r.error).toBeInstanceOf(NovaUnavailableError);
+  expect(r.error.toWire().code).toBe("unavailable");
+  for (const text of errorTexts(r.error)) expectNoLeak("the error", text, secrets);
+}
+
+function expectHealth(h: { status: string; checkedAt: string }, status: string): void {
+  expect(h.status).toBe(status);
+  expect(typeof h.checkedAt).toBe("string");
+  expect(Number.isNaN(Date.parse(h.checkedAt))).toBe(false);
 }

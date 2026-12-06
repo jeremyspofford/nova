@@ -45,8 +45,8 @@ export function sendError(res: ServerResponse, error: NovaError, status = STATUS
 
 export async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
   const type = req.headers["content-type"];
-  if (type !== undefined && !/^application\/json\b/i.test(type)) {
-    throw new HttpError(415, new NovaInvalidInputError("request body must be application/json"));
+  if (type === undefined || !/^application\/json\s*(;|$)/i.test(type)) {
+    throw new HttpError(415, new NovaInvalidInputError("request body must be sent with Content-Type: application/json"));
   }
   const chunks: Buffer[] = [];
   let size = 0;
