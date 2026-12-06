@@ -75,6 +75,23 @@ html, body {
 .nova-nav-item:hover { background: var(--nova-color-surface-hover); color: var(--nova-color-text); }
 .nova-nav-item[aria-current="page"] { background: var(--nova-color-surface-selected); color: var(--nova-color-text); }
 
+/* A count of things waiting for the owner. At the row's end in the sidebar;
+   on a tab, beside the icon and out of the flow, so it moves nothing. */
+.nova-badge {
+  flex: none;
+  min-width: var(--nova-space-4);
+  padding: 0 var(--nova-space-1);
+  border-radius: var(--nova-radius-full);
+  background: var(--nova-color-accent);
+  color: var(--nova-color-on-accent);
+  font-size: var(--nova-text-xs-size);
+  line-height: var(--nova-space-4);
+  font-weight: var(--nova-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.nova-nav-item .nova-badge { margin-left: auto; }
+
 /* The sidebar never scrolls (one scroll container per view): the session
    list in it shows only what fits, then "All sessions". */
 .nova-sidebar-extra {
@@ -140,6 +157,8 @@ html, body {
     line-height: var(--nova-text-xs-line);
     font-weight: var(--nova-weight-medium);
   }
+  .nova-tab { position: relative; }
+  .nova-tab .nova-badge { position: absolute; top: var(--nova-space-1); left: calc(50% + var(--nova-space-2)); }
   .nova-tab[aria-current="page"] { color: var(--nova-color-accent-text); }
 }
 
@@ -234,6 +253,8 @@ html, body {
 .nova-button[data-variant="primary"]:hover { background: var(--nova-color-accent); filter: brightness(1.06); }
 .nova-button[data-variant="quiet"] { border-color: transparent; background: transparent; color: var(--nova-color-text-muted); }
 .nova-button[data-variant="quiet"]:hover { background: var(--nova-color-surface-hover); color: var(--nova-color-text); }
+.nova-button[data-variant="critical"] { border-color: var(--nova-color-critical); color: var(--nova-color-critical); }
+.nova-button[data-variant="critical"]:hover { background: var(--nova-color-critical-soft); }
 .nova-button[data-icon-only] { width: var(--nova-size-control); padding: 0; }
 .nova-button:disabled { cursor: default; opacity: 0.5; }
 
@@ -651,6 +672,96 @@ html, body {
   .nova-section-title { font-size: var(--nova-text-lg-size); line-height: var(--nova-text-lg-line); margin-bottom: var(--nova-space-2); }
 }
 
+/* Notices about a page: compact cards at its top, part of its one scroll region. */
+.nova-page-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
+
+.nova-prose { margin: 0; max-width: var(--nova-layout-reading-width); white-space: pre-wrap; overflow-wrap: anywhere; }
+.nova-prose[data-lead] { font-size: var(--nova-text-lg-size); line-height: var(--nova-text-lg-line); }
+
+.nova-actions { display: flex; flex-wrap: wrap; gap: var(--nova-space-2); }
+
+/* ---------- ConfirmBar ---------- */
+
+.nova-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nova-space-2) var(--nova-space-4);
+  padding: var(--nova-space-3);
+  border: 1px solid var(--nova-color-border-strong);
+  border-radius: var(--nova-radius-lg);
+}
+.nova-confirm-question { flex: 1 1 240px; margin: 0; overflow-wrap: anywhere; }
+
+/* ---------- ActivityList ---------- */
+
+.nova-activity { list-style: none; margin: 0; padding: 0; }
+.nova-activity-item + .nova-activity-item { border-top: 1px solid var(--nova-color-border); }
+.nova-activity-row { display: flex; align-items: center; gap: var(--nova-space-2); }
+.nova-activity-link {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--nova-space-3);
+  padding: var(--nova-space-3) var(--nova-space-2);
+  margin-left: calc(-1 * var(--nova-space-2));
+  border-radius: var(--nova-radius-md);
+  color: var(--nova-color-text);
+  text-decoration: none;
+}
+.nova-activity-link:hover { background: var(--nova-color-surface-hover); }
+.nova-activity-link:focus-visible { outline-offset: -2px; }
+/* The dot's centre on the title's first line. */
+.nova-activity-link .nova-dot { margin-top: calc((var(--nova-text-md-line) - var(--nova-space-2)) / 2); }
+.nova-activity-main { display: flex; flex-direction: column; gap: var(--nova-space-0-5); min-width: 0; }
+.nova-activity-title {
+  font-weight: var(--nova-weight-medium);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.nova-activity-line, .nova-activity-rest { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nova-activity-line { color: var(--nova-color-text-muted); }
+.nova-activity-line[data-status="attention"] { color: var(--nova-color-text); }
+.nova-activity-line[data-status="down"] { color: var(--nova-color-critical); }
+.nova-activity-line[data-wrap] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.nova-activity-facts {
+  display: flex;
+  min-width: 0;
+  color: var(--nova-color-text-muted);
+  font-size: var(--nova-text-sm-size);
+  line-height: var(--nova-text-sm-line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* At the line's end and wide enough for "59m 59s": a ticking time moves nothing. */
+.nova-activity-rest { flex: 1; min-width: 0; }
+.nova-activity-time { flex: none; min-width: 9ch; text-align: right; }
+/* Room for two, so the times of rows with one control line up with the rest. */
+.nova-activity-actions { flex: none; display: flex; justify-content: flex-end; min-width: calc(2 * var(--nova-size-control)); }
+/* A row's own padding is the space under a section's title. */
+.nova-section > .nova-activity { margin-top: calc(-1 * var(--nova-space-3)); }
+.nova-activity-below { padding: 0 0 var(--nova-space-3) calc(var(--nova-space-2) + var(--nova-space-3)); }
+/* A coordinator's subagents: indented under it, along a quiet line. */
+.nova-activity .nova-activity {
+  margin: 0 0 var(--nova-space-3) var(--nova-space-1);
+  padding-left: var(--nova-space-4);
+  border-left: 1px solid var(--nova-color-border-strong);
+}
+@media (max-width: 760px) {
+  .nova-activity-row { gap: 0; }
+  .nova-activity-actions { margin-right: calc(-1 * var(--nova-space-2)); }
+}
+
 /* ---------- Tile ---------- */
 
 .nova-tile-grid {
@@ -785,7 +896,7 @@ html, body {
 .nova-message-notices, .nova-state-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 .nova-state-notices { align-self: stretch; width: 100%; max-width: var(--nova-layout-reading-width); margin: var(--nova-space-6) auto 0; text-align: left; }
 .nova-state > .nova-state-notices:last-child { margin-bottom: 0; }
-.nova-message-notices .nova-notice, .nova-state-notices .nova-notice {
+.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page-notices .nova-notice, .nova-activity-below .nova-notice {
   border: 1px solid var(--nova-color-border);
   border-radius: var(--nova-radius-md);
   padding: var(--nova-space-2) var(--nova-space-3);

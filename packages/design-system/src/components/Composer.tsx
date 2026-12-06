@@ -285,6 +285,21 @@ export function settleSend(draftKey: string, result: { saved: string } | { notSe
   slot.owner?.rerender();
 }
 
+/** The text kept for a draft key, shown or not ("" when there is none): so a view can keep showing the field while it holds something the owner typed. */
+export function keptDraft(draftKey: string): string {
+  return slots.get(draftKey)?.text ?? stored(draftKey) ?? "";
+}
+
+/** Throws a kept draft away, because the owner asked to. A send still pending is left to land. */
+export function discardDraft(draftKey: string): void {
+  const slot = openSlot(draftKey, undefined, undefined);
+  slot.feedback = null;
+  slot.unconfirmed = null;
+  if (slot.owner) slot.owner.field.value = "";
+  commitText(slot, "");
+  slot.owner?.rerender();
+}
+
 /** Unkeyed slots while their Composer is mounted (keyed ones are in `slots`). */
 const unkeyed = new Set<DraftSlot>();
 

@@ -12,7 +12,7 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 
 | Component | Use |
 |---|---|
-| `AppShell` | The frame: desktop sidebar, mobile bottom tab bar. At most 5 destinations; no "More", no hamburger. One primary surface (`children`). |
+| `AppShell` | The frame: desktop sidebar, mobile bottom tab bar. At most 5 destinations; no "More", no hamburger. A destination's `badge` is a small count of things waiting for the owner there. One primary surface (`children`). |
 | `Header` | Screen title, one quiet meta line, the view's mark (`Orb`), a back link on drill-in pages. |
 | `BackLink` | The link for `Header`'s `back`: a chevron and the place it goes back to ("Sessions"). A real `href`; a plain click calls `onClick` (in-app navigation), a modified click (ctrl, meta, shift, alt, middle) is left to the browser (new tab or window). |
 | `Orb` | The Nova mark: the owner's artwork, once per view. Glows (accent) only while listening/working. |
@@ -20,9 +20,11 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 | `MessageList`, `Message` | The conversation. No avatars: the owner's messages are right-aligned bubbles, Nova's are left-aligned text. Every message has a time. Code and file lists go in the quiet `panel`. With `onDelete`, a quiet Delete next to the time asks once, in place ("Delete for good?"); each of its buttons is named after its message ("Delete your message from 14:02") and described by the message's text. While the reader is at the bottom, `MessageList` stays there as the conversation grows and as the list itself resizes (a notice changes, the keyboard opens); only the reader scrolling up stops that. A new message from the owner (they just sent) brings the list to its newest message and it follows again, wherever the reader was. Scrolled up while something new arrives, the list stays put and a "Jump to latest" button (a real button, pill-shaped, sticky at the list's foot) takes the reader down; it goes away at the bottom. `Message`'s `busy` marks a message still arriving (aria-busy), so the log is not re-read per streamed piece. `notices` (Notice elements) sit after the messages, in the same scroll region. Message text is plain: `.nova-message-body > p` keeps single line breaks (white-space: pre-wrap). Keyboard focus follows Delete: the confirming Delete when it opens, back to Delete after Keep or a refused delete, the next message (or the list) after a delete. |
 | `Composer` | The message field. The placeholder says who receives it; the hint says the seat or why sending is queued. Enter sends, Shift+Enter is a new line (Enter while an input method is composing does not send). Without `onSend`, Send is disabled. `onSend` returns `"sent"`, `{ queued: note }`, `{ notSent: reason }`, `{ unconfirmed: reason }` (it is not known whether the message arrived: "Not confirmed — <reason>", the text kept, never called "Not sent"; keep the reason to two lines on a phone and put details in a notice) or `{ saved: note }` (it had already arrived: the text leaves the field, the note is shown). Once an unconfirmed send is known, `settleSend(draftKey, { saved } | { notSent })` says so: saved takes the text out of the field (if the owner hasn't changed it) and shows the note; not sent shows "Not sent — <reason>", the text kept. On sent or queued only the text that was sent leaves the field, so anything typed while the send was pending stays exactly as typed (spaces and new lines included); if the owner changed the sent text itself while the send was pending (cleared and retyped it, pasted over it, edited inside it), the field is left untouched. Queued shows its note under the field. On `notSent` or an error the text stays and a "Not sent — <reason>" line says why, until the owner edits the draft. Sent text is removed as an edit, never by assigning the field's value: the caret stays where the owner left it, the browser's undo history is kept (Ctrl+Z brings the sent text back), and while an input method is composing nothing is touched until the composition ends. **Drafts** (see below): `draftKey`, and optionally a controlled `value` + `onDraftChange`. A long draft scrolls inside the field, which grows to at most 200px or 30% of the main area, and never shrinks below its full height (see "Layout"). Dictate (a mic button next to Send) shows only with `onDictate`: a button that does nothing is never shown. A `{ notSent, cause }` result is cleared by `clearNotSent(cause)` once its cause is over (the console clears "signed-out" lines when the owner signs in again); the text stays. |
 | `Choices` | One choice from a short list (radio buttons, a `legend`), each option with a status dot and words and one plain line (`detail`). An `unavailable` option is shown muted (dashed edge) with its `detail` in view, and can still be chosen (the hub answers a chosen seat with its own refusal); whatever submits the choice must refuse it. Each radio is named by its label and status and described by its detail, so the detail is announced once. Ids come from React and the option's position, never its value, so they cannot collide. |
-| `Page`, `Section` | The scroll container for a non-chat page; a titled group (a room, scenes). One scroll container per view. |
+| `Page`, `Section`, `Prose`, `Actions` | The scroll container for a non-chat page; a titled group (a room, scenes). One scroll container per view. `Page`'s `notices` (Notice elements) are compact cards at its top, inside the scroll region. `Prose` is plain text someone wrote (line breaks kept); `Actions` a row of buttons. |
+| `ActivityList` | Background work (Things 3): a title of at most two lines, one line of state, one quiet line of facts with the time at its end. Rows keep their height while their words and time change. Icon buttons sit at the row's end, outside its link; `below` takes a `ConfirmBar` or a `Notice`; `children` are indented under it (a coordinator's subagents). `focusActivity(id)` puts focus on a row. |
+| `ConfirmBar` | Asks in place before something that can't be undone. Focus starts on the way out, so Enter twice never confirms; Escape keeps. |
 | `Tile`, `TileGrid` | One device, one tile (Apple Home). Status in plain words. `on` uses the accent; `unavailable` says "No response". |
-| `Button` | `primary` (one per surface at most), `secondary`, `quiet`. Text says what happens. Icon-only buttons need `label`. |
+| `Button` | `primary` (one per surface at most), `secondary`, `quiet`, `critical` (only to confirm what can't be undone, in a `ConfirmBar`). Text says what happens. Icon-only buttons need `label`. |
 | `StatusText`, `StatusDot` | Status as small quiet text + dot: `live`, `attention`, `idle`, `down`, `off`. |
 | `StatePanel` | Loading, empty and error surfaces. With `takeFocus`, when it replaces content whose focus fell to the page (the last message was deleted), its title takes focus. |
 | `Notice` | An in-flow line above content that is still shown: hub offline, a service down. Never a popover. In a conversation or an empty state, pass notices to `MessageList`/`StatePanel` (`notices`): compact cards inside the scroll region. |
@@ -56,7 +58,9 @@ from the kept draft when nothing shows it), text typed after it is kept, and
 if the owner rewrote the sent text (even after remounting) the draft is left
 alone. Drafts for different keys never mix. Without a key, a send that lands
 after unmount leaves the app's draft unchanged (nothing is lost; the sent text
-may stay). One Composer per key at a time. The gallery keeps a draft per
+may stay). One Composer per key at a time. `keptDraft(key)` reads a kept
+draft (so a view can keep the field while it holds something);
+`discardDraft(key)` throws it away, when the owner asks. The gallery keeps a draft per
 session this way (controlled, in `gallery/main.tsx`).
 
 ### Layout
@@ -154,6 +158,9 @@ error and a password, Form, Choices with an unavailable choice, Facts):
 `graphite/parts-<device>-<theme>.png` and, scrolled to its end,
 `graphite/parts-end-<device>-<theme>.png` (gallery `?screen=parts`). Gate
 measurements: `screenshots/perf.md`.
+
+The Activity parts: `graphite/activity-<device>-<theme>.png` (gallery
+`?screen=activity`).
 
 ## The Nova mark
 
