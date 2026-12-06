@@ -1,0 +1,156 @@
+// The designed states, rendered as the console renders them.
+import { createElement } from "react";
+import type { ComponentProps, FunctionComponent } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { applyChatEvent, emptyConversation } from "../conversation.ts";
+import { ChatView, NewSessionView, SeatView, SessionsView } from "../screens.tsx";
+import { sessionGroups } from "../view.ts";
+import { NO_SEAT, ownerMessage, seats, session } from "./fixtures.ts";
+
+const now = new Date("2026-12-06T05:30:00.000Z");
+const noop = () => {};
+const render = <P extends object>(c: FunctionComponent<P>, props: P) => renderToStaticMarkup(createElement(c, props));
+// Text as a reader sees it (React escapes apostrophes and splits text nodes).
+const text = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ");
+
+describe("Sessions states", () => {
+  const base: ComponentProps<typeof SessionsView> = { groups: [], loading: false, problem: null, hasData: true, onOpen: noop, onNew: noop, onRetry: noop };
+  it("loading", () => {
+    expect(text(render(SessionsView, { ...base, loading: true, hasData: false }))).toContain("Loading sessions");
+  });
+  it("empty: no sessions yet, with a way to start one", () => {
+    const t = text(render(SessionsView, base));
+    expect(t).toContain("No sessions yet");
+    expect(t).toContain("Start a session");
+  });
+  it("hub offline with nothing loaded: a designed error, not a blank page", () => {
+    const t = text(render(SessionsView, { ...base, problem: { kind: "offline" }, hasData: false }));
+    expect(t).toContain("The hub is not answering");
+    expect(t).toContain("Try again");
+  });
+  it("hub offline with a list: the last known list, said so, statuses unknown", () => {
+    const groups = sessionGroups([session], seats, { offline: true, now });
+    const html = render(SessionsView, { ...base, groups, problem: { kind: "offline" } });
+    expect(text(html)).toContain("This is the last list this device saw");
+    expect(html).toContain('aria-label="Unknown: the hub is not answering"');
+    expect(html).toContain("Claude (subscription)");
+  });
+  it("signed out (401): says what happened and how to get in", () => {
+    const t = text(render(SessionsView, { ...base, problem: { kind: "signed-out", message: "Sign-in required." }, hasData: false }));
+    expect(t).toContain("The hub didn't let this device in");
+    expect(t).toContain("npm run hub -- --dev-auth");
+  });
+  it("ready: grouped by machine with quiet status", () => {
+    const html = render(SessionsView, { ...base, groups: sessionGroups([session], seats, { now }) });
+    expect(text(html)).toContain("1 session on 1 machine");
+    expect(html).toContain('aria-label="Seat not connected"');
+    expect(text(html)).toContain("No seat connected");
+  });
+});
+
+describe("Chat states", () => {
+  const base: ComponentProps<typeof ChatView> = {
+    session,
+    seat: seats[0],
+    conversation: emptyConversation(),
+    loading: false,
+    loadProblem: null,
+    hubOffline: false,
+    actionProblem: null,
+    onSend: () => true,
+    onDelete: async () => {},
+    onBack: noop,
+    onNew: noop,
+    onSeat: noop,
+    onRetry: noop,
+    now,
+  };
+  it("no seat connected: the hub's words as a notice, the owner's message still there, marked saved", () => {
+    const conversation = [
+      { type: "owner-message" as const, message: ownerMessage },
+      { type: "error" as const, error: { code: "unavailable", message: NO_SEAT, retryable: false } },
+    ].reduce((c, e) => applyChatEvent(c, e), emptyConversation());
+    const html = render(ChatView, { ...base, conversation });
+    const t = text(html);
+    expect(t).toContain(NO_SEAT);
+    expect(t).toContain("What changed on the hub today?");
+    expect(t).toContain("Saved · nothing answered");
+    expect(t).toContain("Why this seat");
+    expect(html).toMatch(/class="nova-notice" data-tone="critical"/);
+    // every message timestamped
+    expect(html).toMatch(/<time dateTime="2026-12-06T05:21:00.000Z">/);
+  });
+  it("the seat is quiet metadata: in the header line and the composer hint", () => {
+    const t = text(render(ChatView, { ...base, conversation: emptyConversation([ownerMessage]) }));
+    expect(t).toContain("beelink → Claude (subscription) → general · personal");
+    expect(t).toContain("Claude (subscription) on beelink · personal · Seat not connected");
+  });
+  it("loading", () => {
+    expect(text(render(ChatView, { ...base, loading: true }))).toContain("Opening this session");
+  });
+  it("empty: no messages yet, the composer still there", () => {
+    const html = render(ChatView, base);
+    expect(text(html)).toContain("No messages yet");
+    expect(html).toContain("nova-composer");
+  });
+  it("hub offline: the messages stay, with a notice", () => {
+    const t = text(render(ChatView, { ...base, hubOffline: true, conversation: emptyConversation([ownerMessage]) }));
+    expect(t).toContain("The hub is not answering. Showing the messages this device already has");
+    expect(t).toContain("What changed on the hub today?");
+  });
+  it("a send that never reached the hub: not sent, and the draft is kept", () => {
+    const t = text(render(ChatView, { ...base, actionProblem: { action: "send", problem: { kind: "offline" } } }));
+    expect(t).toContain("Not sent: the hub is not answering. Your text is still in the box.");
+  });
+  it("opening fails while signed out", () => {
+    expect(text(render(ChatView, { ...base, loadProblem: { kind: "signed-out", message: "Sign-in required." } }))).toContain("The hub didn't let this device in");
+  });
+  it("no avatars: messages carry no images", () => {
+    const html = render(ChatView, { ...base, conversation: emptyConversation([ownerMessage, { ...ownerMessage, id: "m-2", role: "agent", text: "Reply" }]) });
+    const column = html.slice(html.indexOf("nova-message-list"));
+    expect(column).not.toMatch(/<img/);
+  });
+});
+
+describe("Seat page", () => {
+  it("shows why the seat was picked, the seat, and what Nova would pick now", () => {
+    const pickNow = { seatId: "claude-sub", reason: "Claude (subscription) is the default seat and is available.", considered: [{ seatId: "codex-sub", verdict: "skipped" as const, reason: "At its usage limit." }] };
+    const t = text(render(SeatView, { session, seat: seats[0], seats, pickNow, pickProblem: null, onBack: noop, onRetry: noop, now }));
+    expect(t).toContain("Why this seat");
+    expect(t).toContain(session.seatReason);
+    expect(t).toContain("Leaves your machines (cloud)");
+    expect(t).toContain("Codex (subscription) At its usage limit.");
+  });
+});
+
+describe("New session", () => {
+  const base: ComponentProps<typeof NewSessionView> = { namespace: "personal", project: "", onNamespace: noop, onProject: noop, pick: null, seats, problem: null, submitting: false, onSubmit: noop, onBack: noop };
+  it("shows the picker's seat and reason before starting", () => {
+    const t = text(render(NewSessionView, { ...base, pick: { seatId: "claude-sub", reason: "It is the default seat.", considered: [] } }));
+    expect(t).toContain("Claude (subscription) on beelink");
+    expect(t).toContain("It is the default seat.");
+  });
+  it("cannot start without a seat", () => {
+    const html = render(NewSessionView, { ...base, pick: { seatId: null, reason: "No seat can take chat work.", considered: [] } });
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
+    expect(text(html)).toContain("No seat can take it");
+  });
+  it("field errors are shown on the field", () => {
+    expect(text(render(NewSessionView, { ...base, projectError: "Use lower-case letters, digits and dashes, e.g. general." }))).toContain("Use lower-case letters, digits and dashes");
+  });
+});
+
+describe("sentence", () => {
+  it("makes the hub's words a sentence", async () => {
+    const { sentence } = await import("../screens.tsx");
+    expect(sentence("this hub has no sign-in configured yet (#27)")).toBe("This hub has no sign-in configured yet (#27).");
+    expect(sentence("Sign-in required.")).toBe("Sign-in required.");
+  });
+});

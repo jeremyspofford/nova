@@ -4,6 +4,60 @@ Updated: 2026-12-06
 
 ## Current milestone
 
+Phase 1 item 3, part B — the console (chat UI). Branch `phase1/console`
+(= `phase1/chat-core` + `phase0/design-system` merged), worktree
+`.worktrees/p1-3-console`. Built by a subagent; committed, not pushed, no PR.
+
+### Done in this milestone
+
+- Merge of `phase0/design-system`: lockfile regenerated; the root `tsconfig.json`
+  excludes `packages/design-system/**` (it typechecks itself with jsx + DOM via
+  its own `typecheck` script, which the root script runs with `--workspaces`).
+- `apps/console/` (`@nova/console`): Vite + React, Graphite following the system
+  setting. Sessions grouped machine → agent → project with live seat status
+  (10 s refresh), chat with SSE reply stream, seat page ("why this seat", one
+  tap, a page), start a session (picker's seat + reason shown first), delete a
+  message (asks in place). Designed states: loading, empty, hub offline (cold
+  and with a last known list), signed out (401), no seat connected (the hub's
+  error as a notice; the owner's message stays, marked "Saved · nothing answered").
+  Dev proxy to the local hub; run with `npm run hub -- --dev-auth` +
+  `npm run dev -w @nova/console`.
+- Design system additions (with tests in `src/test/additions.test.ts`): `Field`,
+  `Form`, `Facts`; `Message.onDelete` (in-place confirmation); `MessageList` stays
+  at the bottom while the reader is there; `SessionRowData.statusLabel`.
+- Screenshots of the real app on a real dev hub: `apps/console/screenshots/`
+  (phone 390x844 + desktop 1440x900, light + dark). Gates: `screenshots/perf.md`
+  (all pass; caveats there).
+
+### Next
+
+- Owner review of the console screenshots; independent UX review (fresh context).
+- Streaming text measured live once a provider adapter exists (none yet).
+
+### Owner questions from this milestone (conservative reading in code)
+
+1. No API lists the namespaces the caller may use, so "Start a session" takes a
+   typed namespace (pre-filled from the newest session) and the hub refuses ones
+   outside scope. A `GET /api/me` (namespaces) would make it a choice.
+2. Machines are shown by their seat ids' machine names (`beelink`, `dell`): there
+   is no machine registry or presence (novad) yet. Machine status words are
+   derived from seats ("1 seat connected" / "No seat connected"), not presence.
+3. Sessions have no title; a row shows seat label, project and namespace.
+4. A reply failure is not stored by the hub (only a content-free journal line),
+   so after a reload the "no seat" notice is gone and the owner's message shows
+   without "nothing answered". Persisting that fact would need a hub change.
+5. Only one destination (Chat) exists, so the phone tab bar has one tab. Other
+   destinations arrive with their screens.
+6. No seat override in "Start a session" (the brief: the seat comes from the
+   picker with its reason). The API supports `seat=`; adding a choice is small.
+7. Wire shapes (session, seat, pick, events) are restated in
+   `apps/console/src/wire.ts` because they are TS types in core, not contract
+   schemas (part A, owner question 7 below). They should become schemas.
+8. Sending while the hub is offline does not queue on the device (the gallery's
+   copy suggested queueing); the console says "Not sent" and keeps the draft.
+
+## Previous milestone (part A)
+
 Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
 step). Branch `phase1/chat-core` (stacked on `phase1/memory-files`), worktree
 `.worktrees/p1-3-chat`. Built by a subagent; committed, not pushed, no PR.
