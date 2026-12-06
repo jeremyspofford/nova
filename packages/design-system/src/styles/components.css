@@ -635,6 +635,9 @@ html, body {
 }
 .nova-page-column[data-width="reading"] { max-width: var(--nova-layout-reading-width); }
 
+/* Notices about a page: compact cards at its top, part of its one scroll region. */
+.nova-page-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
+
 .nova-section-title {
   display: flex;
   align-items: baseline;
@@ -785,7 +788,7 @@ html, body {
 .nova-message-notices, .nova-state-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 .nova-state-notices { align-self: stretch; width: 100%; max-width: var(--nova-layout-reading-width); margin: var(--nova-space-6) auto 0; text-align: left; }
 .nova-state > .nova-state-notices:last-child { margin-bottom: 0; }
-.nova-message-notices .nova-notice, .nova-state-notices .nova-notice {
+.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page-notices .nova-notice {
   border: 1px solid var(--nova-color-border);
   border-radius: var(--nova-radius-md);
   padding: var(--nova-space-2) var(--nova-space-3);

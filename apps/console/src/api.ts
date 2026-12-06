@@ -43,6 +43,58 @@ export interface HubClientOptions {
   base?: string;
   /** The sign-in token, read for every request; null when signed out. */
   token?: () => string | null;
+  /** How long a request may go without its whole answer before the hub counts as not answering. Default 20 s. */
+  answerMs?: number;
+  /** The same for a message being sent, until its reply stream opens (the hub opens it once the message is stored). Default 30 s. */
+  sendMs?: number;
+  /**
+   * How long a reply stream may be silent before its connection counts as
+   * dead. Default 50 s. A model may think for far longer than that; the hub
+   * sends a keep-alive comment every 15 s meanwhile (core/hub/chat-routes.ts).
+   */
+  quietMs?: number;
+}
+
+/**
+ * Runs something that may never finish; after `ms`, the hub is not answering
+ * (`signal` aborts, for what can be told). Counted in quarters rather than by
+ * one timer: after the machine slept, every timer is overdue at once, and what
+ * arrived meanwhile must still be read before giving up.
+ */
+async function bounded<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let left = 4;
+  const late = new Promise<never>((_, reject) => {
+    timer = setInterval(() => {
+      if (--left > 0) return;
+      reject(new HubRequestError({ kind: "offline" }));
+      ac.abort();
+    }, ms / 4);
+  });
+  try {
+    return await Promise.race([run(ac.signal), late]);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** The same bytes; ends with an error once nothing came for `ms`. */
+function notSilent(body: ReadableStream<Uint8Array>, ms: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(c) {
+      try {
+        const r = await bounded(ms, () => reader.read());
+        if (r.done) c.close();
+        else c.enqueue(r.value);
+      } catch (e) {
+        void reader.cancel().catch(() => {});
+        c.error(e);
+      }
+    },
+    cancel: (why) => reader.cancel(why),
+  });
 }
 
 export interface HubClient {
@@ -63,14 +115,16 @@ export interface HubClient {
   /**
    * Sends the owner's message. Resolves once the hub has accepted it (status
    * 200, the stream is open) with the reply's events; rejects with a
-   * HubRequestError otherwise. Not every rejection means "not stored": a
+   * HubRequestError otherwise. `sendId` names this Send: the hub stores and
+   * answers it once, however often it is posted (a browser silently repeats a
+   * POST whose reused connection broke before any answer). Not every rejection means "not stored": a
    * connection that broke after the request went out, a 5xx, or a 200 that
    * never confirmed (NO_CONFIRMATION) may follow a stored message; send.ts
    * asks the hub before saying "Not sent". If the stream breaks after the
    * owner's message was stored, the events end with an `error` saying so --
    * the owner's message is never lost from view.
    */
-  send(sessionId: string, text: string, signal?: AbortSignal): Promise<AsyncIterable<ChatStreamEvent>>;
+  send(sessionId: string, text: string, sendId?: string): Promise<AsyncIterable<ChatStreamEvent>>;
   deleteMessage(sessionId: string, messageId: string): Promise<void>;
 }
 
@@ -128,9 +182,14 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     if (!res.ok) throw new HubRequestError(await problemFromResponse(res));
     return res;
   }
+  const answerMs = options.answerMs ?? 20_000;
+  /** call, its answer read by `read`; given up after answerMs unless the caller has its own signal. */
+  function answered<T>(path: string, init: RequestInit | undefined, read: (res: Response) => Promise<T>, token?: string): Promise<T> {
+    if (init?.signal) return call(path, init, token).then(read);
+    return bounded(answerMs, async (signal) => read(await call(path, { ...init, signal }, token)));
+  }
   async function json<T>(path: string, init?: RequestInit): Promise<T> {
-    const res = await call(path, init);
-    const body = await readBody(res);
+    const { res, body } = await answered(path, init, async (res) => ({ res, body: await readBody(res) }));
     if (body === undefined) throw new HubRequestError({ kind: "error", status: res.status, error: { code: "upstream-error", message: "The hub's answer was not JSON.", retryable: true } });
     return body as T;
   }
@@ -139,7 +198,7 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
   return {
     health: () => json<Health>("/health"),
     async checkToken(token) {
-      await call("/health", undefined, token);
+      await answered("/health", undefined, async () => {}, token);
     },
     seats: (q) => json<SeatsResponse>(q ? `/api/seats?task=chat&namespace=${enc(q.namespace)}${q.seat ? `&seat=${enc(q.seat)}` : ""}` : "/api/seats"),
     async sessions() {
@@ -154,13 +213,13 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     session: (id) => json<Session>(`/api/sessions/${enc(id)}`),
     createSession: (input) => json<{ session: Session; pick: Pick }>("/api/sessions", { method: "POST", body: JSON.stringify(input) }),
     messages: async (id) => (await json<{ messages: ChatMessage[] }>(`/api/sessions/${enc(id)}/messages`)).messages,
-    async send(id, text, signal) {
-      const res = await call(`/api/sessions/${enc(id)}/messages`, { method: "POST", body: JSON.stringify({ text }), headers: { accept: "text/event-stream" }, ...(signal ? { signal } : {}) });
+    async send(id, text, sendId) {
+      const res = await bounded(options.sendMs ?? 30_000, (signal) => call(`/api/sessions/${enc(id)}/messages`, { method: "POST", body: JSON.stringify({ text, ...(sendId !== undefined ? { sendId } : {}) }), headers: { accept: "text/event-stream" }, signal }));
       if (!res.body) throw new HubRequestError({ ...NO_CONFIRMATION, status: res.status });
-      return guardStream(res.body);
+      return guardStream(notSilent(res.body, options.quietMs ?? 50_000));
     },
     async deleteMessage(id, mid) {
-      await call(`/api/sessions/${enc(id)}/messages/${enc(mid)}`, { method: "DELETE" });
+      await answered(`/api/sessions/${enc(id)}/messages/${enc(mid)}`, { method: "DELETE" }, async () => {});
     },
   };
 }

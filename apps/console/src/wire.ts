@@ -58,6 +58,10 @@ export interface ChatMessage {
   seatId?: string;
   /** Who wrote it; a seat the caller cannot see is { kind: "agent", id: "hidden-seat" }. */
   provenance?: { author?: { kind: string; id: string } };
+  /** The id this console made for the Send (send.ts); the hub shows it only to whoever sent the message. */
+  sendId?: string;
+  /** For a reply: the message it answers. */
+  inReplyTo?: string;
 }
 
 export type Availability =

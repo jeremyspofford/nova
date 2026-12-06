@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyChatEvent, emptyConversation, removeMessage } from "../conversation.ts";
+import { applyChatEvent, conversationOf, emptyConversation, emptySession, removeFrom, turnEvent } from "../conversation.ts";
 import type { Conversation } from "../conversation.ts";
 import type { ChatStreamEvent } from "../wire.ts";
 import { MOVED, NO_SEAT, ownerMessage } from "./fixtures.ts";
@@ -38,7 +38,9 @@ describe("the conversation as the reply stream goes", () => {
     expect(run([{ type: "owner-message", message: ownerMessage }, { type: "owner-message", message: ownerMessage }]).messages).toHaveLength(1);
   });
   it("deleting the message the failure was about removes the failure too", () => {
-    const c = removeMessage(run([{ type: "owner-message", message: ownerMessage }, noSeat]), "m-1");
+    const failed = [{ type: "owner-message" as const, message: ownerMessage }, noSeat].reduce((x, e) => turnEvent(x, "t-1", e), emptySession);
+    expect(conversationOf(failed).failure).not.toBeNull();
+    const c = conversationOf(removeFrom(failed, "m-1"));
     expect(c.messages).toEqual([]);
     expect(c.failure).toBeNull();
   });

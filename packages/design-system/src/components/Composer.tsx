@@ -150,6 +150,8 @@ interface DraftSlot {
   unconfirmed: Pending | null;
   feedback: Feedback;
   owner: Owner | null;
+  /** The Composer itself is editing the field (taking sent text out): its input events are not the owner's. */
+  editing: boolean;
   notify: ((draft: string) => void) | undefined;
 }
 
@@ -193,6 +195,7 @@ function openSlot(key: string | undefined, value: string | undefined, defaultVal
     unconfirmed: null,
     feedback: null,
     owner: null,
+    editing: false,
     notify: undefined,
   };
   if (key !== undefined) slots.set(key, slot);
@@ -240,7 +243,12 @@ function removeSent(slot: DraftSlot, p: Pending): void {
   // Cleared first: the edit below fires input events that must not count as a rewrite.
   slot.pending = null;
   if (o) {
-    if (!p.rewritten && o.field.value.startsWith(p.text)) removeRange(o.field, 0, p.text.length);
+    slot.editing = true;
+    try {
+      if (!p.rewritten && o.field.value.startsWith(p.text)) removeRange(o.field, 0, p.text.length);
+    } finally {
+      slot.editing = false;
+    }
     commitText(slot, o.field.value);
     o.rerender();
   } else if (slot.key !== undefined) {
@@ -267,13 +275,17 @@ export function clearNotSent(cause: string): void {
  * again and it is now known what happened. A string result is shown as the
  * "Saved" line and the sent text leaves the field (only if the owner has not
  * changed it since); { notSent } is shown as "Not sent — <reason>", the text
- * kept. Nothing happens when that draft has no unconfirmed send (it was sent
- * again, or settled already).
+ * kept. Nothing happens while another send of that draft is pending, or when
+ * it has no unconfirmed send (it was sent again, or settled already), unless
+ * `sentText` says what was sent: then the app vouches for it (the tab was
+ * reloaded since, or the field holds other text by now), and the text leaves
+ * the field only if the field holds exactly that.
  */
-export function settleSend(draftKey: string, result: { saved: string } | { notSent: string }): void {
-  const slot = slots.get(draftKey);
-  const u = slot?.unconfirmed;
-  if (!slot || !u || slot.pending) return;
+export function settleSend(draftKey: string, result: { saved: string } | { notSent: string }, sentText?: string): void {
+  const slot = slots.get(draftKey) ?? (sentText !== undefined ? openSlot(draftKey, undefined, undefined) : undefined);
+  if (!slot || slot.pending) return;
+  const u = slot.unconfirmed ?? (sentText !== undefined ? { text: sentText, rewritten: slot.text !== sentText } : null);
+  if (!u) return;
   slot.unconfirmed = null;
   if ("saved" in result) {
     slot.feedback = { tone: "saved", text: result.saved };
@@ -388,6 +400,7 @@ function ComposerField({
     const u = slot.unconfirmed;
     if (u && !field.value.startsWith(u.text)) u.rewritten = true;
     commitText(slot, field.value);
+    if (slot.editing) return;
     // The owner is changing the draft: an old "Not sent", "Not confirmed" or "Saved" line no longer applies.
     if (slot.feedback?.tone === "not-sent" || slot.feedback?.tone === "unconfirmed" || slot.feedback?.tone === "saved") {
       slot.feedback = null;

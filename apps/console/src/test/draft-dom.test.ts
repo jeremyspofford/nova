@@ -44,6 +44,7 @@ type AfterCut = ChatMessage[] | HubProblem;
 /** How many times the fake hub was asked for the messages (the saved-message check). */
 let asked = 0;
 function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
+  let sent: string | undefined;
   const notUsed = () => Promise.reject(new Error("not used"));
   return {
     health: notUsed,
@@ -55,10 +56,12 @@ function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
     async messages() {
       asked++;
       if (!Array.isArray(afterCut)) throw new HubRequestError(afterCut);
-      return afterCut;
+      // The message stored for this send carries its id back, as the hub's list does.
+      return afterCut.map((m) => (m.id === "m-new" ? { ...m, sendId: sent! } : m));
     },
     deleteMessage: notUsed,
-    async send() {
+    async send(_id, _text, sendId) {
+      sent = sendId;
       if ("refuse" in reply) throw new HubRequestError(reply.refuse);
       return (async function* () {
         for (const e of reply.events) yield e;
@@ -80,7 +83,7 @@ function Harness({ client }: { client: HubClient }) {
     loadProblem: null,
     hubOffline: false,
     actionProblem: null,
-    onSend: (text: string) => sendMessage(client, "s-1", text, { onEvent: (e) => setConv((c) => applyChatEvent(c, e)), onLive: () => {}, onProblem: () => {}, afterSend: () => {}, knownIds: () => conv.messages.map((m) => m.id) }),
+    onSend: (text: string) => sendMessage(client, "s-1", text, { onEvent: (e) => setConv((c) => applyChatEvent(c, e)), onLive: () => {}, onProblem: () => {}, afterSend: () => {} }),
     onDelete: async () => {},
     onBack: () => {},
     onNew: () => {},

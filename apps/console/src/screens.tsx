@@ -601,23 +601,29 @@ export function NewSessionView(p: NewSessionViewProps) {
         ]
       : [{ label: "Nova would pick", value: "Type a namespace to see which seat and why." }];
   }
+  const unavailable = p.problem?.kind === "error" && p.problem.error.code === "unavailable";
+  // In the page's scroll region (review 4, N5): a long refusal never squeezes the form on a phone on its side.
+  const notices = [
+    offline ? <OfflineNotice key="offline">The hub is not answering. A session can be started once it is back.</OfflineNotice> : null,
+    p.noSeatConnected && !offline && !unavailable ? (
+      <Notice key="no-seat" icon={Unplug}>
+        No model is connected to the hub yet, so a session can't start. What you type here stays; the hub's reason is under Seat.
+      </Notice>
+    ) : null,
+    p.problem?.kind === "error" && unavailable ? (
+      <Notice key="problem" tone="critical" icon={Unplug} reveal>
+        {`Couldn't start the session. The hub said: ${sentence(p.problem.error.message)} Your namespace and project are kept.`}
+      </Notice>
+    ) : p.problem && p.problem.kind !== "offline" ? (
+      <Notice key="problem" tone="critical" icon={CircleAlert} reveal>
+        {p.problem.kind === "signed-out" ? p.problem.message : p.problem.error.message}
+      </Notice>
+    ) : null,
+  ].filter((n) => n !== null);
   return (
     <>
       <Header back={<BackLink href="#sessions" label="Sessions" onClick={p.onBack} />} mark={<Orb state={offline ? "offline" : "idle"} />} title="Start a session" meta="Nova picks the seat and says why, or you choose one" />
-      {offline ? <OfflineNotice>The hub is not answering. A session can be started once it is back.</OfflineNotice> : null}
-      {p.noSeatConnected && !offline && !(p.problem?.kind === "error" && p.problem.error.code === "unavailable") ? (
-        <Notice icon={Unplug}>No model is connected to the hub yet, so a session can't start. What you type here stays; the hub's reason is under Seat.</Notice>
-      ) : null}
-      {p.problem?.kind === "error" && p.problem.error.code === "unavailable" ? (
-        <Notice tone="critical" icon={Unplug}>
-          {`Couldn't start the session. The hub said: ${sentence(p.problem.error.message)} Your namespace and project are kept.`}
-        </Notice>
-      ) : p.problem && !offline ? (
-        <Notice tone="critical" icon={CircleAlert}>
-          {p.problem.kind === "signed-out" ? p.problem.message : p.problem.kind === "error" ? p.problem.error.message : null}
-        </Notice>
-      ) : null}
-      <Page width="reading">
+      <Page width="reading" notices={notices.length > 0 ? notices : undefined}>
         <Form
           label="Start a session"
           onSubmit={p.onSubmit}

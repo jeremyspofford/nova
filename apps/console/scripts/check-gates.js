@@ -45,10 +45,15 @@
 // 6. Single line breaks show (review 2, B3): a list message and a code-like
 //    message render one line per line of text, indentation kept, at
 //    1440x900 and 390x844. The run posts both and deletes them afterwards.
+// 7. Start a session keeps its room (review 4, N5): at the landscape phone
+//    sizes, with the hub's long 503 (simulated with page.route) showing, the
+//    page's scroll region is as tall as without it, and the notice is inside
+//    it and in view.
 // opts.only: the gate numbers to run (e.g. [4, 5]); all when left out.
+// opts.base: the console's address, when it is not the dev server's.
 async (page, opts = {}) => {
   const run = (n) => !opts.only || opts.only.includes(n);
-  const base = "http://127.0.0.1:5200/";
+  const base = opts.base ?? "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
   const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
   if (!token) throw new Error("sign in on the console in this tab first");
@@ -61,7 +66,7 @@ async (page, opts = {}) => {
   const other = sessions.find((s) => s.id !== withMessages.id);
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
   const initial = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [] };
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [] };
   const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375], [568, 320]];
 
   const views = { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
@@ -348,6 +353,29 @@ async (page, opts = {}) => {
     await page.keyboard.type(text, { delay: 15 });
     await page.click("button[aria-label=Send]");
   };
+
+  // ---- 7. Start a session keeps its room.
+  for (const [w, h] of run(7) ? [[844, 390], [667, 375], [568, 320]] : []) {
+    await page.setViewportSize({ width: w, height: h });
+    const room = () => page.evaluate(() => document.querySelector(".nova-page").clientHeight);
+    await page.goto(base + views.new);
+    await page.reload();
+    await page.waitForTimeout(900);
+    const before = await room();
+    const long = `No model seat is connected yet, so nothing can answer. ${["Claude (subscription)", "Codex (subscription)", "Qwen (local)"].map((s) => `${s}: it is not connected: no paired machine named beelink offers it.`).join(" ")}`;
+    await page.route(/api\/seats\?/, (r) => r.fulfill(hubErr(503, "unavailable", long)));
+    await page.fill("input[name=namespace]", "personal/gates");
+    await page.waitForTimeout(900);
+    const after = await room();
+    const n = await page.evaluate(() => {
+      const notice = document.querySelector('.nova-notice[data-tone="critical"]');
+      const p = document.querySelector(".nova-page").getBoundingClientRect();
+      const r = notice?.getBoundingClientRect();
+      return { inside: Boolean(notice?.closest(".nova-page")), inView: Boolean(r && r.bottom > p.top && r.top < p.bottom), height: r ? Math.round(r.height) : 0 };
+    });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    result.newSession.push(`${after === before && n.inside && n.inView ? "ok  " : "FAIL"} ${w}x${h}: the form has ${after}px (${before}px without the notice), notice ${n.height}px, ${n.inside ? "inside the scroll region" : "OUTSIDE the scroll region"}, ${n.inView ? "in view" : "NOT IN VIEW"}`);
+  }
 
   if (!run(2)) {
     for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!initial.has(m.id)) await del(m.id);

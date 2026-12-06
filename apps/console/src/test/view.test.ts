@@ -29,7 +29,7 @@ describe("sessionGroups", () => {
     expect(g[0]!.sessions[0]).toMatchObject({ id: "s-2", agent: "Qwen (local)", project: "general", status: "off", statusLabel: "Seat not connected" });
   });
   it("the session replying in this console is live", () => {
-    expect(sessionGroups([session], seats, { liveId: "s-1" })[0]!.sessions[0]).toMatchObject({ status: "live", statusLabel: "Replying" });
+    expect(sessionGroups([session], seats, { live: new Set(["s-1"]) })[0]!.sessions[0]).toMatchObject({ status: "live", statusLabel: "Replying" });
   });
   it("a machine with a connected seat says so", () => {
     expect(sessionGroups([session], [{ ...seats[0]!, connected: true }])[0]).toMatchObject({ machineStatus: "1 seat connected", machineState: "live" });
