@@ -63,6 +63,12 @@ secret, token, api key, authorization, cookie, credential, private key,
 session) become `"[redacted]"`, and depth, size and string length are capped.
 This is a backstop; adapters must still never put credentials in an error.
 
+## Ports and their first adapters
+
+| Port | Contract suite | First adapter |
+|---|---|---|
+| `llm-provider.port` 1.0.0 | `tests/contract/llm-provider/` (scripted OpenAI-compatible upstream in the test; a test-only reference client proves it passable) | `adapters/llm-litellm/`, **Track B's** (the LiteLLM gateway, #23). No LLM adapter exists yet; the hub runs with none and chat says so honestly. |
+
 ## Adding a port
 
 A port lands right before its first adapter, never earlier (doc 14, "Build order").

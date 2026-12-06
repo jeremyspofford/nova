@@ -1,0 +1,125 @@
+// LLM provider port: how Nova talks to a language model (#10 seats, #23 LLM
+// gateway, docs/spec/13-build-vs-integrate-map-v3.md). Chat, completion,
+// streaming, the model list, and what each call used and cost.
+//
+// The first adapter is adapters/llm-litellm/ (Track B): every API seat goes
+// through the LiteLLM gateway, which enforces the budget caps and holds the
+// virtual keys. Core (chat, context assembly, the seat picker) sees only this
+// interface and cannot tell which gateway or vendor is behind it.
+//
+// Guarantees every implementation keeps:
+//
+// Errors
+// - Only the shared taxonomy, never a vendor error, body or header.
+// - A provider that is rate limiting (or a seat that hit its usage limit) is
+//   NovaRateLimitedError, with retryAfterMs whenever the upstream says when.
+// - A call the gateway refuses because a budget cap would be passed is
+//   NovaBudgetExceededError. Budgets are enforced by the gateway, not by
+//   core; core only reports them.
+// - The gateway refusing the provider's own credential (a wrong or revoked
+//   key) is NovaPermissionDeniedError, reason "permission".
+// - An unknown model is NovaNotFoundError. A malformed request is
+//   NovaInvalidInputError. An upstream that cannot be reached is
+//   NovaUnavailableError; one that does not answer in time is NovaTimeoutError.
+// - No API key, virtual key or bearer token ever appears in an error,
+//   a result or a log line.
+//
+// Streaming
+// - stream() reports failures that happen before the first token as an Err
+//   result (so a caller can try another seat without having shown anything).
+// - Once it returns Ok, iterating the stream never throws. It yields zero or
+//   more "text" deltas, then exactly one terminal event: "done" (with the
+//   call's usage) or "error" (with a taxonomy error). Nothing follows the
+//   terminal event.
+// - Concatenating every "text" delta gives the whole reply; the same request
+//   through complete() gives the same shape of result in one piece.
+// - Aborting the request's signal ends the stream with an "error" event
+//   (NovaTimeoutError or NovaUnavailableError) and releases the connection.
+//
+// Usage
+// - Every successful call reports its usage: input and output tokens as the
+//   provider counted them, and the cost in US cents when the gateway knows it
+//   (absent, never guessed, when it does not).
+//
+// Contract suite: tests/contract/llm-provider/.
+
+import type { NovaError, Result, ServiceHealth } from "./primitives.ts";
+
+/** One model the provider can serve. */
+export interface LlmModel {
+  /** The id to pass as ChatRequest.model, e.g. "claude-sonnet" or "qwen3-14b". */
+  id: string;
+  /** Who serves it, as the gateway names it (e.g. "anthropic", "ollama"). */
+  provider?: string;
+  /** True when the model runs on the owner's own hardware (no data leaves the tailnet). */
+  local?: boolean;
+  /** Largest context in tokens, when known. */
+  contextWindow?: number;
+}
+
+export type ChatRole = "system" | "user" | "assistant";
+
+export interface ChatMessage {
+  role: ChatRole;
+  content: string;
+}
+
+export interface ChatRequest {
+  /** A model id from models(). */
+  model: string;
+  /** In order, oldest first. At least one message. */
+  messages: ChatMessage[];
+  /** Cap on reply tokens. */
+  maxTokens?: number;
+  /** 0 to 2. Provider default when absent. */
+  temperature?: number;
+  /** Aborts the call (and the stream). */
+  signal?: AbortSignal;
+  /**
+   * Attribution the gateway may record against the spend (receipts): which
+   * seat, session and namespace the call is for. Identifiers only, never text.
+   */
+  attribution?: LlmAttribution;
+}
+
+export interface LlmAttribution {
+  seatId?: string;
+  sessionId?: string;
+  namespace?: string;
+  /** "interactive" work is never paced; "background" work is (budget caps row). */
+  pace?: "interactive" | "background";
+}
+
+/** What one call used. */
+export interface LlmUsage {
+  /** The model that actually answered (a gateway may route to a fallback). */
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  /** Cost in US cents (may be fractional), when the gateway reports it. Absent when unknown. */
+  costCents?: number;
+}
+
+export type FinishReason = "stop" | "length" | "content-filter" | "other";
+
+export interface ChatCompletion {
+  text: string;
+  finishReason: FinishReason;
+  usage: LlmUsage;
+}
+
+/** One event of a streamed reply. */
+export type ChatStreamEvent =
+  | { type: "text"; text: string }
+  | { type: "done"; finishReason: FinishReason; usage: LlmUsage }
+  | { type: "error"; error: NovaError };
+
+export interface LlmProviderPort {
+  /** The models this provider can serve right now. */
+  models(): Promise<Result<LlmModel[]>>;
+  /** One reply, all at once. */
+  complete(request: ChatRequest): Promise<Result<ChatCompletion>>;
+  /** One reply, as it is written. See "Streaming" above. */
+  stream(request: ChatRequest): Promise<Result<AsyncIterable<ChatStreamEvent>>>;
+  health(): Promise<ServiceHealth>;
+}
