@@ -4,7 +4,8 @@
 // fetching; these only render what they are given, so every state is
 // testable without a browser.
 
-import { ChevronLeft, CircleAlert, CloudOff, Info, LockKeyhole, LogIn, LogOut, Plus, RefreshCw, SquarePen } from "lucide-react";
+import { ArrowRightLeft, ChevronLeft, CircleAlert, Clock, CloudOff, FileWarning, Info, LockKeyhole, LogIn, LogOut, MapPinOff, Plus, RefreshCw, SquarePen, Unplug } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import {
   Button,
   Composer,
@@ -25,8 +26,10 @@ import type { Fact, OrbState, SendHandler, SessionGroupData } from "@nova/design
 import type { ReactNode } from "react";
 import type { HubProblem } from "./api.ts";
 import type { Conversation } from "./conversation.ts";
-import { clock, KIND_WORDS, seatState } from "./view.ts";
-import type { Pick, Seat, Session } from "./wire.ts";
+import { clock, HIDDEN_SEAT_WORDS, KIND_WORDS, seatLabelOf, seatState, sessionSeatState } from "./view.ts";
+import type { Pick, Seat, SeatMove, Session, WireError } from "./wire.ts";
+
+export { notSentReason } from "./send.ts";
 
 const DEV_AUTH = "npm run hub -- --dev-auth";
 
@@ -97,9 +100,20 @@ export interface SessionsViewProps {
   onRetry: () => void;
   /** Forgets the sign-in token on this device. */
   onSignOut?: () => void;
+  /** Session files the hub could not read, so they are not in the list; ids only for the owner. */
+  unreadable?: { count: number; ids: readonly string[] };
+  /** No seat the hub shows this device has a model connected: a session cannot start. */
+  noSeatConnected?: boolean;
 }
 
-export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew, onRetry, onSignOut }: SessionsViewProps) {
+/** "2 sessions couldn't be read, so they aren't listed: s-1, s-2. The hub's log says why." */
+export function unreadableWords(u: { count: number; ids: readonly string[] }): string {
+  const one = u.count === 1;
+  const ids = u.ids.length > 0 ? `: ${u.ids.join(", ")}` : "";
+  return `${u.count} session${one ? "" : "s"} couldn't be read, so ${one ? "it isn't" : "they aren't"} listed${ids}. The hub's log says why.`;
+}
+
+export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew, onRetry, onSignOut, unreadable, noSeatConnected = false }: SessionsViewProps) {
   const count = groups.reduce((n, g) => n + g.sessions.length, 0);
   const offline = problem?.kind === "offline";
   const meta = loading
@@ -140,16 +154,27 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
       </>
     );
   }
+  const unreadableNotice =
+    unreadable && unreadable.count > 0 ? (
+      <Notice icon={FileWarning} action={<Button icon={RefreshCw} onClick={onRetry}>Check again</Button>}>
+        {unreadableWords(unreadable)}
+      </Notice>
+    ) : null;
   if (count === 0) {
     return (
       <>
         {header}
         {offline ? <OfflineNotice>The hub is not answering. This is the last list this device saw.</OfflineNotice> : null}
+        {unreadableNotice}
         <StatePanel
           kind="empty"
-          icon={SquarePen}
+          icon={noSeatConnected && !offline ? Unplug : SquarePen}
           title="No sessions yet"
-          body="Start one: name the namespace and project. Nova picks the seat and tells you why."
+          body={
+            noSeatConnected && !offline
+              ? "No model is connected to the hub yet, so a session can't start right now. Start a session shows the hub's reason."
+              : "Start one: name the namespace and project. Nova picks the seat and tells you why."
+          }
           action={
             <Button variant="primary" icon={Plus} onClick={onNew}>
               Start a session
@@ -163,6 +188,7 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
     <>
       {header}
       {offline ? <OfflineNotice>The hub is not answering. This is the last list this device saw; what is running now is unknown.</OfflineNotice> : null}
+      {unreadableNotice}
       <Page>
         <SessionList groups={groups} onOpen={onOpen} />
       </Page>
@@ -175,6 +201,8 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
 export interface ChatViewProps {
   session: Session | null;
   seat: Seat | undefined;
+  /** The seats this device may see: names the seats of a move. */
+  seats?: readonly Seat[];
   conversation: Conversation;
   /** Opening the session: its messages are not loaded yet. */
   loading: boolean;
@@ -209,24 +237,36 @@ export function actionProblemWords({ problem: p }: ActionProblem): string {
  * The console does not queue: a message the hub did not store is not sent,
  * and the Composer keeps the text in the field.
  */
-export function notSentReason(p: HubProblem): string {
-  if (p.kind === "offline") return "the hub is not answering. Your text is still here; send it again once the hub is back.";
-  if (p.kind === "signed-out") return "the hub didn't let this device in. Sign in again; your text is kept.";
-  return p.error.message;
+/** How a reply failure is shown: its icon, and what the notice offers. */
+export function failureKind(e: WireError): { icon: LucideIcon; action: "seat" | "new"; tone: "neutral" | "critical" } {
+  // The session's seat moved between your machines and the cloud: this session cannot go on.
+  if (e.code === "conflict") return { icon: MapPinOff, action: "new", tone: "critical" };
+  // A local-only session and a cloud seat (or a model that is not local).
+  if (e.code === "permission-denied") return { icon: LockKeyhole, action: "new", tone: "critical" };
+  if (e.code === "rate-limited") return { icon: Clock, action: "seat", tone: "critical" };
+  if (e.code === "unavailable" && /no model seat is connected|no connection to it/i.test(e.message)) return { icon: Unplug, action: "seat", tone: "critical" };
+  return { icon: CircleAlert, action: "seat", tone: "critical" };
+}
+
+/** A move to another seat, in words. The hub's reason names both seats; a hidden move names none. */
+export function moveWords(m: SeatMove): string {
+  if (m.seatHidden) return "This session moved to another seat: its seat hit its usage limit. The seats are not ones this device can see, so they aren't named.";
+  return sentence(m.reason);
 }
 
 export function ChatView(p: ChatViewProps) {
   const now = p.now ?? new Date();
   const s = p.session;
-  const seatLabel = p.seat?.label ?? s?.agent ?? "this seat";
-  const machine = s?.machine ?? "";
+  const seatLabel = s ? seatLabelOf(s, p.seat) : "this seat";
+  const hidden = s?.seatHidden === true || (s !== null && s.seatId === undefined);
+  const where = s ? (hidden ? seatLabel : `${seatLabel} on ${s.machine ?? "an unknown machine"}`) : "";
   const orb: OrbState = p.hubOffline ? "offline" : p.conversation.working ? "working" : "idle";
   const header = (
     <Header
       back={<BackLink href="#sessions" label="Sessions" onClick={p.onBack} />}
       mark={<Orb state={orb} />}
       title={s ? s.project : "Session"}
-      meta={s ? `${s.machine} → ${seatLabel} → ${s.project} · ${s.namespace}` : undefined}
+      meta={s ? `${hidden ? "" : `${s.machine ?? "?"} → `}${seatLabel} → ${s.project} · ${s.namespace}` : undefined}
       actions={
         <>
           {s ? <Button variant="quiet" icon={Info} label="Seat and why it was picked" onClick={p.onSeat} /> : null}
@@ -243,6 +283,25 @@ export function ChatView(p: ChatViewProps) {
       </>
     );
   }
+  if (p.loadProblem?.kind === "error" && p.loadProblem.error.code === "unavailable") {
+    // A message file the hub could not read: it fails the whole list rather than show one with a gap.
+    return (
+      <>
+        {header}
+        <StatePanel
+          kind="error"
+          icon={FileWarning}
+          title="This session's messages couldn't be read"
+          body={`The hub said: ${sentence(p.loadProblem.error.message)} If it keeps failing, check this session's folder on the hub.`}
+          action={
+            <Button icon={RefreshCw} onClick={p.onRetry}>
+              Try again
+            </Button>
+          }
+        />
+      </>
+    );
+  }
   if (p.loadProblem || !s) {
     return (
       <>
@@ -252,8 +311,11 @@ export function ChatView(p: ChatViewProps) {
     );
   }
   const c = p.conversation;
-  const state = seatState(p.seat, now);
+  const state = sessionSeatState(s, p.seat, now);
   const failedId = c.failure?.ownerMessageId ?? null;
+  const failure = c.failure ? failureKind(c.failure.error) : null;
+  // Before anything is sent: say that nothing will answer, rather than let the first message find out.
+  const notConnected = !hidden && p.seat !== undefined && !p.seat.connected && !p.hubOffline && c.failure === null && !c.working;
   const notices = (
     <>
       {p.hubOffline ? <OfflineNotice>The hub is not answering. Showing the messages this device already has; a message can be sent once it is back.</OfflineNotice> : null}
@@ -262,8 +324,30 @@ export function ChatView(p: ChatViewProps) {
           {actionProblemWords(p.actionProblem)}
         </Notice>
       ) : null}
-      {c.failure ? (
-        <Notice tone="critical" icon={CircleAlert} action={<Button onClick={p.onSeat}>Why this seat</Button>}>
+      {notConnected ? (
+        <Notice icon={Unplug} action={<Button onClick={p.onSeat}>Why this seat</Button>}>
+          No model is connected to {seatLabel} yet. A message you send is saved, but nothing answers until one is.
+        </Notice>
+      ) : null}
+      {c.moves.map((m, i) => (
+        <Notice key={i} icon={ArrowRightLeft} action={i === c.moves.length - 1 && !c.failure ? <Button onClick={p.onSeat}>Why this seat</Button> : undefined}>
+          {moveWords(m)}
+        </Notice>
+      ))}
+      {c.failure && failure ? (
+        <Notice
+          tone={failure.tone}
+          icon={failure.icon}
+          action={
+            failure.action === "new" ? (
+              <Button icon={SquarePen} onClick={p.onNew}>
+                Start a new session
+              </Button>
+            ) : (
+              <Button onClick={p.onSeat}>Why this seat</Button>
+            )
+          }
+        >
           {c.failure.error.message}
         </Notice>
       ) : null}
@@ -300,9 +384,9 @@ export function ChatView(p: ChatViewProps) {
           ) : null}
         </MessageList>
       ) : (
-        <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${seatLabel} on ${machine} answers in this session.`} />
+        <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} />
       )}
-      <Composer placeholder={`Message ${seatLabel}`} hint={`${seatLabel} on ${machine} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={`session:${s.id}`} />
+      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={`session:${s.id}`} />
     </>
   );
 }
@@ -346,7 +430,7 @@ export function seatFacts(seat: Seat, now: Date): Fact[] {
 }
 
 export function SeatView({ session, seat, pickNow, seats, pickProblem, onBack, onRetry, now = new Date() }: SeatViewProps) {
-  const label = seat?.label ?? session?.agent ?? "Seat";
+  const label = session ? seatLabelOf(session, seat) : "Seat";
   const header = <Header back={<BackLink href={session ? `#session/${session.id}` : "#sessions"} label="Back to the session" onClick={onBack} />} backOnDesktop mark={<Orb />} title={label} meta={session ? `The seat for ${session.project} · ${session.namespace}` : undefined} />;
   if (!session) {
     return (
@@ -357,15 +441,36 @@ export function SeatView({ session, seat, pickNow, seats, pickProblem, onBack, o
     );
   }
   const labelOf = (id: string) => seats.find((x) => x.id === id)?.label ?? id;
+  const hidden = session.seatHidden === true || session.seatId === undefined;
+  const whereWords = (l: "local" | "cloud") => (l === "local" ? "on your own machines" : "in the cloud");
+  const thisSeat: Fact[] = hidden
+    ? [
+        { label: "Seat", value: `${HIDDEN_SEAT_WORDS}: it isn't usable in the namespaces this device can reach, so the hub doesn't name it, its machine or its model.` },
+        ...(session.seatLocation ? [{ label: "Where data goes", value: session.seatLocation === "local" ? "Stays on your machines" : "Leaves your machines (cloud)" }] : []),
+      ]
+    : seat
+      ? [
+          ...seatFacts(seat, now),
+          ...(session.seatLocation && seat.location !== session.seatLocation
+            ? [{ label: "Location changed", value: `This seat ran ${whereWords(session.seatLocation)} when the session recorded it and now runs ${whereWords(seat.location)}. Nova doesn't carry a conversation across that change: start a new session to go on.` }]
+            : []),
+        ]
+      : [{ label: "Seat", value: `${session.seatId} is no longer registered on the hub.` }];
   return (
     <>
       {header}
       <Page width="reading">
         <Section title="Why this seat">
-          <Facts items={[{ label: "Picked on " + clock(session.createdAt, now), value: session.seatReason }, { label: "Can it change?", value: "No. A session stays on its seat; to use another seat, start a new session." }]} />
+          <Facts
+            items={[
+              { label: "Picked on " + clock(session.createdAt, now), value: session.seatReason },
+              { label: "Can it change?", value: "Only on its own: when its seat hits its usage limit, the session moves to another seat that can take it, and the chat says so. To choose a seat yourself, start a new session." },
+              ...(session.localOnly ? [{ label: "Local-only", value: "Yes. This session has used local-only content, so it never goes to a cloud seat." }] : []),
+            ]}
+          />
         </Section>
         <Section title="This seat">
-          <Facts items={seat ? seatFacts(seat, now) : [{ label: "Seat", value: `${session.seatId} is no longer registered on the hub.` }]} />
+          <Facts items={thisSeat} />
         </Section>
         <Section title="If you started a session now" meta={session.namespace}>
           {pickProblem ? (
@@ -396,6 +501,8 @@ export interface NewSessionViewProps {
   /** Why the picker or the create call failed. */
   problem: HubProblem | null;
   submitting: boolean;
+  /** No seat the hub shows this device has a model connected. */
+  noSeatConnected?: boolean;
   onSubmit: () => void;
   onBack: () => void;
 }
@@ -409,7 +516,14 @@ export function NewSessionView(p: NewSessionViewProps) {
     <>
       <Header back={<BackLink href="#sessions" label="Sessions" onClick={p.onBack} />} mark={<Orb state={offline ? "offline" : "idle"} />} title="Start a session" meta="Nova picks the seat and says why" />
       {offline ? <OfflineNotice>The hub is not answering. A session can be started once it is back.</OfflineNotice> : null}
-      {p.problem && !offline ? (
+      {p.noSeatConnected && !offline && !(p.problem?.kind === "error" && p.problem.error.code === "unavailable") ? (
+        <Notice icon={Unplug}>No model is connected to the hub yet, so a session can't start. What you type here stays; the hub's reason is under Seat.</Notice>
+      ) : null}
+      {p.problem?.kind === "error" && p.problem.error.code === "unavailable" ? (
+        <Notice tone="critical" icon={Unplug}>
+          {`Couldn't start the session. The hub said: ${sentence(p.problem.error.message)} Your namespace and project are kept.`}
+        </Notice>
+      ) : p.problem && !offline ? (
         <Notice tone="critical" icon={CircleAlert}>
           {p.problem.kind === "signed-out" ? p.problem.message : p.problem.kind === "error" ? p.problem.error.message : null}
         </Notice>

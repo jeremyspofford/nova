@@ -37,6 +37,26 @@ export function seatState(seat: Seat | undefined, now: Date = new Date()): { sta
   return { status: "idle", words: "Ready" };
 }
 
+/** Words for a seat this device may not see (the hub leaves its fields out). */
+export const HIDDEN_SEAT_WORDS = "A seat you can't see";
+/** The group for sessions whose machine is hidden with their seat. */
+export const HIDDEN_MACHINE = "Machines you can't see";
+
+/** How a session's seat is named: its label, its agent, or plain words when the seat is hidden. */
+export function seatLabelOf(session: Session, seat: Seat | undefined): string {
+  if (session.seatHidden || session.seatId === undefined) return HIDDEN_SEAT_WORDS;
+  return seat?.label ?? session.agent ?? session.seatId;
+}
+
+/** A session's seat state; a hidden seat's state is not known to this device. */
+export function sessionSeatState(session: Session, seat: Seat | undefined, now: Date = new Date()): { status: Status; words: string } {
+  if (session.seatHidden || session.seatId === undefined) return { status: "off", words: "Seat hidden from this device" };
+  return seatState(seat, now);
+}
+
+/** Whether any seat the hub shows this device has a model connected. */
+export const anySeatConnected = (seats: readonly Seat[]): boolean => seats.some((s) => s.connected);
+
 export interface GroupOptions {
   /** The session streaming a reply in this console right now. */
   liveId?: string | undefined;
@@ -51,19 +71,21 @@ export function sessionGroups(sessions: readonly Session[], seats: readonly Seat
   const seatById = new Map(seats.map((s) => [s.id, s]));
   const byMachine = new Map<string, Session[]>();
   for (const s of [...sessions].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
-    const list = byMachine.get(s.machine) ?? [];
+    const machine = s.seatHidden || s.machine === undefined ? HIDDEN_MACHINE : s.machine;
+    const list = byMachine.get(machine) ?? [];
     list.push(s);
-    byMachine.set(s.machine, list);
+    byMachine.set(machine, list);
   }
   return [...byMachine].map(([machine, list]) => {
-    const machineSeats = seats.filter((s) => s.machine === machine);
+    const hidden = machine === HIDDEN_MACHINE;
+    const machineSeats = hidden ? [] : seats.filter((s) => s.machine === machine);
     const ready = machineSeats.filter((s) => s.connected && s.availability.state === "available").length;
     const rows: SessionRowData[] = list.map((s) => {
-      const seat = seatById.get(s.seatId);
-      const st = o.offline ? { status: "off" as Status, words: "Unknown: the hub is not answering" } : s.id === o.liveId ? { status: "live" as Status, words: "Replying" } : seatState(seat, now);
+      const seat = s.seatId !== undefined ? seatById.get(s.seatId) : undefined;
+      const st = o.offline ? { status: "off" as Status, words: "Unknown: the hub is not answering" } : s.id === o.liveId ? { status: "live" as Status, words: "Replying" } : sessionSeatState(s, seat, now);
       return {
         id: s.id,
-        agent: seat?.label ?? s.agent,
+        agent: seatLabelOf(s, seat),
         project: s.project,
         title: s.namespace,
         namespace: s.namespace,
@@ -75,8 +97,8 @@ export function sessionGroups(sessions: readonly Session[], seats: readonly Seat
     });
     return {
       machine,
-      machineStatus: o.offline ? "Unknown" : ready > 0 ? `${ready} seat${ready === 1 ? "" : "s"} connected` : "No seat connected",
-      machineState: o.offline ? "off" : ready > 0 ? "live" : "off",
+      machineStatus: o.offline || hidden ? "Unknown" : ready > 0 ? `${ready} seat${ready === 1 ? "" : "s"} connected` : "No seat connected",
+      machineState: o.offline || hidden ? "off" : ready > 0 ? "live" : "off",
       sessions: rows,
     };
   });

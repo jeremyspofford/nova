@@ -5,9 +5,11 @@
 // - a failure (no seat connected, usage limit, the connection cut) is kept
 //   as the hub worded it, tied to the owner's message it was about;
 // - text that streamed before a failure is shown, marked as not saved (the
-//   hub does not store a reply that fails part-way).
+//   hub does not store a reply that fails part-way);
+// - a move to another seat (the seat hit its usage limit) is kept and said,
+//   with the hub's reason, or without naming seats this device may not see.
 
-import type { ChatMessage, ChatStreamEvent, WireError } from "./wire.ts";
+import type { ChatMessage, ChatStreamEvent, SeatMove, WireError } from "./wire.ts";
 
 export interface Conversation {
   messages: ChatMessage[];
@@ -19,9 +21,11 @@ export interface Conversation {
   failure: { error: WireError; ownerMessageId: string | null } | null;
   /** The hub is working on a reply. */
   working: boolean;
+  /** Seat moves during the last message's reply, in order. */
+  moves: SeatMove[];
 }
 
-export const emptyConversation = (messages: ChatMessage[] = []): Conversation => ({ messages, streaming: null, partial: null, failure: null, working: false });
+export const emptyConversation = (messages: ChatMessage[] = []): Conversation => ({ messages, streaming: null, partial: null, failure: null, working: false, moves: [] });
 
 const lastOwnerId = (messages: readonly ChatMessage[]): string | null => {
   for (let i = messages.length - 1; i >= 0; i--) if (messages[i]!.role === "owner") return messages[i]!.id;
@@ -33,7 +37,10 @@ const withMessage = (messages: readonly ChatMessage[], m: ChatMessage): ChatMess
 export function applyChatEvent(c: Conversation, e: ChatStreamEvent, now: () => string = () => new Date().toISOString()): Conversation {
   switch (e.type) {
     case "owner-message":
-      return { messages: withMessage(c.messages, e.message), streaming: null, partial: null, failure: null, working: true };
+      return { messages: withMessage(c.messages, e.message), streaming: null, partial: null, failure: null, working: true, moves: [] };
+    case "seat-changed":
+      // Text from a seat that stopped before moving is not this reply: the next seat answers afresh.
+      return { ...c, streaming: null, moves: [...c.moves, e.move] };
     case "seat":
     case "context":
       return c;

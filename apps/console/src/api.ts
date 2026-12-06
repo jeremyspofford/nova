@@ -8,7 +8,7 @@
 // token comes from the sign-in screen (auth.ts); the hub never hands it out.
 
 import { readChatStream } from "./sse.ts";
-import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Session, WireError } from "./wire.ts";
+import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Session, SessionsList, WireError } from "./wire.ts";
 
 /** Why a request did not give an answer, as the console needs to show it. */
 export type HubProblem =
@@ -49,7 +49,8 @@ export interface HubClient {
    */
   checkToken(token: string): Promise<void>;
   seats(query?: { namespace: string }): Promise<SeatsResponse>;
-  sessions(): Promise<Session[]>;
+  /** The sessions this device may see, and how many session files the hub could not read. */
+  sessions(): Promise<SessionsList>;
   session(id: string): Promise<Session>;
   createSession(input: { namespace: string; project: string }): Promise<{ session: Session; pick: Pick }>;
   messages(sessionId: string): Promise<ChatMessage[]>;
@@ -125,7 +126,15 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
       await call("/health", undefined, token);
     },
     seats: (q) => json<SeatsResponse>(q ? `/api/seats?task=chat&namespace=${enc(q.namespace)}` : "/api/seats"),
-    sessions: async () => (await json<{ sessions: Session[] }>("/api/sessions")).sessions,
+    async sessions() {
+      const r = await json<Partial<SessionsList>>("/api/sessions");
+      const unreadable = typeof r.unreadable === "number" && r.unreadable > 0 ? r.unreadable : 0;
+      return {
+        sessions: Array.isArray(r.sessions) ? r.sessions : [],
+        unreadable,
+        ...(Array.isArray(r.unreadableIds) && r.unreadableIds.length > 0 ? { unreadableIds: r.unreadableIds.filter((x): x is string => typeof x === "string") } : {}),
+      };
+    },
     session: (id) => json<Session>(`/api/sessions/${enc(id)}`),
     createSession: (input) => json<{ session: Session; pick: Pick }>("/api/sessions", { method: "POST", body: JSON.stringify(input) }),
     messages: async (id) => (await json<{ messages: ChatMessage[] }>(`/api/sessions/${enc(id)}/messages`)).messages,

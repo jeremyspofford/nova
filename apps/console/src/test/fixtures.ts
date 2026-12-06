@@ -13,9 +13,33 @@ export const session: Session = {
   seatId: "claude-sub",
   agent: "claude-code",
   account: "owner-claude",
+  task: "chat",
   createdAt: "2026-12-06T05:20:00.000Z",
   seatReason: "Claude (subscription) is the default seat and is available.",
+  seatLocation: "cloud",
+  localOnly: false,
 };
+
+/** A session as the hub shows it to a reader who cannot see its seat (chat.present: no seat fields, seatHidden, a neutral reason). */
+export const hiddenSession: Session = {
+  id: "s-h",
+  namespace: "personal",
+  project: "health",
+  task: "chat",
+  createdAt: "2026-12-06T05:24:00.000Z",
+  seatReason: "This session is on a seat you cannot see.",
+  seatLocation: "local",
+  localOnly: true,
+  seatHidden: true,
+};
+
+/** The hub's 409-style conflict, as the stream's final error (core/chat/service.ts). */
+export const LOCATION_CHANGED =
+  "This session's seat, Qwen (local), ran on your own machines when the session recorded it and now runs in the cloud. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved. Start a new session to go on.";
+
+/** The hub's seat-changed reason (core/chat/service.ts #move). */
+export const MOVED =
+  "Moved from Claude (subscription) to Qwen (local): Claude (subscription) hit its usage limit and is free again at 14:00. Qwen (local) is the cheapest available seat.";
 
 export const seats: Seat[] = [
   { id: "claude-sub", label: "Claude (subscription)", kind: "subscription", agent: "claude-code", machine: "beelink", account: "owner-claude", models: ["claude-sonnet"], capabilities: ["chat", "code"], costClass: "front", location: "cloud", availability: { state: "available" }, isDefault: true, connected: false },

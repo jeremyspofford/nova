@@ -86,8 +86,12 @@ export function toChatEvent(raw: RawEvent): ChatStreamEvent | null {
     case "owner-message":
     case "reply":
       return isRecord(data["message"]) ? ({ type: raw.event, message: data["message"] } as unknown as ChatStreamEvent) : null;
+    case "seat-changed":
+      if (data["seatHidden"] === true) return { type: "seat-changed", move: { seatHidden: true } };
+      return { type: "seat-changed", move: { seatHidden: false, from: String(data["from"] ?? ""), to: String(data["to"] ?? ""), reason: String(data["reason"] ?? "") } };
     case "seat":
-      return { type: "seat", seatId: String(data["seatId"] ?? ""), label: String(data["label"] ?? ""), machine: String(data["machine"] ?? ""), model: String(data["model"] ?? "") };
+      if (data["seatHidden"] === true) return { type: "seat", seatHidden: true };
+      return { type: "seat", seatHidden: false, seatId: String(data["seatId"] ?? ""), label: String(data["label"] ?? ""), machine: String(data["machine"] ?? ""), model: String(data["model"] ?? "") };
     case "context":
       return { type: "context", report: data["report"] };
     case "text":

@@ -12,10 +12,11 @@ import { cleanToken } from "./auth.ts";
 import type { TokenStore } from "./auth.ts";
 import { applyChatEvent, emptyConversation, removeMessage } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
-import { ChatView, NewSessionView, notSentReason, SeatView, SessionsView, SignInView } from "./screens.tsx";
+import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
+import { sendMessage } from "./send.ts";
 import type { ActionProblem } from "./screens.tsx";
-import { IDENTIFIER, NAMESPACE, sessionGroups } from "./view.ts";
-import type { ChatStreamEvent, Health, Pick, Seat, Session } from "./wire.ts";
+import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups } from "./view.ts";
+import type { Health, Pick, Seat, Session } from "./wire.ts";
 
 /** Only Chat exists so far. More destinations arrive with their screens (at most five). */
 const destinations: Destination[] = [{ id: "chat", label: "Chat", icon: MessageSquare }];
@@ -47,25 +48,27 @@ export function routeHash(r: Route): string {
 
 interface HubState {
   sessions: Session[] | null;
+  /** Session files the hub could not read (not in `sessions`); ids for the owner only. */
+  unreadable: { count: number; ids: string[] };
   seats: Seat[];
   health: Health | null;
   problem: HubProblem | null;
 }
 
 function useHub(client: HubClient, signedIn: boolean) {
-  const [hub, setHub] = useState<HubState>({ sessions: null, seats: [], health: null, problem: null });
+  const [hub, setHub] = useState<HubState>({ sessions: null, unreadable: { count: 0, ids: [] }, seats: [], health: null, problem: null });
   const refresh = useCallback(async () => {
     if (!signedIn) return;
     try {
-      const [health, sessions, seats] = await Promise.all([client.health(), client.sessions(), client.seats()]);
-      setHub({ health, sessions, seats: seats.seats, problem: null });
+      const [health, list, seats] = await Promise.all([client.health(), client.sessions(), client.seats()]);
+      setHub({ health, sessions: list.sessions, unreadable: { count: list.unreadable, ids: list.unreadableIds ?? [] }, seats: seats.seats, problem: null });
     } catch (e) {
       setHub((h) => ({ ...h, problem: problemOf(e) }));
     }
   }, [client, signedIn]);
   useEffect(() => {
     if (!signedIn) {
-      setHub({ sessions: null, seats: [], health: null, problem: null });
+      setHub({ sessions: null, unreadable: { count: 0, ids: [] }, seats: [], health: null, problem: null });
       return;
     }
     void refresh();
@@ -128,44 +131,17 @@ function useSession(client: HubClient, id: string | null, hubUp: boolean, onLive
   }, [hubUp, loadProblem, load]);
 
   // "sent" once the hub has stored the owner's message; otherwise not sent,
-  // with the reason, and the Composer keeps the text. Nothing is queued.
+  // with the reason, and the Composer keeps the text. Nothing is queued (send.ts).
   const send = useCallback(
     async (text: string): Promise<SendResult> => {
-      if (!id) return { notSent: "no session is open" };
-      let stream: AsyncIterable<ChatStreamEvent>;
-      try {
-        stream = await client.send(id, text);
-      } catch (e) {
-        const p = problemOf(e);
-        onProblem(p);
-        return { notSent: notSentReason(p) };
-      }
-      return new Promise<SendResult>((resolve) => {
-        let accepted = false;
-        let problem: HubProblem = { kind: "offline" };
-        onLive(id);
-        void (async () => {
-          try {
-            for await (const e of stream) {
-              if (current.current === id) setConv((c) => applyChatEvent(c, e));
-              // The hub refused before storing the message: its own words.
-              if (e.type === "error" && !accepted) problem = { kind: "error", status: 200, error: e.error };
-              if (e.type === "owner-message" && !accepted) {
-                accepted = true;
-                resolve("sent");
-              }
-            }
-          } catch (e) {
-            problem = problemOf(e);
-          } finally {
-            onLive(null);
-            if (!accepted) {
-              onProblem(problem);
-              resolve({ notSent: notSentReason(problem) });
-            }
-            afterSend();
-          }
-        })();
+      if (!id) return { notSent: "no session is open. Your text is still here." };
+      return sendMessage(client, id, text, {
+        onEvent: (e) => {
+          if (current.current === id) setConv((c) => applyChatEvent(c, e));
+        },
+        onLive: (live) => onLive(live ? id : null),
+        onProblem,
+        afterSend,
       });
     },
     [client, id, onLive, afterSend, onProblem],
@@ -383,7 +359,9 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   const groups = useMemo(() => sessionGroups(hub.sessions ?? [], hub.seats, { liveId: liveId ?? undefined, offline }), [hub.sessions, hub.seats, liveId, offline]);
   const loadingList = hub.sessions === null && hub.problem === null;
   const footer = auth.signedIn ? hubFooter(hub) : { status: "idle" as Status, words: "Hub · not signed in" };
-  const seatOf = (s: Session | null) => (s ? hub.seats.find((x) => x.id === s.seatId) : undefined);
+  const seatOf = (s: Session | null) => (s && s.seatId !== undefined ? hub.seats.find((x) => x.id === s.seatId) : undefined);
+  // Known only once the hub answered: the seats it shows this device, none with a model connected.
+  const noSeatConnected = hub.sessions !== null && hub.problem === null && !anySeatConnected(hub.seats);
   const open = (id: string) => go({ name: "session", id });
 
   const sidebarEmpty = !auth.signedIn ? "Sign in to see sessions" : loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
@@ -414,6 +392,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         seats={hub.seats}
         problem={create.problem ?? (offline ? hub.problem : null)}
         submitting={create.submitting}
+        noSeatConnected={noSeatConnected}
         onSubmit={async () => {
           const s = await create.submit();
           if (s) {
@@ -430,6 +409,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
       <ChatView
         session={openSession}
         seat={seatOf(openSession)}
+        seats={hub.seats}
         conversation={session.conv}
         loading={session.loading || waiting}
         loadProblem={session.loadProblem ?? (openSession === null && hub.sessions !== null ? { kind: "error", status: 404, error: { code: "not-found", message: "This session was not found on the hub. It may have been started in a namespace this device can't reach.", retryable: false } } : hub.sessions === null ? hub.problem : null)}
@@ -469,6 +449,8 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onNew={() => go({ name: "new" })}
         onRetry={() => void refresh()}
         onSignOut={() => auth.signOut()}
+        unreadable={hub.unreadable}
+        noSeatConnected={noSeatConnected}
       />
     );
   }

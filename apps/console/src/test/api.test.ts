@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createHubClient, HubRequestError } from "../api.ts";
 import type { Fetch } from "../api.ts";
 import type { ChatStreamEvent } from "../wire.ts";
-import { body, NO_SEAT, ownerMessage, session, sse } from "./fixtures.ts";
+import { body, hiddenSession, LOCATION_CHANGED, MOVED, NO_SEAT, ownerMessage, session, sse } from "./fixtures.ts";
 
 interface Call {
   url: string;
@@ -65,10 +65,22 @@ describe("HubClient requests", () => {
     const h = f.calls[0]!.init?.headers as Record<string, string>;
     expect(h).toMatchObject({ "content-type": "application/json", authorization: "Bearer tok", accept: "text/event-stream" });
   });
-  it("lists sessions from /api/sessions", async () => {
-    const f = fake(() => json(200, { sessions: [session] }));
-    expect(await createHubClient(f.fetch).sessions()).toEqual([session]);
+  it("lists sessions from /api/sessions, with how many the hub could not read", async () => {
+    const f = fake(() => json(200, { sessions: [session], unreadable: 0 }));
+    expect(await createHubClient(f.fetch).sessions()).toEqual({ sessions: [session], unreadable: 0 });
     expect(f.calls[0]!.url).toBe("/api/sessions");
+  });
+  it("keeps the unreadable count, and the ids when the hub gives them (the owner)", async () => {
+    const f = fake(() => json(200, { sessions: [], unreadable: 2, unreadableIds: ["s-7", "s-8"] }));
+    expect(await createHubClient(f.fetch).sessions()).toEqual({ sessions: [], unreadable: 2, unreadableIds: ["s-7", "s-8"] });
+    const g = fake(() => json(200, { sessions: [], unreadable: 1 }));
+    expect(await createHubClient(g.fetch).sessions()).toEqual({ sessions: [], unreadable: 1 });
+  });
+  it("a session with a hidden seat is read as the hub sends it: no seat fields", async () => {
+    const f = fake(() => json(200, { sessions: [hiddenSession], unreadable: 0 }));
+    const [s] = (await createHubClient(f.fetch).sessions()).sessions;
+    expect(s).toEqual(hiddenSession);
+    expect(s!.seatId).toBeUndefined();
   });
   it("asks the picker with the namespace", async () => {
     const f = fake(() => json(200, { defaultSeat: "claude-sub", seats: [], pick: null }));
@@ -124,6 +136,40 @@ describe("HubClient.send: the reply stream", () => {
       { type: "owner-message", message: ownerMessage },
       { type: "error", error: { code: "unavailable", message: NO_SEAT, retryable: false } },
     ]);
+  });
+  it("a seat move, then the reply: seat-changed carries from, to and the reason", async () => {
+    const reply = { ...ownerMessage, id: "m-2", role: "agent" as const, text: "Here." };
+    const f = fake(() =>
+      stream([
+        sse("owner-message", { message: ownerMessage }),
+        sse("seat-changed", { from: "claude-sub", to: "local-qwen", reason: MOVED }),
+        sse("seat", { seatId: "local-qwen", label: "Qwen (local)", machine: "dell", model: "qwen3-14b" }),
+        sse("reply", { message: reply }),
+      ]),
+    );
+    const events = await collect(await createHubClient(f.fetch).send("s-1", "hi"));
+    expect(events[1]).toEqual({ type: "seat-changed", move: { seatHidden: false, from: "claude-sub", to: "local-qwen", reason: MOVED } });
+    expect(events[2]).toMatchObject({ type: "seat", seatHidden: false, label: "Qwen (local)" });
+    expect(events.at(-1)).toEqual({ type: "reply", message: reply });
+  });
+  it("a move between seats this device can't see names neither", async () => {
+    const f = fake(() => stream([sse("owner-message", { message: ownerMessage }), sse("seat-changed", { seatHidden: true }), sse("seat", { seatHidden: true }), sse("error", { error: { code: "unavailable", message: NO_SEAT, retryable: false } })]));
+    const events = await collect(await createHubClient(f.fetch).send("s-h", "hi"));
+    expect(events.slice(1, 3)).toEqual([
+      { type: "seat-changed", move: { seatHidden: true } },
+      { type: "seat", seatHidden: true },
+    ]);
+  });
+  it("the seat location changed: the stream's error is a conflict, after the message was stored", async () => {
+    const f = fake(() => stream([sse("owner-message", { message: ownerMessage }), sse("error", { error: { code: "conflict", message: LOCATION_CHANGED, retryable: false } })]));
+    const events = await collect(await createHubClient(f.fetch).send("s-1", "hi"));
+    expect(events.at(-1)).toEqual({ type: "error", error: { code: "conflict", message: LOCATION_CHANGED, retryable: false } });
+  });
+  it("409, 403 and a 503 with a code before anything is stored reject with the hub's error", async () => {
+    for (const [status, code] of [[409, "conflict"], [403, "permission-denied"], [503, "unavailable"]] as const) {
+      const f = fake(() => json(status, { error: { code, message: "m", retryable: false } }));
+      expect(await problem(createHubClient(f.fetch).send("s-1", "hi"))).toEqual({ kind: "error", status, error: { code, message: "m", retryable: false } });
+    }
   });
   it("a refused send (before anything is stored) rejects with the hub's error", async () => {
     const f = fake(() => json(404, { error: { code: "not-found", message: "no session s-9", retryable: false } }));

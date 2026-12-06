@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyChatEvent, emptyConversation, removeMessage } from "../conversation.ts";
 import type { Conversation } from "../conversation.ts";
 import type { ChatStreamEvent } from "../wire.ts";
-import { NO_SEAT, ownerMessage } from "./fixtures.ts";
+import { MOVED, NO_SEAT, ownerMessage } from "./fixtures.ts";
 
 const run = (events: ChatStreamEvent[], from: Conversation = emptyConversation()) => events.reduce((c, e) => applyChatEvent(c, e, () => "2026-12-06T05:22:00.000Z"), from);
 const noSeatError = { code: "unavailable", message: NO_SEAT, retryable: false };
@@ -41,5 +41,12 @@ describe("the conversation as the reply stream goes", () => {
     const c = removeMessage(run([{ type: "owner-message", message: ownerMessage }, noSeat]), "m-1");
     expect(c.messages).toEqual([]);
     expect(c.failure).toBeNull();
+  });
+  it("a seat move is kept for the reply, in order, and the next message starts afresh", () => {
+    const moved = { seatHidden: false as const, from: "claude-sub", to: "local-qwen", reason: MOVED };
+    const c = run([{ type: "owner-message", message: ownerMessage }, { type: "seat-changed", move: moved }, { type: "seat-changed", move: { seatHidden: true } }, noSeat]);
+    expect(c.moves).toEqual([moved, { seatHidden: true }]);
+    expect(c.messages).toEqual([ownerMessage]);
+    expect(run([{ type: "owner-message", message: { ...ownerMessage, id: "m-3" } }], c).moves).toEqual([]);
   });
 });

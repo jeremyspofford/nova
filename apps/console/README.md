@@ -51,10 +51,25 @@ console's dev origins are in the hub's `allowedOrigins`
 - **States**: sign in (with why, when a kept token stopped working),
   loading, empty, hub offline (with and without a last known list), errors
   in the hub's words.
+- **Chat API states** (core/hub/README.md):
+  - no seat connected (today's normal state): said on Sessions, on Start a
+    session (before starting, and on the hub's 503, with the fields kept) and
+    in an open chat before sending;
+  - some sessions couldn't be read: a count (with ids for the owner), never a
+    silent gap; a message file that can't be read: a designed error;
+  - the seat moved (usage limit): the hub's reason, or, when the seats are
+    hidden from this device, a notice that names neither;
+  - a hidden seat: "A seat you can't see", no seat, machine or model named;
+  - the seat's location changed (conflict) or a local-only refusal: the hub's
+    words with "Start a new session".
+- **The text survives every failure** (`src/send.ts`): refused before the hub
+  stored it (401, 403, 409, 429, 503, offline, the stream cut): "Not sent"
+  with the text kept in the field. Stored, then no reply: the text is the
+  saved message, marked "Saved · nothing answered".
 
 ## Screenshots and gates
 
 `screenshots/<scene>-<phone|desktop>-<light|dark>.png`, of the real app on a
 real dev hub (`scripts/shoot.js` through the Playwright MCP). Gate numbers
-(one scroll container, CLS, INP): `screenshots/perf.md`, from
+(one scroll container, CLS, INP, text contrast): `screenshots/perf.md`, from
 `scripts/check-gates.js`.
