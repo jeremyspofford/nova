@@ -164,7 +164,7 @@ describe("a file moved or renamed by hand is never deleted by Nova", () => {
     const scan = await store.scan(PERSONAL);
     expect(scan.ok && scan.value.removed).toEqual([rec.id]);
     expect(existsSync(conflict)).toBe(true);
-    const t = JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}.json`), "utf8"));
+    const t = JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}@personal.json`), "utf8"));
     expect(t.deletion.state).toBe("deleted");
   });
 

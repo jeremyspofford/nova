@@ -36,6 +36,11 @@ export interface MemoryWriteInput {
 }
 /** A live record without its body, for listings. */
 export type MemorySummary = Omit<LiveMemoryRecord, "body">;
+/** Which record read() and delete() mean when the id alone is ambiguous. */
+export interface MemoryRecordOptions {
+    /** Exactly this namespace (not those below it). Must be inside the scope (else NovaPermissionDeniedError). */
+    namespace?: Namespace;
+}
 export interface MemoryListOptions {
     /** Narrow to one namespace (and below). Must be inside the scope. */
     namespace?: Namespace;
@@ -77,12 +82,12 @@ export interface MemoryScanReport {
 export interface MemoryPort {
     /** Creates or replaces a record. Returns the live record as written to its file. */
     write(scope: MemoryScope, input: MemoryWriteInput): Promise<Result<LiveMemoryRecord>>;
-    read(scope: MemoryScope, id: MemoryRecordId): Promise<Result<LiveMemoryRecord>>;
+    read(scope: MemoryScope, id: MemoryRecordId, options?: MemoryRecordOptions): Promise<Result<LiveMemoryRecord>>;
     /** Live records in the scope, newest first. */
     list(scope: MemoryScope, options?: MemoryListOptions): Promise<Result<MemorySummary[]>>;
     search(scope: MemoryScope, query: MemorySearchQuery): Promise<Result<MemorySearchHit[]>>;
     /** Real deletion (see above). Returns the tombstone. */
-    delete(scope: MemoryScope, id: MemoryRecordId, requestedBy: Actor): Promise<Result<DeletedMemoryRecord>>;
+    delete(scope: MemoryScope, id: MemoryRecordId, requestedBy: Actor, options?: MemoryRecordOptions): Promise<Result<DeletedMemoryRecord>>;
     /** Looks for files changed, added or removed by hand in the scope and brings the indexes in line. */
     scan(scope: MemoryScope): Promise<Result<MemoryScanReport>>;
     health(): Promise<ServiceHealth>;

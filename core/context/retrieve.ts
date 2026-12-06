@@ -54,7 +54,8 @@ export async function retrieve(memory: MemoryPort, scope: MemoryScope, message: 
   if (!hits.ok) return hits;
   const slices: RetrievedSlice[] = [];
   for (const hit of hits.value) {
-    const full = await memory.read(scope, hit.record.id);
+    // Ids are per namespace: read the hit's own record (the id alone may be in two namespaces of the scope).
+    const full = await memory.read(scope, hit.record.id, { namespace: hit.record.namespace });
     if (!full.ok) continue; // deleted or broken since the search: never served
     const r = full.value;
     slices.push({

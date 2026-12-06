@@ -102,7 +102,7 @@ describe("a memory is its frontmatter id: a file renamed by hand is followed", (
     rmSync(fileOf(rec.path));
     const s1 = await store.scan(PERSONAL);
     expect(s1.ok && s1.value.removed).toEqual([rec.id]);
-    expect(tombstones()).toEqual([`${rec.id}.json`]);
+    expect(tombstones()).toEqual([`${rec.id}@personal.json`]);
 
     writeFileSync(fileOf(rec.path), bytes);
     const s2 = await store.scan(PERSONAL);

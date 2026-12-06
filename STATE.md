@@ -6,7 +6,7 @@ Updated: 2026-12-06
 
 Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
 with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
-(PR #5, stacked on `phase0/hub-skeleton` / PR #4), worktree `.worktrees/p1-2-memory`.
+(PR #5, base `main`; #4 is merged), worktree `.worktrees/p1-2-memory`.
 
 ## Merged to main
 
@@ -36,8 +36,11 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
    namespaces (each line carries its namespace). Readers must filter.
 3. A `.md` file with no memory id in its frontmatter (e.g. an Obsidian note) is
    reported and not served; a file holding an id is that memory under any name.
-4. A file removed by hand = deletion everywhere, attributed to
-   `{kind: owner, id: file-removed-on-disk}`.
+4. A file removed by hand = the memory is removed from Nova (indexes, tombstone
+   attributed to `{kind: owner, id: file-removed-on-disk}`) but no other file is
+   removed (copies stay the owner's), and it is not final: the memory comes back
+   when a file holding its id appears again. Only a delete the owner or an agent
+   asks for is final and removes copies.
 5. A malformed hand edit drops the record from indexes until fixed (privacy over recall).
 6. A restored file of a deleted record stays hidden + reported, never deleted by Nova.
 7. Principal kind "user" cannot write/delete memory (Actor has no "user" kind).
@@ -106,6 +109,21 @@ removed, requester recorded). Journal `ref.path` only for the exact
 `tests/e2e/memory-store-review5.test.ts` (marker absent from every file, log, event,
 index after each delete).
 
+### PR #5 review 6 fixes (2026-12-06)
+
+A delete removes only the record's own files: frontmatter id + provenance namespace,
+paths the store linked (incl. Nova's layout path `<ns>/<yyyy>/<mm>/<id>.md`), or an
+`<id>.sync-conflict-*.md` holding no other memory; a plain note `<id>.md` or another
+memory named `<id>.x.md` survives. Ids are per namespace: records keyed by
+`<id>@<ns with / as .>` in every map; tombstones `.tombstones/<key>.json`, `.deleting/<key>.json`,
+temp files `.tmp/<key>.<hex>.tmp` (layout change, no migration). Duplicates only within
+a namespace. `read`/`delete` take optional `{ namespace }` (exact); ambiguous id in scope =
+409; hub `?namespace=` on GET/DELETE `/api/memory/:id`; retrieval reads with the hit's
+namespace. `MemoryIndexPort.remove(id, namespace)` (port not on main, still 1.0.0); grep
+index keyed by (ns, id). Logs and returned errors carry error codes only (no Node
+message, no absolute or owner-typed path). Semver import parser: side-effect import no
+longer swallows declarations. Tests: `tests/e2e/memory-store-review6.test.ts`.
+
 ## Done (Phase 0)
 
 - Contracts (versions in `contracts/versions.json`):
@@ -144,7 +162,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #5 phase1/memory-files (on #4). Memory as files, journal, grep retrieval. Review 5 (3 blockers) fixed and pushed; awaiting re-review.
+- #5 phase1/memory-files -> main. Memory as files, journal, grep retrieval. Review 6 (3 blockers + 3) fixed and pushed; awaiting re-review.
 - #6 phase1/agent-runtime (on #4). Background agent runtime.
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
 - #8 phase1/console (on #7, merges #3). Console chat UI.

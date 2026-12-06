@@ -47,6 +47,18 @@ The Beelink mini PC is the always-on hub.
   modified time (which a rename keeps), so it reads only files it has not seen.
 - A file named `<id>.<anything>.md` that holds that id is a **copy** (a backup, a
   Syncthing conflict copy), never the memory: it is kept as it is and reported.
+  A file's name alone never makes it a memory's: a plain note named `dell.md`
+  (no frontmatter) is a note, and a memory you renamed to `dell.setup notes.md`
+  is that memory, not a copy of `dell`.
+- **Ids are per namespace.** A memory is (namespace, id): `pin` in `personal` and
+  `pin` in `work` are two independent memories, with two files, two tombstones
+  and two index entries. Deleting one never touches the other, and a caller of
+  one namespace never sees anything of the other (its file name, a duplicate
+  report). When a caller reaches both and asks for `pin` by id alone, `read`
+  and `delete` answer 409 `conflict` and change nothing; name the namespace
+  (`GET|DELETE /api/memory/pin?namespace=work`, `{ namespace }` through the
+  port: exactly that namespace, not those below it). A duplicate is two files
+  with one id *in one namespace*.
 - Removing a file by hand (or renaming it to a copy's name, e.g. `<id>.backup.md`,
   so no file holds the memory) deletes that memory from Nova (indexes, tombstone)
   and **removes no file**: a copy you kept stays yours. Because nobody asked for
@@ -59,7 +71,9 @@ The Beelink mini PC is the always-on hub.
 - A memory's file whose frontmatter you break by hand (it no longer parses, it is
   over the size limit, or its `id` is removed or not a valid id) is still that
   memory's file while Nova runs: reported by `scan`, not served, and removed by a
-  delete of that memory.
+  delete of that memory. A file Nova never read as a memory, outside its own
+  layout, is not one: a broken file you named `dell.md` yourself is a note
+  until it parses.
 - `.md` files that hold no memory id (notes) are reported and not served (by
   count in the logs; only `scan` names them). Symbolic links are never followed at any depth: a linked
   namespace, year or month folder, or a linked file, is reported by `scan` and
@@ -75,6 +89,11 @@ The Beelink mini PC is the always-on hub.
   per record.
 - Problem reports (scan, logs) name the file and a reason (a line number, a schema
   path), never what the file says.
+- **Logs and errors carry error codes only.** When a file operation fails (a
+  read-only folder, a full disk), the log line and the error a caller gets say
+  `EACCES` or `ENOSPC`, never the system's message: that message names the
+  absolute path, and a file or folder name you typed (`Banking/Chase PIN 4321.md`)
+  must not reach the hub's log.
 
 ## A folder Nova cannot read is not an empty folder
 
@@ -131,9 +150,9 @@ In-process writers (chat, agents) set their own provenance through the port.
 | Path | What |
 |---|---|
 | `.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl` | Append-only journal, one `JournalEntry` per line. No content, ever (see below), and no name you typed: a line's `ref.path` is written only when the file sits exactly where Nova writes (`<namespace>/<yyyy>/<mm>/<id>.md`); a file you moved or renamed by hand is journaled by id alone. |
-| `.tombstones/<id>.json` | Deletion tombstones: id, namespace and deletion state only. A file for an id whose deletion was asked for that comes back (an old backup) stays hidden and is reported; one whose file was only removed by hand comes back with its file. |
-| `.deleting/<id>.json` | While a delete you or an agent asked for is unfinished: the paths Nova knew for the memory when it was asked (paths only, no content). Removed when the deletion's `store` target confirms. One that cannot be read stops `open()`. |
-| `.tmp/` | Temp files for atomic writes (write, fsync, rename). A failed write removes its temp file; `open()` empties the folder; a deletion removes any temp file for its id. |
+| `.tombstones/<key>.json` | Deletion tombstones: id, namespace and deletion state only. `<key>` is `<id>@<namespace>` with `/` in the namespace written as `.` (`pin@personal.json`, `pin@client.acme.json`; neither part can hold `@` or `.`). A file for a memory whose deletion was asked for that comes back (an old backup) stays hidden and is reported; one whose file was only removed by hand comes back with its file. |
+| `.deleting/<key>.json` | While a delete you or an agent asked for is unfinished: the paths Nova knew for the memory when it was asked (paths only, no content). Removed when the deletion's `store` target confirms. One that cannot be read stops `open()`. |
+| `.tmp/<key>.<random>.tmp` | Temp files for atomic writes (write, fsync, rename), named by the memory's key, never by its file's name (which can be one you typed). A failed write removes its temp file; `open()` empties the folder; a deletion removes any temp file for its key. |
 
 ## Deletion is checked, not assumed
 
@@ -143,13 +162,29 @@ This section is about a delete you or an agent ask for (`delete()`, `DELETE
 
 `delete()` writes a tombstone (`deleting`, targets `store` and `index`) and from
 that moment the record is not served. The `store` target confirms only after every
-file for the id in its namespace folder is removed, wherever it sits, `<id>.md` and
-every copy named `<id>.<anything>.md` (a Syncthing conflict copy
-`<id>.sync-conflict-<date>-<time>-<device>.md`, a `<id>.orig.md`), no folder in the
-namespace was unreadable, every path Nova knew for the memory when the delete was
-asked for is gone (a file you renamed by hand and then broke its frontmatter, so
-nothing in it says its id any more; kept in `.deleting/` so a restart still knows
-it), and no temp file for it is left, checked by looking again. If that fails (a read-only folder, a
+file of the memory is removed, no folder in its namespace was unreadable, and no
+temp file for it is left, checked by looking again. A file is the memory's, and
+removed, when:
+
+1. its frontmatter holds the memory's id **and** its provenance names the
+   memory's namespace, wherever it sits and whatever its name (`<id>.md`, a file
+   you renamed, a copy such as `<id>.orig.md`); or
+2. it is a path Nova had linked to the memory: a file it read as this memory, or
+   Nova's own layout path `<namespace>/<yyyy>/<mm>/<id>.md`, even if its
+   frontmatter broke since (no longer parses, over 1 MiB, id removed). Paths
+   linked when the delete was asked for are kept in `.deleting/`, so a restart
+   still knows them. A linked path that now holds another memory is left alone; or
+3. it is a Syncthing conflict copy, `<id>.sync-conflict-<date>-<time>-<device>.md`,
+   inside the namespace's folder, that holds no other memory, even one that
+   cannot be parsed at all. Syncthing names a conflict copy after the file it
+   copies, so such a file plausibly holds the memory's content; keeping it would
+   keep what you deleted. The safe side is to remove it. (One that holds another
+   memory's valid id, or this id in another namespace, is kept.)
+
+Nothing else is removed. A plain note named `<id>.md` with no frontmatter, a
+`<id>.backup.md` that does not hold the memory, another memory whose file name
+starts with the id, the same id in another namespace (`pin` in `work` when
+`personal`'s `pin` is deleted): all stay as they are. If that fails (a read-only folder, a
 crash between the tombstone and the removal), the deletion stays `deleting`, the
 hub's health says so, and the next `delete()` of that id or the next start carries
 it on. `memory.deleted` is published once, when the state is `deleted`. A file that
@@ -178,7 +213,7 @@ So: if a deletion must be complete, check those folders; Nova cannot.
 
 Ids Nova generates (`m-<time>-<random>`) say nothing. But a memory file you make by
 hand has the id you give it (`id: pin-for-bank` in `personal/notes/pin-for-bank.md`). After the memory is deleted, that name stays in places that are
-kept on purpose: `.tombstones/pin-for-bank.json` (which keeps a restored file
+kept on purpose: `.tombstones/pin-for-bank@personal.json` (which keeps a restored file
 hidden), journal lines (`ref.id`, and `ref.path` while the file existed), and the
 `memory.written` / `memory.deleted` events. ADR 0001 says it: what stays behind
 after deletion is identifiers, and "a path is a name the owner or agent chose, so a

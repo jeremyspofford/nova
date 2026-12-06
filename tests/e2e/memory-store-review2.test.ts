@@ -186,7 +186,7 @@ describe.skipIf(asRoot)("B1: a folder that cannot be read is not a folder that i
     const text = readFileSync(fileOf(rec.path), "utf8");
     await store.delete(PERSONAL, rec.id, OWNER);
     writeFileSync(fileOf(rec.path), text);
-    shut(join(root, ".tombstones", `${rec.id}.json`));
+    shut(join(root, ".tombstones", `${rec.id}@personal.json`));
     const again = await openStore();
     expect((await again.store.read(PERSONAL, rec.id)).ok).toBe(false);
     const s = await again.store.search(PERSONAL, { text: "SECRET-hidden" });

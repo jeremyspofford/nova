@@ -12,15 +12,18 @@
 // - Rebuildable: rebuildFrom(records) replaces everything the index held with
 //   exactly those records. An index rebuilt from the same records answers
 //   every search the same way as one built by upserts (same ids, same order).
-// - Delete propagation: once remove(id) is Ok, no search returns that id, in
-//   any namespace, until it is upserted again. remove() of an id the index
+// - A record is (namespace, id): the same id in two namespaces is two
+//   entries, and upserting or removing one never touches the other.
+// - Delete propagation: once remove(id, namespace) is Ok, no search returns
+//   that record until it is upserted again. remove() of a record the index
 //   does not hold is Ok (idempotent), so a retried deletion always completes.
 // - upsert() replaces: after upserting a changed record, search reflects only
 //   the new content.
 // - Namespace isolation: search returns only records whose namespace equals
 //   one of query.namespaces or lies below one ("client" covers "client/acme").
 //   An empty list returns nothing.
-// - Hits are ordered by score, highest first; equal scores by id ascending.
+// - Hits are ordered by score, highest first; equal scores by id, then
+//   namespace, ascending.
 //   At most query.limit hits (default 20).
 // - An index never returns record content it was not given and never writes
 //   to the memory files.
@@ -54,8 +57,8 @@ export interface MemoryIndexRebuildReport {
 export interface MemoryIndexPort {
   /** Adds or replaces one record. */
   upsert(record: LiveMemoryRecord): Promise<Result<void>>;
-  /** Removes a record from every structure the index keeps. Ok when absent. */
-  remove(id: MemoryRecordId): Promise<Result<void>>;
+  /** Removes one record (that id in that namespace) from every structure the index keeps. Ok when absent. */
+  remove(id: MemoryRecordId, namespace: Namespace): Promise<Result<void>>;
   search(query: MemoryIndexQuery): Promise<Result<MemoryIndexHit[]>>;
   /** Drops everything and indexes exactly these records (read from the files). */
   rebuildFrom(records: Iterable<LiveMemoryRecord> | AsyncIterable<LiveMemoryRecord>): Promise<Result<MemoryIndexRebuildReport>>;

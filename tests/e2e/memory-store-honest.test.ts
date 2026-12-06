@@ -90,7 +90,7 @@ describe.skipIf(asRoot)("interrupted deletion finishes for real", () => {
     unlock(month);
     const again = await openStore();
     expect(existsSync(fileOf(rec.path))).toBe(false);
-    const tomb = JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}.json`), "utf8"));
+    const tomb = JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}@personal.json`), "utf8"));
     expect(tomb.deletion).toMatchObject({ state: "deleted", pending: [] });
     expect((await again.store.read(PERSONAL, rec.id)).ok).toBe(false);
     expect(again.bus.events.filter((e) => e.type === "memory.deleted").map((e) => e.payload)).toEqual([{ recordId: rec.id, state: "deleted" }]);
@@ -141,11 +141,11 @@ describe("a crash in the middle of a deletion", () => {
     // The state a crash right after #saveTombstone leaves behind.
     mkdirSync(join(root, ".tombstones"), { recursive: true });
     const tomb = { id: rec.id, namespace: "personal", deletion: { state: "deleting", requestedAt: "2026-12-06T10:00:00.000Z", requestedBy: OWNER, pending: ["store", "index"] } };
-    writeFileSync(join(root, ".tombstones", `${rec.id}.json`), JSON.stringify(tomb));
+    writeFileSync(join(root, ".tombstones", `${rec.id}@personal.json`), JSON.stringify(tomb));
 
     const { store: reopened, grep } = await openStore();
     expect(existsSync(fileOf(rec.path))).toBe(false);
-    expect(JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}.json`), "utf8")).deletion.state).toBe("deleted");
+    expect(JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}@personal.json`), "utf8")).deletion.state).toBe("deleted");
     expect((await reopened.read(PERSONAL, rec.id)).ok).toBe(false);
     const g = await grep.search({ text: "bank PIN", namespaces: ["personal"] });
     expect(g.ok && g.value).toEqual([]);
@@ -159,7 +159,7 @@ describe("a crash in the middle of a deletion", () => {
     const rec = w.ok ? w.value : undefined!;
     mkdirSync(join(root, ".tmp"), { recursive: true });
     // A crash between write and rename leaves this behind.
-    writeFileSync(join(root, ".tmp", `${rec.id}.md.0123456789ab.tmp`), "SECRETT torn update");
+    writeFileSync(join(root, ".tmp", `${rec.id}@personal.0123456789ab.tmp`), "SECRETT torn update");
     const d = await store.delete(PERSONAL, rec.id, OWNER);
     expect(d.ok && d.value.deletion.state).toBe("deleted");
     expect(holding(["SECRETT"])).toEqual([]);
@@ -202,7 +202,7 @@ describe("hand moves and hand-added files", () => {
     const scan = await store.scan(PERSONAL);
     expect(scan.ok && scan.value.removed).toEqual([]);
     expect(scan.ok && scan.value.problems).toEqual([]);
-    expect(existsSync(join(root, ".tombstones", `${rec.id}.json`))).toBe(false);
+    expect(existsSync(join(root, ".tombstones", `${rec.id}@personal.json`))).toBe(false);
     const read = await store.read(PERSONAL, rec.id);
     expect(read.ok && read.value.path).toBe(`2025/01/${rec.id}.md`);
     const s = await store.search(PERSONAL, { text: "tailnet" });
@@ -218,7 +218,7 @@ describe("hand moves and hand-added files", () => {
     renameSync(fileOf(rec.path), join(root, "personal/2024/07", `${rec.id}.md`));
     const read = await store.read(PERSONAL, rec.id);
     expect(read.ok && read.value.body).toBe("moved quietly");
-    expect(existsSync(join(root, ".tombstones", `${rec.id}.json`))).toBe(false);
+    expect(existsSync(join(root, ".tombstones", `${rec.id}@personal.json`))).toBe(false);
   });
 
   it("a genuine duplicate (both files exist) is a problem; the original stays served", async () => {

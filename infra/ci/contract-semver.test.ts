@@ -5,6 +5,7 @@ import {
   isDeprecatedModule,
   removedLines,
   semverProblems,
+  splitImports,
   type Side,
 } from "./contract-semver.ts";
 
@@ -84,6 +85,17 @@ describe("removedLines", () => {
       const before = v(`import * as C from "./common.ts";`);
       expect(removedLines(before, v(`import * as C from "./other.ts";`))).toEqual([`import * as C from "./common.ts"`]);
       expect(removedLines(before, v(`import * as C from "./common.ts";`))).toEqual([]);
+    });
+    it("a side-effect import is its own statement: the declarations after it are still compared", () => {
+      // Review 6: the import clause ran lazily across lines to the next `from "..."`, swallowing the interface.
+      const before = `import "./side";\nexport interface A {\n  a: string;\n  b: number;\n}\nexport { B } from "./b";\n`;
+      const after = `import "./side";\nexport interface A {\n  a: string;\n}\nexport { B } from "./b";\n`;
+      expect(splitImports(before).bindings).toEqual([{ module: "./side", imported: "", local: "" }]);
+      expect(splitImports(before).rest).toContain("b: number;");
+      expect(removedLines(before, after)).toEqual(["b: number;"]);
+      // Same with a default import followed by declarations and a re-export.
+      const b2 = `import D from "./d";\nexport interface X {\n  d: D;\n  n: number;\n}\nexport * from "./y";\n`;
+      expect(removedLines(b2, b2.replace("  n: number;\n", ""))).toEqual(["n: number;"]);
     });
   });
 

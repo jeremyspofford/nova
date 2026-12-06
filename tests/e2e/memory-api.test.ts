@@ -2,7 +2,7 @@
 // request auth, scoped to the principal's namespaces, provenance stamped by
 // the hub.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -70,6 +70,31 @@ describe("hub memory API", () => {
     expect(after.hits).toEqual([]);
     const list = (await (await api("/api/memory")).json()) as { records: { id: string }[] };
     expect(list.records.map((r) => r.id)).toEqual([dell.id]);
+  });
+
+  it("ids are per namespace: an id held by two reachable namespaces is a 409 until ?namespace= names one", async () => {
+    const put = (ns: string, body: string) => {
+      const dir = join(dataDir, "memory", ns, "2026", "12");
+      mkdirSync(dir, { recursive: true });
+      const prov = { source: { kind: "owner-edit", ref: "hub-api" }, createdAt: "2026-12-05T14:03:00Z", namespace: ns, author: { kind: "owner", id: "dev-owner" } };
+      writeFileSync(join(dir, "pin.md"), `---\nid: pin\nprovenance: ${JSON.stringify(prov)}\n---\n\n${body}\n`);
+      return join(dir, "pin.md");
+    };
+    const mine = put("personal", "PARENTPIN");
+    const kids = put("personal/kids", "KIDSPIN");
+    await startHub();
+    expect((await api("/api/memory/pin")).status).toBe(409);
+    const k = await api("/api/memory/pin?namespace=personal/kids");
+    expect(k.status).toBe(200);
+    expect(((await k.json()) as LiveMemoryRecord).body).toContain("KIDSPIN");
+    expect((await api("/api/memory/pin?namespace=client")).status).toBe(403);
+    expect((await api("/api/memory/pin", { method: "DELETE" })).status).toBe(409);
+    expect(existsSync(mine) && existsSync(kids)).toBe(true);
+    const del = await api("/api/memory/pin?namespace=personal", { method: "DELETE" });
+    expect(del.status).toBe(200);
+    expect(existsSync(mine)).toBe(false);
+    expect(existsSync(kids)).toBe(true);
+    expect((await api("/api/memory/pin")).status).toBe(200);
   });
 
   it("is scoped to the principal's namespaces, and provenance cannot be supplied", async () => {

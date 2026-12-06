@@ -119,7 +119,7 @@ describe("memory store on disk", () => {
     const inIndex = await grep.search({ text: "Beelink always-on hub", namespaces: ["personal"] });
     expect(inIndex.ok && inIndex.value).toEqual([]);
     expect(ids(await store.list(PERSONAL))).toEqual([]);
-    const tomb = readFileSync(join(root, ".tombstones", `${rec.id}.json`), "utf8");
+    const tomb = readFileSync(join(root, ".tombstones", `${rec.id}@personal.json`), "utf8");
     expect(tomb).not.toMatch(/Beelink|always-on|mini PC|provenance|title|path/);
     expect(JSON.parse(tomb)).toMatchObject({ id: rec.id, namespace: "personal", deletion: { state: "deleted", pending: [] } });
 
@@ -151,7 +151,7 @@ describe("memory store on disk", () => {
       search: (q) => grep.search(q),
       rebuildFrom: (r) => grep.rebuildFrom(r),
       health: () => grep.health(),
-      remove: async (id) => (failRemove ? err(new NovaUnavailableError("index offline")) : grep.remove(id)),
+      remove: async (id, ns) => (failRemove ? err(new NovaUnavailableError("index offline")) : grep.remove(id, ns)),
     };
     const { store, bus } = await openStore(flaky);
     const r = await store.write(PERSONAL, { namespace: "personal", body: "Acme's VPN uses WireGuard.", provenance: provenance("personal") });
@@ -231,7 +231,7 @@ describe("memory store on disk", () => {
     expect(scan.ok && scan.value.removed).toEqual([rec.id]);
     const g = await grep.search({ text: "standup", namespaces: ["personal"] });
     expect(g.ok && g.value).toEqual([]);
-    expect(JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}.json`), "utf8")).deletion).toMatchObject({ state: "deleted", requestedBy: { kind: "owner", id: "file-removed-on-disk" } });
+    expect(JSON.parse(readFileSync(join(root, ".tombstones", `${rec.id}@personal.json`), "utf8")).deletion).toMatchObject({ state: "deleted", requestedBy: { kind: "owner", id: "file-removed-on-disk" } });
   });
 
   it("a deleted record's file restored from an old backup stays hidden and is reported", async () => {

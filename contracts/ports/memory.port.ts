@@ -54,10 +54,14 @@
 //   while it is "deleting" and after it is "deleted", read() gives
 //   NovaNotFoundError and list()/search() never return it.
 // - The store target confirms only when no file for the record is left,
-//   wherever it sits in the record's namespace folder (<id>.md and any copy
-//   named <id>.<anything>.md, e.g. a sync conflict copy), and no temporary
-//   copy of it is left either. Dot-folders (e.g. an editor's .trash/) are
-//   not looked into.
+//   wherever it sits in the record's namespace folder, and no temporary
+//   copy of it is left either. A file is the record's when its frontmatter
+//   holds the record's id and namespace, or when it is a file the store
+//   had linked to the record (one whose frontmatter broke since). A sync
+//   conflict copy named <id>.sync-conflict-*.md that cannot be parsed is
+//   removed too. Nothing else is: a plain note, or another memory, whose
+//   file name merely starts with the id is never removed. Dot-folders
+//   (e.g. an editor's .trash/) are not looked into.
 // - A "deleting" tombstone is retried: calling delete() again, or the store's
 //   own recovery, carries it on to "deleted". delete() of a deleted record
 //   returns its tombstone again (idempotent).
@@ -82,6 +86,16 @@
 // - Symbolic links are never followed, at any depth under the root: a
 //   linked folder or file is reported by scan() and nothing behind it is
 //   served, written or deleted.
+//
+// Ids are per namespace
+// - A record is (namespace, id): the same id in two namespaces is two
+//   independent records (two files, two tombstones, two index entries).
+//   Deleting one never touches the other, and nothing about one (its file
+//   name, a duplicate report) is ever shown to a caller of the other.
+// - read() and delete() take an id. When more than one namespace in the
+//   scope holds that id, they give NovaConflictError and change nothing;
+//   the caller names the namespace (MemoryRecordOptions.namespace, exactly
+//   that namespace, not those below it).
 //
 // Hand-edited files
 // - When the owner edits, adds or removes a file directly, the next read(),
@@ -144,6 +158,12 @@ export interface MemoryWriteInput {
 /** A live record without its body, for listings. */
 export type MemorySummary = Omit<LiveMemoryRecord, "body">;
 
+/** Which record read() and delete() mean when the id alone is ambiguous. */
+export interface MemoryRecordOptions {
+  /** Exactly this namespace (not those below it). Must be inside the scope (else NovaPermissionDeniedError). */
+  namespace?: Namespace;
+}
+
 export interface MemoryListOptions {
   /** Narrow to one namespace (and below). Must be inside the scope. */
   namespace?: Namespace;
@@ -190,12 +210,12 @@ export interface MemoryScanReport {
 export interface MemoryPort {
   /** Creates or replaces a record. Returns the live record as written to its file. */
   write(scope: MemoryScope, input: MemoryWriteInput): Promise<Result<LiveMemoryRecord>>;
-  read(scope: MemoryScope, id: MemoryRecordId): Promise<Result<LiveMemoryRecord>>;
+  read(scope: MemoryScope, id: MemoryRecordId, options?: MemoryRecordOptions): Promise<Result<LiveMemoryRecord>>;
   /** Live records in the scope, newest first. */
   list(scope: MemoryScope, options?: MemoryListOptions): Promise<Result<MemorySummary[]>>;
   search(scope: MemoryScope, query: MemorySearchQuery): Promise<Result<MemorySearchHit[]>>;
   /** Real deletion (see above). Returns the tombstone. */
-  delete(scope: MemoryScope, id: MemoryRecordId, requestedBy: Actor): Promise<Result<DeletedMemoryRecord>>;
+  delete(scope: MemoryScope, id: MemoryRecordId, requestedBy: Actor, options?: MemoryRecordOptions): Promise<Result<DeletedMemoryRecord>>;
   /** Looks for files changed, added or removed by hand in the scope and brings the indexes in line. */
   scan(scope: MemoryScope): Promise<Result<MemoryScanReport>>;
   health(): Promise<ServiceHealth>;

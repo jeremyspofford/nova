@@ -12,7 +12,8 @@
 //   GET    /api/memory[?namespace=&limit=&offset=]   memory records, newest first (no bodies)
 //   GET    /api/memory/search?q=[&namespace=&limit=] search, with snippets and provenance
 //   POST   /api/memory/scan                          pick up files edited by hand; report broken ones
-//   GET    /api/memory/:id                           one record
+//   GET    /api/memory/:id[?namespace=]              one record (namespace: exactly that one, when
+//                                                    the id is in more than one; ids are per namespace)
 //   POST   /api/memory                               write; body { namespace, body, title?, tags?,
 //                                                    id? (update), observedAt?, expectedContentSha256? };
 //                                                    provenance is stamped by the hub (stampProvenance).
@@ -23,7 +24,7 @@
 //
 // "search" and "scan" are reserved: the memory store refuses them as ids, so
 // /api/memory/search and /api/memory/scan can never shadow a record.
-//   DELETE /api/memory/:id                           real deletion; returns the tombstone
+//   DELETE /api/memory/:id[?namespace=]              real deletion; returns the tombstone
 //
 // Memory is scoped to the signed-in principal's namespaces: a record outside
 // them does not exist for the caller, and naming a namespace outside them is
@@ -416,11 +417,11 @@ export function createHubServer(options: HubServerOptions): Server {
       return r.ok ? send(res, body["id"] !== undefined ? 200 : 201, r.value) : sendError(res, r.error);
     }
     if (id !== undefined && rest.length === 1 && method === "GET") {
-      const r = await memory.read(scope, id);
+      const r = await memory.read(scope, id, namespace ? { namespace } : {});
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }
     if (id !== undefined && rest.length === 1 && method === "DELETE") {
-      const r = await memory.delete(scope, id, actorOf(principal));
+      const r = await memory.delete(scope, id, actorOf(principal), namespace ? { namespace } : {});
       if (r.ok) log(`${principal.id} deleted memory ${id}: ${r.value.deletion.state}`);
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }

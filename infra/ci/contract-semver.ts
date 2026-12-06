@@ -130,7 +130,18 @@ export interface ImportBinding {
   local: string;
 }
 
-const IMPORT_STATEMENT = /^[ \t]*import\s+(?:type\s+)?([\s\S]*?)\s+from\s+(["'])([^"']+)\2\s*;?[ \t]*$|^[ \t]*import\s+(["'])([^"']+)\4\s*;?[ \t]*$/gm;
+/**
+ * An import clause: `{ ... }` (may span lines), `* as x`, or a default name
+ * with an optional `, { ... }` or `, * as x`. Anchored to those shapes so a
+ * side-effect import (`import "./x";`, matched by the second alternative as
+ * a statement of its own) can never run on to the next `from "..."` and
+ * swallow the declarations in between.
+ */
+const IMPORT_CLAUSE = String.raw`(?:\{[^}]*\}|\*\s+as\s+[\w$]+|[\w$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[\w$]+))?)`;
+const IMPORT_STATEMENT = new RegExp(
+  String.raw`^[ \t]*import\s+(?:type\s+)?(${IMPORT_CLAUSE})\s+from\s+(["'])([^"']+)\2\s*;?[ \t]*$|^[ \t]*import\s+(["'])([^"']+)\4\s*;?[ \t]*$`,
+  "gm",
+);
 
 /**
  * Splits a snapshot into its top-level import bindings and the rest of the
