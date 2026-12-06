@@ -21,8 +21,8 @@ export interface MemoryIndexRebuildReport {
 export interface MemoryIndexPort {
     /** Adds or replaces one record. */
     upsert(record: LiveMemoryRecord): Promise<Result<void>>;
-    /** Removes a record from every structure the index keeps. Ok when absent. */
-    remove(id: MemoryRecordId): Promise<Result<void>>;
+    /** Removes one record (that id in that namespace) from every structure the index keeps. Ok when absent. */
+    remove(id: MemoryRecordId, namespace: Namespace): Promise<Result<void>>;
     search(query: MemoryIndexQuery): Promise<Result<MemoryIndexHit[]>>;
     /** Drops everything and indexes exactly these records (read from the files). */
     rebuildFrom(records: Iterable<LiveMemoryRecord> | AsyncIterable<LiveMemoryRecord>): Promise<Result<MemoryIndexRebuildReport>>;

@@ -32,6 +32,7 @@ function count(haystack: string, needle: string): number {
 }
 
 interface Entry {
+  id: string;
   namespace: Namespace;
   head: string; // title + tags, lower-case
   text: string; // title + tags + body, lower-case
@@ -42,16 +43,19 @@ export function inNamespaces(ns: string, allowed: readonly string[]): boolean {
   return allowed.some((a) => ns === a || ns.startsWith(`${a}/`));
 }
 
+/** A record is (namespace, id): the same id in two namespaces is two entries. */
+const keyOf = (namespace: string, id: string) => `${namespace}\u0000${id}`;
+
 export class GrepIndex implements MemoryIndexPort {
   #entries = new Map<string, Entry>();
 
   async upsert(record: LiveMemoryRecord): Promise<Result<void>> {
-    this.#entries.set(record.id, GrepIndex.#entry(record));
+    this.#entries.set(keyOf(record.namespace, record.id), GrepIndex.#entry(record));
     return ok(undefined);
   }
 
-  async remove(id: string): Promise<Result<void>> {
-    this.#entries.delete(id);
+  async remove(id: string, namespace: Namespace): Promise<Result<void>> {
+    this.#entries.delete(keyOf(namespace, id));
     return ok(undefined);
   }
 
@@ -60,7 +64,7 @@ export class GrepIndex implements MemoryIndexPort {
     const qwords = [...new Set(words(query.text))];
     const hits: MemoryIndexHit[] = [];
     if (literal === "") return ok(hits);
-    for (const [id, e] of this.#entries) {
+    for (const e of this.#entries.values()) {
       if (!inNamespaces(e.namespace, query.namespaces)) continue;
       let score = 0;
       if (e.text.includes(literal)) score += e.head.includes(literal) ? 15 : 10;
@@ -69,15 +73,16 @@ export class GrepIndex implements MemoryIndexPort {
         if (n === 0) continue;
         score += 2 + Math.min(n - 1, 3) + (count(e.head, w) > 0 ? 2 : 0);
       }
-      if (score > 0) hits.push({ id, namespace: e.namespace, score });
+      if (score > 0) hits.push({ id: e.id, namespace: e.namespace, score });
     }
-    hits.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+    hits.sort((a, b) => b.score - a.score || cmp(a.id, b.id) || cmp(a.namespace, b.namespace));
     return ok(hits.slice(0, query.limit ?? 20));
   }
 
   async rebuildFrom(records: Iterable<LiveMemoryRecord> | AsyncIterable<LiveMemoryRecord>): Promise<Result<MemoryIndexRebuildReport>> {
     const next = new Map<string, Entry>();
-    for await (const r of records) next.set(r.id, GrepIndex.#entry(r));
+    for await (const r of records) next.set(keyOf(r.namespace, r.id), GrepIndex.#entry(r));
     this.#entries = next;
     return ok({ indexed: next.size });
   }
@@ -91,6 +96,6 @@ export class GrepIndex implements MemoryIndexPort {
     const text = `${head}\n${r.body.toLowerCase()}`;
     const counts = new Map<string, number>();
     for (const w of words(text)) counts.set(w, (counts.get(w) ?? 0) + 1);
-    return { namespace: r.namespace, head, text, words: counts };
+    return { id: r.id, namespace: r.namespace, head, text, words: counts };
   }
 }

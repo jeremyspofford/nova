@@ -18,7 +18,10 @@
 //             "soulFile": "SOUL.md",              // optional SOUL/rules file, read for every reply
 //             "contextBudgetTokens": 8000, "recentMessages": 12 },
 //   "seats": { "default": "claude-sub", "list": [ ... ] },   // see core/seats/config.ts
-//   "namespaces": { "personal/health": { "localOnly": true } }
+//   "namespaces": { "personal/health": { "localOnly": true } },
+//   "devices": { "heartbeatMs": 15000,            // optional: heartbeat interval asked of novad,
+//                "offlineAfterMs": 50000,         // silence before a device reads offline,
+//                "pairingTtlMs": 600000 }         // how long a pairing code lives
 // }
 //
 // No LLM provider is configured here yet: the first adapter
@@ -45,6 +48,7 @@ export interface HubConfig {
   memory: { root: string; device: string };
   chat: { root: string; soulFile?: string; contextBudgetTokens?: number; recentMessages?: number };
   seats: SeatRegistryOptions;
+  devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
 }
 
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -97,8 +101,13 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   }
   const seats = parseSeatsConfig(o["seats"], o["namespaces"], problems);
   if (o["llm"] !== undefined) problems.push('"llm": no LLM provider adapter exists in this build yet (the first, adapters/llm-litellm/, is coming); remove the setting');
+  const devices = (o["devices"] ?? {}) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(devices)) {
+    if (!["heartbeatMs", "offlineAfterMs", "pairingTtlMs"].includes(k)) problems.push(`unknown setting "devices.${k}"`);
+    else if (typeof v !== "number" || !Number.isInteger(v) || v < 100) problems.push(`devices.${k} must be a whole number of milliseconds, at least 100`);
+  }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "chat", "seats", "namespaces", "llm"].includes(k)) {
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "chat", "seats", "namespaces", "llm", "devices"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
@@ -127,6 +136,7 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
       ...(typeof chat["recentMessages"] === "number" ? { recentMessages: chat["recentMessages"] } : {}),
     },
     seats,
+    devices: devices as HubConfig["devices"],
   };
 }
 

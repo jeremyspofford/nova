@@ -36,7 +36,18 @@ const syncDone = { ...base, id: "evt-5", type: "sync.done", payload: { jobId: "j
 describe("validateEvent", () => {
   it("compiles a schema for every core event type", () => {
     expect([...KNOWN_EVENT_TYPES].sort()).toEqual(
-      ["agent.finished", "agent.spawned", "memory.deleted", "memory.written", "service.health-changed"],
+      [
+        "agent.finished",
+        "agent.spawned",
+        "device.health-changed",
+        "device.paired",
+        "device.pairing-claimed",
+        "device.presence-changed",
+        "device.unpaired",
+        "memory.deleted",
+        "memory.written",
+        "service.health-changed",
+      ],
     );
   });
 
