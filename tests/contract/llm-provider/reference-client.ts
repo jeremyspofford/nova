@@ -20,12 +20,22 @@ import type { ServiceHealth } from "@nova/contracts/schemas/common";
 
 const SERVICE = "openai-compatible";
 
+/**
+ * Test-only faults for broken-variants.test.ts. Never set one otherwise.
+ * - "ignore-placement": no local-only checks at all;
+ * - "allow-fallbacks": local-only requests go without `disable_fallbacks: true`;
+ * - "allow-retries": local-only requests go without `num_retries: 0`;
+ * - "skip-deployment-check": the gateway's model info is not read before a local-only request.
+ */
+export type ReferenceFault = "ignore-placement" | "allow-fallbacks" | "allow-retries" | "skip-deployment-check";
+
 export interface ReferenceClientOptions {
   baseUrl: string;
   apiKey: string;
   localModels?: string[];
-  /** Test-only fault for broken-variants.test.ts: ignore placement (no local-only checks). Never set it otherwise. */
-  ignorePlacement?: boolean;
+  /** Gateway providers (LiteLLM's litellm_provider) that run on the owner's machines. Default ["ollama"]. */
+  localProviders?: string[];
+  fault?: ReferenceFault;
 }
 
 export class ReferenceOpenAiClient implements LlmProviderPort {
@@ -44,7 +54,7 @@ export class ReferenceOpenAiClient implements LlmProviderPort {
 
   /** Under local-only, the request's model must be local and so must the model that answered. */
   #localOnly(request: ChatRequest): boolean {
-    return request.placement === "local-only" && this.#o.ignorePlacement !== true;
+    return request.placement === "local-only" && this.#o.fault !== "ignore-placement";
   }
 
   #isLocal(model: string): boolean {
@@ -58,10 +68,41 @@ export class ReferenceOpenAiClient implements LlmProviderPort {
     return undefined;
   }
 
+  /**
+   * Under local-only, every deployment the gateway has behind the model's
+   * name must be local: a cloud deployment load-balanced under the same name
+   * would answer as that name, so the reply could not tell. Read from the
+   * gateway's model info before each local-only request.
+   */
+  async #checkDeployments(request: ChatRequest): Promise<NovaError | undefined> {
+    if (!this.#localOnly(request) || this.#o.fault === "skip-deployment-check") return undefined;
+    const r = await this.#fetch("/v1/model/info", { method: "GET" });
+    if (!r.ok) return r.error;
+    if (!r.value.ok) return new NovaUnavailableError("the gateway's model info could not be read, so a local-only request was not sent");
+    const body = (await r.value.json().catch(() => ({}))) as { data?: { model_name?: string; model_info?: { id?: string; litellm_provider?: string } }[] };
+    const deps = (body.data ?? []).filter((d) => d.model_name === request.model || d.model_info?.id === request.model);
+    const localProviders = this.#o.localProviders ?? ["ollama"];
+    if (deps.length === 0) return new NovaUnavailableError("the gateway's model info does not list this model's deployments, so a local-only request was not sent");
+    if (deps.some((d) => !localProviders.includes(d.model_info?.litellm_provider ?? ""))) {
+      return new NovaInvalidInputError("a local-only request asked for a model the gateway also serves from a deployment that is not local", [{ path: "/model", message: "is served by a deployment that is not local" }]);
+    }
+    return undefined;
+  }
+
+  /** The request body: under local-only, the gateway's per-request switches for no fallbacks and no retries. */
+  #wire(request: ChatRequest, stream: boolean): string {
+    const w = wire(request, stream);
+    if (this.#localOnly(request)) {
+      if (this.#o.fault !== "allow-fallbacks") w["disable_fallbacks"] = true;
+      if (this.#o.fault !== "allow-retries") w["num_retries"] = 0;
+    }
+    return JSON.stringify(w);
+  }
+
   async complete(request: ChatRequest): Promise<Result<ChatCompletion>> {
-    const bad = check(request) ?? this.#checkPlacement(request);
+    const bad = check(request) ?? this.#checkPlacement(request) ?? (await this.#checkDeployments(request));
     if (bad) return err(bad);
-    const r = await this.#fetch("/v1/chat/completions", { method: "POST", body: JSON.stringify(wire(request, false)), ...(request.signal ? { signal: request.signal } : {}) });
+    const r = await this.#fetch("/v1/chat/completions", { method: "POST", body: this.#wire(request, false), ...(request.signal ? { signal: request.signal } : {}) });
     if (!r.ok) return r;
     const res = r.value;
     if (!res.ok) return err(await this.#httpError(res));
@@ -75,11 +116,11 @@ export class ReferenceOpenAiClient implements LlmProviderPort {
   }
 
   async stream(request: ChatRequest): Promise<Result<AsyncIterable<ChatStreamEvent>>> {
-    const bad = check(request) ?? this.#checkPlacement(request);
+    const bad = check(request) ?? this.#checkPlacement(request) ?? (await this.#checkDeployments(request));
     if (bad) return err(bad);
     const localOnly = this.#localOnly(request);
     const isLocal = (m: string) => this.#isLocal(m);
-    const r = await this.#fetch("/v1/chat/completions", { method: "POST", body: JSON.stringify(wire(request, true)), ...(request.signal ? { signal: request.signal } : {}) });
+    const r = await this.#fetch("/v1/chat/completions", { method: "POST", body: this.#wire(request, true), ...(request.signal ? { signal: request.signal } : {}) });
     if (!r.ok) return r;
     const res = r.value;
     if (!res.ok) return err(await this.#httpError(res));

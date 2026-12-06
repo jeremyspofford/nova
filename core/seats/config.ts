@@ -3,7 +3,7 @@
 //
 //   "seats": {
 //     "default": "claude-sub",
-//     "list": [
+//     "list": [                                                  // label: plain text, one line, at most 64 characters
 //       { "id": "claude-sub", "label": "Claude (subscription)", "kind": "subscription",
 //         "agent": "claude-code", "machine": "beelink", "account": "owner-claude",
 //         "models": ["claude-sonnet"], "capabilities": ["chat", "code"],
@@ -22,6 +22,11 @@ export type SeatsConfig = Omit<SeatRegistryOptions, "connected">;
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
 const SEAT_KEYS = ["id", "label", "kind", "agent", "machine", "account", "models", "capabilities", "costClass", "location", "usageLimitedUntil"];
+
+/** Longest seat label: it is named in reasons the owner reads. */
+export const MAX_LABEL_CHARS = 64;
+/** Plain text on one line: no control characters (newlines, tabs, escapes). */
+const PLAIN = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u;
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x !== "");
 
@@ -44,7 +49,8 @@ export function parseSeatsConfig(seatsRaw: unknown, namespacesRaw: unknown, prob
       const id = s["id"];
       const before = problems.length;
       if (typeof id !== "string" || !IDENTIFIER.test(id)) problems.push(`${at}.id must be an identifier like "claude-sub"`);
-      if (typeof s["label"] !== "string" || s["label"] === "") problems.push(`${at}.label is required`);
+      if (typeof s["label"] !== "string" || s["label"].trim() === "") problems.push(`${at}.label is required`);
+      else if (s["label"].length > MAX_LABEL_CHARS || !PLAIN.test(s["label"])) problems.push(`${at}.label must be plain text on one line, at most ${MAX_LABEL_CHARS} characters`);
       if (!["subscription", "api", "local"].includes(s["kind"] as string)) problems.push(`${at}.kind must be subscription, api or local`);
       for (const k of ["agent", "machine"]) if (typeof s[k] !== "string" || !IDENTIFIER.test(s[k] as string)) problems.push(`${at}.${k} must be an identifier`);
       if (typeof s["account"] !== "string" || s["account"] === "") problems.push(`${at}.account is required (an account name, never a credential)`);

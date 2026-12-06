@@ -45,8 +45,12 @@ export interface Withhold {
 }
 
 export interface AssembleInput {
-  /** The SOUL/rules file, if one is set. `namespace`: the memory namespace it is kept in, if any. Reported by the fixed id "soul", never its path. */
-  soul?: { text: string; namespace?: Namespace };
+  /**
+   * The SOUL/rules file, if one is set. `namespace`: the memory namespace it is kept in, if any. `localOnly`: withheld
+   * like local-only content whatever the namespace (it has other hard links, so where else it is kept is unknown).
+   * Reported by the fixed id "soul", never its path.
+   */
+  soul?: { text: string; namespace?: Namespace; localOnly?: boolean };
   /** The conversation so far, oldest first, without the new message. */
   history: HistoryMessage[];
   message: { id: string; text: string };
@@ -113,6 +117,8 @@ export async function assembleContext(input: AssembleInput): Promise<Result<Asse
   const admit = input.withhold?.admit ?? (() => true);
   if (input.soul && input.soul.namespace !== undefined && !admit(input.soul.namespace)) {
     notes.push(`SOUL/rules was left out: it is kept in ${input.soul.namespace}, which is local-only, and this seat runs in the cloud.`);
+  } else if (input.soul && input.soul.localOnly === true && input.withhold !== undefined) {
+    notes.push("SOUL/rules was left out: the file has other hard links, so it may be kept in a local-only namespace, and this seat runs in the cloud.");
   } else if (input.soul) {
     const t = estimateTokens(input.soul.text);
     if (used + t <= budget) {

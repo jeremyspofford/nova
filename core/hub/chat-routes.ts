@@ -11,13 +11,19 @@
 //            can see, so no reason or list names another. task, machine and seat
 //            must be identifiers (400 otherwise, the value not echoed); a value
 //            that matches no seat the caller can see is never named back
-//   GET    /api/sessions                         sessions, newest first
+//   GET    /api/sessions                         { sessions, unreadable, unreadableIds? }: sessions, newest
+//                                                first; `unreadable` counts the session.json files that
+//                                                could not be served (in the caller's namespaces; one whose
+//                                                namespace is unknown counts for the owner only), and the
+//                                                owner also gets their ids. A reader who cannot see a
+//                                                session's seat gets no seat fields (seatHidden: true)
 //   POST   /api/sessions                         body { namespace, project, machine?, seat?, task? }
 //                                                -> 201 { session, pick }
 //   GET    /api/sessions/:id                     one session (its seatReason as the caller may see it:
 //                                                a reason naming a seat the caller cannot see is
 //                                                replaced by a neutral one)
-//   GET    /api/sessions/:id/messages            its messages, oldest first
+//   GET    /api/sessions/:id/messages            its messages, oldest first (seat, model and machine
+//                                                fields left out for a reader who cannot see the seat)
 //   POST   /api/sessions/:id/messages            body { text }; the owner's message is stored, then
 //                                                the reply streams as server-sent events:
 //                                                  owner-message, seat-changed?, seat, context, text*,
@@ -34,7 +40,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { NovaInvalidInputError, NovaPermissionDeniedError, NovaUnavailableError } from "@nova/contracts/errors/errors";
 import type { Principal } from "@nova/contracts/ports/request-auth.port";
-import type { ChatEvent, ChatService } from "../chat/service.ts";
+import type { ChatEventView, ChatService } from "../chat/service.ts";
 import type { SeatViewer } from "../seats/seat.ts";
 import type { ChatStore } from "../chat/store.ts";
 import type { SeatRegistry } from "../seats/registry.ts";
@@ -96,7 +102,15 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
   const scope = principal.namespaces;
   const viewer = viewerOf(principal);
   try {
-    if (rest.length === 0 && method === "GET") return send(res, 200, { sessions: o.store.listSessions(scope).map((s) => o.chat.present(s, viewer)) });
+    if (rest.length === 0 && method === "GET") {
+      // A session.json that could not be served is counted, never a silent gap: the owner sees which; anyone else only how many in its namespaces.
+      const bad = o.store.unreadableSessions().filter((u) => viewer.owner || (u.namespace !== undefined && inScope(u.namespace, scope)));
+      return send(res, 200, {
+        sessions: o.store.listSessions(scope).map((s) => o.chat.present(s, viewer)),
+        unreadable: bad.length,
+        ...(viewer.owner ? { unreadableIds: bad.map((u) => u.id) } : {}),
+      });
+    }
     if (rest.length === 0 && method === "POST") {
       const actor = actorOf(principal);
       const b = object(await readJson(req, o.maxBodyBytes), ["namespace", "project", "machine", "seat", "task"]);
@@ -123,7 +137,7 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     if (rest.length === 1 && method === "GET") return send(res, 200, o.chat.present(s.value, viewer));
     if (rest.length === 2 && rest[1] === "messages" && method === "GET") {
       const r = await o.store.listMessages(s.value);
-      return r.ok ? send(res, 200, { messages: r.value }) : sendError(res, r.error);
+      return r.ok ? send(res, 200, { messages: r.value.map((m) => o.chat.presentMessage(s.value, m, viewer)) }) : sendError(res, r.error);
     }
     if (rest.length === 2 && rest[1] === "messages" && method === "POST") {
       const actor = actorOf(principal);
@@ -145,7 +159,7 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       let ended = false;
       try {
         for await (const e of r.value) {
-          writeEvent(res, e);
+          writeEvent(res, o.chat.presentEvent(s.value, e, viewer));
           if (e.type === "reply" || e.type === "error") ended = true;
         }
       } catch {
@@ -170,7 +184,7 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
   }
 }
 
-function writeEvent(res: ServerResponse, e: ChatEvent): void {
+function writeEvent(res: ServerResponse, e: ChatEventView): void {
   const data = e.type === "error" ? { error: e.error.toWire() } : (({ type: _t, ...rest }) => rest)(e);
   res.write(`event: ${e.type}\ndata: ${JSON.stringify(data)}\n\n`);
 }

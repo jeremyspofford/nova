@@ -41,12 +41,33 @@
 //   Core sets "local-only" whenever the seat runs on the owner's machines or
 //   the session has used a local-only namespace (#12).
 // - Under "local-only" a request is served only by a model that models()
-//   reports as local (LlmModel.local === true). The implementation never
-//   routes it to a fallback, a retry on another deployment, a load-balanced
-//   alternative or any other model that is not local, whatever the gateway's
-//   own routing settings say:
+//   reports as local (LlmModel.local === true). The prompt must never reach
+//   a model that is not local: not through a fallback, a retry on another
+//   deployment, a load-balanced alternative or any other route, whatever the
+//   gateway's own routing settings say. Checking the reply afterwards is not
+//   enough: by then the prompt has left. So, under "local-only":
 //   - a request.model that models() does not report as local is
 //     NovaInvalidInputError (issue path "/model"), and nothing is sent;
+//   - every request carries the gateway's own per-request instruction to use
+//     no fallbacks, no retries on another deployment, and no load-balancing
+//     to a deployment that is not local, through whatever mechanism the
+//     gateway provides (LiteLLM: `disable_fallbacks: true` and
+//     `num_retries: 0` in the request body; it may also name one local
+//     deployment by its id, model_info.id, which LiteLLM serves alone). An
+//     implementation whose gateway routes but offers no such per-request
+//     instruction refuses every local-only request (NovaUnavailableError)
+//     and sends nothing: it never relies on the gateway's settings;
+//   - the gateway's config for a local model name holds only local
+//     deployments: a cloud deployment load-balanced under the same name
+//     answers as that name, so usage.model cannot catch it. Where the
+//     gateway reports its deployments (LiteLLM: GET /v1/model/info,
+//     model_name -> model_info.id, litellm_provider), the implementation
+//     reads them before each local-only request; a name with any deployment
+//     that is not local is NovaInvalidInputError (issue path "/model"), and
+//     model info that cannot be read is NovaUnavailableError; either way
+//     nothing is sent. Where the gateway cannot report them, the install
+//     checks the gateway's config and refuses to wire a local model name
+//     that has a deployment that is not local;
 //   - a local model that cannot serve (down, overloaded, rate limiting) fails
 //     with its own error (NovaUnavailableError, NovaRateLimitedError, ...),
 //     never with a reply from somewhere else;
@@ -89,7 +110,9 @@ export interface ChatMessage {
 
 /**
  * Where a request may be served. "local-only": only by a model models()
- * reports as local, never a fallback (see "Placement" above). "any": any
+ * reports as local; the request tells the gateway, per request, to use no
+ * fallback, retry or load-balanced deployment that is not local (see
+ * "Placement" above). "any": any
  * model the gateway routes to.
  */
 export type LlmPlacement = "local-only" | "any";

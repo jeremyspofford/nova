@@ -14,6 +14,10 @@ export interface ChatSession {
   /** Project identifier, e.g. "nova" or "general". Journal shard key. */
   project: string;
   machine: string;
+  /** The task kind the session was made for (the picker's task), e.g. "chat" or "code". A move picks under it too. */
+  task: string;
+  /** The machine the creator limited the pick to, if any. A move stays on it. */
+  pinnedMachine?: string;
   seatId: string;
   /** The seat's agent, e.g. "claude-code". Journal shard key. */
   agent: string;

@@ -30,12 +30,21 @@
 // Reading:
 // - At open, every session.json is checked against the session shape; one
 //   that does not fit is logged (by session id and a code) and not served,
-//   so one bad file never breaks the list.
+//   so one bad file never breaks the list. It is still counted
+//   (unreadableSessions(), with the namespace the file names when it names
+//   a valid one), so the list can say it has a gap: the owner is told the
+//   ids, another caller only how many fall in its namespaces.
 // - Listing a session's messages skips a file removed while the list was
 //   being read (ENOENT: deleted meanwhile). Any other read error, a folder
 //   that cannot be listed, or a file that is not a message of this session
 //   fails the whole list with a code (NovaUnavailableError): a list with a
 //   silent gap in it would look complete, and a reply would be built on it.
+//
+// Journal roles: a line about something a principal did (a session made, a
+// message posted or deleted) carries that principal's role (owner, agent,
+// or system for a device or service) and, when its id fits the journal, the
+// actor itself. A seat's reply is the agent's. A session update (a move, the
+// local-only mark) is the system's.
 //
 // Every write is atomic: a temp file in .tmp/ is written and fsynced, renamed
 // over the target, then the target's folder is fsynced so the rename itself
@@ -83,10 +92,22 @@ const newId = (prefix: string, now: Date) => `${prefix}-${now.getTime().toString
 
 const inScope = (ns: Namespace, scope: readonly Namespace[]) => scope.some((a) => ns === a || ns.startsWith(`${a}/`));
 
+/** The journal role of whoever acted: the owner, an agent, or the system (a device or a service). */
+const roleOf = (a: Actor): "owner" | "agent" | "system" => (a.kind === "owner" ? "owner" : a.kind === "agent" ? "agent" : "system");
+/** The actor as the journal records it, when its id fits the journal. */
+const journalActor = (a: Actor): JournalActor | undefined => (ACTOR_ID.test(a.id) ? { kind: a.kind, id: a.id } : undefined);
+
+/** A session.json that is not served: its id, and the namespace the file names when it names a valid one. */
+export interface UnreadableSession {
+  id: string;
+  namespace?: Namespace;
+}
+
 export class ChatStore {
   readonly #o: ChatStoreOptions;
   readonly #journals = new Map<string, Journal>();
   readonly #sessions = new Map<string, ChatSession>();
+  readonly #unreadable = new Map<string, Namespace | undefined>();
   #lock: Promise<unknown> = Promise.resolve();
 
   private constructor(options: ChatStoreOptions) {
@@ -109,7 +130,10 @@ export class ChatStore {
         raw = await readFile(join(dir, id, "session.json"), "utf8");
       } catch (e) {
         // A folder without its session.json (a create that failed part-way) is not a session; anything else is reported.
-        if (errorCode(e) !== "ENOENT") store.#log(`session ${id}: session.json could not be read (${errorCode(e)}); not served`);
+        if (errorCode(e) !== "ENOENT") {
+          store.#log(`session ${id}: session.json could not be read (${errorCode(e)}); not served`);
+          store.#unreadable.set(id, undefined);
+        }
         continue;
       }
       let parsed: unknown;
@@ -117,12 +141,16 @@ export class ChatStore {
         parsed = JSON.parse(raw);
       } catch {
         store.#log(`session ${id}: session.json is not valid JSON (invalid-json); not served`);
+        store.#unreadable.set(id, undefined);
         continue;
       }
       const problem = sessionProblem(parsed, id);
       // A broken session file is left alone, not served: the list never fails on it.
-      if (problem !== undefined) store.#log(`session ${id}: session.json is not a valid session (${problem}); not served`);
-      else store.#sessions.set(id, parsed as ChatSession);
+      if (problem !== undefined) {
+        store.#log(`session ${id}: session.json is not a valid session (${problem}); not served`);
+        const ns = parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>)["namespace"] : undefined;
+        store.#unreadable.set(id, typeof ns === "string" && NAMESPACE.test(ns) ? ns : undefined);
+      } else store.#sessions.set(id, parsed as ChatSession);
     }
     return store;
   }
@@ -138,7 +166,7 @@ export class ChatStore {
       const problem = sessionProblem(session, session.id);
       if (problem !== undefined) return err(new NovaInvalidInputError(`the session is not valid (${problem})`));
       // Journal line first, then the file (see "Write order").
-      const j = await this.#journalLine(session, "owner", "session.created");
+      const j = await this.#journalLine(session, roleOf(input.createdBy), "session.created", undefined, journalActor(input.createdBy));
       if (!j.ok) return j;
       await this.#atomicWrite(join(this.#sessionDir(session.id), "session.json"), `${JSON.stringify(session, null, 2)}\n`, session.id);
       this.#sessions.set(session.id, session);
@@ -170,10 +198,19 @@ export class ChatStore {
     return [...this.#sessions.values()].filter((s) => inScope(s.namespace, scope)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).map((s) => structuredClone(s));
   }
 
-  /** A session outside the scope does not exist for the caller. */
+  /** The session.json files found at open that are not served (see "Reading"). */
+  unreadableSessions(): UnreadableSession[] {
+    return [...this.#unreadable].map(([id, namespace]) => ({ id, ...(namespace !== undefined ? { namespace } : {}) })).sort((a, b) => (a.id < b.id ? -1 : 1));
+  }
+
+  /**
+   * A session outside the scope does not exist for the caller. The error
+   * names the id asked for only when it is a valid session id: anything else
+   * the caller sent is never echoed.
+   */
   getSession(scope: readonly Namespace[], id: string): Result<ChatSession> {
     const s = this.#sessions.get(id);
-    if (!s || !inScope(s.namespace, scope)) return err(new NovaNotFoundError(`no session with id "${id}"`));
+    if (!s || !inScope(s.namespace, scope)) return err(new NovaNotFoundError(ID.test(id) ? `no session with id "${id}" (unknown-session)` : "no session with that id (unknown-session)"));
     return ok(structuredClone(s));
   }
 
@@ -206,7 +243,7 @@ export class ChatStore {
       };
       const { path: _p, ...onDisk } = message;
       // Journal line first, then the file (see "Write order"): no message ever exists without its line.
-      const j = await this.#journalLine(session, input.role, "message.appended", { kind: "message", id, path });
+      const j = await this.#journalLine(session, roleOf(input.author), "message.appended", { kind: "message", id, path }, journalActor(input.author));
       if (!j.ok) return j;
       await this.#atomicWrite(join(this.#o.root, path), serializeMessage(onDisk), messageKey(session.id, id));
       return ok(message);
@@ -266,8 +303,7 @@ export class ChatStore {
       await this.#syncDir(dir);
       // A temp copy of the message (a write that failed and could not clean up) goes too.
       await this.#sweepTemp(messageKey(session.id, messageId));
-      const role = by.kind === "owner" ? "owner" : by.kind === "agent" ? "agent" : "system";
-      await this.#journalRetried(session, role, "message.deleted", { kind: "message", id: messageId }, { kind: by.kind, id: by.id });
+      await this.#journalRetried(session, roleOf(by), "message.deleted", { kind: "message", id: messageId }, { kind: by.kind, id: by.id });
       return ok({ id: messageId, deleted: true as const });
     });
   }
@@ -378,7 +414,7 @@ export class ChatStore {
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const SESSION_KEYS = ["id", "namespace", "project", "machine", "seatId", "agent", "account", "createdAt", "createdBy", "seatReason", "consideredSeats", "seatLocation", "localOnly"];
+const SESSION_KEYS = ["id", "namespace", "project", "machine", "task", "pinnedMachine", "seatId", "agent", "account", "createdAt", "createdBy", "seatReason", "consideredSeats", "seatLocation", "localOnly"];
 
 /**
  * Why a value is not a ChatSession with this id, as a short code-like
@@ -390,7 +426,8 @@ export function sessionProblem(v: unknown, id: string): string | undefined {
   for (const k of Object.keys(o)) if (!SESSION_KEYS.includes(k)) return "unknown-field";
   if (o["id"] !== id) return "id";
   if (typeof o["namespace"] !== "string" || !NAMESPACE.test(o["namespace"])) return "namespace";
-  for (const k of ["project", "machine", "seatId", "agent"]) if (typeof o[k] !== "string" || !IDENTIFIER.test(o[k] as string)) return k;
+  for (const k of ["project", "machine", "task", "seatId", "agent"]) if (typeof o[k] !== "string" || !IDENTIFIER.test(o[k] as string)) return k;
+  if (o["pinnedMachine"] !== undefined && (typeof o["pinnedMachine"] !== "string" || !IDENTIFIER.test(o["pinnedMachine"]))) return "pinnedMachine";
   if (typeof o["account"] !== "string" || o["account"] === "" || o["account"].length > 200) return "account";
   if (typeof o["createdAt"] !== "string" || Number.isNaN(new Date(o["createdAt"]).getTime())) return "createdAt";
   const by = o["createdBy"] as Record<string, unknown> | null;

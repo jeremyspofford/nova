@@ -32,7 +32,25 @@ and not echoed; SOUL id "soul" + realpath; CRLF round-trips; ADR 0001 dated
 note. Tests in `tests/e2e/chat-review2.test.ts` (25) and
 `tests/contract/llm-provider/broken-variants.test.ts` (4). `npm run ci` twice
 (1221 passed, 10 skipped) and `check:contracts-semver origin/main` green.
-Ready for review 3. Track B: LiteLLM adapter must implement `placement`. #7 adds no event types: `events/base-events` stays at main's 2.0.0;
+Review 3 fixed (2026-12-06): BLOCKING local-only fallback: the port now requires
+every local-only request to carry the gateway's per-request no-fallback /
+no-retry instruction (LiteLLM `disable_fallbacks: true` + `num_retries: 0`) and
+the model name's deployments to be all local (read from `/v1/model/info` before
+each local-only request, else install-time check); ScriptedUpstream routes like
+LiteLLM (deployments, load balancing, retries, fallbacks, `calls` record) and the
+suite fails on any recorded call to a non-local deployment; new suite case for a
+cloud deployment load-balanced under the local name; 3 new broken variants.
+Seat fields redacted for readers who cannot see the seat (session, messages,
+stream; `seatHidden`, `hidden-seat` author); `unreadable` count (+ ids for the
+owner) on GET /api/sessions; journal role/actor from the principal; SOUL opened
+once, namespace from /proc/self/fd (O_NOFOLLOW+inode fallback), hard links
+withheld from cloud seats (`soul-hardlinked`); seat labels <= 64 plain chars,
+reasons list <= 8 seats and stored seatReason clipped to 2000; sessions keep
+`task` + `pinnedMachine` and moves use them; unknown session ids echoed only when
+valid. Tests in `tests/e2e/chat-review3.test.ts` (10) + suite/broken variants.
+`npm run ci` twice (1235 passed, 10 skipped), semver green. Ready for review 4.
+Track B: LiteLLM adapter must implement `placement` incl. the review 3 rules
+(port "Placement" section). #7 adds no event types: `events/base-events` stays at main's 2.0.0;
 the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
 
 ### Done in this milestone

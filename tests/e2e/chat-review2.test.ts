@@ -362,7 +362,7 @@ describe("review 2, finding 3: placement is enforced by core", () => {
 
   it("a reply a non-local model wrote under local-only is discarded, never stored; the seat is marked unhealthy", async () => {
     // A provider that ignores placement (the broken variant): core is the second line.
-    const broken = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"], ignorePlacement: true });
+    const broken = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"], fault: "ignore-placement" });
     const { chat, seats, store, chatRoot } = await setup({ seats: [LOCAL_SEAT], wrap: () => broken });
     const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;

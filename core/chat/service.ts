@@ -57,7 +57,7 @@ import type { Actor, Namespace } from "@nova/contracts/schemas/common";
 import { assembleContext, type ContextReport } from "../context/assemble.ts";
 import { plainTime } from "../seats/picker.ts";
 import type { SeatRegistry } from "../seats/registry.ts";
-import type { PickResult, Seat, SeatViewer } from "../seats/seat.ts";
+import type { PickRequest, PickResult, Seat, SeatViewer } from "../seats/seat.ts";
 import type { ChatStore } from "./store.ts";
 import type { ChatMessageRecord, ChatSession } from "./types.ts";
 
@@ -74,7 +74,7 @@ export interface ChatServiceOptions {
    * the file is kept inside a memory namespace; a local-only one keeps it
    * from cloud seats.
    */
-  soul?: () => Promise<{ text: string; namespace?: Namespace } | undefined>;
+  soul?: () => Promise<{ text: string; namespace?: Namespace; localOnly?: boolean } | undefined>;
   contextBudgetTokens?: number;
   recentMessages?: number;
   now?: () => Date;
@@ -91,8 +91,33 @@ export interface CreateSessionInput {
   task?: string;
 }
 
-/** A session as the API shows it: without the internal list of seats its reason may name. */
-export type SessionView = Omit<ChatSession, "consideredSeats">;
+/** The session fields that name its seat. Left out for a reader who cannot see that seat. */
+type SeatFields = "seatId" | "agent" | "account" | "machine" | "pinnedMachine";
+
+/**
+ * A session as the API shows it: without the internal list of seats its
+ * reason may name. For a reader who cannot see the session's seat (or the
+ * seat is no longer registered), the seat fields are left out, `seatHidden`
+ * is true and seatReason is a neutral sentence.
+ */
+export type SessionView = Omit<ChatSession, "consideredSeats" | SeatFields> & Partial<Pick<ChatSession, SeatFields>> & { seatHidden?: true };
+
+/**
+ * A message as the API shows it. For a reader who cannot see the seat that
+ * wrote it, or the session's seat, the fields naming a seat, machine or
+ * model are left out: seatId, provenance.agentId, provenance.deviceId,
+ * usage.model (all optional in the shapes the API serves). A seat that
+ * authored the message (provenance.author kind "agent") is named by the
+ * fixed placeholder HIDDEN_SEAT instead: author is required.
+ */
+export type MessageView = Omit<ChatMessageRecord, "usage"> & { usage?: Omit<NonNullable<ChatMessageRecord["usage"]>, "model"> & { model?: string } };
+
+/** Stands in for a seat id a reader may not see, where the shape requires an id (provenance.author.id). */
+export const HIDDEN_SEAT = "hidden-seat";
+
+/** Longest seatReason stored on a session; a longer one is cut (labels and reasons can be long, a session must still be made). */
+export const MAX_REASON_CHARS = 2000;
+const clip = (text: string): string => (text.length <= MAX_REASON_CHARS ? text : `${text.slice(0, MAX_REASON_CHARS - 3)}...`);
 
 /** What a posted message produces, in order. The last event is "reply" or "error". */
 export type ChatEvent =
@@ -104,6 +129,13 @@ export type ChatEvent =
   | { type: "text"; text: string }
   | { type: "reply"; message: ChatMessageRecord }
   | { type: "error"; error: NovaError };
+
+/** A stream event as the API shows it (ChatService.presentEvent). */
+export type ChatEventView =
+  | ChatEvent
+  | { type: "owner-message" | "reply"; message: MessageView }
+  /** The seat (or a seat of the move) is one the viewer cannot see: nothing names it. */
+  | { type: "seat" | "seat-changed"; seatHidden: true };
 
 const KIND_WORDS: Record<Seat["kind"], string> = { subscription: "a subscription seat", api: "an API seat", local: "a local model seat" };
 
@@ -129,8 +161,9 @@ export class ChatService {
     }
     // Budget: not passed. No gateway reports the budget caps yet (#23, Track B's adapter); the
     // picker skips its budget rules when the budget is absent, and the gateway enforces the caps either way.
+    const task = input.task ?? "chat";
     const pick = this.#o.seats.pick({
-      task: { kind: input.task ?? "chat", pace: "interactive" },
+      task: { kind: task, pace: "interactive" },
       namespace: input.namespace,
       viewer: viewerOf(scope, author),
       ...(input.machine ? { machine: input.machine } : {}),
@@ -143,11 +176,13 @@ export class ChatService {
       namespace: input.namespace,
       project: input.project,
       machine: seat.machine,
+      task,
+      ...(input.machine ? { pinnedMachine: input.machine } : {}),
       seatId: seat.id,
       agent: seat.agent,
       account: seat.account,
       createdBy: author,
-      seatReason: pick.reason,
+      seatReason: clip(pick.reason),
       consideredSeats: pick.considered.map((c) => c.seatId),
       seatLocation: seat.location,
       localOnly: this.#o.seats.isLocalOnly(input.namespace),
@@ -155,21 +190,57 @@ export class ChatService {
     return r.ok ? ok({ session: r.value, pick }) : r;
   }
 
+  /** Whether the viewer may see this seat: the owner sees every seat; anyone else, only registered seats usable in its namespaces. */
+  #sees(viewer: SeatViewer, seatId: string | undefined): boolean {
+    if (viewer.owner || seatId === undefined) return true;
+    const s = this.#o.seats.get(seatId);
+    return s !== undefined && this.#o.seats.canSee(viewer, s);
+  }
+
   /**
-   * The session as this viewer may see it. The saved seatReason names the
-   * seats its picker was given; a viewer who cannot see every one of them
-   * gets a neutral reason that names only the session's own seat (which any
-   * viewer of the session can see).
+   * The session as this viewer may see it. A viewer who cannot see the
+   * session's own seat gets no seat fields (seatId, agent, account, machine,
+   * pinnedMachine), `seatHidden: true` and a neutral reason. A viewer who can
+   * see it but not every seat the saved seatReason may name gets a neutral
+   * reason that names only the session's own seat.
    */
   present(session: ChatSession, viewer: SeatViewer): SessionView {
     const { consideredSeats, ...rest } = session;
-    const hidden = consideredSeats.some((id) => {
-      const s = this.#o.seats.get(id);
-      return s === undefined || !this.#o.seats.canSee(viewer, s);
-    });
-    if (viewer.owner || !hidden) return rest;
+    if (viewer.owner) return rest;
+    if (!this.#sees(viewer, session.seatId)) {
+      const { seatId: _s, agent: _a, account: _c, machine: _m, pinnedMachine: _p, ...bare } = rest;
+      return { ...bare, seatReason: "This session is on a seat you cannot see.", seatHidden: true };
+    }
+    if (consideredSeats.every((id) => this.#sees(viewer, id))) return rest;
     const seat = this.#o.seats.get(session.seatId);
     return { ...rest, seatReason: `${seat?.label ?? session.seatId} on ${session.machine}: the seat this session is on.` };
+  }
+
+  /** The seat as the viewer may read about it in a message: a seat it cannot see keeps its id (for bookkeeping) but no name, machine or agent. */
+  #shown(viewer: SeatViewer, seat: Seat): Seat {
+    return this.#sees(viewer, seat.id) ? seat : { ...seat, label: "this session's seat", machine: "a machine you cannot see", agent: HIDDEN_SEAT };
+  }
+
+  /** A message as this viewer may see it (see MessageView). */
+  presentMessage(session: ChatSession, message: ChatMessageRecord, viewer: SeatViewer): MessageView {
+    if (this.#sees(viewer, session.seatId) && this.#sees(viewer, message.seatId)) return message;
+    const { seatId: _s, usage, provenance, ...rest } = message;
+    const { agentId: _a, deviceId: _d, ...prov } = provenance;
+    const out: MessageView = { ...rest, provenance: prov.author.kind === "agent" ? { ...prov, author: { kind: "agent", id: HIDDEN_SEAT } } : prov };
+    if (usage) {
+      const { model: _m, ...u } = usage;
+      out.usage = u;
+    }
+    return out;
+  }
+
+  /** A stream event as this viewer may see it: messages as presentMessage, and seat names only for seats the viewer can see. */
+  presentEvent(session: ChatSession, e: ChatEvent, viewer: SeatViewer): ChatEventView {
+    if (viewer.owner) return e;
+    if (e.type === "owner-message" || e.type === "reply") return { type: e.type, message: this.presentMessage(session, e.message, viewer) };
+    if (e.type === "seat" && !this.#sees(viewer, e.seatId)) return { type: "seat", seatHidden: true };
+    if (e.type === "seat-changed" && (!this.#sees(viewer, e.from) || !this.#sees(viewer, e.to))) return { type: "seat-changed", seatHidden: true };
+    return e;
   }
 
   /**
@@ -224,6 +295,8 @@ export class ChatService {
         return;
       }
       state.seatId = seat.id;
+      // What the poster may read about this seat: its own name, or a neutral one when the poster cannot see it.
+      const shown = this.#shown(viewer, seat);
 
       // Privacy, sticky: a namespace set local-only after the session was made marks it now.
       if (!session.localOnly && seats.isLocalOnly(session.namespace)) {
@@ -237,7 +310,7 @@ export class ChatService {
       if (seat.location !== session.seatLocation) {
         yield await fail(
           new NovaConflictError(
-            `This session's seat, ${seat.label}, ran ${session.seatLocation === "local" ? "on your own machines" : "in the cloud"} when the session recorded it and now runs ${seat.location === "local" ? "on your own machines" : "in the cloud"}. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved. Start a new session to go on.`,
+            `This session's seat, ${shown.label}, ran ${session.seatLocation === "local" ? "on your own machines" : "in the cloud"} when the session recorded it and now runs ${seat.location === "local" ? "on your own machines" : "in the cloud"}. Nova does not carry a conversation across that change, so nothing was sent. Your message is saved. Start a new session to go on.`,
           ),
         );
         return;
@@ -245,7 +318,7 @@ export class ChatService {
       if (seat.location === "cloud" && session.localOnly) {
         const why = seats.isLocalOnly(session.namespace) ? `${session.namespace} is set local-only` : "this session has used local-only content";
         yield await fail(
-          new NovaPermissionDeniedError(`${why} and this session's seat, ${seat.label}, runs in the cloud. A local-only session never goes to a cloud seat, so nothing was sent. Your message is saved. Start a new session to use a local seat.`, {
+          new NovaPermissionDeniedError(`${why} and this session's seat, ${shown.label}, runs in the cloud. A local-only session never goes to a cloud seat, so nothing was sent. Your message is saved. Start a new session to use a local seat.`, {
             reason: "permission",
             namespace: session.namespace,
           }),
@@ -255,7 +328,7 @@ export class ChatService {
 
       const availability = seats.availability(seat.id);
       if (availability.state === "usage-limited") {
-        const moved = await this.#move(session, seat, `hit its usage limit and is free again at ${plainTime(availability.until)}`, viewer);
+        const moved = await this.#move(session, shown, `hit its usage limit and is free again at ${plainTime(availability.until)}`, viewer);
         if (!moved.ok) {
           yield await fail(moved.error);
           return;
@@ -265,12 +338,12 @@ export class ChatService {
         continue;
       }
       if (availability.state === "offline") {
-        yield await fail(this.#unavailable(session, seat, `is offline (${availability.reason})`, viewer));
+        yield await fail(this.#unavailable(session, shown, `is offline (${availability.reason})`, viewer));
         return;
       }
       const provider = seats.isConnected(seat.id) ? this.#o.providers(seat) : undefined;
       if (!provider) {
-        yield await fail(this.#notConnected(session, seat, viewer));
+        yield await fail(this.#notConnected(session, shown, viewer));
         return;
       }
       const model = seat.models[0]!;
@@ -285,7 +358,7 @@ export class ChatService {
         localModels = new Set(ms.value.filter((m) => m.local === true).map((m) => m.id));
         if (!localModels.has(model)) {
           yield await fail(
-            new NovaPermissionDeniedError(`${seat.label}'s model ${model} is not one its provider reports as local, and this work may only go to a local model, so nothing was sent. Your message is saved.`, { reason: "permission" }),
+            new NovaPermissionDeniedError(`${shown.label}'s model ${model} is not one its provider reports as local, and this work may only go to a local model, so nothing was sent. Your message is saved.`, { reason: "permission" }),
           );
           return;
         }
@@ -311,7 +384,7 @@ export class ChatService {
       // Local-only content is about to feed this reply: the session is marked before anything is sent.
       const usedLocalOnly =
         ctx.value.report.included.some((i) => i.kind === "slice" && i.namespace !== undefined && seats.isLocalOnly(i.namespace)) ||
-        (ctx.value.report.included.some((i) => i.kind === "soul") && soul?.namespace !== undefined && seats.isLocalOnly(soul.namespace));
+        (ctx.value.report.included.some((i) => i.kind === "soul") && (soul?.localOnly === true || (soul?.namespace !== undefined && seats.isLocalOnly(soul.namespace))));
       if (usedLocalOnly && !session.localOnly) {
         const m = await this.#o.store.updateSession(session, { localOnly: true }, "session.local-only");
         if (!m.ok) {
@@ -331,7 +404,7 @@ export class ChatService {
       });
       if (!stream.ok) {
         if (stream.error instanceof NovaRateLimitedError) {
-          const moved = await this.#rateLimited(session, seat, stream.error, viewer);
+          const moved = await this.#rateLimited(session, shown, stream.error, viewer);
           if (!moved.ok) {
             yield await fail(moved.error);
             return;
@@ -351,14 +424,14 @@ export class ChatService {
           yield { type: "text", text: e.text };
         } else if (e.type === "error") {
           if (e.error instanceof NovaRateLimitedError) {
-            const moved = await this.#rateLimited(session, seat, e.error, viewer);
+            const moved = await this.#rateLimited(session, shown, e.error, viewer);
             if (text === "" && moved.ok) {
               yield moved.value.event;
               next = { session: moved.value.session };
               break;
             }
             // Text has streamed already (that reply is not stored), or no other seat qualifies.
-            yield await fail(moved.ok ? this.#limitedError(seat, "hit its usage limit part-way through this reply, which was not saved; your next message goes to the seat it moved to", moved.value.session) : moved.error);
+            yield await fail(moved.ok ? this.#limitedError(shown, "hit its usage limit part-way through this reply, which was not saved; your next message goes to the seat it moved to", moved.value.session) : moved.error);
             return;
           }
           yield await fail(e.error);
@@ -368,7 +441,7 @@ export class ChatService {
             // The provider broke placement: the reply is dropped, and the seat is not used again until the owner looks.
             seats.markOffline(seat.id, "it answered local-only work from a model that is not local");
             yield await fail(
-              new NovaUpstreamError(`${seat.label} answered from a model that is not local, though this work may only go to a local model. The reply was discarded and not saved, and ${seat.label} is marked offline. Your message is saved.`, { service: seat.agent }),
+              new NovaUpstreamError(`${shown.label} answered from a model that is not local, though this work may only go to a local model. The reply was discarded and not saved, and ${shown.label} is marked offline. Your message is saved.`, { service: shown.agent }),
             );
             return;
           }
@@ -381,7 +454,7 @@ export class ChatService {
         session = next.session;
         continue;
       }
-      yield await fail(new NovaUnavailableError(`${seat.label}'s reply ended without finishing.`));
+      yield await fail(new NovaUnavailableError(`${shown.label}'s reply ended without finishing.`));
       return;
     }
     yield await fail(new NovaUnavailableError("The session moved seat too many times for one message. Your message is saved."));
@@ -403,12 +476,12 @@ export class ChatService {
    * new seat and why; the journal notes "session.seat-changed".
    */
   async #move(session: ChatSession, from: Seat, why: string, viewer: SeatViewer): Promise<Result<{ session: ChatSession; event: ChatEvent }>> {
-    const alt = this.#o.seats.pick({ task: { kind: "chat", pace: "interactive" }, namespace: session.namespace, viewer, localOnly: session.localOnly });
+    const alt = this.#o.seats.pick(this.#movePick(session, viewer));
     if (!alt.chosen) {
       return err(this.#limitedError(from, `${why}. Your message is saved. No other seat can take this session right now${session.localOnly ? " (it is local-only, so only a local seat may)" : ""}: ${alt.reason}`, undefined));
     }
     const to = alt.chosen;
-    const reason = `Moved from ${from.label} to ${to.label}: ${from.label} ${why}. ${alt.reason}`;
+    const reason = clip(`Moved from ${from.label} to ${to.label}: ${from.label} ${why}. ${alt.reason}`);
     const u = await this.#o.store.updateSession(
       session,
       {
@@ -446,8 +519,13 @@ export class ChatService {
     return new NovaUnavailableError(`${seat.label} ${why}. Your message is saved. This session stays on ${seat.label} while it is offline.${this.#instead(session, viewer)}`);
   }
 
+  /** The pick for a seat to take over this session: its own task kind and machine limit, the viewer's view, local seats only for a localOnly session. */
+  #movePick(session: ChatSession, viewer: SeatViewer): PickRequest {
+    return { task: { kind: session.task, pace: "interactive" }, namespace: session.namespace, viewer, localOnly: session.localOnly, ...(session.pinnedMachine ? { machine: session.pinnedMachine } : {}) };
+  }
+
   #instead(session: ChatSession, viewer: SeatViewer): string {
-    const alt = this.#o.seats.pick({ task: { kind: "chat", pace: "interactive" }, namespace: session.namespace, viewer, localOnly: session.localOnly });
+    const alt = this.#o.seats.pick(this.#movePick(session, viewer));
     return alt.chosen ? ` ${alt.chosen.label} could take it: start a new session to use it.` : " No other seat can take it right now.";
   }
 

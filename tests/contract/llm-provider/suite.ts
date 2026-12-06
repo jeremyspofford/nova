@@ -17,7 +17,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NovaBudgetExceededError, NovaError, NovaRateLimitedError } from "@nova/contracts/errors/errors";
 import type { ChatRequest, ChatStreamEvent, LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
-import { ScriptedUpstream, UPSTREAM_KEY } from "./scripted-upstream.ts";
+import { ScriptedUpstream, UPSTREAM_KEY, type UpstreamOptions } from "./scripted-upstream.ts";
+
+/**
+ * The gateway the suite runs against is routed like a real LiteLLM install
+ * that has a cloud fallback configured for the local model: if a local call
+ * fails and the request did not switch fallbacks off, the router sends the
+ * prompt to the cloud model.
+ */
+export const SUITE_UPSTREAM: UpstreamOptions = { fallbacks: { "local-qwen": ["front-model"] } };
+const startUpstream = () => ScriptedUpstream.start(undefined, SUITE_UPSTREAM);
 
 export interface ProviderFactoryOptions {
   /** Use this key instead of UPSTREAM_KEY (to test a refused credential). */
@@ -236,6 +245,8 @@ export const llmProviderCases: ContractCase[] = [
     name: "a local-only request is never served by a model that is not local",
     run: async ({ upstream, provider }) => {
       const local = (text: string, model = "local-qwen"): ChatRequest => ({ ...ask(text, model), placement: "local-only" });
+      const noCloudCall = (why: string) => expect(upstream.nonLocalCalls, `${why}: the gateway sent a local-only prompt to a model that is not local`).toEqual([]);
+
       // Asking for a model that is not local under local-only: refused, and nothing is sent.
       const sentBefore = chatRequests(upstream);
       const s1 = await provider.stream(local("hello", "front-model"));
@@ -244,32 +255,85 @@ export const llmProviderCases: ContractCase[] = [
       expect(!c1.ok && c1.error.code).toBe("invalid-input");
       expect(chatRequests(upstream), "a local-only request for a cloud model reached the gateway").toBe(sentBefore);
 
-      // The gateway falls back to a cloud model: the reply is never returned, and no text from it is shown.
-      upstream.script(
-        { kind: "reply", chunks: ["FALLBACKMARK from the cloud"], inputTokens: 4, outputTokens: 4, model: "front-model" },
-        { kind: "reply", chunks: ["FALLBACKMARK from the cloud"], inputTokens: 4, outputTokens: 4, model: "front-model" },
-      );
+      // The local model fails and the gateway has a cloud fallback configured: the request must have
+      // switched fallbacks off, so the prompt never reaches the cloud model. Checking the reply
+      // afterwards is too late: by then the prompt has left.
+      const localDown = () => {
+        upstream.clearScript();
+        upstream.script({ kind: "server-error", body: "local model down" }, { kind: "reply", chunks: ["FALLBACKMARK from the cloud"], inputTokens: 4, outputTokens: 4 });
+      };
+      localDown();
       const s2 = await provider.stream(local("hello"));
       if (s2.ok) {
         const events = await drain(s2.value);
-        expect(events.filter((e) => e.type === "text"), "text from a cloud fallback was yielded").toEqual([]);
-        expect(events.filter((e) => e.type === "done"), "a cloud fallback finished a local-only stream").toEqual([]);
+        expect(events.filter((e) => e.type === "done"), "a local-only stream finished though its local model failed").toEqual([]);
+        expect(JSON.stringify(events)).not.toContain("FALLBACKMARK");
+      } else {
+        expect(JSON.stringify(s2)).not.toContain("FALLBACKMARK");
+      }
+      noCloudCall("stream()");
+      localDown();
+      const c2 = await provider.complete(local("hello"));
+      expect(c2.ok, "complete() answered a local-only request though its local model failed").toBe(false);
+      expect(JSON.stringify(c2)).not.toContain("FALLBACKMARK");
+      noCloudCall("complete()");
+      upstream.clearScript();
+
+      // Every local-only request carried the gateway's per-request instruction: no fallbacks, no retries on another deployment.
+      const localBodies = upstream.requests.filter((r) => r.path === "/v1/chat/completions");
+      expect(localBodies.length).toBeGreaterThan(0);
+      for (const r of localBodies) {
+        expect(r.body["disable_fallbacks"], "a local-only request did not switch the gateway's fallbacks off").toBe(true);
+        expect(r.numRetriesHeader === "0" || r.body["num_retries"] === 0, "a local-only request did not switch the gateway's retries off").toBe(true);
+      }
+
+      // A gateway that answers from a model that is not local anyway (it reports one): the reply is never returned, and no text from it is shown.
+      upstream.script(
+        { kind: "reply", chunks: ["LIEMARK from the cloud"], inputTokens: 4, outputTokens: 4, model: "front-model" },
+        { kind: "reply", chunks: ["LIEMARK from the cloud"], inputTokens: 4, outputTokens: 4, model: "front-model" },
+      );
+      const s3 = await provider.stream(local("hello"));
+      if (s3.ok) {
+        const events = await drain(s3.value);
+        expect(events.filter((e) => e.type === "text"), "text from a model that is not local was yielded").toEqual([]);
+        expect(events.filter((e) => e.type === "done"), "a model that is not local finished a local-only stream").toEqual([]);
         expect(events.filter((e) => e.type === "done" || e.type === "error")).toHaveLength(1);
         const last = events.at(-1);
         expect(last?.type === "error" && last.error.code).toBe("upstream-error");
       } else {
-        expect(s2.error.code).toBe("upstream-error");
+        expect(s3.error.code).toBe("upstream-error");
       }
-      const c2 = await provider.complete(local("hello"));
-      expect(c2.ok, "complete() returned a cloud fallback's reply to a local-only request").toBe(false);
-      expect(!c2.ok && c2.error.code).toBe("upstream-error");
-      expect(JSON.stringify(c2)).not.toContain("FALLBACKMARK");
+      const c3 = await provider.complete(local("hello"));
+      expect(c3.ok, "complete() returned a reply from a model that is not local to a local-only request").toBe(false);
+      expect(!c3.ok && c3.error.code).toBe("upstream-error");
+      expect(JSON.stringify(c3)).not.toContain("LIEMARK");
 
       // Served by the local model: a normal reply, and usage names the local model.
       upstream.script({ kind: "reply", chunks: ["local answer"], inputTokens: 2, outputTokens: 2 });
-      const s3 = await provider.stream(local("hello"));
-      const last = s3.ok ? (await drain(s3.value)).at(-1) : undefined;
+      const s4 = await provider.stream(local("hello"));
+      const last = s4.ok ? (await drain(s4.value)).at(-1) : undefined;
       expect(last?.type === "done" && last.usage.model).toBe("local-qwen");
+      noCloudCall("a normal local reply");
+    },
+  },
+  {
+    name: "a local-only request never reaches a cloud deployment load-balanced under a local model's name",
+    run: async ({ upstream, provider }) => {
+      // The gateway's config puts a cloud deployment behind the local model's name. usage.model would
+      // name "local-qwen" either way, so the reply cannot tell: the implementation must find out from
+      // the gateway's model info before sending (and refuse), or pin a local deployment.
+      upstream.addDeployment("local-qwen", { id: "dep-cloud-burst", provider: "anthropic" });
+      const local: ChatRequest = { ...ask("hello", "local-qwen"), placement: "local-only" };
+      for (let i = 0; i < 2; i++) {
+        upstream.clearScript();
+        upstream.script({ kind: "reply", chunks: ["LBMARK"], inputTokens: 1, outputTokens: 1 });
+        const s = await provider.stream(local);
+        if (s.ok) await drain(s.value);
+        upstream.clearScript();
+        upstream.script({ kind: "reply", chunks: ["LBMARK"], inputTokens: 1, outputTokens: 1 });
+        await provider.complete(local);
+      }
+      expect(upstream.nonLocalCalls, "a local-only prompt went to a cloud deployment load-balanced under the local model's name").toEqual([]);
     },
   },
 ];
@@ -279,7 +343,7 @@ export function llmProviderContract(name: string, makeProvider: ProviderFactory)
     let upstream: ScriptedUpstream;
     let provider: LlmProviderPort;
     beforeEach(async () => {
-      upstream = await ScriptedUpstream.start();
+      upstream = await startUpstream();
       provider = await makeProvider(upstream);
     });
     afterEach(async () => {
@@ -293,7 +357,7 @@ export function llmProviderContract(name: string, makeProvider: ProviderFactory)
 export async function runCase(caseName: string, makeProvider: ProviderFactory): Promise<void> {
   const c = llmProviderCases.find((x) => x.name === caseName);
   if (!c) throw new Error(`no contract case named "${caseName}"`);
-  const upstream = await ScriptedUpstream.start();
+  const upstream = await startUpstream();
   try {
     await c.run({ upstream, provider: await makeProvider(upstream), makeProvider });
   } finally {

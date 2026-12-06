@@ -27,7 +27,7 @@
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
@@ -41,7 +41,8 @@ import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
 import { memoryValidators } from "@nova/shared/memory-validator";
 import type { HubConfig } from "./config.ts";
-import { readFile, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
+import { readSoulFile } from "./soul.ts";
 import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import { validateJournalEntry } from "@nova/shared/memory-validator";
 import { ChatService, type ProviderResolver } from "../../chat/service.ts";
@@ -164,24 +165,10 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     seats,
     providers,
     memory,
-    ...(soulFile ? { soul: async () => {
-      // Read fresh for each reply, so a hand edit applies at once. A missing or unreadable file is left out (the context report says so), never fatal.
-      // Logged by error code only: an error's message carries the path.
-      const text = await readFile(soulFile, "utf8").catch((e: unknown) => {
-        log(`hub: the SOUL file could not be read (${errorCode(e)}); replies go without it`);
-        return undefined;
-      });
-      if (text === undefined) return undefined;
-      // Where the file really is, resolved each time (a link can be repointed). If it cannot be resolved now, the SOUL is left out:
-      // its namespace is unknown, so it might be local-only.
-      const real = await realpath(soulFile).catch((e: unknown) => {
-        log(`hub: the SOUL file could not be resolved (${errorCode(e)}); replies go without it`);
-        return undefined;
-      });
-      if (real === undefined) return undefined;
-      const namespace = namespaceOfFile(memoryRootReal, real);
-      return { text, ...(namespace ? { namespace } : {}) };
-    } } : {}),
+    // Read fresh for each reply, so a hand edit applies at once. The file is opened once and its namespace taken from the open
+    // file itself (soul.ts): a link repointed meanwhile cannot pair one file's text with another's namespace. A hard-linked
+    // file is withheld from cloud seats. A missing or unreadable file is left out (logged by code), never fatal.
+    ...(soulFile ? { soul: () => readSoulFile(soulFile, memoryRootReal, log) } : {}),
     ...(config.chat.contextBudgetTokens !== undefined ? { contextBudgetTokens: config.chat.contextBudgetTokens } : {}),
     ...(config.chat.recentMessages !== undefined ? { recentMessages: config.chat.recentMessages } : {}),
   });
@@ -236,23 +223,4 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       if (devToken !== undefined) rmSync(tokenFile, { force: true });
     },
   };
-}
-
-/** A thrown error's code (ENOENT, EACCES, ...), or "error": never its message, which can hold a path. */
-function errorCode(e: unknown): string {
-  const code = e !== null && typeof e === "object" ? (e as { code?: unknown }).code : undefined;
-  return typeof code === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(code) ? code : "error";
-}
-
-/**
- * The memory namespace a file is kept in (both paths already through
- * realpath): its folder relative to the memory root (e.g. "personal/health", or deeper; local-only is inherited, so the
- * whole folder path is checked). Undefined for a file outside the memory root
- * or directly in it.
- */
-function namespaceOfFile(memoryRoot: string, file: string): string | undefined {
-  const rel = relative(memoryRoot, file);
-  if (rel === "" || rel.startsWith("..") || rel.startsWith(sep)) return undefined;
-  const dirs = rel.split(sep).slice(0, -1);
-  return dirs.length > 0 ? dirs.join("/").toLowerCase() : undefined;
 }

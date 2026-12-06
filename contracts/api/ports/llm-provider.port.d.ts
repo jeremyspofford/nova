@@ -17,7 +17,9 @@ export interface ChatMessage {
 }
 /**
  * Where a request may be served. "local-only": only by a model models()
- * reports as local, never a fallback (see "Placement" above). "any": any
+ * reports as local; the request tells the gateway, per request, to use no
+ * fallback, retry or load-balanced deployment that is not local (see
+ * "Placement" above). "any": any
  * model the gateway routes to.
  */
 export type LlmPlacement = "local-only" | "any";

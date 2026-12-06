@@ -11,7 +11,7 @@ import { ChatStore } from "@nova/core/chat/store";
 import { validateJournalEntry } from "@nova/shared/memory-validator";
 
 const OWNER = { kind: "owner" as const, id: "jeremy" };
-const SESSION = { namespace: "personal", project: "general", machine: "beelink", seatId: "claude-api", agent: "litellm", account: "nova-gateway", createdBy: OWNER, seatReason: "test", consideredSeats: ["claude-api"], seatLocation: "cloud" as const, localOnly: false };
+const SESSION = { namespace: "personal", project: "general", machine: "beelink", task: "chat", seatId: "claude-api", agent: "litellm", account: "nova-gateway", createdBy: OWNER, seatReason: "test", consideredSeats: ["claude-api"], seatLocation: "cloud" as const, localOnly: false };
 
 let root: string;
 let logs: string[];

@@ -86,6 +86,9 @@ function budgetBlock(seat: Seat, budget: BudgetState, pace: "interactive" | "bac
 
 const fits = (seat: Seat, kind: string): boolean => seat.capabilities.includes(kind);
 
+/** At most this many seats are named in a reason that lists skipped seats; the rest are counted. */
+export const MAX_SEATS_IN_REASON = 8;
+
 export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
   // The task kind is named back only when a seat the viewer can see knows it.
   const kindWords = ctx.seats.some((s) => fits(s, req.task.kind)) ? `${req.task.kind} work` : "that kind of work";
@@ -145,8 +148,10 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
   let reason: string;
   if (chosen === null) {
     const skipped = considered.map((c) => `${byId(c.seatId)?.label ?? c.seatId}: ${c.reason.replace(/^Skipped: /, "")}`);
+    const named = skipped.slice(0, MAX_SEATS_IN_REASON);
+    const more = skipped.length - named.length;
     const lead = ctx.seats.length > 0 && !ctx.seats.some((s) => ctx.connected(s)) ? "No model seat is connected yet, so nothing can answer." : "No seat can take this right now.";
-    reason = `${lead} ${skipped.length === 0 ? (ctx.someHidden ? "No seat that can work here is registered." : "No seats are registered.") : skipped.join(" ")}`;
+    reason = `${lead} ${skipped.length === 0 ? (ctx.someHidden ? "No seat that can work here is registered." : "No seats are registered.") : `${named.join(" ")}${more > 0 ? ` ... and ${more} more seat${more === 1 ? "" : "s"} that cannot take it either.` : ""}`}`;
   } else {
     reason = why;
   }
