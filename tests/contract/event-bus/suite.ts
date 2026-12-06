@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { EventEnvelope } from "@nova/contracts/events/envelope";
-import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import type { BusEvent, EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import { waitFor } from "../wait.ts";
 
 let seq = 0;
@@ -22,13 +22,18 @@ export function event(type: string, namespace: string, payload: Record<string, u
   };
 }
 
+/** A payload field of a test event, read without assuming the payload's type. */
+function field(e: BusEvent, key: string): unknown {
+  return Object.entries(e.payload).find(([k]) => k === key)?.[1];
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function eventBusContract(name: string, makeBus: () => EventBusPort | Promise<EventBusPort>): void {
   describe(`event bus contract: ${name}`, () => {
     it("rejects an invalid envelope with invalid-input and delivers nothing", async () => {
       const bus = await makeBus();
-      const got: EventEnvelope[] = [];
+      const got: BusEvent[] = [];
       bus.subscribe({ namespaces: ["personal"] }, (e) => void got.push(e));
       const r = await bus.publish({ ...event("demo.ok", "personal"), namespace: "Bad Namespace" });
       expect(r.ok).toBe(false);
@@ -64,7 +69,7 @@ export function eventBusContract(name: string, makeBus: () => EventBusPort | Pro
 
     it("subscribing with no namespaces receives nothing", async () => {
       const bus = await makeBus();
-      const got: EventEnvelope[] = [];
+      const got: BusEvent[] = [];
       bus.subscribe({ namespaces: [] }, (e) => void got.push(e));
       await bus.publish(event("demo.ping", "personal"));
       await sleep(30);
@@ -100,14 +105,14 @@ export function eventBusContract(name: string, makeBus: () => EventBusPort | Pro
 
     it("delivers in publish order, one at a time per subscriber", async () => {
       const bus = await makeBus();
-      const got: number[] = [];
+      const got: unknown[] = [];
       let inFlight = 0;
       let maxInFlight = 0;
       bus.subscribe({ namespaces: ["personal"] }, async (e) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         await sleep(Math.random() * 10);
-        got.push(e.payload["i"] as number);
+        got.push(field(e, "i"));
         inFlight -= 1;
       });
       for (let i = 0; i < 10; i++) await bus.publish(event("demo.seq", "personal", { i }));
@@ -118,14 +123,14 @@ export function eventBusContract(name: string, makeBus: () => EventBusPort | Pro
 
     it("isolates a failing handler from the publisher, other subscribers and its own later events", async () => {
       const bus = await makeBus();
-      const bad: number[] = [];
-      const good: number[] = [];
+      const bad: unknown[] = [];
+      const good: unknown[] = [];
       bus.subscribe({ namespaces: ["personal"] }, (e) => {
-        bad.push(e.payload["i"] as number);
+        bad.push(field(e, "i"));
         throw new Error("handler blew up");
       });
       bus.subscribe({ namespaces: ["personal"] }, async (e) => {
-        good.push(e.payload["i"] as number);
+        good.push(field(e, "i"));
         await Promise.reject(new Error("async blow-up"));
       });
       expect((await bus.publish(event("demo.seq", "personal", { i: 1 }))).ok).toBe(true);
