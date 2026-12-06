@@ -21,8 +21,8 @@ async (page) => {
       for (const screen of ["chat", "home"]) {
         await shoot(`screen=${screen}`, `graphite/${screen}-${device}-${theme}.png`);
       }
-      if (device === "phone") await shoot("screen=sessions", `graphite/sessions-phone-${theme}.png`);
-      for (const screen of ["chat", "home"]) {
+      await shoot("screen=sessions", `graphite/sessions-${device}-${theme}.png`);
+      for (const screen of ["chat", "sessions", "home"]) {
         for (const state of ["loading", "empty", "error", "hub-offline", "service-down"]) {
           await shoot(`screen=${screen}&state=${state}`, `states/${screen}-${state}-${device}-${theme}.png`);
         }

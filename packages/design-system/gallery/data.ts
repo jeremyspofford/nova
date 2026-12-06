@@ -1,5 +1,7 @@
-// Real content for the review screens: the owner's actual machines, seats,
-// namespaces and home. No placeholder text.
+// Content for the review screens. Machines are the owner's real machines.
+// Sessions and conversation events are real work from this build (Phase 0,
+// 2026-12-05, times in ET), taken from git and GitHub: PR numbers, CI and
+// review times. Nothing here is an invented duration, latency or result.
 import type { SessionGroupData } from "../src/index.ts";
 
 export const sessionGroups: SessionGroupData[] = [
@@ -8,36 +10,18 @@ export const sessionGroups: SessionGroupData[] = [
     machineStatus: "Online",
     machineState: "live",
     sessions: [
-      { id: "dell-claude-nova", agent: "Claude", project: "nova", title: "Design system tokens", namespace: "personal", status: "live", meta: "now" },
-      { id: "dell-codex-nova", agent: "Codex", project: "nova", title: "Hub skeleton", namespace: "personal", status: "attention", meta: "until 14:00" },
-      { id: "dell-gemini-nova", agent: "Gemini", project: "nova", title: "Review the contracts PR", namespace: "personal", status: "idle", meta: "08:52" },
+      { id: "dell-claude-design", agent: "Claude", project: "nova", title: "Design system — Graphite", namespace: "personal", status: "live", meta: "now", updated: "2026-12-05T22:51" },
+      { id: "dell-claude-builder", agent: "Claude", project: "nova", title: "Phase 0 — Track A builder", namespace: "personal", status: "live", meta: "now", updated: "2026-12-05T22:50" },
+      { id: "dell-claude-hub", agent: "Claude", project: "nova", title: "Hub skeleton (PR #4)", namespace: "personal", status: "idle", meta: "22:47", updated: "2026-12-05T22:47" },
+      { id: "dell-codex-review", agent: "Codex", project: "nova", title: "Review PRs #1–#3", namespace: "personal", status: "idle", meta: "22:44", updated: "2026-12-05T22:44" },
+      { id: "dell-claude-contracts", agent: "Claude", project: "nova", title: "Contracts scaffolding (PR #2)", namespace: "personal", status: "idle", meta: "22:22", updated: "2026-12-05T22:22" },
     ],
   },
-  {
-    machine: "Beelink",
-    machineStatus: "Hub · online",
-    machineState: "live",
-    sessions: [
-      { id: "beelink-qwen-invoices", agent: "qwen3 8B", project: "invoices", title: "October invoices", namespace: "vividcloud", status: "live", meta: "10:04" },
-      { id: "beelink-claude-backup", agent: "Claude", project: "nova", title: "Nightly backup check", namespace: "personal", status: "idle", meta: "06:00" },
-    ],
-  },
-  {
-    machine: "Work laptop",
-    machineStatus: "Asleep",
-    machineState: "off",
-    sessions: [
-      { id: "work-claude-portal", agent: "Claude", project: "client-portal", title: "Login redirect loop", namespace: "client", status: "off", meta: "Thu" },
-    ],
-  },
-  {
-    machine: "iPhone",
-    machineStatus: "Online",
-    machineState: "live",
-    sessions: [
-      { id: "iphone-gemini-notes", agent: "Gemini", project: "notes", title: "Voice notes from the drive", namespace: "personal", status: "idle", meta: "Tue" },
-    ],
-  },
+  { machine: "Beelink", machineStatus: "Hub · online", machineState: "live", sessions: [] },
+  { machine: "Work laptop", machineStatus: "Asleep", machineState: "off", sessions: [] },
+  { machine: "iPhone", machineStatus: "Online", machineState: "live", sessions: [] },
 ];
 
-export const hubFooter = { live: "Hub: Beelink · online", offline: "Hub: Beelink · not answering since 10:12" };
+export const conversationSessionId = "dell-claude-design";
+
+export const hubFooter = { live: "Hub: Beelink · online", offline: "Hub: Beelink · not answering" };

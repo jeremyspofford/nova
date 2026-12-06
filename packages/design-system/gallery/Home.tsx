@@ -29,48 +29,46 @@ interface Device {
   on?: boolean;
   /** Bridged through Home Assistant (goes "No response" if HA is down). */
   ha?: boolean;
-  /** Last known state, when the hub is offline. */
-  lastKnown?: string;
 }
 
 const rooms: { name: string; meta?: string; devices: Device[] }[] = [
   {
     name: "Entry",
     devices: [
-      { icon: Lock, name: "Front door", status: "Locked", on: true, lastKnown: "Locked at 10:12" },
-      { icon: Lightbulb, name: "Porch light", status: "Off", ha: true, lastKnown: "Off at 10:12" },
-      { icon: Cctv, name: "Front door camera", status: "Motion at 10:08", ha: true, lastKnown: "Motion at 10:08" },
+      { icon: Lock, name: "Front door", status: "Locked", on: true },
+      { icon: Lightbulb, name: "Porch light", status: "Off", ha: true },
+      { icon: Cctv, name: "Front door camera", status: "Recording", ha: true },
     ],
   },
   {
     name: "Living room",
     devices: [
-      { icon: Lightbulb, name: "Ceiling lights", status: "On · 60%", on: true, lastKnown: "On at 10:12" },
-      { icon: Lamp, name: "Floor lamp", status: "Off", lastKnown: "Off at 10:12" },
-      { icon: Thermometer, name: "Thermostat", status: "Heating to 70°", on: true, ha: true, lastKnown: "68° at 10:12" },
-      { icon: Tv, name: "Apple TV", status: "Off", lastKnown: "Off at 10:12" },
+      { icon: Lightbulb, name: "Ceiling lights", status: "On · 60%", on: true },
+      { icon: Lamp, name: "Floor lamp", status: "Off" },
+      { icon: Thermometer, name: "Thermostat", status: "Heating to 70°", on: true, ha: true },
+      { icon: Tv, name: "Apple TV", status: "Off" },
     ],
   },
   {
     name: "Kitchen",
     devices: [
-      { icon: Lightbulb, name: "Kitchen lights", status: "On", on: true, lastKnown: "On at 10:12" },
-      { icon: CookingPot, name: "Dishwasher", status: "Running · 38 min left", on: true, ha: true, lastKnown: "Running at 10:12" },
+      { icon: Lightbulb, name: "Kitchen lights", status: "On", on: true },
+      { icon: CookingPot, name: "Dishwasher", status: "Running", on: true, ha: true },
     ],
   },
   {
     name: "Garage",
     devices: [
-      { icon: Warehouse, name: "Garage door", status: "Closed", ha: true, lastKnown: "Closed at 10:12" },
-      { icon: DoorClosed, name: "Side door", status: "Locked", on: true, ha: true, lastKnown: "Locked at 10:12" },
-      { icon: Cctv, name: "Driveway camera", status: "No motion today", ha: true, lastKnown: "No motion today" },
+      { icon: Warehouse, name: "Garage door", status: "Closed", ha: true },
+      { icon: DoorClosed, name: "Side door", status: "Locked", on: true, ha: true },
+      { icon: Cctv, name: "Driveway camera", status: "Recording", ha: true },
     ],
   },
   {
     name: "Bedroom",
     devices: [
-      { icon: Lamp, name: "Bedside lamps", status: "Off", lastKnown: "Off at 10:12" },
-      { icon: Fan, name: "Ceiling fan", status: "Off", ha: true, lastKnown: "Off at 10:12" },
+      { icon: Lamp, name: "Bedside lamps", status: "Off" },
+      { icon: Fan, name: "Ceiling fan", status: "Off", ha: true },
     ],
   },
 ];
@@ -99,7 +97,7 @@ function Rooms({ mode }: { mode: Mode }) {
           <TileGrid>
             {r.devices.map((d) => {
               const unavailable = mode === "ha-down" && d.ha === true;
-              const status = mode === "hub-offline" ? (d.lastKnown ?? d.status) : unavailable ? "No response" : d.status;
+              const status = unavailable ? "No response" : d.status;
               return (
                 <Tile
                   key={d.name}
@@ -154,7 +152,7 @@ export function HomeScreen({ state }: { state: GalleryState }) {
             kind="error"
             icon={CircleAlert}
             title="Couldn't load your home"
-            body="The hub could not read the device list at 10:14. Your devices still work in Apple Home."
+            body="The hub could not read the device list. Your devices still work in Apple Home."
             action={<Button icon={RefreshCw}>Try again</Button>}
           />
         </>
@@ -162,8 +160,8 @@ export function HomeScreen({ state }: { state: GalleryState }) {
     case "hub-offline":
       return (
         <>
-          <HomeHeader meta="Last known state at 10:12" orb="offline" />
-          <Notice icon={CloudOff}>The hub (Beelink) has not answered since 10:12. These are the last known states; controls work again when it is back. Apple Home still works.</Notice>
+          <HomeHeader meta="Last known state" orb="offline" />
+          <Notice icon={CloudOff}>The hub (Beelink) is not answering. These are the last known states; controls work again when it is back. Apple Home still works.</Notice>
           <Page>
             <Rooms mode="hub-offline" />
           </Page>
@@ -174,7 +172,7 @@ export function HomeScreen({ state }: { state: GalleryState }) {
         <>
           <HomeHeader meta="Front door locked · Home Assistant not responding" />
           <Notice tone="critical" icon={CircleAlert} action={<Button>Restart Home Assistant</Button>}>
-            Home Assistant is not responding (last answer 10:14). Devices it bridges show No response.
+            Home Assistant is not responding. Devices it bridges show No response.
           </Notice>
           <Page>
             <Rooms mode="ha-down" />
