@@ -41,8 +41,9 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
 5. A malformed hand edit drops the record from indexes until fixed (privacy over recall).
 6. A restored file of a deleted record stays hidden + reported, never deleted by Nova.
 7. Principal kind "user" cannot write/delete memory (Actor has no "user" kind).
-8. An update replaces provenance with the latest writer's; history is in the journal.
-9. Namespace denial on /api/memory returns 401 (existing permission-denied mapping); 403 may be better.
+8. An update keeps the record's provenance; the latest edit is `lastEdit` {at, author, source}
+   (schemas/memory-record 1.1.0). Fixed in review 2 (was: replaced by the latest writer's).
+9. Namespace denial on /api/memory returns 403 (fixed in review 2; unauthenticated stays 401).
 10. Hub API provenance (PR #5 review): the hub stamps source by principal kind
     (owner -> owner-edit, device -> capture, service -> connector; ref hub-api),
     author and createdAt; the caller may only claim observedAt (not in the future).
@@ -55,6 +56,17 @@ temp files never keep content, deleting = not served, memory.deleted only on
 "deleted", hand moves followed, read/write/delete find hand-added ids, symlinks
 reported, problems quote no content, size cap, journal failure after a landed
 write = success + degraded + retried backlog, hub stamps provenance.
+
+### PR #5 review 2 fixes (2026-12-06)
+
+Only ENOENT is "gone": unreadable folders/files are reported, not served, never
+tombstoned; deletion stays `deleting` until it can look; unreadable `.tombstones/`
+fails open(). Update keeps provenance + `lastEdit`, merges omitted fields, `clear`,
+`expectedContentSha256` (409). Links never followed at any depth (lstat per
+component). Delete sweeps `<id>.*.md` copies; dot-folder caveat in README. Journal
+torn-line check before every append. Logs count notes, never name them. Reserved ids
+`search`/`scan`; CRLF normalised; namespace refusal 403. Semver checker ignores
+top-level import lines. Left as-is: O(N) walk per request.
 
 ## Done (Phase 0)
 

@@ -126,6 +126,10 @@ export function entries(snapshot: string): Entry[] {
  * entries() key: enclosing block chain + trimmed line, as a multiset). A line
  * that moves to another block counts as removed; reordering inside one block
  * does not. Comment and JSDoc lines never count: editing them is additive.
+ * Top-level `import` lines never count either: an import is not part of the
+ * module's API (a type that stops being available shows up as a change in
+ * the declarations that use it), and adding a name to an existing import
+ * rewrites its line.
  */
 export function removedLines(before: string, after: string): string[] {
   const counts = new Map<string, number>();
@@ -134,7 +138,7 @@ export function removedLines(before: string, after: string): string[] {
   for (const e of entries(before)) {
     const n = counts.get(e.key) ?? 0;
     if (n > 0) counts.set(e.key, n - 1);
-    else if (!e.comment) removed.push(e.line);
+    else if (!e.comment && !(e.context === "" && /^import\s/.test(e.line))) removed.push(e.line);
   }
   return removed;
 }

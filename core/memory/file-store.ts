@@ -9,9 +9,20 @@
 //   <root>/.tmp/                                            temp files for atomic writes (emptied on open)
 //
 // Folders starting with "." are never treated as memory (that also skips
-// .obsidian and Syncthing's .stversions). The record format is in
-// frontmatter.ts. Indexes are derived: on open() every index is rebuilt from
-// the files.
+// .obsidian, Obsidian's .trash and Syncthing's .stversions: Nova never looks
+// inside them, deletion included). The record format is in frontmatter.ts.
+// Indexes are derived: on open() every index is rebuilt from the files.
+//
+// "Could not read" is never "gone". Only ENOENT means a file or folder is
+// absent. Any other error (EACCES, EIO, ...) makes the path "unreadable": it
+// is reported by scan() and health(), the records under it are not served,
+// none of them is tombstoned, and a deletion that cannot search its whole
+// namespace folder stays "deleting". A .tombstones/ folder that cannot be
+// read stops open(): starting without it could serve deleted records again.
+//
+// Symbolic links are never followed at any depth: every path component under
+// the root is lstat'ed before Nova reads, writes or removes through it, and a
+// link is reported (scan) and blocks what lies behind it.
 //
 // Change detection: each file's (inode, size, mtime, ctime) is remembered; a
 // file whose stat moved is re-read and compared by SHA-256 of its bytes, and
@@ -21,8 +32,10 @@
 // <id>.md in the scope's folders.
 //
 // Deletion is real and checked: the "store" target of a deletion is
-// confirmed only after a search of the record's namespace folder finds no
-// file for the id and no temp file for it is left in .tmp/. A deletion that
+// confirmed only after a search of the record's whole namespace folder finds
+// no file for the id (<id>.md, or a copy named <id>.<anything>.md such as a
+// Syncthing conflict copy), no folder in it was unreadable, and no temp file
+// for it is left in .tmp/. A deletion that
 // could not finish (a read-only folder, a crash) stays "deleting", is not
 // served, and is carried on by the next delete() or the next open().
 //
@@ -37,6 +50,7 @@
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
@@ -64,8 +78,8 @@ import type {
   MemorySummary,
   MemoryWriteInput,
 } from "@nova/contracts/ports/memory.port";
-import type { Actor, Namespace, ServiceHealth } from "@nova/contracts/schemas/common";
-import type { DeletedMemoryRecord, DeletionState, DeletionTarget, LiveMemoryRecord } from "@nova/contracts/schemas/memory-record";
+import type { Actor, Namespace, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { DeletedMemoryRecord, DeletionState, DeletionTarget, LiveMemoryRecord, MemoryEdit } from "@nova/contracts/schemas/memory-record";
 import { parseMemoryFile, serializeMemoryFile } from "./frontmatter.ts";
 import { inNamespaces, words } from "./grep-index.ts";
 import { Journal, type JournalValidator } from "./journal.ts";
@@ -98,6 +112,13 @@ export const MAX_MEMORY_FILE_BYTES = 1024 * 1024;
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** Ids the hub API uses as route words (/api/memory/search, /api/memory/scan); no memory may take them. */
+export const RESERVED_IDS: ReadonlySet<string> = new Set(["search", "scan"]);
+const validId = (id: string) => ID.test(id) && !RESERVED_IDS.has(id);
+const SHA256 = /^[0-9a-f]{64}$/;
+const LINK_PROBLEM = "a symbolic link: Nova never follows links, so nothing behind it is served, written or deleted";
+const cannotRead = (code: string) =>
+  `cannot be read (${code}); the memories in it are not served until it can be, and none of them is treated as deleted`;
 const YEAR = /^\d{4}$/;
 const MONTH = /^(0[1-9]|1[0-2])$/;
 /** Who a deletion is attributed to when the file was removed on disk rather than through the port. */
@@ -126,7 +147,7 @@ export function parseLayout(rel: string): { namespace: string; id: string; path:
   if (!file.endsWith(".md") || !YEAR.test(yyyy) || !MONTH.test(mm)) return null;
   const id = file.slice(0, -3);
   const namespace = seg.slice(0, -3).join("/");
-  if (!ID.test(id) || !NAMESPACE.test(namespace)) return null;
+  if (!validId(id) || !NAMESPACE.test(namespace)) return null;
   return { namespace, id, path: `${yyyy}/${mm}/${file}` };
 }
 
@@ -151,11 +172,16 @@ const summary = (r: LiveMemoryRecord): MemorySummary => {
   return rest;
 };
 
+type JournalRole = "owner" | "agent" | "system";
+/** The journal role for a change made by an actor (the journal has no device or service role). */
+const roleOf = (a: Actor | undefined): JournalRole => (a?.kind === "owner" ? "owner" : a?.kind === "agent" ? "agent" : "system");
+
 interface PendingJournalLine {
   namespace: Namespace;
   kind: string;
   id: string;
   rel?: string;
+  role: JournalRole;
   at: Date;
 }
 
@@ -167,6 +193,10 @@ export class FileMemoryStore implements MemoryPort {
   readonly #byId = new Map<string, string>(); // id -> rel
   readonly #tombstones = new Map<string, DeletedMemoryRecord>();
   readonly #problems = new Map<string, MemoryFileProblem>(); // files that are not records at all
+  /** Paths (folders or files) that exist but cannot be read, or are links: nothing under them is served or tombstoned. */
+  readonly #unreadable = new Map<string, MemoryFileProblem>();
+  /** Ids whose tombstone file exists but cannot be read or parsed: kept hidden, never resurrected. */
+  readonly #badTombstones = new Set<string>();
   /** Journal lines for changes that landed while the journal could not be appended to, oldest first. */
   readonly #journalBacklog: PendingJournalLine[] = [];
   #lock: Promise<unknown> = Promise.resolve();
@@ -187,7 +217,7 @@ export class FileMemoryStore implements MemoryPort {
     await mkdir(join(options.root, ".tmp"), { recursive: true });
     await store.#loadTombstones();
     await store.#scan(null, false);
-    const live = [...store.#files.values()].flatMap((f) => (f.record ? [f.record] : []));
+    const live = [...store.#files.values()].flatMap((f) => (f.record && !store.#blocked(f.rel) ? [f.record] : []));
     for (const [name, index] of Object.entries(options.indexes)) {
       const r = await index.rebuildFrom(live);
       if (!r.ok) store.#log(`index ${name}: rebuild failed: ${r.error.message}`);
@@ -195,8 +225,10 @@ export class FileMemoryStore implements MemoryPort {
     for (const t of [...store.#tombstones.values()]) {
       if (t.deletion.state === "deleting") await store.#propagate(t);
     }
-    for (const p of store.#problems.values()) store.#log(`not served: ${p.file}: ${p.problem}`);
-    for (const f of store.#files.values()) if (f.problem) store.#log(`not served: ${f.rel}: ${f.problem}`);
+    // Counts only: a note's file name is the owner's text (scan() returns the paths to the owner).
+    const notServed = store.#problems.size + [...store.#files.values()].filter((f) => f.problem).length;
+    if (notServed > 0) store.#log(`not served: ${notServed} ${notServed === 1 ? "file" : "files"} (POST /api/memory/scan lists them)`);
+    if (store.#unreadable.size > 0) store.#log(`${store.#unreadable.size} ${store.#unreadable.size === 1 ? "path" : "paths"} under the memory root cannot be read or are links; their memories are not served`);
     return store;
   }
 
@@ -210,6 +242,8 @@ export class FileMemoryStore implements MemoryPort {
     return this.#locked(async () => {
       const entry = await this.#find(scope, id);
       if (!entry) return err(notFound(id));
+      const blocked = this.#blocked(entry.rel);
+      if (blocked) return err(unreadableError(id, blocked));
       if (entry.problem || !entry.record) {
         return err(new NovaConflictError(`the file for memory ${id} (${entry.rel}) cannot be read: ${entry.problem}`));
       }
@@ -243,7 +277,7 @@ export class FileMemoryStore implements MemoryPort {
         const rel = this.#byId.get(id);
         const record = rel === undefined ? undefined : this.#files.get(rel)?.record;
         // The files decide: an index hit without a live, in-scope file is never served.
-        if (!record || this.#tombstones.has(id) || !inNamespaces(record.namespace, ns.value)) continue;
+        if (!record || this.#hidden(id) || this.#blocked(rel!) || !inNamespaces(record.namespace, ns.value)) continue;
         hits.push({ record: summary(record), score, snippet: excerpt(record.body, query.text) });
         if (hits.length >= limit) break;
       }
@@ -270,12 +304,16 @@ export class FileMemoryStore implements MemoryPort {
 
   async health(): Promise<ServiceHealth> {
     const pending = [...this.#tombstones.values()].filter((t) => t.deletion.state === "deleting").length;
-    const unreadable = [...this.#files.values()].filter((f) => f.problem).length + this.#problems.size;
-    const live = [...this.#files.values()].filter((f) => f.record && !this.#tombstones.has(f.id)).length;
+    const notServed = [...this.#files.values()].filter((f) => f.problem).length + this.#problems.size;
+    const live = [...this.#files.values()].filter((f) => f.record && !this.#hidden(f.id) && !this.#blocked(f.rel)).length;
     const backlog = this.#journalBacklog.length;
-    const status = pending > 0 || backlog > 0 ? "degraded" : "healthy";
+    const blocked = this.#unreadable.size;
+    const badTombs = this.#badTombstones.size;
+    const status = pending > 0 || backlog > 0 || blocked > 0 || badTombs > 0 ? "degraded" : "healthy";
     const parts = [`${live} records`];
-    if (unreadable > 0) parts.push(`${unreadable} files not served (see scan)`);
+    if (notServed > 0) parts.push(`${notServed} files not served (see scan)`);
+    if (blocked > 0) parts.push(`${blocked} files or folders cannot be read or are symbolic links: their memories are not served and none is treated as deleted (see scan)`);
+    if (badTombs > 0) parts.push(`${badTombs} deletion records cannot be read: those memories stay hidden (see scan)`);
     if (pending > 0) parts.push(`${pending} deletions still propagating`);
     if (backlog > 0) parts.push(`${backlog} journal lines not written yet (the journal could not be appended to; retried on the next call)`);
     return { status, checkedAt: this.#now().toISOString(), message: parts.join("; ") };
@@ -297,39 +335,63 @@ export class FileMemoryStore implements MemoryPort {
     let rel: string;
     let id: string;
     let extra: string[] = [];
+    let prior: LiveMemoryRecord | undefined;
+    const now = this.#now();
     if (input.id !== undefined) {
       const entry = await this.#find(scope, input.id);
       if (!entry) return err(notFound(input.id));
+      const blocked = this.#blocked(entry.rel);
+      if (blocked) return err(unreadableError(input.id, blocked));
       if (entry.namespace !== input.namespace) {
         return err(new NovaConflictError(`memory ${input.id} is in namespace "${entry.namespace}"; moving it to "${input.namespace}" is not supported`));
       }
+      if (input.expectedContentSha256 !== undefined && input.expectedContentSha256 !== entry.sha) {
+        return err(new NovaConflictError(`memory ${input.id} has changed since it was read (its file was edited); read it again and retry`));
+      }
       ({ rel, id } = entry);
       extra = entry.extra;
+      prior = entry.record;
     } else {
-      const now = this.#now();
       id = `m-${now.getTime().toString(36)}-${randomBytes(5).toString("hex")}`;
       rel = `${input.namespace}/${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, "0")}/${id}.md`;
     }
 
-    const text = serializeMemoryFile({
-      id,
-      ...(input.title !== undefined && input.title !== "" ? { title: input.title } : {}),
-      ...(input.tags !== undefined && input.tags.length > 0 ? { tags: input.tags } : {}),
-      provenance: input.provenance,
-      body: input.body,
-      extra,
-    });
+    // An update merges: what the input leaves out is kept unless cleared.
+    // Provenance (where and when the memory came from) is kept; the edit is recorded in lastEdit.
+    const clear = new Set(prior ? (input.clear ?? []) : []);
+    const keep = <T>(given: T | undefined, field: "title" | "tags", old: T | undefined): T | undefined => (given !== undefined ? given : clear.has(field) ? undefined : old);
+    const title = keep(input.title, "title", prior?.title);
+    const tags = keep(input.tags, "tags", prior?.tags);
+    let provenance: Provenance = input.provenance;
+    let lastEdit: MemoryEdit | undefined;
+    if (prior) {
+      const { observedAt: priorObserved, ...origin } = prior.provenance;
+      const observedAt = input.provenance.observedAt ?? (clear.has("observedAt") ? undefined : priorObserved);
+      provenance = { ...origin, ...(observedAt !== undefined ? { observedAt } : {}) };
+      lastEdit = { at: now.toISOString(), author: input.provenance.author, source: input.provenance.source };
+    }
+    // One line-ending form, so the record written and the record read back are the same.
+    const body = input.body.replace(/\r\n/g, "\n");
+
+    const fields = {
+      ...(title !== undefined && title !== "" ? { title } : {}),
+      ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
+      provenance,
+      ...(lastEdit !== undefined ? { lastEdit } : {}),
+      body,
+    };
+    const text = serializeMemoryFile({ id, ...fields, extra });
     if (Buffer.byteLength(text, "utf8") > this.#maxBytes) {
       return err(new NovaInvalidInputError(`a memory file is at most ${sizeName(this.#maxBytes)}`, [{ path: "/body", message: `the memory file would be larger than ${sizeName(this.#maxBytes)}` }]));
     }
-    const candidate = this.#record(rel, id, input.namespace, text, input, this.#now());
+    const candidate = this.#record(rel, id, input.namespace, text, fields, now);
     const valid = this.#o.validate.record(candidate);
     if (!valid.ok) return err(valid.error);
 
     // Nothing has changed until this rename lands; if it fails, the old file
     // stays, the temp file is removed, and the caller hears the failure.
     const abs = join(this.#o.root, rel);
-    await this.#atomicWrite(abs, text);
+    await this.#atomicWrite(rel, text);
     // From here on the write has landed: it is reported as done whatever
     // happens to the index, the journal or the bus (each is repaired or logged).
     const st = await stat(abs).catch(() => null);
@@ -338,12 +400,12 @@ export class FileMemoryStore implements MemoryPort {
     this.#files.set(rel, entry);
     this.#byId.set(id, rel);
     await this.#indexUpsert(record);
-    await this.#journalLine(record.namespace, "memory.written", id, rel);
+    await this.#journalLine(record.namespace, "memory.written", id, rel, roleOf(input.provenance.author));
     await this.#publishWritten(record);
     return ok(record);
   }
 
-  #record(rel: string, id: string, namespace: string, text: string, f: { title?: string | undefined; tags?: string[] | undefined; body: string; provenance: unknown }, mtime: Date): LiveMemoryRecord {
+  #record(rel: string, id: string, namespace: string, text: string, f: { title?: string | undefined; tags?: string[] | undefined; body: string; provenance: unknown; lastEdit?: unknown }, mtime: Date): LiveMemoryRecord {
     const layout = parseLayout(rel)!;
     return {
       id,
@@ -354,6 +416,7 @@ export class FileMemoryStore implements MemoryPort {
       ...(f.tags !== undefined && f.tags.length > 0 ? { tags: f.tags } : {}),
       contentSha256: sha256(text),
       provenance: f.provenance as LiveMemoryRecord["provenance"],
+      ...(f.lastEdit !== undefined ? { lastEdit: f.lastEdit as MemoryEdit } : {}),
       updatedAt: mtime.toISOString(),
       deletion: { state: "active" },
     };
@@ -363,20 +426,27 @@ export class FileMemoryStore implements MemoryPort {
    * The catalog entry for a live, in-scope id, its file re-checked. An id
    * not in the catalog yet (a file added or moved by hand, no scan since) is
    * looked for as <id>.md in the scope's folders. A record being deleted is
-   * never found.
+   * never found. An entry under an unreadable path is returned (callers
+   * check #blocked): it exists, it just cannot be read right now. An id not
+   * found while a folder in the scope could not be searched is
+   * NovaUnavailableError, not "not found".
    */
   async #find(scope: MemoryScope, id: string): Promise<FileEntry | undefined> {
-    if (typeof id !== "string" || !ID.test(id) || this.#tombstones.has(id)) return undefined;
+    if (typeof id !== "string" || !validId(id) || this.#hidden(id)) return undefined;
     const known = this.#byId.get(id);
     if (known !== undefined && inNamespaces(parseLayout(known)!.namespace, scope.namespaces)) {
       await this.#refreshFile(known); // a vanished file is followed to where it moved, or becomes a deletion
     }
-    if (this.#byId.get(id) === undefined && !this.#tombstones.has(id)) {
-      for (const rel of await this.#locate(id, topmost(scope.namespaces))) await this.#refreshFile(rel);
+    if (this.#byId.get(id) === undefined && !this.#hidden(id)) {
+      const found = await this.#locate(id, topmost(scope.namespaces));
+      for (const rel of found.files) await this.#refreshFile(rel);
+      if (this.#byId.get(id) === undefined && found.unreadable.length > 0) {
+        throw new NovaUnavailableError(`memory ${id} was not found, but ${found.unreadable.length} folder(s) in these namespaces cannot be read, so it may be in one of them (see scan)`);
+      }
     }
     const rel = this.#byId.get(id);
     const entry = rel === undefined ? undefined : this.#files.get(rel);
-    if (!entry || this.#tombstones.has(id) || !inNamespaces(entry.namespace, scope.namespaces)) return undefined;
+    if (!entry || this.#hidden(id) || !inNamespaces(entry.namespace, scope.namespaces)) return undefined;
     return entry;
   }
 
@@ -393,7 +463,7 @@ export class FileMemoryStore implements MemoryPort {
     await this.#saveTombstone(valid.value);
     // From the tombstone on, the record is gone for readers; the files are found again by id.
     this.#forget(entry.id);
-    await this.#journalLine(entry.namespace, "memory.delete-requested", entry.id);
+    await this.#journalLine(entry.namespace, "memory.delete-requested", entry.id, undefined, roleOf(requestedBy));
     return ok(await this.#propagate(valid.value));
   }
 
@@ -453,26 +523,37 @@ export class FileMemoryStore implements MemoryPort {
    */
   async #removeStoreCopies(tomb: DeletedMemoryRecord): Promise<boolean> {
     const id = tomb.id;
-    let files: string[];
+    let found: Located;
     try {
-      files = await this.#locate(id, [tomb.namespace], tomb.namespace);
+      found = await this.#locate(id, [tomb.namespace], { copies: true });
     } catch (e) {
       this.#log(`deletion of ${id}: looking for its files failed: ${errorCode(e)}`);
       return false;
     }
-    for (const rel of files) {
+    let failed = 0;
+    for (const rel of found.files) {
       try {
+        // walk() never goes through a link; this re-check covers a folder swapped for one since.
+        if ((await pathState(this.#o.root, rel)).kind !== "ok") throw new Error("the path changed while it was being deleted");
         await rm(join(this.#o.root, rel), { force: true });
         this.#files.delete(rel);
         this.#problems.delete(rel);
       } catch (e) {
-        this.#log(`deletion of ${id}: removing ${rel} failed: ${errorCode(e)}`);
+        failed++;
+        this.#log(`deletion of ${id}: removing a file failed: ${errorCode(e).replaceAll(this.#o.root, "<root>")}`);
       }
     }
     this.#forget(id);
     const tempsLeft = await this.#sweepTemp(id);
-    const left = await this.#locate(id, [tomb.namespace], tomb.namespace).catch(() => null);
-    return left !== null && left.length === 0 && tempsLeft === 0;
+    const left = await this.#locate(id, [tomb.namespace], { copies: true }).catch(() => null);
+    if (left && left.unreadable.length > 0) {
+      this.#log(`deletion of ${id}: ${left.unreadable.length} folder(s) in its namespace cannot be read (${[...new Set(left.unreadable.map((u) => u.code))].join(", ")}); it stays pending`);
+    }
+    const done = left !== null && left.files.length === 0 && left.unreadable.length === 0 && tempsLeft === 0 && failed === 0;
+    if (done) {
+      for (const k of [...this.#unreadable.keys()]) if (k.endsWith(`/${id}.md`)) this.#unreadable.delete(k);
+    }
+    return done;
   }
 
   /** Removes the temp files for an id; returns how many could not be removed. */
@@ -492,29 +573,52 @@ export class FileMemoryStore implements MemoryPort {
   }
 
   async #saveTombstone(t: DeletedMemoryRecord): Promise<void> {
-    await this.#atomicWrite(join(this.#o.root, ".tombstones", `${t.id}.json`), `${JSON.stringify(t, null, 2)}\n`);
+    await this.#atomicWrite(`.tombstones/${t.id}.json`, `${JSON.stringify(t, null, 2)}\n`);
     this.#tombstones.set(t.id, t);
+    this.#badTombstones.delete(t.id);
   }
 
+  /**
+   * Loads every tombstone. A folder that exists but cannot be read stops
+   * open(): without it, deleted records whose files came back would be
+   * served again. One tombstone that cannot be read or parsed keeps its id
+   * hidden (the file name says which id) and is reported.
+   */
   async #loadTombstones(): Promise<void> {
     const dir = join(this.#o.root, ".tombstones");
-    const names = await readdir(dir).catch(() => [] as string[]);
+    const where = await pathState(this.#o.root, ".tombstones");
+    if (where.kind === "missing") return;
+    let names: string[];
+    try {
+      if (where.kind !== "ok") throw Object.assign(new Error(where.kind === "link" ? "a symbolic link" : where.code), { code: where.kind === "link" ? "ELOOP" : where.code });
+      names = await readdir(dir);
+    } catch (e) {
+      throw new NovaUnavailableError(
+        `the deletion records in .tombstones cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"}); the memory store does not start, because memories deleted earlier could otherwise be served again. Fix the folder's permissions and restart.`,
+      );
+    }
     for (const name of names.sort()) {
       if (!name.endsWith(".json")) continue;
       const rel = `.tombstones/${name}`;
+      const stem = name.slice(0, -".json".length);
+      const bad = (problem: string) => {
+        this.#problems.set(rel, { file: rel, problem });
+        if (ID.test(stem)) this.#badTombstones.add(stem);
+      };
       const bytes = await readCapped(join(dir, name), 64 * 1024).catch(() => null);
       if (bytes === null) {
-        this.#problems.set(rel, { file: rel, problem: "tombstone cannot be read or is too large" });
+        bad("tombstone cannot be read or is too large; the memory it names stays hidden until it can be read");
         continue;
       }
       try {
         const v = this.#o.validate.tombstone(JSON.parse(bytes.toString("utf8")));
         if (v.ok) this.#tombstones.set(v.value.id, v.value);
-        else this.#problems.set(rel, { file: rel, problem: `tombstone does not match its schema at ${issuePaths(v.error)}` });
+        else bad(`tombstone does not match its schema at ${issuePaths(v.error)}; the memory it names stays hidden`);
       } catch {
-        this.#problems.set(rel, { file: rel, problem: "tombstone is not valid JSON" });
+        bad("tombstone is not valid JSON; the memory it names stays hidden");
       }
     }
+    for (const id of this.#tombstones.keys()) this.#badTombstones.delete(id);
   }
 
   // ---- scanning ---------------------------------------------------------
@@ -524,23 +628,28 @@ export class FileMemoryStore implements MemoryPort {
     const report: MemoryScanReport = { files: 0, changed: [], removed: [], problems: [] };
     const dirs = namespaces === null ? [""] : topmost(namespaces);
     const inArea = (ns: string) => namespaces === null || inNamespaces(ns, namespaces);
+    const within = (k: string) => dirs.some((d) => d === "" || k === d || k.startsWith(`${d}/`));
     // Problems with files in the scanned folders are found afresh; tombstone problems (".tombstones/...") stay.
-    for (const k of [...this.#problems.keys()]) {
-      if (!k.startsWith(".") && dirs.some((d) => d === "" || k.startsWith(`${d}/`))) this.#problems.delete(k);
-    }
+    for (const k of [...this.#problems.keys()]) if (!k.startsWith(".") && within(k)) this.#problems.delete(k);
+    for (const k of [...this.#unreadable.keys()]) if (within(k)) this.#unreadable.delete(k);
 
     const seen = new Set<string>();
     for (const dir of dirs) {
-      const { files, links } = await walk(this.#o.root, dir);
-      for (const rel of links) {
-        if (rel.endsWith(".md")) this.#problems.set(rel, { file: rel, problem: "a symbolic link: Nova never follows links, so it is not served" });
-      }
+      const { files, links, unreadable } = await walk(this.#o.root, dir);
+      // A link or an unreadable folder blocks what is behind it: not served, never taken for a deletion.
+      for (const rel of links) this.#unreadable.set(rel, { file: rel, problem: LINK_PROBLEM });
+      for (const u of unreadable) this.#unreadable.set(u.dir, { file: u.dir, problem: `this ${u.dir === dir ? "namespace folder" : "folder"} ${cannotRead(u.code)}` });
       for (const rel of files) {
         report.files++;
         seen.add(rel);
         const layout = parseLayout(rel);
         if (!layout) {
-          if (rel.endsWith(".md")) this.#problems.set(rel, { file: rel, problem: "not in the memory layout <namespace>/<yyyy>/<mm>/<id>.md, so not served" });
+          const stem = basename(rel).slice(0, -".md".length);
+          if (RESERVED_IDS.has(stem)) {
+            this.#problems.set(rel, { file: rel, problem: `the name "${stem}" is reserved by the hub API (/api/memory/${stem}), so no memory can use it; give the file and its id another name` });
+          } else if (rel.endsWith(".md")) {
+            this.#problems.set(rel, { file: rel, problem: "not in the memory layout <namespace>/<yyyy>/<mm>/<id>.md, so not served" });
+          }
           continue;
         }
         const changed = await this.#refreshFile(rel, announce);
@@ -549,13 +658,13 @@ export class FileMemoryStore implements MemoryPort {
     }
     for (const entry of [...this.#files.values()]) {
       if (!inArea(entry.namespace) || seen.has(entry.rel) || this.#files.get(entry.rel) !== entry) continue;
+      if (this.#blocked(entry.rel)) continue; // could not look: not gone
       // Gone from its path: moved by hand (followed), or removed by hand or by a sync peer (a deletion).
       if (await this.#fileGone(entry)) report.removed.push(entry.id);
     }
     for (const f of this.#files.values()) if (f.problem && inArea(f.namespace)) report.problems.push({ file: f.rel, problem: f.problem });
-    for (const p of this.#problems.values()) {
-      if (dirs.some((d) => d === "" || p.file.startsWith(`${d}/`))) report.problems.push(p);
-    }
+    for (const p of this.#problems.values()) if (within(p.file)) report.problems.push(p);
+    for (const [k, p] of this.#unreadable) if (within(k)) report.problems.push(p);
     return report;
   }
 
@@ -564,11 +673,24 @@ export class FileMemoryStore implements MemoryPort {
     const layout = parseLayout(rel)!;
     const abs = join(this.#o.root, rel);
     const prev = this.#files.get(rel);
-    const st = await lstat(abs).catch(() => null);
-    if (!st) {
+    const where = await pathState(this.#o.root, rel);
+    if (where.kind === "missing") {
+      // ENOENT, and only ENOENT, means the file is gone.
+      this.#unreadable.delete(rel);
       if (prev) await this.#fileGone(prev);
       return false;
     }
+    if (where.kind === "error") {
+      this.#unreadable.set(where.rel, { file: where.rel, problem: cannotRead(where.code) });
+      return false;
+    }
+    if (where.kind === "link") {
+      this.#unreadable.set(where.rel, { file: where.rel, problem: LINK_PROBLEM });
+      return false;
+    }
+    // Readable all the way down: whatever blocked this path before does not any more.
+    for (const k of [...this.#unreadable.keys()]) if (rel === k || rel.startsWith(`${k}/`)) this.#unreadable.delete(k);
+    const st = where.st;
     const sig = sigOf(st);
     if (prev && prev.sig === sig) return false;
 
@@ -581,20 +703,32 @@ export class FileMemoryStore implements MemoryPort {
     };
 
     const tomb = this.#tombstones.get(layout.id);
-    if (tomb) {
+    if (tomb || this.#badTombstones.has(layout.id)) {
       this.#files.delete(rel);
-      const problem =
-        tomb.deletion.state === "deleted"
+      const problem = !tomb
+        ? `the deletion record for this memory (.tombstones/${layout.id}.json) cannot be read; the file stays hidden`
+        : tomb.deletion.state === "deleted"
           ? // A deleted record's file came back (an old backup, a sync peer): hidden, reported, not resurrected.
             `this memory was deleted on ${tomb.deletion.completedAt}; the file came back (e.g. from an old backup) and stays hidden`
           : `this memory is being deleted (requested at ${tomb.deletion.requestedAt}); the file is removed when the deletion finishes`;
       this.#problems.set(rel, { file: rel, problem });
       return false;
     }
-    if (st.isSymbolicLink()) return fail("a symbolic link: Nova never follows links, so it is not served");
     if (!st.isFile()) return fail("not a regular file");
     if (st.size > this.#maxBytes) return fail(`larger than ${sizeName(this.#maxBytes)}, the limit for one memory; not read`);
-    const bytes = await readCapped(abs, this.#maxBytes);
+    let bytes: Buffer | null;
+    try {
+      bytes = await readCapped(abs, this.#maxBytes);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "error";
+      if (code === "ENOENT") {
+        if (prev) await this.#fileGone(prev);
+        return false;
+      }
+      // Exists but cannot be read: blocked, not gone, and its last good record is not served meanwhile.
+      this.#unreadable.set(rel, { file: rel, problem: code === "ELOOP" ? LINK_PROBLEM : cannotRead(code) });
+      return false;
+    }
     if (bytes === null) return fail(`larger than ${sizeName(this.#maxBytes)}, the limit for one memory; not read`);
     const sha = sha256(bytes);
     if (prev && prev.sha === sha && !prev.problem) {
@@ -604,8 +738,8 @@ export class FileMemoryStore implements MemoryPort {
 
     const owner = this.#byId.get(layout.id);
     if (owner !== undefined && owner !== rel && this.#files.get(owner)?.record) {
-      // Two paths, one id: a genuine duplicate only if the other file is still there; otherwise it moved here.
-      if (await lstat(join(this.#o.root, owner)).then(() => true, () => false)) return fail(`id ${layout.id} is already used by ${owner}`, sha);
+      // Two paths, one id: a genuine duplicate unless the other file is known to be gone; otherwise it moved here.
+      if ((await pathState(this.#o.root, owner)).kind !== "missing") return fail(`id ${layout.id} is already used by ${owner}`, sha);
       this.#files.delete(owner);
     }
     const parsed = parseMemoryFile(bytes.toString("utf8"));
@@ -641,7 +775,18 @@ export class FileMemoryStore implements MemoryPort {
     this.#files.delete(entry.rel);
     if (this.#byId.get(entry.id) === entry.rel) this.#byId.delete(entry.id);
     if (!entry.record) return false;
-    const elsewhere = (await this.#locate(entry.id, [""])).filter((r) => r !== entry.rel);
+    const found = await this.#locate(entry.id, [""]);
+    const elsewhere = found.files.filter((r) => r !== entry.rel);
+    if (elsewhere.length === 0 && found.unreadable.length > 0) {
+      // It may have moved into a folder Nova cannot read: not a deletion until Nova can tell. Kept, not served, retried.
+      this.#files.set(entry.rel, entry);
+      this.#byId.set(entry.id, entry.rel);
+      this.#unreadable.set(entry.rel, {
+        file: entry.rel,
+        problem: `missing from its folder, and ${found.unreadable.length} folder(s) under the memory root cannot be read, so Nova cannot tell whether it was moved or removed; not served, and not treated as deleted until it can tell`,
+      });
+      return false;
+    }
     if (elsewhere.length > 0) {
       for (const rel of elsewhere) {
         this.#files.delete(rel); // re-read it as the record's file, not as a duplicate
@@ -654,7 +799,8 @@ export class FileMemoryStore implements MemoryPort {
     const tomb: DeletedMemoryRecord = {
       id: entry.id,
       namespace: entry.namespace,
-      deletion: { state: "deleting", requestedAt: this.#now().toISOString(), requestedBy: REMOVED_ON_DISK, pending: ["index"] },
+      // "store" too: copies named for the record (e.g. sync conflict copies) go with it.
+      deletion: { state: "deleting", requestedAt: this.#now().toISOString(), requestedBy: REMOVED_ON_DISK, pending: ["store", "index"] },
     };
     const valid = this.#o.validate.tombstone(tomb);
     if (!valid.ok) {
@@ -668,25 +814,43 @@ export class FileMemoryStore implements MemoryPort {
   }
 
   /**
-   * Root-relative paths of the regular files named <id>.md in the layout
-   * under the given folders ("" is the whole root), optionally only those in
-   * exactly one namespace. Symbolic links are never returned.
+   * Root-relative paths of the regular files for an id under the given
+   * folders ("" is the whole root): by default <id>.md in the layout; with
+   * `copies`, every file named <id>.md or <id>.<anything>.md wherever it
+   * sits (what a deletion removes). Links are never followed or returned.
+   * Also returns the folders that could not be searched: a caller must not
+   * take "not found" for "not there" while any is listed.
    */
-  async #locate(id: string, dirs: string[], namespace?: Namespace): Promise<string[]> {
-    const found: string[] = [];
+  async #locate(id: string, dirs: string[], options: { copies?: boolean } = {}): Promise<Located> {
+    const exact = `${id}.md`;
+    const match = options.copies ? (n: string) => n === exact || (n.startsWith(`${id}.`) && n.endsWith(".md")) : (n: string) => n === exact;
+    const out: Located = { files: [], unreadable: [] };
     for (const dir of dirs) {
-      for (const rel of (await walk(this.#o.root, dir, `${id}.md`)).files) {
-        const layout = parseLayout(rel);
-        if (layout && layout.id === id && (namespace === undefined || layout.namespace === namespace)) found.push(rel);
+      const w = await walk(this.#o.root, dir, match);
+      out.unreadable.push(...w.unreadable);
+      for (const rel of w.files) {
+        if (options.copies) out.files.push(rel);
+        else if (parseLayout(rel)?.id === id) out.files.push(rel);
       }
     }
-    return found;
+    return out;
   }
 
   // ---- helpers ----------------------------------------------------------
 
   #live(namespaces: Namespace[]): LiveMemoryRecord[] {
-    return [...this.#files.values()].flatMap((f) => (f.record && !this.#tombstones.has(f.id) && inNamespaces(f.namespace, namespaces) ? [f.record] : []));
+    return [...this.#files.values()].flatMap((f) => (f.record && !this.#hidden(f.id) && !this.#blocked(f.rel) && inNamespaces(f.namespace, namespaces) ? [f.record] : []));
+  }
+
+  /** Deleted, being deleted, or named by a tombstone that cannot be read: never served. */
+  #hidden(id: string): boolean {
+    return this.#tombstones.has(id) || this.#badTombstones.has(id);
+  }
+
+  /** Why a path cannot be served right now (it or a folder above it cannot be read, or is a link), if so. */
+  #blocked(rel: string): MemoryFileProblem | undefined {
+    for (const [k, p] of this.#unreadable) if (rel === k || rel.startsWith(`${k}/`)) return p;
+    return undefined;
   }
 
   /** One index: its own ranking. Several: reciprocal rank fusion (k = 60), so no index's score scale dominates. */
@@ -727,8 +891,8 @@ export class FileMemoryStore implements MemoryPort {
    * Called after the change has landed, so it never fails the call: a line
    * the journal does not take waits, in order, for the next attempt.
    */
-  async #journalLine(namespace: Namespace, kind: string, id: string, rel?: string): Promise<void> {
-    this.#journalBacklog.push({ namespace, kind, id, ...(rel !== undefined && rel.length <= 256 ? { rel } : {}), at: this.#now() });
+  async #journalLine(namespace: Namespace, kind: string, id: string, rel?: string, role: JournalRole = "system"): Promise<void> {
+    this.#journalBacklog.push({ namespace, kind, id, ...(rel !== undefined && rel.length <= 256 ? { rel } : {}), role, at: this.#now() });
     await this.#flushJournal();
   }
 
@@ -737,7 +901,7 @@ export class FileMemoryStore implements MemoryPort {
     while (this.#journalBacklog.length > 0) {
       const line = this.#journalBacklog[0]!;
       const r = await this.#journal
-        .append({ namespace: line.namespace, role: "system", kind: line.kind, ref: { kind: "memory", id: line.id, ...(line.rel !== undefined ? { path: line.rel } : {}) }, at: line.at })
+        .append({ namespace: line.namespace, role: line.role, kind: line.kind, ref: { kind: "memory", id: line.id, ...(line.rel !== undefined ? { path: line.rel } : {}) }, at: line.at })
         .catch((e: unknown) => err(new NovaUnavailableError(`journal append failed: ${errorCode(e)}`)));
       if (r.ok) {
         this.#journalBacklog.shift();
@@ -777,7 +941,14 @@ export class FileMemoryStore implements MemoryPort {
    * failure the temp file is removed before the error is passed on, so no
    * content is left behind in .tmp/ (open() empties .tmp/ too, for a crash).
    */
-  async #atomicWrite(target: string, text: string): Promise<void> {
+  async #atomicWrite(rel: string, text: string): Promise<void> {
+    // Never write through a link: every folder on the way must be a real folder under the root (or not exist yet).
+    for (const dir of [".tmp", dirname(rel)]) {
+      const where = await pathState(this.#o.root, dir);
+      if (where.kind === "link") throw new NovaConflictError(`${where.rel} is a symbolic link; Nova never writes through links`);
+      if (where.kind === "error") throw new NovaUnavailableError(`${where.rel} cannot be read (${where.code})`);
+    }
+    const target = join(this.#o.root, rel);
     const tmpDir = join(this.#o.root, ".tmp");
     await mkdir(tmpDir, { recursive: true });
     const tmp = join(tmpDir, `${basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
@@ -818,6 +989,40 @@ export class FileMemoryStore implements MemoryPort {
 }
 
 const notFound = (id: string) => new NovaNotFoundError(`no memory with id "${id}"`);
+const unreadableError = (id: string, p: MemoryFileProblem) => new NovaUnavailableError(`memory ${id} cannot be read right now: ${p.file} ${p.problem}`);
+
+interface Located {
+  files: string[];
+  unreadable: { dir: string; code: string }[];
+}
+
+type PathState =
+  | { kind: "ok"; st: Stats }
+  | { kind: "missing" }
+  | { kind: "link"; rel: string }
+  | { kind: "error"; rel: string; code: string };
+
+/**
+ * lstat of every component of a root-relative path, top down. "missing" only
+ * on ENOENT (or ENOTDIR: a file where a folder should be); the first link
+ * or other error names the component. The root itself is trusted.
+ */
+async function pathState(root: string, rel: string): Promise<PathState> {
+  const seg = rel.split("/").filter((s) => s !== "" && s !== ".");
+  let st: Stats | undefined;
+  for (let i = 1; i <= seg.length; i++) {
+    const part = seg.slice(0, i).join("/");
+    try {
+      st = await lstat(join(root, part));
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "error";
+      if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
+      return { kind: "error", rel: part, code };
+    }
+    if (st.isSymbolicLink()) return { kind: "link", rel: part };
+  }
+  return { kind: "ok", st: st ?? (await lstat(root)) };
+}
 const sameTargets = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((t) => b.includes(t));
 const sizeName = (bytes: number) => (bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MiB` : `${bytes} bytes`);
 
@@ -873,22 +1078,41 @@ function topmost(namespaces: Namespace[]): string[] {
 
 /**
  * Root-relative '/'-paths under <root>/<dir>, skipping dot-folders and
- * dot-files: regular files (only those named `only`, when given) and
- * symbolic links, which are reported and never followed.
+ * dot-files: regular files (only those `match` accepts, when given),
+ * symbolic links (reported, never followed, including a link on the way to
+ * <dir> itself), and folders that exist but could not be read (with the
+ * error code). A folder that does not exist is simply empty.
  */
-async function walk(root: string, dir: string, only?: string): Promise<{ files: string[]; links: string[] }> {
-  const out = { files: [] as string[], links: [] as string[] };
-  const entries = await readdir(join(root, dir), { withFileTypes: true }).catch(() => []);
-  for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-    if (e.name.startsWith(".")) continue;
-    const rel = dir === "" ? e.name : `${dir}/${e.name}`;
-    if (e.isDirectory()) {
-      const sub = await walk(root, rel, only);
-      out.files.push(...sub.files);
-      out.links.push(...sub.links);
-    } else if (e.isSymbolicLink()) out.links.push(rel);
-    else if (e.isFile() && (only === undefined || e.name === only)) out.files.push(rel);
+async function walk(root: string, dir: string, match?: (name: string) => boolean): Promise<{ files: string[]; links: string[]; unreadable: { dir: string; code: string }[] }> {
+  const out = { files: [] as string[], links: [] as string[], unreadable: [] as { dir: string; code: string }[] };
+  const where = await pathState(root, dir);
+  if (where.kind === "missing") return out;
+  if (where.kind === "link") {
+    out.links.push(where.rel);
+    return out;
   }
+  if (where.kind === "error") {
+    out.unreadable.push({ dir: where.rel, code: where.code });
+    return out;
+  }
+  const visit = async (d: string): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(join(root, d), { withFileTypes: true });
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "error";
+      if (code !== "ENOENT") out.unreadable.push({ dir: d, code });
+      return;
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (e.name.startsWith(".")) continue;
+      const rel = d === "" ? e.name : `${d}/${e.name}`;
+      if (e.isSymbolicLink()) out.links.push(rel);
+      else if (e.isDirectory()) await visit(rel);
+      else if (e.isFile() && (match === undefined || match(e.name))) out.files.push(rel);
+    }
+  };
+  await visit(dir);
   return out;
 }
 
@@ -899,6 +1123,14 @@ function checkWriteInput(input: MemoryWriteInput): Result<void> {
   if (typeof o["namespace"] !== "string" || !NAMESPACE.test(o["namespace"])) issues.push({ path: "/namespace", message: "is not a namespace" });
   if (typeof o["body"] !== "string") issues.push({ path: "/body", message: "must be text" });
   if (o["id"] !== undefined && (typeof o["id"] !== "string" || !ID.test(o["id"]))) issues.push({ path: "/id", message: "is not a memory id" });
+  else if (typeof o["id"] === "string" && RESERVED_IDS.has(o["id"])) issues.push({ path: "/id", message: "is reserved by the hub API" });
+  const clear = o["clear"];
+  if (clear !== undefined && (!Array.isArray(clear) || clear.some((c) => c !== "title" && c !== "tags" && c !== "observedAt"))) {
+    issues.push({ path: "/clear", message: 'must be a list of "title", "tags" or "observedAt"' });
+  }
+  if (o["expectedContentSha256"] !== undefined && (typeof o["expectedContentSha256"] !== "string" || !SHA256.test(o["expectedContentSha256"]))) {
+    issues.push({ path: "/expectedContentSha256", message: "must be a lower-case hex SHA-256" });
+  }
   if (o["title"] !== undefined && typeof o["title"] !== "string") issues.push({ path: "/title", message: "must be text" });
   if (o["title"] !== undefined && /[\r\n]/.test(String(o["title"]))) issues.push({ path: "/title", message: "must be one line" });
   if (o["tags"] !== undefined && (!Array.isArray(o["tags"]) || o["tags"].some((t) => typeof t !== "string"))) issues.push({ path: "/tags", message: "must be a list of text" });

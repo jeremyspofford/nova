@@ -1,5 +1,11 @@
-import type { Actor, Namespace, Provenance, Timestamp } from "./common.ts";
+import type { Actor, Namespace, Provenance, ProvenanceSource, Timestamp } from "./common.ts";
 export type MemoryRecordId = string;
+/** The latest update made through Nova after the memory was created: when, who, and through what. Absent on a memory never updated through Nova. An edit made by hand in the file is not attributed (Nova cannot know who made it); updatedAt still moves. */
+export interface MemoryEdit {
+    at: Timestamp;
+    author: Actor;
+    source: ProvenanceSource;
+}
 export interface LiveDeletionState {
     state: "active";
 }
@@ -13,7 +19,9 @@ export interface LiveMemoryRecord {
     body: string;
     tags?: string[];
     contentSha256?: string;
+    /** Where and when the memory came from. Set when it is created and kept as it is by every later update through Nova (only observedAt may be corrected); the latest edit is in lastEdit. */
     provenance: Provenance;
+    lastEdit?: MemoryEdit;
     updatedAt: Timestamp;
     deletion: LiveDeletionState;
 }
@@ -49,6 +57,7 @@ export interface DeletedMemoryRecord {
     tags?: never;
     contentSha256?: never;
     provenance?: never;
+    lastEdit?: never;
     updatedAt?: never;
     deletion: DeletionState;
 }
@@ -114,7 +123,11 @@ export declare const memoryRecordSchema: {
                     readonly pattern: "^[0-9a-f]{64}$";
                 };
                 readonly provenance: {
+                    readonly description: "Where and when the memory came from. Set when it is created and kept as it is by every later update through Nova (only observedAt may be corrected); the latest edit is in lastEdit.";
                     readonly $ref: "common.schema.json#/$defs/Provenance";
+                };
+                readonly lastEdit: {
+                    readonly $ref: "#/$defs/MemoryEdit";
                 };
                 readonly updatedAt: {
                     readonly $ref: "common.schema.json#/$defs/Timestamp";
@@ -151,9 +164,28 @@ export declare const memoryRecordSchema: {
                 readonly tags: false;
                 readonly contentSha256: false;
                 readonly provenance: false;
+                readonly lastEdit: false;
                 readonly updatedAt: false;
                 readonly deletion: {
                     readonly $ref: "#/$defs/DeletionState";
+                };
+            };
+        };
+        readonly MemoryEdit: {
+            readonly title: "MemoryEdit";
+            readonly description: "The latest update made through Nova after the memory was created: when, who, and through what. Absent on a memory never updated through Nova. An edit made by hand in the file is not attributed (Nova cannot know who made it); updatedAt still moves.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["at", "author", "source"];
+            readonly properties: {
+                readonly at: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+                readonly author: {
+                    readonly $ref: "common.schema.json#/$defs/Actor";
+                };
+                readonly source: {
+                    readonly $ref: "common.schema.json#/$defs/Provenance/properties/source";
                 };
             };
         };

@@ -3,7 +3,7 @@
 // landed. node:fs/promises is wrapped so each fault can be switched on for
 // one call.
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ import { memoryValidators } from "@nova/shared/memory-validator";
 import { RecordingBus } from "../contract/memory/suite.ts";
 import { provenance } from "../fixtures/memory/records.ts";
 
-const faults = vi.hoisted(() => ({ enospcOnWrite: false, journalDown: false }));
+const faults = vi.hoisted(() => ({ enospcOnWrite: false, journalDown: false, journalTorn: false }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -42,6 +42,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
     appendFile: async (...args: Parameters<typeof real.appendFile>) => {
       if (faults.journalDown) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      if (faults.journalTorn) {
+        // Part of the line reaches the disk, then it is full.
+        const [file, data] = args as [string, string];
+        await real.appendFile(file, data.slice(0, Math.floor(data.length / 2)));
+        throw enospc();
+      }
       return real.appendFile(...args);
     },
   };
@@ -75,6 +81,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "nova-memory-faults-"));
   faults.enospcOnWrite = false;
   faults.journalDown = false;
+  faults.journalTorn = false;
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -131,5 +138,40 @@ describe("a journal failure after the file write landed", () => {
     await store.scan(PERSONAL);
     expect(journalLines().map((l) => l.kind)).toEqual(["memory.written", "memory.delete-requested", "memory.deleted"]);
     expect((await store.health()).status).toBe("healthy");
+  });
+});
+
+describe("a journal append torn in the middle", () => {
+  it("the next append starts on a fresh line, in the same process, and seq has no gap", async () => {
+    const { store } = await openStore();
+    await store.write(PERSONAL, { namespace: "personal", body: "one", provenance: provenance("personal") });
+    faults.journalTorn = true;
+    const w2 = await store.write(PERSONAL, { namespace: "personal", body: "two", provenance: provenance("personal") });
+    faults.journalTorn = false;
+    expect(w2.ok).toBe(true);
+    await store.write(PERSONAL, { namespace: "personal", body: "three", provenance: provenance("personal") });
+    const dir = join(root, ".journal", "beelink", "hub", "memory");
+    const raw = readdirSync(dir).flatMap((f) => readFileSync(join(dir, f), "utf8").split("\n").filter((l) => l !== ""));
+    const parsed = raw.flatMap((l) => {
+      try {
+        return [JSON.parse(l) as JournalEntry];
+      } catch {
+        return [];
+      }
+    });
+    expect(raw.length - parsed.length).toBe(1); // only the torn fragment does not parse
+    expect(parsed.map((l) => l.kind)).toEqual(["memory.written", "memory.written", "memory.written"]);
+    expect(parsed.map((l) => l.seq)).toEqual([0, 1, 2]);
+  });
+
+  it("a torn tail left by another writer is not glued to the next line", async () => {
+    const { store } = await openStore();
+    await store.write(PERSONAL, { namespace: "personal", body: "one", provenance: provenance("personal") });
+    const dir = join(root, ".journal", "beelink", "hub", "memory");
+    const file = join(dir, readdirSync(dir)[0]!);
+    appendFileSync(file, '{"id":"j-torn","sha');
+    await store.write(PERSONAL, { namespace: "personal", body: "two", provenance: provenance("personal") });
+    const raw = readFileSync(file, "utf8").split("\n").filter((l) => l !== "");
+    expect(raw.map((l) => (l.startsWith('{"id":"j-torn"') ? "torn" : (JSON.parse(l) as JournalEntry).seq))).toEqual([0, "torn", 1]);
   });
 });

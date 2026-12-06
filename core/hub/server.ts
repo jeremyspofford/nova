@@ -14,12 +14,20 @@
 //   POST   /api/memory/scan                          pick up files edited by hand; report broken ones
 //   GET    /api/memory/:id                           one record
 //   POST   /api/memory                               write; body { namespace, body, title?, tags?,
-//                                                    id? (update), observedAt? }; provenance is
-//                                                    stamped by the hub (stampProvenance)
+//                                                    id? (update), observedAt?, expectedContentSha256? };
+//                                                    provenance is stamped by the hub (stampProvenance).
+//                                                    An update keeps the record's provenance and records
+//                                                    the edit in lastEdit; title, tags and observedAt
+//                                                    left out are kept, null clears them; a stale
+//                                                    expectedContentSha256 is 409 and writes nothing.
+//
+// "search" and "scan" are reserved: the memory store refuses them as ids, so
+// /api/memory/search and /api/memory/scan can never shadow a record.
 //   DELETE /api/memory/:id                           real deletion; returns the tombstone
 //
 // Memory is scoped to the signed-in principal's namespaces: a record outside
-// them does not exist for the caller. Provenance is stamped here: the author
+// them does not exist for the caller, and naming a namespace outside them is
+// 403 (signed in, not allowed), not 401. Provenance is stamped here: the author
 // is the principal, never something the request body claims.
 //
 // Errors are the shared taxonomy's wire form: { "error": { code, message, retryable, details? } }.
@@ -110,7 +118,13 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-function sendError(res: ServerResponse, error: NovaError, status = STATUS_BY_CODE[error.code] ?? 500): void {
+/** HTTP status for an error: a refusal by namespace or by principal kind is 403 (signed in, not allowed); other permission-denied is 401. */
+function statusOf(error: NovaError): number {
+  if (error.code === "permission-denied" && (error.details?.["reason"] === "namespace" || error.details?.["reason"] === "approval-tier")) return 403;
+  return STATUS_BY_CODE[error.code] ?? 500;
+}
+
+function sendError(res: ServerResponse, error: NovaError, status = statusOf(error)): void {
   send(res, status, { error: error.toWire() });
 }
 
@@ -156,7 +170,7 @@ export function worst(statuses: HealthStatus[]): HealthStatus {
 function actorOf(p: Principal): Actor {
   if (p.kind === "user") {
     // Actor has no "user" kind; attributing a user's change to the owner would be a false provenance.
-    throw new HttpError(401, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
+    throw new HttpError(403, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
   }
   return { kind: p.kind, id: p.id };
 }
@@ -313,20 +327,25 @@ export function createHubServer(options: HubServerOptions): Server {
       actorOf(principal); // refuses a principal that cannot change memory before the body is read
       const body = (await readJson(req, maxBody)) as Record<string, unknown>;
       if (body === null || typeof body !== "object" || Array.isArray(body)) return sendError(res, new NovaInvalidInputError("body must be a JSON object"));
-      const allowed = ["id", "namespace", "body", "title", "tags", "observedAt"];
+      const allowed = ["id", "namespace", "body", "title", "tags", "observedAt", "expectedContentSha256"];
       const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
       if (unknown.length > 0) {
         return sendError(res, new NovaInvalidInputError("unknown fields (provenance is set by the hub from who is signed in)", unknown.map((k) => ({ path: `/${k}`, message: "is not allowed" }))));
       }
       const ns = body["namespace"] as string;
-      const provenance = stampProvenance(principal, ns, body["observedAt"], new Date());
+      // null clears an optional field on update; on create it is the same as leaving it out.
+      const clear = (["title", "tags", "observedAt"] as const).filter((k) => body[k] === null);
+      const given = (k: string) => body[k] !== undefined && body[k] !== null;
+      const provenance = stampProvenance(principal, ns, given("observedAt") ? body["observedAt"] : undefined, new Date());
       const r = await memory.write(scope, {
         namespace: ns,
         body: body["body"] as string,
         provenance,
         ...(body["id"] !== undefined ? { id: body["id"] as string } : {}),
-        ...(body["title"] !== undefined ? { title: body["title"] as string } : {}),
-        ...(body["tags"] !== undefined ? { tags: body["tags"] as string[] } : {}),
+        ...(given("title") ? { title: body["title"] as string } : {}),
+        ...(given("tags") ? { tags: body["tags"] as string[] } : {}),
+        ...(clear.length > 0 ? { clear: [...clear] } : {}),
+        ...(body["expectedContentSha256"] !== undefined ? { expectedContentSha256: body["expectedContentSha256"] as string } : {}),
       });
       if (r.ok) log(`${principal.id} wrote memory ${r.value.id} in ${r.value.namespace}`);
       return r.ok ? send(res, body["id"] !== undefined ? 200 : 201, r.value) : sendError(res, r.error);

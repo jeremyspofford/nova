@@ -29,19 +29,59 @@ The Beelink mini PC is the always-on hub.
 - Edit a file by hand and Nova picks it up on the next read/search/scan (change is
   detected by content hash). A file Nova cannot parse is reported by
   `POST /api/memory/scan`, is not served, and is never deleted.
-- Removing a file by hand deletes that memory everywhere (indexes, tombstone).
+- Removing a file by hand deletes that memory everywhere (indexes, tombstone, and any
+  copies named for it, see below).
 - Moving a file by hand (say to another month folder) is a move: the record follows
   its id to the new path. Two files with one id are a duplicate: the second is
   reported and not served. `read`, `write` and `delete` of an id Nova has not seen
   yet look for `<id>.md` in the caller's folders, so no scan is needed first.
-- `.md` files outside the layout are reported and not served. A symbolic link is
-  reported and never followed.
+- `.md` files outside the layout are reported and not served (by count in the logs;
+  only `scan` names them). Symbolic links are never followed at any depth: a linked
+  namespace, year or month folder, or a linked file, is reported by `scan` and
+  nothing behind it is served, written or deleted.
+- `search` and `scan` are reserved: they are route words of the hub API
+  (`/api/memory/search`, `/api/memory/scan`), so no memory may use them as its id. A
+  file named `search.md` is reported.
+- Bodies are stored with `\n` line endings; a body written with `\r\n` comes back
+  with `\n`, from `write` and from `read` alike.
 - **Size limit:** one memory file is at most 1 MiB (`MAX_MEMORY_FILE_BYTES`,
   `maxFileBytes` option). A bigger write is refused; a bigger file on disk is
   reported and never read, so the catalog and every index hold at most that much
   per record.
 - Problem reports (scan, logs) name the file and a reason (a line number, a schema
   path), never what the file says.
+
+## A folder Nova cannot read is not an empty folder
+
+Only "no such file" (ENOENT) means a memory file is gone. If a folder or file exists
+but cannot be read (wrong permissions, a disk error), Nova:
+
+- does not serve the memories in it (`read` answers 503 `unavailable`, `list` and
+  `search` leave them out),
+- reports it in `POST /api/memory/scan` and as `degraded` in `/health`,
+- never treats them as deleted (no tombstone, no `memory.deleted`), and serves them
+  again as soon as the folder can be read,
+- keeps a deletion of a memory in such a folder in state `deleting` (store pending)
+  until it can see the file is gone; the next `delete` or the next start retries.
+
+If `.tombstones/` itself cannot be read, the store does not start: starting without it
+could serve memories that were deleted. One tombstone that cannot be read keeps the
+memory it names hidden and is reported.
+
+## Updates
+
+An update (`POST /api/memory` with `id`, or `write` with `id` through the port):
+
+- **keeps the memory's provenance** (source, createdAt, author, ...): it says where the
+  memory came from, which an edit does not change. The edit is recorded on the record
+  as `lastEdit: { at, author, source }`, the latest one only. An edit made by hand in
+  the file is not attributed (Nova cannot know who); `updatedAt` still moves.
+- **merges**: `title`, `tags` and `observedAt` left out are kept. Through the API,
+  `null` clears one; through the port, `clear: ["title", "tags", "observedAt"]`. A
+  given `observedAt` replaces the old one. The body is always replaced.
+- **can be guarded**: pass `expectedContentSha256` (the `contentSha256` you read). If
+  the file changed since (say the owner edited it in Obsidian), nothing is written and
+  the answer is 409 `conflict`; read again and retry.
 
 ## Provenance through the hub API
 
@@ -65,13 +105,33 @@ In-process writers (chat, agents) set their own provenance through the port.
 
 `delete()` writes a tombstone (`deleting`, targets `store` and `index`) and from
 that moment the record is not served. The `store` target confirms only after every
-file for the id in its namespace folder is removed, wherever it sits, and no temp
-file for it is left, checked by looking again. If that fails (a read-only folder, a
+file for the id in its namespace folder is removed, wherever it sits, `<id>.md` and
+every copy named `<id>.<anything>.md` (a Syncthing conflict copy
+`<id>.sync-conflict-<date>-<time>-<device>.md`, a `<id>.orig.md`), no folder in the
+namespace was unreadable, and no temp file for it is left, checked by looking again. If that fails (a read-only folder, a
 crash between the tombstone and the removal), the deletion stays `deleting`, the
 hub's health says so, and the next `delete()` of that id or the next start carries
 it on. `memory.deleted` is published once, when the state is `deleted`. A file that
 comes back *after* a completed deletion (an old backup) stays hidden and is
 reported; Nova does not delete it.
+
+### What Nova does not delete: dot-folders
+
+Nova never looks inside folders whose name starts with `.`, and that includes
+deletion. Tools that keep their own copies there keep them after Nova deletes a
+memory:
+
+- **Obsidian** moves deleted files to `.trash/` in the vault by default. In
+  Obsidian, Settings > Files and links > "Deleted files": choose "Permanently delete"
+  (or the system trash, and empty it), and empty `.trash/` once if it already holds
+  memory files.
+- **Syncthing** file versioning keeps old versions in `.stversions/`. Turn
+  versioning off for the memory folder, or empty `.stversions/` after deleting
+  something that must be gone.
+- Anything else you point at the memory folder that keeps copies (backups, other
+  sync tools) is outside Nova's reach the same way.
+
+So: if a deletion must be complete, check those folders; Nova cannot.
 
 ## The journal is history, not truth
 
@@ -79,7 +139,9 @@ A change is reported as failed only if it did not land. If the journal cannot be
 appended to after a write or deletion has landed, the call still succeeds, the line
 waits in memory in order, `health()` reports `degraded`, and every later call
 retries it first. A restart while lines wait loses those lines (the files, which
-are the truth, are unaffected).
+are the truth, are unaffected). A line torn by a crash or a full disk is left as it
+is, and the next line always starts on a fresh line (checked before every append);
+`seq` counts whole lines only, so it has no gap.
 
 ## The journal holds no content
 
@@ -94,7 +156,9 @@ content lives in its own file, which deletion removes. A line is:
 
 Kinds: `memory.written`, `memory.changed-on-disk`, `memory.unreadable` (with the
 path), `memory.delete-requested`, `memory.removed-on-disk`, `memory.deleted` (id
-only). There is no text field: the schema is closed and every string is a bounded
+only). `role` says who made the change when that is known: `owner` or `agent` for a
+write or deletion by them, `system` otherwise (devices, services, changes found on
+disk); the full author of an edit is the record's `lastEdit`. There is no text field: the schema is closed and every string is a bounded
 identifier, and the store validates each line before appending it. Never add a
 title, tag, excerpt or body to a journal line; history of what a memory *said* is
 not kept anywhere once it is deleted. Memory file names are the id, so the path

@@ -5,17 +5,34 @@ import type { Namespace, Provenance, Result, ServiceHealth } from "./primitives.
 export interface MemoryScope {
     namespaces: Namespace[];
 }
+/** An optional field an update removes (rather than keeps). */
+export type MemoryClearableField = "title" | "tags" | "observedAt";
 export interface MemoryWriteInput {
-    /** Absent: create a new record (the store picks the id). Present: replace that record; NovaNotFoundError if it is not live. */
+    /** Absent: create a new record (the store picks the id). Present: update that record; NovaNotFoundError if it is not live. */
     id?: MemoryRecordId;
     /** Must be inside the scope. An update cannot move a record to another namespace (NovaConflictError). */
     namespace: Namespace;
-    /** Markdown content. */
+    /** Markdown content. Line endings are stored as "\n". Replaces the body on update. */
     body: string;
+    /** On update: absent keeps the current title (see clear). */
     title?: string;
+    /** On update: absent keeps the current tags (see clear). */
     tags?: string[];
-    /** Where this came from. provenance.namespace must equal namespace. */
+    /**
+     * Create: where this came from. Update: who is making the edit and
+     * through what (author, source); the record's own provenance is kept and
+     * the edit is recorded in lastEdit. Only provenance.observedAt, when
+     * given, replaces the record's. provenance.namespace must equal namespace.
+     */
     provenance: Provenance;
+    /** Update only: optional fields to remove instead of keep. */
+    clear?: MemoryClearableField[];
+    /**
+     * Update only: the contentSha256 the caller last read. If the file has
+     * changed since (e.g. edited by hand), nothing is written and the result
+     * is NovaConflictError.
+     */
+    expectedContentSha256?: string;
 }
 /** A live record without its body, for listings. */
 export type MemorySummary = Omit<LiveMemoryRecord, "body">;

@@ -38,6 +38,15 @@ describe("removedLines", () => {
     const b = `export interface A {\n    y: string;\n    x: string;\n}\n`;
     expect(removedLines(a, b)).toEqual([]);
   });
+  it("does not count a rewritten top-level import line (a name added to it) as removed", () => {
+    const before = `import type { Actor, Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n}\n`;
+    const after = `import type { Actor, Source, Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n    source?: Source;\n}\n`;
+    expect(removedLines(before, after)).toEqual([]);
+    // A declaration that changes because an imported type went away still counts.
+    const gone = `import type { Actor } from "./common.ts";\nexport interface A {\n    at: string;\n}\n`;
+    expect(removedLines(before, gone)).toEqual(["at: Timestamp;"]);
+  });
+
   it("treats an edited or removed comment as additive, not breaking", () => {
     const before = `export interface SearchPort {\n    /** Runs a search. */\n    search(q: string): Promise<string[]>;\n}\n`;
     const edited = before.replace("Runs a search.", "Runs a web search.");

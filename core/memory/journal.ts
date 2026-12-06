@@ -15,7 +15,7 @@
 // the schema refuses one, and the validator runs before every append.
 
 import { randomBytes } from "node:crypto";
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { NovaError } from "@nova/contracts/errors/errors";
@@ -65,13 +65,15 @@ export class Journal {
     const shard: JournalShard = { device: this.#o.device, agent: this.#o.agent, project: this.#o.project, date: now.toISOString().slice(0, 10) };
     const file = this.shardFile(shard);
     let seq = this.#next.get(file);
-    let prefix = "";
     if (seq === undefined) {
       const existing = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? "" : Promise.reject(e)));
-      seq = existing.split("\n").filter((l) => l.trim() !== "").length;
-      // A torn last line (crash mid-append) is left as it is; the next entry starts on its own line.
-      if (existing !== "" && !existing.endsWith("\n")) prefix = "\n";
+      // Only whole entries count: a torn fragment is not an entry, so seq is the same here as in the process that tore it.
+      seq = existing.split("\n").filter(isEntryLine).length;
     }
+    // A torn last line (a crash, a full disk, a failed append in this process
+    // or another writer) is left as it is; the next entry starts on its own
+    // line. Checked before every append, not only the first.
+    const prefix = (await endsMidLine(file)) ? "\n" : "";
     const entry: JournalEntry = {
       id: `j-${now.getTime().toString(36)}-${randomBytes(4).toString("hex")}`,
       shard,
@@ -91,5 +93,35 @@ export class Journal {
     await appendFile(file, `${prefix}${JSON.stringify(entry)}\n`, { encoding: "utf8", flag: "a" });
     this.#next.set(file, seq + 1);
     return ok(entry);
+  }
+}
+
+function isEntryLine(line: string): boolean {
+  if (line.trim() === "") return false;
+  try {
+    const v: unknown = JSON.parse(line);
+    return v !== null && typeof v === "object";
+  } catch {
+    return false;
+  }
+}
+
+/** True when the file exists, is not empty and its last byte is not a newline. */
+async function endsMidLine(file: string): Promise<boolean> {
+  let fh;
+  try {
+    fh = await open(file, "r");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+  try {
+    const { size } = await fh.stat();
+    if (size === 0) return false;
+    const b = Buffer.alloc(1);
+    await fh.read(b, 0, 1, size - 1);
+    return b[0] !== 0x0a;
+  } finally {
+    await fh.close();
   }
 }

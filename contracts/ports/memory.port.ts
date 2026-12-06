@@ -22,6 +22,16 @@
 // - Every write carries provenance; a write without it, or whose
 //   provenance.namespace differs from the record's namespace, is
 //   NovaInvalidInputError. Every live record returned carries its provenance.
+// - Provenance says where and when the memory came from, so an update never
+//   replaces it (source, createdAt, author and the rest stay; only an
+//   observedAt the update gives or clears changes). The update's own author
+//   and source are recorded on the record as lastEdit (at, author, source).
+//
+// Updates
+// - An update merges: title, tags and observedAt that the input leaves out
+//   are kept; `clear` removes them. The body is always replaced.
+// - expectedContentSha256 guards against overwriting a hand edit: a
+//   mismatch is NovaConflictError and nothing is written.
 //
 // Writes
 // - A write is atomic: a reader sees the old file or the new one, never half.
@@ -44,13 +54,28 @@
 //   while it is "deleting" and after it is "deleted", read() gives
 //   NovaNotFoundError and list()/search() never return it.
 // - The store target confirms only when no file for the record is left,
-//   wherever it sits in the record's namespace folder, and no temporary copy
-//   of it is left either.
+//   wherever it sits in the record's namespace folder (<id>.md and any copy
+//   named <id>.<anything>.md, e.g. a sync conflict copy), and no temporary
+//   copy of it is left either. Dot-folders (e.g. an editor's .trash/) are
+//   not looked into.
 // - A "deleting" tombstone is retried: calling delete() again, or the store's
 //   own recovery, carries it on to "deleted". delete() of a deleted record
 //   returns its tombstone again (idempotent).
 // - A file for a deleted record that comes back (e.g. restored from an old
 //   backup) stays hidden and is reported by scan(), never resurrected.
+//
+// Files that cannot be read
+// - Only "no such file" means a file is gone. A folder or file that exists
+//   but cannot be read (permissions, I/O error) is reported by scan() and
+//   health() ("degraded"); the records in it are not served (read() gives
+//   NovaUnavailableError) and never treated as deleted.
+// - A deletion whose namespace folder cannot be fully searched stays
+//   "deleting" with "store" pending, and is retried.
+// - A deletion record that cannot be read keeps its id hidden; if the
+//   deletion records cannot be read at all, the store does not start.
+// - Symbolic links are never followed, at any depth under the root: a
+//   linked folder or file is reported by scan() and nothing behind it is
+//   served, written or deleted.
 //
 // Hand-edited files
 // - When the owner edits, adds or removes a file directly, the next read(),
@@ -71,17 +96,35 @@ export interface MemoryScope {
   namespaces: Namespace[];
 }
 
+/** An optional field an update removes (rather than keeps). */
+export type MemoryClearableField = "title" | "tags" | "observedAt";
+
 export interface MemoryWriteInput {
-  /** Absent: create a new record (the store picks the id). Present: replace that record; NovaNotFoundError if it is not live. */
+  /** Absent: create a new record (the store picks the id). Present: update that record; NovaNotFoundError if it is not live. */
   id?: MemoryRecordId;
   /** Must be inside the scope. An update cannot move a record to another namespace (NovaConflictError). */
   namespace: Namespace;
-  /** Markdown content. */
+  /** Markdown content. Line endings are stored as "\n". Replaces the body on update. */
   body: string;
+  /** On update: absent keeps the current title (see clear). */
   title?: string;
+  /** On update: absent keeps the current tags (see clear). */
   tags?: string[];
-  /** Where this came from. provenance.namespace must equal namespace. */
+  /**
+   * Create: where this came from. Update: who is making the edit and
+   * through what (author, source); the record's own provenance is kept and
+   * the edit is recorded in lastEdit. Only provenance.observedAt, when
+   * given, replaces the record's. provenance.namespace must equal namespace.
+   */
   provenance: Provenance;
+  /** Update only: optional fields to remove instead of keep. */
+  clear?: MemoryClearableField[];
+  /**
+   * Update only: the contentSha256 the caller last read. If the file has
+   * changed since (e.g. edited by hand), nothing is written and the result
+   * is NovaConflictError.
+   */
+  expectedContentSha256?: string;
 }
 
 /** A live record without its body, for listings. */

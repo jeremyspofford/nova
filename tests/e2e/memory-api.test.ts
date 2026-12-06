@@ -75,11 +75,11 @@ describe("hub memory API", () => {
   it("is scoped to the principal's namespaces, and provenance cannot be supplied", async () => {
     await startHub();
     const out = await post({ namespace: "client/acme", body: "Acme's VPN uses WireGuard." });
-    expect(out.status).toBe(401);
+    expect(out.status).toBe(403);
     expect(((await out.json()) as { error: { details: { reason: string } } }).error.details.reason).toBe("namespace");
     const forged = await post({ namespace: "personal", body: "x", provenance: { author: { kind: "agent", id: "someone-else" } } });
     expect(forged.status).toBe(400);
-    expect((await api("/api/memory?namespace=client")).status).toBe(401);
+    expect((await api("/api/memory?namespace=client")).status).toBe(403);
     expect((await api("/api/memory/search")).status).toBe(400);
   });
 
@@ -104,6 +104,30 @@ describe("hub memory API", () => {
     expect(p("device").source).toEqual({ kind: "capture", ref: "hub-api" });
     expect(p("service").source).toEqual({ kind: "connector", ref: "hub-api" });
     expect(p("device")).toMatchObject({ createdAt: "2026-12-06T12:00:00.000Z", namespace: "personal", author: { kind: "device", id: "device-1" } });
+  });
+
+  it("an update keeps the original provenance, records the edit, merges omitted fields and clears null ones", async () => {
+    await startHub();
+    const a = (await (await post({ namespace: "personal", title: "Flight", tags: ["travel"], body: "Flight on 3 March", observedAt: "2025-03-01T09:00:00Z" })).json()) as LiveMemoryRecord;
+    const u = await post({ id: a.id, namespace: "personal", body: "Flight on 4 March" });
+    expect(u.status).toBe(200);
+    const up = (await u.json()) as LiveMemoryRecord;
+    expect(up.provenance).toEqual(a.provenance);
+    expect(up.title).toBe("Flight");
+    expect(up.tags).toEqual(["travel"]);
+    expect(up.lastEdit).toMatchObject({ author: { kind: "owner", id: "dev-owner" }, source: { kind: "owner-edit", ref: "hub-api" } });
+    const c = (await (await post({ id: a.id, namespace: "personal", body: "Flight", title: null, tags: null, observedAt: null })).json()) as LiveMemoryRecord;
+    expect([c.title, c.tags, c.provenance.observedAt, c.provenance.createdAt]).toEqual([undefined, undefined, undefined, a.provenance.createdAt]);
+  });
+
+  it("an update with a stale expectedContentSha256 is a 409 and leaves a hand edit alone", async () => {
+    await startHub();
+    const a = (await (await post({ namespace: "personal", body: "original" })).json()) as LiveMemoryRecord;
+    const file = join(dataDir, "memory", "personal", a.path);
+    writeFileSync(file, readFileSync(file, "utf8").replace("original", "hand edited"));
+    const stale = await post({ id: a.id, namespace: "personal", body: "from the api", expectedContentSha256: a.contentSha256 });
+    expect(stale.status).toBe(409);
+    expect(readFileSync(file, "utf8")).toContain("hand edited");
   });
 
   it("the console's allowed origin may delete (DELETE is in the CORS preflight answer)", async () => {

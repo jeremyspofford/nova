@@ -21,6 +21,7 @@
 // - Each line is "key: value". A value starting with ", [ or { is JSON;
 //   anything else is plain text. Blank lines and lines starting with # are ignored.
 // - id and provenance are required. tags may also be written plain: "tags: hub, hardware".
+// - lastEdit (written by Nova on an update: when, who, through what) is optional.
 // - Other keys (e.g. Obsidian's "aliases") are kept as they are when Nova
 //   rewrites the file.
 //
@@ -32,6 +33,8 @@ export interface MemoryFile {
   title?: string;
   tags?: string[];
   provenance: unknown;
+  /** The latest edit through Nova (schema MemoryEdit), if any. */
+  lastEdit?: unknown;
   body: string;
   /** Keys Nova does not use, kept verbatim ("key: value" lines). */
   extra: string[];
@@ -69,7 +72,7 @@ export function parseMemoryFile(text: string): ParseResult {
     if (!m) return { ok: false, problem: `frontmatter line ${i + 1} is not "key: value"` };
     const key = m[1]!;
     const raw = m[2] ?? "";
-    if (!["id", "title", "tags", "provenance"].includes(key)) {
+    if (!["id", "title", "tags", "provenance", "lastEdit"].includes(key)) {
       extra.push(line);
       continue;
     }
@@ -96,6 +99,7 @@ export function parseMemoryFile(text: string): ParseResult {
   const file: MemoryFile = { id, provenance: fields.get("provenance"), body: bodyLines.join("\n"), extra };
   if (title !== undefined && title !== "") file.title = title as string;
   if (tags !== undefined && (tags as string[]).length > 0) file.tags = tags as string[];
+  if (fields.has("lastEdit")) file.lastEdit = fields.get("lastEdit");
   return { ok: true, file };
 }
 
@@ -104,6 +108,7 @@ export function serializeMemoryFile(f: MemoryFile): string {
   if (f.title !== undefined) head.push(`title: ${JSON.stringify(f.title)}`);
   if (f.tags !== undefined && f.tags.length > 0) head.push(`tags: ${JSON.stringify(f.tags)}`);
   head.push(`provenance: ${JSON.stringify(f.provenance)}`);
+  if (f.lastEdit !== undefined) head.push(`lastEdit: ${JSON.stringify(f.lastEdit)}`);
   head.push(...f.extra, "---", "");
   return `${head.join("\n")}\n${f.body}`;
 }
