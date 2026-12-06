@@ -488,8 +488,12 @@ hub and agent runtime with scripted workers. All passed:
   one scroll region, nothing past the edge, 44px targets on phones, the answer
   field whole.
 - 9 contrast, light and dark, phone and desktop: lowest 5.55:1 (the badge).
-- 10 CLS at most 0.0175 (a phone, 12 s of live updates), INP at most 32 ms.
-  Run finishing and changing section is covered only if it happens in those 12 s.
+- 10 CLS 0 and INP at most 24 ms: live updates, a run paused and one stopped
+  from elsewhere, the hub going away, the owner's own pause and stop, an answer
+  typed. Before rows held their place, a stopped family of three measured CLS
+  0.354 on a phone; after, at most 0.0023.
+- The event stream stayed open through 75 quiet seconds (the hub's
+  keep-alives), against the client's 50 s limit.
 
 Screenshots (`shoot-activity.js`). Real hub and runtime, scripted workers (the
 runs are made up for the pictures; their states are the runtime's own):
@@ -501,5 +505,6 @@ owner, preempted, seat resting, succeeded, failed at its budget, stopped.
 Simulated with `page.route` (`*-simulated-*`): loading, runtime absent (404),
 error (503), hub away (cold and with a last known list), not the owner (403),
 a pause and an answer whose outcome is unknown, an answer refused, a run that
-stopped waiting while an answer was typed. A hub killed and restarted was
+stopped waiting while an answer was typed, a run that ended while the list was
+open (Sort). A hub killed and restarted was
 walked for real on the demo hub, without screenshots.
