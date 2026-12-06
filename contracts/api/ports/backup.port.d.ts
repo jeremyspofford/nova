@@ -3,7 +3,7 @@ import type { Result, ServiceHealth, Timestamp } from "./primitives.ts";
 export interface BackupSource {
     /** Identifier (lower-case letters, digits, single hyphens), e.g. "memory". The folder's place in a restore. */
     name: string;
-    /** Absolute path of the folder. */
+    /** Absolute path of the folder. The caller makes sure it is there: core never asks for a backup with a source folder missing (it fails that backup itself, code source-missing). */
     path: string;
     /** Paths relative to the folder (files or folders, "/"-separated) left out, with everything under them. */
     exclude?: string[];

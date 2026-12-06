@@ -26,7 +26,7 @@ import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline";
 import { readFileSync, rmSync } from "node:fs";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
-import { findLeftovers, findReplacedFolders, leftoverWords, removeTree, sourcePlaces } from "../../backup/folders.ts";
+import { findLeftovers, findReplacedFolders, leftoverWords, mountsUnder, removeTree, sourcePlaces, systemMountPoints } from "../../backup/folders.ts";
 import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
 import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
 import { engineError } from "../../backup/service.ts";
@@ -168,11 +168,24 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
 
   if (o.removeReplaced) {
     return withLock(o, b.stateDir, schedule, say, async (_lock, cancel) => {
-      const found = findReplacedFolders(sources);
-      if (found.length === 0) {
+      const kept = findReplacedFolders(sources);
+      if (kept.length === 0) {
         say("No folder replaced by a restore is kept.");
         return 0;
       }
+      const mounts = systemMountPoints();
+      if (!mounts) {
+        say("What is mounted on this machine cannot be read, so Nova cannot tell whether one of these folders has a disk or folder of yours mounted inside it, whose files would be removed too. Nothing was removed. Check, then remove them by hand:");
+        for (const f of kept) say(`  ${f.path}`);
+        return 1;
+      }
+      const left = (path: string) => {
+        const at = mountsUnder(path, systemMountPoints() ?? mounts);
+        say(`${path} is left as it is: something is mounted inside it${at.length > 0 ? ` (${at.join(", ")})` : ""}, and removing it would remove what is mounted there. Unmount it, then run this again.`);
+      };
+      const found = kept.filter((f) => mountsUnder(f.path, mounts).length === 0);
+      for (const f of kept) if (!found.includes(f)) left(f.path);
+      if (found.length === 0) return 1;
       say("These folders were replaced by a restore and are kept. Deleting a memory or a message does not reach them:");
       for (const f of found) say(`  ${f.path}  (the ${f.source} folder before the restore of ${f.since})`);
       if ((await ask('Type the word "remove" to remove them for good: ')) !== "remove") {
@@ -184,10 +197,12 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
       for (const f of found) {
         const code = removeTree(f.path);
         if (code === undefined) removed++;
-        else say(`${f.path} could not be removed (${code}); part of it may be gone. Remove it by hand.`);
+        else if (code === "mount-point") left(f.path);
+        else if (code === "mounts-unknown") say(`${f.path} is left as it is: what is mounted on this machine cannot be read.`);
+        else say(`${f.path} could not be removed (${code}); part of it may be gone. Remove it by hand, once you have checked that nothing of yours is mounted inside it (findmnt).`);
       }
       say(`Removed ${removed} folder(s).`);
-      return removed === found.length ? 0 : 1;
+      return removed === kept.length ? 0 : 1;
     });
   }
 
@@ -235,7 +250,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     say("memory, chat, background runs, paired devices and the hub's key, installed services.");
     say("Each folder that is there now is kept beside it, renamed \"<folder>.replaced-<time>\".");
     say(
-      `Deletions and unpairings made after that backup are carried over: the deletion records ${newer > 0 ? `of the ${newer} newer backup(s) and ` : ""}of the folders there now are read first, and the restore ${o.acceptUnreadNewer ? "goes on even if one cannot be read (--accept-unread-newer)" : "stops if one cannot be read"}. Memory files removed by hand since then come back.`,
+      `Deletions and unpairings made after that backup are carried over: the deletion records ${newer > 0 ? `of the ${newer} newer backup(s) and ` : ""}of the folders there now are read first, and the restore ${o.acceptUnreadNewer ? "lists what cannot be read and asks again before it goes on (--accept-unread-newer)" : "stops if one cannot be read"}. Memory files removed by hand since then come back.`,
     );
     if ((await ask('Type the word "restore" to go on: ')) !== "restore") {
       say("Nothing was restored.");
@@ -254,6 +269,11 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
       beforeChanges: cancel.off,
       ...(o.acceptUnverified ? { acceptUnverified: true } : {}),
       ...(o.acceptUnreadNewer ? { acceptUnreadNewer: true } : {}),
+      confirmUnread: async (unread) => {
+        say("These deletion records cannot be read. Anything whose deletion (or unpairing) only they recorded comes back:");
+        for (const u of unread) say(`  ${"folder" in u.where ? `the ${u.where.folder} folder there now` : `the backup taken ${u.where.time} (${u.where.snapshotId})`}: ${u.what.join(", ")}`);
+        return (await ask('Type the word "accept" to restore without them: ')) === "accept";
+      },
     });
     cancel.on(r.ok ? "Stopped. The data was restored and is in place; start the hub again." : NOTHING_CHANGED);
     if (!r.ok) {
@@ -280,7 +300,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
       );
     }
     if (v.hiddenMemories > 0) say(`${v.hiddenMemories} memory(ies) in that backup were deleted later; they stay deleted.`);
-    if (v.unreadableDeletions > 0) say(`${v.unreadableDeletions} memory(ies) in that backup have a deletion record that cannot be read; they stay hidden. To see one again, remove its file from .tombstones in the memory folder while the hub is stopped.`);
+    if (v.unreadableDeletions > 0) say(`${v.unreadableDeletions} memory(ies) in that backup have a deletion record that is gone or cannot be read; they stay hidden. To see one again, remove its file from .tombstones in the memory folder while the hub is stopped.`);
     if (v.returnedMemories > 0) say(`${v.returnedMemories} memory file(s) that had been removed by hand (or by a sync tool) after that backup came back (files removed while the hub was stopped are not counted). To remove one for good, delete it in Nova.`);
     if (v.droppedMessages > 0) say(`${v.droppedMessages} chat message(s) in that backup were deleted later; they were left out.`);
     if (v.removedDevices > 0) say(`${v.removedDevices} paired machine(s) in that backup were unpaired later; they stay unpaired.`);

@@ -234,14 +234,14 @@ export function inspectDataLock(stateDir: string): LockState {
 /** Writes `text` to a temp file and hands it to `place`, so the file itself is never seen half written. */
 function viaTemp(file: string, text: string, place: (tmp: string) => void): void {
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  const fd = openSync(tmp, "wx", 0o600);
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     place(tmp);
   } finally {
     rmSync(tmp, { force: true });
@@ -355,12 +355,28 @@ function electTaker(stateDir: string, token: string | undefined, confirmed = fal
   return { won: false, by };
 }
 
-/** Removes what takeovers of earlier locks left. Only for the lock's holder: no election but its own lock's matters any more. */
+/** A temp file of the state folder's own files (state.ts, viaTemp); a lock's, or any other. */
+const TEMP_FILE = /^(?:(data\.lock)|restore-in-progress\.json|backup-status\.json|after-delete-pending)(?:\.takeover-[0-9a-f]+)?\.[0-9a-f]{12}\.tmp$/;
+/** A process taking the lock writes its temp file and links it at once; one this old was left by a crash. */
+const OLD_TEMP_MS = 10 * 60_000;
+
+/**
+ * Removes what takeovers of earlier locks left, and temp files a crash or a
+ * full disk left (only the lock's holder writes the others; a lock's own may
+ * be one a process is making now, unless it is old). Only for the lock's holder: no election but its own lock's matters any more. */
 function sweepTakeovers(stateDir: string): void {
   try {
-    for (const n of readdirSync(stateDir)) if (n.startsWith(TAKEOVER_PREFIX)) rmSync(join(stateDir, n), { force: true });
+    for (const n of readdirSync(stateDir)) {
+      const file = join(stateDir, n);
+      const temp = TEMP_FILE.exec(n);
+      if (n.startsWith(TAKEOVER_PREFIX)) rmSync(file, { force: true });
+      else if (temp) {
+        const st = lstatSync(file, { throwIfNoEntry: false });
+        if (st?.isFile() && (!temp[1] || Date.now() - st.mtimeMs > OLD_TEMP_MS)) rmSync(file, { force: true });
+      }
+    }
   } catch {
-    // Only litter: each names a lock that is gone for good.
+    // Only litter.
   }
 }
 

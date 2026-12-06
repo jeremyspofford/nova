@@ -212,7 +212,8 @@ describe("chat and devices: what cannot be read (review 4, B2)", () => {
   const chat = makeChatCarrier({ validateJournal: validateJournalEntry });
   const line = (kind: string) => JSON.stringify({ id: "j-1", shard: { device: "d", agent: "a", project: "p", date: "2026-12-06" }, seq: 0, time: "2026-12-06T00:00:00.000Z", namespace: "personal", sessionId: "s-1", role: "owner", kind, ref: { kind: "message", id: "m-1" } });
   const cases: [string, string, boolean][] = [
-    ["nothing", "", false],
+    ["nothing (emptied)", "", true],
+    ["only blank lines", "\n\n", true],
     ["whole lines", `${line("message.appended")}\n${line("message.deleted")}\n`, false],
     ["a torn line of another kind", line("message.appended").slice(0, -8), false],
     ["a torn deletion", line("message.deleted").slice(0, -8), true],
@@ -334,5 +335,77 @@ describe("devices carrier", () => {
     rmSync(join(newer, "devices.json"));
     await carryDeviceUnpairings([newer], staged);
     expect(existsSync(join(staged, "devices.json"))).toBe(false);
+  });
+});
+
+describe("review 5 (2): the deletion records are gone, the journal still holds the request", () => {
+  const prov = () => ({ source: { kind: "owner-edit" as const, ref: "hub-api" }, createdAt: new Date().toISOString(), namespace: "personal", author: owner });
+  /** A live store with one memory, and a staged (older) copy of it taken before anything below. */
+  async function start() {
+    const live = join(work, "live");
+    const m = await openMemory(live);
+    const w = await m.write(scope, { namespace: "personal", body: "body 2k2k", provenance: prov() });
+    if (!w.ok) throw w.error;
+    const staged = join(work, "staged");
+    cpSync(live, staged, { recursive: true });
+    return { live, staged, m, id: w.value.id };
+  }
+  const loseTombstones = (root: string) => rmSync(join(root, ".tombstones"), { recursive: true, force: true });
+  const served = async (root: string, id: string) => (await (await openMemory(root)).read(scope, id)).ok;
+
+  it("a delete(): the memory stays hidden, nothing of it is removed, and it is counted", async () => {
+    const t = await start();
+    expect((await t.m.delete(scope, t.id, owner)).ok).toBe(true);
+    loseTombstones(t.live);
+    expect(await memoryCarrier.carry([t.live], t.staged)).toBe(0);
+    expect(await memoryCarrier.hiddenUnread(t.staged)).toBe(1);
+    expect(grepTree(t.staged, "2k2k")).toHaveLength(1);
+    expect(await served(t.staged, t.id)).toBe(false);
+  });
+
+  it("a removal by hand comes back (D6), its record there or lost", async () => {
+    const t = await start();
+    rmSync(grepTree(join(t.live, "personal"), "2k2k")[0]!);
+    await t.m.scan(scope);
+    await memoryCarrier.carry([t.live], t.staged);
+    expect(await served(t.staged, t.id)).toBe(true);
+    loseTombstones(t.live);
+    await memoryCarrier.carry([t.live], t.staged);
+    expect(await served(t.staged, t.id)).toBe(true);
+  });
+
+  it("a memory that is live again in the newer folder is not hidden; nor is one whose deletion the backup already knew", async () => {
+    const t = await start();
+    const file = grepTree(join(t.live, "personal"), "2k2k")[0]!;
+    const bytes = readFileSync(file);
+    expect((await t.m.delete(scope, t.id, owner)).ok).toBe(true);
+    loseTombstones(t.live);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, bytes);
+    expect(await served(t.live, t.id)).toBe(true);
+    await memoryCarrier.carry([t.live], t.staged);
+    expect(await served(t.staged, t.id)).toBe(true);
+    // A backup of it live again, restored over a folder that has lost everything but its journal.
+    const later = join(work, "later");
+    cpSync(t.live, later, { recursive: true });
+    rmSync(join(t.live, ".links"), { recursive: true, force: true });
+    await memoryCarrier.carry([t.live], later);
+    expect(await served(later, t.id)).toBe(true);
+  });
+
+  it("lost in one newer backup, live in a later one: not hidden; readable in another: a real deletion", async () => {
+    const t = await start();
+    const alive = join(work, "alive");
+    cpSync(t.live, alive, { recursive: true });
+    expect((await t.m.delete(scope, t.id, owner)).ok).toBe(true);
+    const deleted = join(work, "deleted");
+    cpSync(t.live, deleted, { recursive: true });
+    loseTombstones(t.live);
+    const other = join(work, "other");
+    cpSync(t.staged, other, { recursive: true });
+    await memoryCarrier.carry([t.live, alive], other);
+    expect(await served(other, t.id)).toBe(true);
+    expect(await memoryCarrier.carry([deleted, t.live], t.staged)).toBe(1);
+    expect(grepTree(t.staged, "2k2k")).toEqual([]);
   });
 });

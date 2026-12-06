@@ -1,6 +1,6 @@
 // The restore command in a process of its own, on the test-only reference
 // engine, so a test can send it a real signal:
-//   node restore-child.ts <config.json> restore | remove-replaced | slow-engine | signal-in-swap
+//   node restore-child.ts <config.json> restore | remove-replaced | recover | slow-engine | signal-in-swap
 //
 // slow-engine: prints ENGINE-RESTORING and never finishes reading the backup.
 // signal-in-swap: sends itself SIGINT the moment the first live folder has
@@ -36,4 +36,4 @@ if (mode === "slow-engine") {
     return new Promise(() => setInterval(() => {}, 1000));
   };
 }
-process.exit(await restoreCommand({ config, engine: () => engine, removeReplaced: mode === "remove-replaced", input: process.stdin, output: process.stdout, interrupts: processInterrupts }));
+process.exit(await restoreCommand({ config, engine: () => engine, removeReplaced: mode === "remove-replaced", recover: mode === "recover", input: process.stdin, output: process.stdout, interrupts: processInterrupts }));

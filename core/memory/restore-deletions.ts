@@ -42,7 +42,16 @@
 // hides the memory for and every later backup holds. A readable record in a
 // later root settles it. Anything else that cannot be read (the folder of
 // records itself, .deleting/, a journal file) is told by unreadMemoryDeletions, and the
-// restore refuses. A damaged journal LINE loses no deletion: the records are
+// restore refuses.
+//
+// A deletion record that is gone (.tombstones/ lost) while the journal of that
+// root still holds the request (memory.delete-requested: only a delete() writes it,
+// never a removal by hand) hides its memory the same way: nothing is
+// removed. Not when the memory is live there again (.links/ names its
+// file), nor when the restored tree's own journal already holds that request
+// (what that tree serves, it serves after it). A hub that started without its
+// records has noted the memory as removed by hand, and that is all anyone
+// can tell then: it comes back (D6). A damaged journal LINE loses no deletion: the records are
 // the tombstones.
 //
 // Nothing is read through a link (lstat, O_NOFOLLOW): the folder being
@@ -59,7 +68,7 @@ import { parseMemoryFile } from "./frontmatter.ts";
 import { carryJournalLines, readJournalEntries, scanJournal } from "./journal.ts";
 
 /** What under the memory root holds its deletion records, relative to it. */
-export const MEMORY_DELETION_PATHS = [".tombstones", ".deleting", ".journal"] as const;
+export const MEMORY_DELETION_PATHS = [".tombstones", ".deleting", ".journal", ".links"] as const;
 
 const REMOVED_ON_DISK_ID = "file-removed-on-disk";
 const removedOnDisk = (t: DeletedMemoryRecord) => t.deletion.requestedBy.kind === "owner" && t.deletion.requestedBy.id === REMOVED_ON_DISK_ID;
@@ -212,8 +221,18 @@ export async function carryMemoryDeletions(newerRoots: readonly string[], staged
   // Deletions the owner or an agent asked for, whatever else any newer root says of the memory.
   const newer = new Map<string, DeletedMemoryRecord>();
   const hidden = new Set<string>();
+  const lost = new Set<string>(); // the request is in the journal, the record is gone
+  const known = new Set((await readJournalEntries(stagedRoot)).map((e) => e["id"]));
   for (const root of newerRoots) {
     const t = await readTombstones(root, o.validate);
+    const live = new Set((await namesIn(join(root, ".links"))).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -".json".length)));
+    for (const e of await readJournalEntries(root)) {
+      const ref = e["ref"] as { kind?: unknown; id?: unknown } | undefined;
+      if (e["kind"] !== "memory.delete-requested" || known.has(e["id"]) || ref?.kind !== "memory" || typeof ref.id !== "string" || typeof e["namespace"] !== "string") continue;
+      const key = recordKey(e["namespace"], ref.id);
+      if (parseRecordKey(key)) lost.add(key);
+    }
+    for (const key of [...live, ...t.read.keys()]) lost.delete(key);
     for (const [key, r] of t.read) {
       hidden.delete(key);
       if (!removedOnDisk(r) && !newer.has(key)) newer.set(key, r);
@@ -226,7 +245,7 @@ export async function carryMemoryDeletions(newerRoots: readonly string[], staged
     const s = staged.get(key);
     if (s === undefined || removedOnDisk(s) || s.deletion.state === "deleting") carried.push(t);
   }
-  for (const key of hidden) {
+  for (const key of new Set([...hidden, ...lost])) {
     const s = staged.get(key);
     if (newer.has(key) || stagedUnreadable.has(key) || (s !== undefined && !removedOnDisk(s))) continue; // hidden, or deleted, already
     await mkdir(join(stagedRoot, ".tombstones"), { recursive: true, mode: 0o700 });
@@ -239,9 +258,9 @@ export async function carryMemoryDeletions(newerRoots: readonly string[], staged
     for (const t of carried) {
       const key = recordKey(t.namespace, t.id);
       // Real deletion: the store finishes it on the staged tree, with every path known for the record.
-      const known = [await knownPaths(stagedRoot, key)];
-      for (const root of newerRoots) known.push(await knownPaths(root, key));
-      const paths = [...new Set(known.flat())].sort();
+      const files = [await knownPaths(stagedRoot, key)];
+      for (const root of newerRoots) files.push(await knownPaths(root, key));
+      const paths = [...new Set(files.flat())].sort();
       if (paths.length > 0) {
         await mkdir(join(stagedRoot, ".deleting"), { recursive: true, mode: 0o700 });
         await writeStaged(join(stagedRoot, ".deleting", `${key}.json`), `${JSON.stringify({ key, paths })}\n`);

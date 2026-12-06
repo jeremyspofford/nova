@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore, review 4 fixes)
+Updated: 2026-12-06 (backup/restore, review 5 fixes)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
@@ -89,6 +89,18 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
 - N1 takeover by election (`data.lock.takeover-<hash>`). N2 `--recover` sets an unreadable
   journal of steps aside (typed "clear"). N3 put-back that fails half way undoes itself or says
   where the file is. N4 wording + `returnedMemories` in the status.
+
+### Done (review 5 of #26)
+
+- B1: nothing is removed through a mount, a bind mount of the same disk included (`removeTree`
+  reads the mount list before it changes anything and again before it removes; no list: only
+  trees that never left the state folder). A restore refuses a folder with a mount inside it.
+- An emptied chat journal counts as unread. A memory whose tombstone is gone but whose delete
+  request is in the journal stays hidden. A rerun of `--recover` says what an earlier run did.
+  Temp files left in the state folder are swept. `--accept-unread-newer` lists what it waives
+  and asks for `accept`. A missing source folder fails the backup (`source-missing`).
+- Left for the coordinator to file: no override for a known-unstable mismatch; hub start waits
+  on the engine.
 
 ### Next
 

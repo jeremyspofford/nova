@@ -64,6 +64,8 @@ async function carryFrom(newerRoot: string, stagedRoot: string, validateJournal:
 /**
  * What of a chat folder's deletion records cannot be read ([] when all of it
  * can, or there is none): a journal file or folder that cannot be opened, a
+ * journal file with nothing in it (Nova makes one with its first line, so it
+ * was emptied, or a crash lost that line, which can be a deletion too), a
  * deletion line that does not fit the journal's schema, or a line that is no
  * entry and could have been a deletion. A crash tears the last line, which stays in the
  * journal for good; one whose start still says it was something else
@@ -73,6 +75,7 @@ export async function unreadChatDeletions(root: string, validateJournal: Journal
   const j = await scanJournal(root);
   const unread =
     j.unreadable > 0 ||
+    j.empty > 0 ||
     j.badLines.some((l) => {
       const kind = /"kind":"([a-z0-9-]+\.[a-z0-9.-]+)"/.exec(l)?.[1];
       return kind === undefined || kind === "message.deleted";

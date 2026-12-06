@@ -84,13 +84,14 @@ export class Journal {
     const prefix = midLine ? "\n" : "";
     const entry: JournalEntry = {
       id: `j-${now.getTime().toString(36)}-${randomBytes(4).toString("hex")}`,
+      // Early: of a line a crash tears, what it was is still known (a restore must know it was no deletion).
+      kind: input.kind,
       shard,
       seq,
       time: now.toISOString(),
       namespace: input.namespace,
       sessionId: input.sessionId ?? this.#o.sessionId,
       role: input.role,
-      kind: input.kind,
       ...(input.ref !== undefined ? { ref: input.ref } : {}),
       ...(input.actor !== undefined ? { actor: input.actor } : {}),
       ...(input.runId !== undefined ? { runId: input.runId } : {}),
@@ -168,11 +169,13 @@ export interface JournalScan {
   badLines: string[];
   /** Folders and files of the journal that are there and cannot be read (no permission, or a link: never followed). */
   unreadable: number;
+  /** Journal files with nothing in them: emptied, or a crash before the first line. */
+  empty: number;
 }
 
 /** Reads a root's whole journal, and says what of it could not be read. A journal that is not there is empty. */
 export async function scanJournal(root: string): Promise<JournalScan> {
-  const out: JournalScan = { entries: [], badLines: [], unreadable: 0 };
+  const out: JournalScan = { entries: [], badLines: [], unreadable: 0, empty: 0 };
   const read = async (path: string): Promise<void> => {
     try {
       const st = await lstat(path);
@@ -186,6 +189,7 @@ export async function scanJournal(root: string): Promise<JournalScan> {
         out.unreadable++;
         return;
       }
+      if (text.trim() === "") out.empty++;
       for (const line of text.split("\n")) {
         if (line.trim() === "") continue;
         let v: unknown;

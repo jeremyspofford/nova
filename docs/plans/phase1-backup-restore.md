@@ -165,7 +165,10 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
 2. **Typed word.** The command says what it will replace and from when, and goes on only
    when the owner types `restore` (spec 10, top approval tier). Ctrl-C up to the first folder
    being moved leaves nothing behind (no lock, no staging). Before asking, it refuses a folder
-   it could not replace: a link that points nowhere, or a mount point (it cannot be renamed). Being signed in to the hub
+   it could not replace: a link that points nowhere, a mount point (it cannot be renamed), or a folder with
+   something mounted inside it, also a folder of the same disk (`mount --bind`): that would move
+   away with it. It names the mount; unmount it, restore, mount it again. Checked again right
+   before the first folder moves. Being signed in to the hub
    machine's shell is the owner's authority, as for `novad pair`; no new auth.
 3. **Staged and checked.** The snapshot (default: newest) is restored into a staging folder
    in the state folder. Hard links become separate copies; it goes no further when it holds
@@ -197,18 +200,25 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    **A record that is there and cannot be read** (emptied, damaged, no permission, a link) is
    not the same as one that is not there (a wiped disk: nothing to read, nothing refused).
    - A memory's tombstone names its memory, so one that cannot be read is carried by its file
-     name: the memory stays hidden after the restore, as it is in the live store (memory port),
+     name (one that is gone, while that folder's journal holds the request to delete and nothing
+     says the memory is live again, is carried the same way): the memory stays hidden after the restore, as it is in the live store (memory port),
      and the report says how many. It might be a removal by hand (D6) or a delete; nobody can
      tell, so it stays hidden, and nothing of it is removed.
    - Anything else: `devices.json`, the `.tombstones/` folder itself, `.deleting/`, a journal
-     file or folder, a chat journal line that could have been a deletion (one torn by a crash
+     file or folder, a chat journal file with nothing in it (Nova makes one with its first line:
+     it was emptied, or a crash lost that line), a chat journal line that could have been a deletion (one torn by a crash
      whose start still says it was something else is fine). A newer backup holding such a record
      counts as not read; so does a folder there now. The restore refuses, names the folder or
-     backup and the file, and goes on with `--accept-unread-newer`: what can be read is carried,
+     backup and the file, and goes on with `--accept-unread-newer`, which lists exactly what
+     cannot be read and asks the owner to type `accept`: what can be read is carried,
      the report says what could not (`unreadFolders`), and to check.
      *Example:* the disk filled up and `devices.json` is empty; the hub does not start. The
      restore says "deletion records in the devices folder there now cannot be read
      (devices.json)". You never unpaired a machine: run it again with the flag.
+
+   **Limit: a hub that ran without its tombstones.** If `.tombstones/` is lost and the hub then
+   starts, it notes each deleted memory as removed by hand (its file is missing), and a restore
+   cannot tell it from one: it comes back (D6).
 
    **Limit: a snapshot retention removed is not read.** For one hub that loses nothing: what
    a snapshot recorded is in every later one. A hub set up again from nothing on the same
@@ -284,6 +294,14 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    `--remove-replaced` and `--clear-lock` refuse while the journal of steps is there: a
    `.replaced-` folder may be the only copy of the data until it is put back. Leftovers of a crash are also removed by the next restore or hub
    start once it holds the lock.
+   **Never through a mount.** Removing a tree (`removeTree`: replaced folders, `.restoring-`
+   copies, staging, proof-scratch, meta) stops before it changes anything when something is
+   mounted at it or in it: by the machine's mount list (`/proc/self/mountinfo`, which shows a
+   bind mount of the same disk) and by device, the list read again right before the removal.
+   Where there is no list (not Linux), `.replaced-` and `.restoring-` folders, which are or may
+   have been live data, are not removed and are said; trees that only ever were in the state
+   folder are. `--remove-replaced` leaves such a folder whole, says what is mounted where, and
+   removes the others; `--recover` changes nothing until it is unmounted.
 7. **Config and SOUL.** The snapshot's hub config and SOUL file are saved to
    `<stateDir>/restored/`. When one is the same as the file in place, the report says so.
    When it differs, the command offers to put it where the hub config says it goes

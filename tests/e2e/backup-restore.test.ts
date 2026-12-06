@@ -12,7 +12,7 @@
 // suite; the real engine (restic, adapters/backup-restic/) is Track B's and
 // must pass the same suite.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -760,7 +760,7 @@ describe("review 2 (B1): deletions from EVERY newer snapshot, and the live folde
     const status = JSON.parse(readFileSync(join(stateDir, "backup-status.json"), "utf8")) as { lastRestore: { outcome: string; code: string } };
     expect(status.lastRestore).toMatchObject({ outcome: "failed", code: "newer-unread" });
 
-    const forced = await runCommand(["restore"], { snapshotId: s1.snapshotId, engine: () => broken, acceptUnreadNewer: true });
+    const forced = await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, engine: () => broken, acceptUnreadNewer: true });
     expect(forced.code, forced.out).toBe(0);
     expect(forced.out).toContain("1 newer backup(s) could not be read");
     expect(forced.out).toContain("may have come back");
@@ -1505,7 +1505,7 @@ describe("review 4 (B2): a deletion record that cannot be read", () => {
       }
       const r = await runRestore("restore", t.s1.snapshotId);
       expect(r.code, r.out).toBe(0);
-      expect(r.out).toContain("1 memory(ies) in that backup have a deletion record that cannot be read; they stay hidden");
+      expect(r.out).toContain("1 memory(ies) in that backup have a deletion record that is gone or cannot be read; they stay hidden");
       expect(r.out).not.toContain("stay deleted");
       expect(lastRestore()).toMatchObject({ unreadableDeletions: 1 });
       await startHub();
@@ -1528,7 +1528,7 @@ describe("review 4 (B2): a deletion record that cannot be read", () => {
     expect(no.out).toContain("--accept-unread-newer");
     expect(lastRestore()).toMatchObject({ outcome: "failed", code: "newer-unread" });
     expect(dataTree()).toEqual(before);
-    const yes = await runCommand(["restore"], { snapshotId, acceptUnreadNewer: true });
+    const yes = await runCommand(["restore", "accept"], { snapshotId, acceptUnreadNewer: true });
     expect(yes.code, yes.out).toBe(0);
     expect(yes.out).toContain(`The deletion records in the ${source} folder that was there could not all be read`);
     expect(yes.out).toContain("may have come back");
@@ -1561,7 +1561,7 @@ describe("review 4 (B2): a deletion record that cannot be read", () => {
     const no = await runCommand(["restore"], { snapshotId: s1.snapshotId });
     expect(no.code).toBe(1);
     expect(no.out).toContain("1 newer backup(s) could not be read (devices.json)");
-    expect((await runCommand(["restore"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
+    expect((await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
   });
 
   it("a chat journal line that could be a deletion, or a journal that cannot be opened: refused; a torn line of another kind is not", async () => {
@@ -1581,7 +1581,7 @@ describe("review 4 (B2): a deletion record that cannot be read", () => {
     const no = await runCommand(["restore"], { snapshotId: s1.snapshotId });
     expect(no.code).toBe(1);
     expect(no.out).toContain("the chat folder there now");
-    expect((await runCommand(["restore"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
+    expect((await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
   });
 
   it("a .tombstones folder that cannot be listed: refused; one that is not there is not", async () => {
@@ -1596,7 +1596,7 @@ describe("review 4 (B2): a deletion record that cannot be read", () => {
     const no = await runCommand(["restore"], { snapshotId: s1.snapshotId });
     expect(no.code).toBe(1);
     expect(no.out).toContain("the memory folder there now");
-    expect((await runCommand(["restore"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
+    expect((await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true })).code).toBe(0);
   });
 });
 
@@ -1622,5 +1622,121 @@ describe("review 4 (N2): a journal of steps that cannot be read has a way out", 
     expect(existsSync(marker)).toBe(false);
     await startHub();
     expect(grep(join(dataDir, "memory"), "6a6a").length).toBeGreaterThan(0);
+  });
+});
+
+// ---- review 5 of #26 ---------------------------------------------------------
+
+const probe = spawnSync("unshare", ["-Urm", "sh", "-c", 'd=$(mktemp -d) && mount --bind "$d" "$d"; s=$?; umount "$d" 2>/dev/null; rmdir "$d"; exit $s'], { encoding: "utf8" });
+const noMounts = probe.status === 0 ? "" : ` [skipped where user namespaces cannot mount: ${(probe.stderr || String(probe.error)).trim().split("\n")[0]}]`;
+
+describe(`review 5 (B1): real bind mounts${noMounts}`, () => {
+  /** Runs the restore command with `from` bind-mounted on `on`, in a user and mount namespace of its own. */
+  function withMount(from: string, on: string, mode: string, typed: string[]): { out: string; code: number | null } {
+    writeFileSync(join(work, "child.json"), JSON.stringify(config));
+    const child = join(import.meta.dirname, "../fixtures/restore-child.ts");
+    const r = spawnSync("unshare", ["-Urm", "sh", "-c", 'mount --bind "$1" "$2" && shift 2 && exec "$@"', "sh", from, on, process.execPath, child, join(work, "child.json"), mode], { input: typed.map((t) => `${t}\n`).join(""), encoding: "utf8" });
+    return { out: r.stdout + r.stderr, code: r.status };
+  }
+  async function backedUp() {
+    await startHub();
+    await writeMemory("kept 5b5b", "x");
+    const s = await snap();
+    await stopHub();
+    const mine = join(work, "my notes");
+    mkdirSync(join(mine, "sub"), { recursive: true });
+    writeFileSync(join(mine, "precious.txt"), "precious");
+    chmodSync(join(mine, "sub"), 0o555);
+    const safe = () => {
+      expect(readFileSync(join(mine, "precious.txt"), "utf8")).toBe("precious");
+      expect(statSync(join(mine, "sub")).mode & 0o777).toBe(0o555);
+    };
+    return { s, mine, safe };
+  }
+
+  it.skipIf(noMounts !== "")("a restore refuses a data folder with a folder mounted inside it, before it asks, and moves nothing", async () => {
+    const { mine, safe } = await backedUp();
+    const on = join(dataDir, "memory", "personal", "notes here");
+    mkdirSync(on);
+    const r = withMount(mine, on, "restore", ["restore"]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`the memory folder has something mounted inside it (${on})`);
+    expect(r.out).not.toContain("Type the word");
+    expect(readdirSync(dataDir).filter((n) => /\.(restoring|replaced)-/.test(n))).toEqual([]);
+    safe();
+    rmSync(on, { recursive: true });
+    expect((await runRestore("restore")).code).toBe(0);
+  });
+
+  it.skipIf(noMounts !== "")("--remove-replaced leaves a folder that has one inside it (made before this check), says so, and removes the others", async () => {
+    const { mine, safe } = await backedUp();
+    expect((await runRestore("restore")).code).toBe(0);
+    const memory = join(dataDir, readdirSync(dataDir).find((n) => n.startsWith("memory.replaced-"))!);
+    const on = join(memory, "personal", "notes here");
+    mkdirSync(on);
+    const r = withMount(mine, on, "remove-replaced", ["remove"]);
+    safe();
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`mounted inside it (${on})`);
+    expect(r.out).not.toContain("part of it may be gone");
+    expect(readdirSync(dataDir).filter((n) => n.includes(".replaced-"))).toEqual([memory.slice(dataDir.length + 1)]);
+    expect(grep(memory, "5b5b")).toHaveLength(1);
+    expect((await runCommand(["remove"], { removeReplaced: true })).code).toBe(0);
+    expect(existsSync(memory)).toBe(false);
+  });
+
+  it.skipIf(noMounts !== "")("the leftovers of a crash are not removed through one either", async () => {
+    const { mine, safe } = await backedUp();
+    for (const on of [join(dataDir, ".memory.restoring-2026-12-06T10-00-00-000Z", "notes"), join(stateDir, "restore-0011", "staging")]) {
+      mkdirSync(on, { recursive: true });
+      const r = withMount(mine, on, "recover", []);
+      expect(r.out).toContain("could not be removed");
+      safe();
+    }
+  });
+});
+
+describe("review 5: a chat journal emptied, and what --accept-unread-newer waives", () => {
+  it("1, 4: refused; the flag lists exactly what cannot be read and goes on only when the owner types accept", async () => {
+    await startHub();
+    const { session } = await json<{ session: { id: string } }>(postJson("/api/sessions", { namespace: "personal", project: "general" }));
+    await chatTurn(session.id, "secret 1j1j", "hi");
+    const s1 = await snap();
+    const secret = (await messagesOf(session.id)).find((m) => m.text.includes("1j1j"))!;
+    expect((await api(`/api/sessions/${session.id}/messages/${secret.id}`, { method: "DELETE" })).status).toBe(200);
+    const journal = join(dataDir, "chat", ".journal");
+    for (const n of readdirSync(journal, { recursive: true }) as string[]) if (n.endsWith(".jsonl")) writeFileSync(join(journal, n), "");
+    const s2 = await snap();
+    await stopHub();
+    expect((await runRestore("restore", s1.snapshotId)).out).toContain("deletion records in the chat folder there now cannot be read (.journal)");
+
+    const before = dataTree();
+    const no = await runCommand(["restore", "yes"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true });
+    expect(no.code).toBe(1);
+    expect(no.out).toContain(`(${s2.snapshotId}): chat/.journal`);
+    expect(no.out).toContain("the chat folder there now: .journal");
+    expect(no.out).not.toMatch(/(memory|devices) folder there now:/);
+    expect(dataTree()).toEqual(before);
+    expect(readdirSync(stateDir).filter((n) => n.startsWith("restore-"))).toEqual([]);
+    const yes = await runCommand(["restore", "accept"], { snapshotId: s1.snapshotId, acceptUnreadNewer: true });
+    expect(yes.code, yes.out).toBe(0);
+    // With nothing to waive, nothing is asked.
+    const again = await runCommand(["restore"], { acceptUnreadNewer: true });
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).not.toContain('"accept"');
+  });
+
+  it("4: a line torn by a crash keeps its kind unless it is torn near its start", async () => {
+    await startHub();
+    const { session } = await json<{ session: { id: string } }>(postJson("/api/sessions", { namespace: "personal", project: "general" }));
+    await chatTurn(session.id, "hello", "hi");
+    const s1 = await snap();
+    await stopHub();
+    const journal = join(dataDir, "chat", ".journal");
+    const shard = join(journal, (readdirSync(journal, { recursive: true }) as string[]).find((n) => n.endsWith(".jsonl"))!);
+    const good = readFileSync(shard, "utf8");
+    appendFileSync(shard, good.split("\n")[0]!.slice(0, 80));
+    const r = await runRestore("restore", s1.snapshotId);
+    expect(r.code, r.out).toBe(0);
   });
 });

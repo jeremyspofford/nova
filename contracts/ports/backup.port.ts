@@ -28,8 +28,8 @@
 //   snapshot twice gives the same tree.
 // - A `paths` entry or a `sources` name the snapshot does not hold restores
 //   nothing for it and is not an error (Ok, with what the others restored).
-//   A restore reads the deletion records (tombstones, journals,
-//   devices.json: ids and times, no content) of EVERY snapshot newer than
+//   A restore reads the deletion records (tombstones, journals, which
+//   files are whose, devices.json: ids, times and file names, no content) of EVERY snapshot newer than
 //   the one it puts back with `paths`, and a newer snapshot can be another
 //   hub's, or older than a folder, so the same paths are asked of all.
 // - On an Err, what restore() left in the target is not to be used (the
@@ -87,7 +87,7 @@ import type { Result, ServiceHealth, Timestamp } from "./primitives.ts";
 export interface BackupSource {
   /** Identifier (lower-case letters, digits, single hyphens), e.g. "memory". The folder's place in a restore. */
   name: string;
-  /** Absolute path of the folder. */
+  /** Absolute path of the folder. The caller makes sure it is there: core never asks for a backup with a source folder missing (it fails that backup itself, code source-missing). */
   path: string;
   /** Paths relative to the folder (files or folders, "/"-separated) left out, with everything under them. */
   exclude?: string[];

@@ -66,29 +66,92 @@ const errorCode = (e: unknown): string => {
   return typeof c === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(c) ? c.toLowerCase() : "error";
 };
 
-/**
- * Removes a tree Nova made (scratch, staging, a replaced folder), read-only
- * folders in it too: each is made writable first. Only folders of that tree,
- * on its own file system, are changed or looked into: a link in it is
- * removed, never followed, and a mounted disk inside it stops the removal
- * before anything is removed. Answers why it could not be removed (a code), or
- * undefined when it is gone; never throws, so cleaning up never hides what
- * happened before it.
- */
-export function removeTree(path: string): string | undefined {
-  const open = (dir: string, mode: number, dev: number): void => {
-    if ((mode & 0o700) !== 0o700) chmodSync(dir, (mode & 0o777) | 0o700);
-    for (const n of readdirSync(dir)) {
+/** The machine's mount points now; undefined when they cannot be known (no /proc/self/mountinfo: not Linux). */
+export type MountList = () => ReadonlySet<string> | undefined;
+
+/** The mount points a Linux mountinfo file (/proc/self/mountinfo) lists. */
+export function mountPointsIn(mountinfo: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of mountinfo.split("\n")) {
+    const at = line.split(" ")[4]; // a space, tab, newline or backslash in it is written as \ooo
+    if (at) out.add(at.replace(/\\([0-7]{3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8))));
+  }
+  return out;
+}
+
+export const systemMountPoints: MountList = () => {
+  try {
+    const found = mountPointsIn(readFileSync("/proc/self/mountinfo", "utf8"));
+    return found.size > 0 ? found : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The mount points at or under `path`, whose own last name is not followed when it is a link (its parents are: the list holds real paths). */
+export function mountsUnder(path: string, mounts: ReadonlySet<string>): string[] {
+  let real = path;
+  try {
+    real = join(realpathSync(dirname(path)), basename(path));
+  } catch {
+    // no such parent: nothing is there, nor mounted there
+  }
+  return [...mounts].filter((m) => m === real || m.startsWith(`${real}/`)).sort();
+}
+
+const mountInTheWay = () => Object.assign(new Error("something is mounted in it"), { code: "mount-point" });
+
+/** Calls `visit` for every folder of a tree that can be listed, links not followed; throws at one on another device. */
+function walkFolders(root: string, visit: (dir: string, mode: number) => void = () => {}): void {
+  const walk = (dir: string, mode: number, dev: number): void => {
+    visit(dir, mode);
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EACCES") return; // the removal itself says so, if it is still so then
+      throw e;
+    }
+    for (const n of names) {
       const p = join(dir, n);
       const st = lstatSync(p, { throwIfNoEntry: false });
       if (!st?.isDirectory()) continue;
-      if (st.dev !== dev) throw Object.assign(new Error("a disk is mounted in it"), { code: "mount-point" });
-      open(p, st.mode, dev);
+      if (st.dev !== dev) throw mountInTheWay();
+      walk(p, st.mode, dev);
     }
   };
+  const st = lstatSync(root, { throwIfNoEntry: false });
+  if (st?.isDirectory()) walk(root, st.mode, st.dev);
+}
+
+/**
+ * Removes a tree Nova made (scratch, staging, a replaced folder), read-only
+ * folders in it too: each is made writable first. Only folders of that tree
+ * are changed or looked into: a link in it is removed, never followed, and
+ * when anything is mounted at it or in it nothing is changed or removed (code
+ * "mount-point"): what is mounted there is the owner's, not the tree's. A
+ * mount is found in the machine's list (a bind mount of a folder on the same
+ * disk looks like any folder otherwise) and by its device. Where the list
+ * cannot be known, a tree that is, or may have been, a live data folder
+ * (.replaced-, .restoring-) is not removed (code "mounts-unknown"); one that
+ * only ever was in the state folder is (`novaOnly`: staging, proof-scratch,
+ * meta). Answers why it could not be removed (a code), or undefined when it is
+ * gone; never throws, so cleaning up never hides what happened before it.
+ */
+export function removeTree(path: string, o: { novaOnly?: boolean; mounts?: MountList } = {}): string | undefined {
+  const checkMounts = () => {
+    const mounts = (o.mounts ?? systemMountPoints)();
+    if (mounts === undefined && !o.novaOnly) throw Object.assign(new Error("what is mounted cannot be known"), { code: "mounts-unknown" });
+    if (mounts !== undefined && mountsUnder(path, mounts).length > 0) throw mountInTheWay();
+  };
   try {
-    const st = lstatSync(path, { throwIfNoEntry: false });
-    if (st?.isDirectory()) open(path, st.mode, st.dev);
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+    checkMounts();
+    walkFolders(path);
+    walkFolders(path, (dir, mode) => {
+      if ((mode & 0o700) !== 0o700) chmodSync(dir, (mode & 0o777) | 0o700);
+    });
+    checkMounts(); // the last thing before it: opening a large tree takes a while
     rmSync(path, { recursive: true, force: true });
     return undefined;
   } catch (e) {
@@ -150,8 +213,8 @@ export interface Swept {
   left: number;
 }
 
-function sweep(paths: readonly string[]): Swept {
-  const left = paths.filter((p) => removeTree(p) !== undefined).length;
+function sweep(paths: readonly string[], o: { novaOnly?: boolean } = {}): Swept {
+  const left = paths.filter((p) => removeTree(p, o) !== undefined).length;
   return { removed: paths.length - left, left };
 }
 
@@ -159,7 +222,7 @@ function sweep(paths: readonly string[]): Swept {
 export const removeRestoringLeftovers = (sources: readonly BackupSource[]): Swept => sweep(restoringCopies(sources).map((c) => c.path));
 
 /** Removes `restore-*` staging folders a crash left in the state folder. */
-export const removeStagingLeftovers = (stateDir: string): Swept => sweep(stagingFolders(stateDir));
+export const removeStagingLeftovers = (stateDir: string): Swept => sweep(stagingFolders(stateDir), { novaOnly: true });
 
 /** A plain-text copy of the data Nova made for a while and could not remove. */
 export type Leftover = "proof-scratch" | "meta" | "restore-staging" | "restoring-copy";
@@ -182,7 +245,7 @@ export function leftoverWords(found: readonly Leftover[]): string {
     "restore-staging": "restore-* in the backup state folder",
     "restoring-copy": ".<folder>.restoring-* beside a data folder",
   };
-  return `a plain-text copy of your data that Nova made could not be removed (${found.map((f) => where[f]).join(", ")}); deleting a memory or a message does not reach it, so remove it by hand`;
+  return `a plain-text copy of your data that Nova made could not be removed (${found.map((f) => where[f]).join(", ")}); deleting a memory or a message does not reach it, so remove it by hand, once you have checked that nothing of yours is mounted inside it (findmnt)`;
 }
 
 /** Each source's place for a restore whose steps are not known: whether its folder is there, and the copies beside it. */
@@ -294,31 +357,15 @@ export async function prepareStagedTree(root: string): Promise<StagedTreeVerdict
 /** A problem's identifier for codes ("symbolic link" -> "symbolic-link"). */
 export const problemCode = (p: TreeProblem | "unreadable") => p.replace(/ /g, "-");
 
-/** The mount points a Linux mountinfo file (/proc/self/mountinfo) lists. */
-export function mountPointsIn(mountinfo: string): Set<string> {
-  const out = new Set<string>();
-  for (const line of mountinfo.split("\n")) {
-    const at = line.split(" ")[4]; // a space, tab, newline or backslash in it is written as \ooo
-    if (at) out.add(at.replace(/\\([0-7]{3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8))));
-  }
-  return out;
-}
-
-function systemMountPoints(): Set<string> | undefined {
-  try {
-    return mountPointsIn(readFileSync("/proc/self/mountinfo", "utf8"));
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Why a restore cannot replace the folder at `path` (a source's, already
  * through resolveSourceRoot); undefined when it can. A restore renames the
  * live folder away and the restored one into its place: a mount point cannot
- * be renamed, and a link that points nowhere has no folder to stand for.
+ * be renamed, and a link that points nowhere has no folder to stand for. A
+ * mount inside the folder would move away with it, and what the owner mounted
+ * there would be taken for part of the replaced copy.
  */
-export function unrestorable(path: string, mounts: ReadonlySet<string> | undefined = systemMountPoints()): "dangling-link" | "mount-point" | undefined {
+export function unrestorable(path: string, mounts: ReadonlySet<string> | undefined = systemMountPoints()): "dangling-link" | "mount-point" | "holds-mount" | undefined {
   const st = lstatSync(path, { throwIfNoEntry: false });
   if (st === undefined) return undefined;
   let real: string;
@@ -329,14 +376,22 @@ export function unrestorable(path: string, mounts: ReadonlySet<string> | undefin
   }
   // Without a list of mounts (not Linux): another device than the folder it is in.
   const mounted = mounts ? mounts.has(real) : statSync(real).dev !== statSync(dirname(real)).dev;
-  return mounted ? "mount-point" : undefined;
+  if (mounted) return "mount-point";
+  if (mounts) return mountsUnder(real, mounts).length > 0 ? "holds-mount" : undefined;
+  try {
+    walkFolders(real);
+    return undefined;
+  } catch (e) {
+    if (errorCode(e) === "mount-point") return "holds-mount";
+    throw e;
+  }
 }
 
 /**
  * A source whose folder is a symbolic link (the memory folder moved to
  * another disk and linked back) is backed up, and restored, as the folder it
  * points at: the real contents, never the link. A link that points nowhere
- * leaves the source as it is (missing: skipped). Only the folder itself is
+ * leaves the source as it is (missing: the backup fails). Only the folder itself is
  * resolved; links inside it stay links (a restore refuses them).
  */
 export function resolveSourceRoot<T extends { path: string }>(s: T): T {

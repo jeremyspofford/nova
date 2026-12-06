@@ -83,7 +83,7 @@ import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaUnavai
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
 import type { BackupSchedule, BackupStatus, RestoreRun } from "@nova/contracts/schemas/backup-status";
-import { findLeftovers, openFolders, placeTree, prepareStagedTree, problemCode, removeRestoringLeftovers, removeStagingLeftovers, removeTree, resolveSourceRoot, sourcePlaces, stampOf, unrestorable, type FolderModes } from "./folders.ts";
+import { findLeftovers, openFolders, placeTree, prepareStagedTree, problemCode, removeRestoringLeftovers, removeStagingLeftovers, removeTree, resolveSourceRoot, sourcePlaces, mountsUnder, stampOf, systemMountPoints, unrestorable, type FolderModes, type MountList } from "./folders.ts";
 import type { SchemaCheck } from "./manifest.ts";
 import { acquireDataLock, type DataLock } from "./lock.ts";
 import { META_FILES, META_SOURCE, engineError, knownUnstable, verifyRestored } from "./service.ts";
@@ -128,6 +128,8 @@ export interface RestoreOptions {
   acceptUnverified?: boolean;
   /** Go on when a newer snapshot, or deletion records in one or in the folders being replaced, cannot be read, so deletions recorded only there may come back (--accept-unread-newer). */
   acceptUnreadNewer?: boolean;
+  /** With acceptUnreadNewer: shown exactly what could not be read, when something could not; false stops the restore. Default: goes on. */
+  confirmUnread?: (found: readonly UnreadDeletions[]) => Promise<boolean>;
   /** Checks a file the hub rewrites in place by its schema (manifest.ts SchemaCheck). */
   schemaCheck?: SchemaCheck;
   /** The data lock, when the caller already holds it (the restore command takes it before it asks the owner); it then releases it too. */
@@ -138,6 +140,14 @@ export interface RestoreOptions {
   beforeChanges?: () => void;
   /** Test only: answer true to stop dead at a swap step, as a crash would (nothing cleaned up, the lock left). */
   crashAt?: (step: SwapStep, source: string) => boolean;
+}
+
+/** Deletion records a restore could not read. */
+export interface UnreadDeletions {
+  /** A newer backup, or the folder there now. */
+  where: { snapshotId: string; time: string } | { folder: string };
+  /** "<source>/<file>" or an error code in a backup; file names in a folder. */
+  what: string[];
 }
 
 export interface RestoreReport {
@@ -189,7 +199,8 @@ export interface RestoreMarker {
   work: string;
   /** Every folder had gone live: a crash after this is finished by cleaning up, not undone. */
   committed: boolean;
-  steps: { source: string; path: string; sibling: string; kept?: string; step: SwapStep }[];
+  /** `back`: what putting it back did, once it is done (a rerun would not see it any more). */
+  steps: { source: string; path: string; sibling: string; kept?: string; step: SwapStep; back?: PutBack }[];
 }
 
 const codeOf = (e: unknown): string => {
@@ -233,9 +244,11 @@ const present = (p: string) => lstatSync(p, { throwIfNoEntry: false }) !== undef
  * hand), the restored copy is put in place rather than lost. A committed
  * restore is finished instead: nothing is moved. The caller removes the
  * staging; a copy that cannot be removed does not stop the putting back (it
- * is a leftover, said as one). Answers what happened to each source.
+ * is a leftover, said as one). What was done to each folder is kept in the
+ * marker before its copy goes, so a rerun (a later folder failed) still knows
+ * it. Answers what happened to each source.
  */
-function rollBack(m: RestoreMarker): { source: string; outcome: PutBack }[] {
+function rollBack(m: RestoreMarker, stateDir: string): { source: string; outcome: PutBack }[] {
   const out: { source: string; outcome: PutBack }[] = [];
   if (!m.committed) {
     for (const s of [...m.steps].reverse()) {
@@ -243,32 +256,36 @@ function rollBack(m: RestoreMarker): { source: string; outcome: PutBack }[] {
       const kept = s.kept !== undefined && present(s.kept);
       const sib = present(s.sibling);
       let outcome: PutBack;
-      if (s.step === "copy") {
+      let drop = false; // the restored copy beside the folder goes
+      if (s.back !== undefined && live) {
+        outcome = s.back;
+        drop = s.back !== "restored-kept" && sib;
+      } else if (s.step === "copy") {
         // Nothing was moved: only the restored copy on its way in goes.
-        if (sib) removeTree(s.sibling);
+        drop = sib;
         outcome = "untouched";
       } else if ((s.step === "swap" || s.step === "done") && !sib && live) {
         // The live place holds the restored copy: it goes back beside it, and is removed last.
         if (s.kept === undefined) {
           renameSync(s.path, s.sibling); // nothing was there before
-          removeTree(s.sibling);
+          drop = true;
           outcome = "put-back";
         } else if (kept) {
           renameSync(s.path, s.sibling);
           renameSync(s.kept, s.path);
-          removeTree(s.sibling);
+          drop = true;
           outcome = "put-back";
         } else outcome = "restored-kept";
       } else if (live) {
         // The folder was never moved away (or is back): the restored copy beside it goes.
-        if (sib) removeTree(s.sibling);
+        drop = sib;
         outcome = "put-back";
       } else if (kept) {
         renameSync(s.kept!, s.path);
-        if (sib) removeTree(s.sibling);
+        drop = sib;
         outcome = "put-back";
       } else if (s.kept === undefined) {
-        if (sib) removeTree(s.sibling); // nothing was there before
+        drop = sib; // nothing was there before
         outcome = "put-back";
       } else if (sib) {
         // The replaced folder is gone: the restored copy is the only one left, so it goes in place.
@@ -276,6 +293,13 @@ function rollBack(m: RestoreMarker): { source: string; outcome: PutBack }[] {
         outcome = "restored-kept";
       } else outcome = "missing";
       syncDir(dirname(s.path));
+      s.back = outcome;
+      try {
+        saveMarker(stateDir, m);
+      } catch {
+        // Only a rerun's words depend on it; the folders are put back all the same.
+      }
+      if (drop) removeTree(s.sibling);
       out.push({ source: s.source, outcome });
     }
   }
@@ -313,13 +337,16 @@ export function cancelRestore(o: { stateDir: string; validateStatus: StatusValid
 }
 
 /** Why these sources' folders cannot be replaced by a restore of `snapshot`, in plain words; undefined when they can. */
-export function cannotReplace(sources: readonly BackupSource[], snapshot: { sources: readonly string[] }): string | undefined {
+export function cannotReplace(sources: readonly BackupSource[], snapshot: { sources: readonly string[] }, mounts: ReadonlySet<string> | undefined = systemMountPoints()): string | undefined {
   const words = {
     "dangling-link": "is a symbolic link that points nowhere; plug in or make the folder it points at, or remove the link",
     "mount-point": "is a mount point (a disk or volume is mounted there), and a restore replaces a folder by renaming it, which a mount point does not allow; unmount it, or keep the data in a folder inside the mounted disk and set the hub config to that folder",
+    "holds-mount": "has something mounted inside it",
   };
+  const where = (path: string) => (mounts ? ` (${mountsUnder(path, mounts).join(", ")})` : "");
   const found = sources.map(resolveSourceRoot).flatMap((s) => {
-    const why = snapshot.sources.includes(s.name) ? unrestorable(s.path) : undefined;
+    const why = snapshot.sources.includes(s.name) ? unrestorable(s.path, mounts) : undefined;
+    if (why === "holds-mount") return [`the ${s.name} folder ${words[why]}${where(s.path)}: a restore would move it away together with the folder, and what is mounted there is not Nova's to replace; unmount it, restore, then mount it again`];
     return why ? [`the ${s.name} folder ${words[why]}`] : [];
   });
   return found.length > 0 ? found.join("; ") : undefined;
@@ -334,6 +361,8 @@ export interface RecoverOptions {
   now?: () => Date;
   /** The owner looked at the folders and wants an unreadable journal of steps set aside (outcome "unreadable" otherwise). */
   setAside?: boolean;
+  /** Test only. Default: the machine's mounts. */
+  mounts?: MountList;
 }
 
 /**
@@ -370,9 +399,13 @@ export function recoverInterruptedRestore(o: RecoverOptions): Result<{ outcome: 
       log("restore: an unreadable journal of steps was set aside");
       return ok({ outcome: "set-aside", sources: [] });
     }
+    // Never through a mount: the owner may have mounted something in a restored copy since it went live.
+    const mounts = (o.mounts ?? systemMountPoints)();
+    const mounted = m && !m.committed && mounts ? m.steps.flatMap((s) => [...mountsUnder(s.sibling, mounts), ...(s.step === "swap" || s.step === "done" ? mountsUnder(s.path, mounts) : [])]) : [];
+    if (mounted.length > 0) return err(new NovaConflictError(`something is mounted inside a folder that has to be moved (${[...new Set(mounted)].join(", ")}); nothing was changed. Unmount it, then run --recover again`));
     let sources: { source: string; outcome: PutBack }[] = [];
     try {
-      if (m) sources = rollBack(m);
+      if (m) sources = rollBack(m, o.stateDir);
       clearMarker(o.stateDir);
     } catch (e) {
       return err(new NovaUnavailableError(`putting the folders back failed (${codeOf(e)}); nothing more was changed, run --recover again`));
@@ -420,7 +453,7 @@ export async function restoreFromBackup(o: RestoreOptions): Promise<Result<Resto
     return r;
   } finally {
     if (!crashed) {
-      const code = work ? removeTree(work) : undefined;
+      const code = work ? removeTree(work, { novaOnly: true }) : undefined;
       if (code !== undefined) log(`restore: the staging folder holds plain text and could not be removed (${code})`);
       recordRestore(ctx, (s) => {
         delete s.restoreInProgress;
@@ -469,6 +502,7 @@ async function restoreLocked(
   const newerRoots: string[] = [];
   let unread = 0;
   const unreadWhat = new Set<string>();
+  const unreadList: UnreadDeletions[] = [];
   const unreadIn = async (source: string, root: string): Promise<string[]> => {
     if (!o.carriers?.[source]) return [];
     try {
@@ -488,24 +522,31 @@ async function restoreLocked(
     if (!nr.ok) {
       unread++;
       unreadWhat.add(engineError(nr.error).code);
+      unreadList.push({ where: { snapshotId: n.id, time: n.time }, what: [`all of it (${engineError(nr.error).code})`] });
       continue;
     }
     const nshape = await prepareStagedTree(target);
     if (!nshape.ok) {
       unread++;
       unreadWhat.add(problemCode(nshape.problem));
+      unreadList.push({ where: { snapshotId: n.id, time: n.time }, what: [`all of it (${problemCode(nshape.problem)})`] });
       continue;
     }
     // What of it can be read is still carried, if the owner accepts the rest.
     newerRoots.push(target);
-    const what = (await Promise.all(inSnapshot.map((s) => unreadIn(s.name, join(target, s.name))))).flat();
-    if (what.length > 0) unread++;
-    for (const w of what) unreadWhat.add(w);
+    const what = (await Promise.all(inSnapshot.map(async (s) => (await unreadIn(s.name, join(target, s.name))).map((w) => [s.name, w] as const)))).flat();
+    if (what.length > 0) {
+      unread++;
+      unreadList.push({ where: { snapshotId: n.id, time: n.time }, what: what.map((w) => w.join("/")) });
+    }
+    for (const [, w] of what) unreadWhat.add(w);
   }
   const unreadFolders: { source: string; what: string[] }[] = [];
   for (const s of inSnapshot) {
     const what = await unreadIn(s.name, s.path);
-    if (what.length > 0) unreadFolders.push({ source: s.name, what });
+    if (what.length === 0) continue;
+    unreadFolders.push({ source: s.name, what });
+    unreadList.push({ where: { folder: s.name }, what });
   }
   if ((unread > 0 || unreadFolders.length > 0) && !o.acceptUnreadNewer) {
     const found = [
@@ -520,6 +561,7 @@ async function restoreLocked(
       "newer-unread",
     );
   }
+  if (unreadList.length > 0 && o.confirmUnread && !(await o.confirmUnread(unreadList))) return fail(new NovaConflictError("what could not be read was not accepted; nothing was restored"), snap.id, "newer-unread");
 
   const unstable = knownUnstable(o.stateDir, snap.id, [...newerRoots].reverse().concat(staging));
   const verdict = await verifyRestored(staging, unstable, o.schemaCheck);
@@ -573,6 +615,10 @@ async function restoreLocked(
     }
   }
 
+  // Looked at before the owner was asked; reading the backups took a while.
+  const blockedNow = cannotReplace(inSnapshot, snap);
+  if (blockedNow) return fail(new NovaConflictError(`${blockedNow}. Nothing was restored`), snap.id);
+
   // Each source goes live by itself, every step journaled first; a failure puts back what was moved.
   const at = stampOf(now());
   const marker: RestoreMarker = { version: 1, snapshotId: snap.id, startedAt: lock.info.startedAt, pid: process.pid, work, committed: false, steps: [] };
@@ -600,6 +646,8 @@ async function restoreLocked(
         step.step = "move-old";
         saveMarker(o.stateDir, marker);
         if (crash("move-old", s.name)) return err(new NovaUnavailableError("simulated crash"));
+        const why = unrestorable(s.path);
+        if (why) throw Object.assign(new Error(why), { code: why });
         renameSync(s.path, step.kept);
       }
       step.step = "swap";
@@ -617,7 +665,7 @@ async function restoreLocked(
   } catch (e) {
     let back: { source: string; outcome: PutBack }[];
     try {
-      back = rollBack(marker);
+      back = rollBack(marker, o.stateDir);
       clearMarker(o.stateDir);
     } catch (e2) {
       return fail(new NovaUnavailableError(`the restored data could not be put in place (${codeOf(e)}), and putting the folders back failed too (${codeOf(e2)}): run npm run hub:restore -- --recover`), snap.id);
@@ -743,7 +791,7 @@ export function putBackRestoredFile(restored: string, place: string, now: Date =
     moved = kept !== undefined;
     move(tmp, place);
   } catch (e) {
-    removeTree(tmp);
+    removeTree(tmp, { novaOnly: true });
     try {
       if (moved) move(kept!, place);
     } catch {

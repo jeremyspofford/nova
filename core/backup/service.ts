@@ -45,7 +45,7 @@
 // engine's key. An engine's error is never passed on as the engine worded it:
 // engineError() answers a fixed message for its code.
 
-import { mkdirSync, readdirSync, rmSync, copyFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NovaConflictError, NovaNotFoundError, NovaPermissionDeniedError, NovaUnavailableError, NovaUpstreamError, NovaNotSupportedError, NovaInvalidInputError, type NovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
@@ -106,7 +106,7 @@ export function engineError(e: NovaError): NovaError {
 export interface BackupServiceOptions {
   /** The engine. Absent: backups are set up but no engine is installed; nothing is backed up and health says so. */
   engine?: BackupPort;
-  /** The data sources, as they are now (a folder that does not exist yet is skipped). */
+  /** The data sources, as they are now. Each folder must be there (the hub makes them all when it starts): a missing one fails the backup, so it is never left out quietly. */
   sources: () => BackupSource[];
   stateDir: string;
   schedule: BackupSchedule;
@@ -228,7 +228,7 @@ export class BackupService {
 
   /** Removes a plain-text folder of the state folder; answers whether it is gone (health and the status say when it is not). */
   #cleanUp(folder: "proof-scratch" | "meta"): boolean {
-    const code = removeTree(join(this.#o.stateDir, folder));
+    const code = removeTree(join(this.#o.stateDir, folder), { novaOnly: true });
     if (code !== undefined) this.#log(`backup: ${folder} in the backup state folder holds plain text and could not be removed (${code})`);
     return code === undefined;
   }
@@ -346,6 +346,12 @@ export class BackupService {
         return err(new NovaUnavailableError("no backup engine is installed, so nothing can be backed up"));
       }
       const sources = this.#o.sources().map(resolveSourceRoot);
+      const missing = sources.filter((s) => !existsSync(s.path)).map((s) => s.name);
+      if (missing.length > 0) {
+        this.#log(`backup: failed (source-missing: ${missing.join(", ")})`);
+        done({ outcome: "failed", code: "source-missing" });
+        return err(new NovaUnavailableError(`${missing.map((n) => `the ${n} folder is not there`).join("; ")} (is a disk not plugged in, or not mounted?); nothing was backed up`));
+      }
       const before = await buildManifest(sources);
       if (!this.#cleanUp("meta")) throw Object.assign(new Error("in the way"), { code: "cleanup-failed" });
       mkdirSync(meta, { recursive: true, mode: 0o700 });

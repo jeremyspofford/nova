@@ -2,8 +2,8 @@
 // files, the backup settings' checks, the status file's schema, the
 // after-delete backup and one-operation-at-a-time.
 
-import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,9 +11,9 @@ import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/backup/manifest";
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
-import { mountPointsIn, openFolders, placeTree, removeTree, unrestorable } from "@nova/core/backup/folders";
+import { mountPointsIn, mountsUnder, openFolders, placeTree, removeTree, unrestorable } from "@nova/core/backup/folders";
 import { acquireDataLock, clearDataLock, inspectDataLock, lockIdentity, takeoverFile } from "@nova/core/backup/lock";
-import { checkStagedTree, putBackRestoredFile } from "@nova/core/backup/restore";
+import { cannotReplace, checkStagedTree, putBackRestoredFile, recoverInterruptedRestore } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { referenceFixture } from "../contract/backup/reference-repo.ts";
@@ -827,5 +827,150 @@ describe("review 4 (N3): putting a file back that fails half way", () => {
       kept = (e as { kept?: string }).kept;
     }
     expect(readFileSync(kept!, "utf8")).toBe("mine");
+  });
+});
+
+// ---- review 5 of #26 ---------------------------------------------------------
+
+describe("review 5 (B1): nothing is removed or moved through a mount (an injected mount list)", () => {
+  /** A tree with a read-only folder and one named "my notes" holding a file; answers its path. */
+  function tree(name: string): string {
+    const t = join(work, name);
+    mkdirSync(join(t, "my notes"), { recursive: true });
+    writeFileSync(join(t, "my notes", "precious.txt"), "precious");
+    mkdirSync(join(t, "a"));
+    chmodSync(join(t, "a"), 0o555);
+    return t;
+  }
+  const listing = (...at: string[]) => () => mountPointsIn(at.map((p) => `36 35 98:0 / ${p.replaceAll(" ", "\\040")} rw - ext4 /dev/root rw\n`).join(""));
+  function untouched(t: string): void {
+    expect(readFileSync(join(t, "my notes", "precious.txt"), "utf8")).toBe("precious");
+    expect(statSync(join(t, "a")).mode & 0o777).toBe(0o555);
+  }
+
+  for (const [where, at] of [["inside it", (t: string) => join(t, "my notes")], ["deep inside it", (t: string) => join(t, "my notes", "x", "y")], ["at it", (t: string) => t]] as const) {
+    it(`removeTree refuses a tree with a mount ${where}, before it changes anything`, () => {
+      const t = tree("my tree");
+      expect(removeTree(t, { mounts: listing("/", "/proc", at(t)) })).toBe("mount-point");
+      untouched(t);
+    });
+  }
+
+  it("also when the tree is reached through a linked parent; a mount beside it, or above it, does not matter", () => {
+    mkdirSync(join(work, "disk"));
+    symlinkSync(join(work, "disk"), join(work, "linked"));
+    const t = tree("disk/memory");
+    expect(removeTree(join(work, "linked", "memory"), { mounts: listing(join(t, "my notes")) })).toBe("mount-point");
+    untouched(t);
+    expect(removeTree(join(work, "linked", "memory"), { mounts: listing("/", work, `${t}-2`, join(work, "disk", "other")) })).toBeUndefined();
+    expect(existsSync(t)).toBe(false);
+  });
+
+  it("a mount that appears while the tree is opened still stops the removal", () => {
+    const t = tree("t");
+    let calls = 0;
+    expect(removeTree(t, { mounts: () => (calls++ === 0 ? new Set<string>() : new Set([join(t, "my notes")])) })).toBe("mount-point");
+    expect(readFileSync(join(t, "my notes", "precious.txt"), "utf8")).toBe("precious");
+  });
+
+  it("with no mount list, only a tree Nova alone made is removed", () => {
+    const t = tree("t");
+    expect(removeTree(t, { mounts: () => undefined })).toBe("mounts-unknown");
+    untouched(t);
+    expect(removeTree(t, { mounts: () => undefined, novaOnly: true })).toBeUndefined();
+    expect(existsSync(t)).toBe(false);
+    expect(removeTree(t, { mounts: () => undefined })).toBeUndefined(); // nothing there
+  });
+
+  it("a restore refuses a folder with something mounted inside it, and says where", () => {
+    const t = tree("memory");
+    const at = join(t, "my notes");
+    expect(mountsUnder(t, listing(at, "/")())).toEqual([at]);
+    expect(unrestorable(t, listing(at)())).toBe("holds-mount");
+    symlinkSync(t, join(work, "memory-link"));
+    for (const path of [t, join(work, "memory-link")]) expect(cannotReplace([{ name: "memory", path }], { sources: ["memory"] }, listing(at)())).toContain(`the memory folder has something mounted inside it (${at})`);
+    expect(cannotReplace([{ name: "memory", path: t }], { sources: ["memory"] }, listing("/", `${t}-2`)())).toBeUndefined();
+  });
+
+  it("--recover moves and removes nothing while something is mounted in a folder it would remove, and works once it is not", () => {
+    const state = join(work, "state");
+    mkdirSync(state);
+    const path = join(work, "memory");
+    const at = "2026-12-06T10-00-00-000Z";
+    const t = tree("memory"); // the restored copy, live
+    mkdirSync(`${path}.replaced-${at}`);
+    writeFileSync(join(`${path}.replaced-${at}`, "old.md"), "old");
+    writeFileSync(join(state, "restore-in-progress.json"), JSON.stringify({ version: 1, snapshotId: "s1", startedAt: at, pid: 1, work: join(state, "restore-00"), committed: false, steps: [{ source: "memory", path, sibling: join(work, `.memory.restoring-${at}`), kept: `${path}.replaced-${at}`, step: "done" }] }));
+    const o = { stateDir: state, sources: [{ name: "memory", path }], validateStatus: validateBackupStatus, schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" } };
+    const no = recoverInterruptedRestore({ ...o, mounts: listing(join(t, "my notes")) });
+    expect(no).toMatchObject({ ok: false, error: { message: expect.stringContaining(join(t, "my notes")) } });
+    untouched(t);
+    expect(existsSync(join(state, "restore-in-progress.json"))).toBe(true);
+    expect(recoverInterruptedRestore({ ...o, mounts: listing("/") })).toMatchObject({ ok: true, value: { sources: [{ outcome: "put-back" }] } });
+    expect(readdirSync(path)).toEqual(["old.md"]);
+  });
+});
+
+describe("review 5 (3): --recover again after it stopped half way", () => {
+  it("a folder already put back is said to be put back", () => {
+    const state = join(work, "state");
+    mkdirSync(state);
+    const at = "2026-12-06T10-00-00-000Z";
+    const locked = join(work, "locked");
+    const step = (parent: string, source: string) => {
+      const path = join(parent, source);
+      for (const [p, f] of [[path, "restored.md"], [`${path}.replaced-${at}`, "old.md"]] as const) {
+        mkdirSync(p, { recursive: true });
+        writeFileSync(join(p, f), f);
+      }
+      return { source, path, sibling: join(parent, `.${source}.restoring-${at}`), kept: `${path}.replaced-${at}`, step: "done" };
+    };
+    const steps = [step(locked, "chat"), step(work, "memory")]; // the last is put back first
+    writeFileSync(join(state, "restore-in-progress.json"), JSON.stringify({ version: 1, snapshotId: "s1", startedAt: at, pid: 1, work: join(state, "restore-00"), committed: false, steps }));
+    const o = { stateDir: state, sources: steps.map((s) => ({ name: s.source, path: s.path })), validateStatus: validateBackupStatus, schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" } };
+    chmodSync(locked, 0o555);
+    for (let i = 0; i < 2; i++) expect(recoverInterruptedRestore(o)).toMatchObject({ ok: false });
+    expect(readdirSync(join(work, "memory"))).toEqual(["old.md"]);
+    chmodSync(locked, 0o755);
+    expect(recoverInterruptedRestore(o)).toMatchObject({ ok: true, value: { sources: [{ source: "chat", outcome: "put-back" }, { source: "memory", outcome: "put-back" }] } });
+    for (const s of steps) expect(readdirSync(s.path)).toEqual(["old.md"]);
+  });
+});
+
+describe("review 5 (7): temp files a crash left in the state folder", () => {
+  it("go when the lock is next taken; a lock's temp file only once it is old; nothing else goes", () => {
+    const state = join(work, "state");
+    mkdirSync(join(state, "backup-status.json.aaaaaaaaaaaa.tmp.d"), { recursive: true });
+    const hex = "0123456789ab";
+    const names = [`restore-in-progress.json.${hex}.tmp`, `backup-status.json.${hex}.tmp`, `data.lock.${hex}.tmp`, "data.lock.ffffffffffff.tmp", "notes.tmp", `mine.${hex}.tmp`];
+    for (const n of names) writeFileSync(join(state, n), "x");
+    const old = new Date(Date.now() - 3600_000);
+    utimesSync(join(state, `data.lock.${hex}.tmp`), old, old);
+    const l = acquireDataLock(state, "hub");
+    expect(readdirSync(state).sort()).toEqual(["backup-status.json.aaaaaaaaaaaa.tmp.d", "data.lock", "data.lock.ffffffffffff.tmp", `mine.${hex}.tmp`, "notes.tmp"]);
+    if (l.ok) l.value.release();
+  });
+
+  it.skipIf(spawnSync("sh", ["-c", "command -v prlimit"]).status !== 0)("a lock that cannot be written (file size limit 0; needs prlimit) leaves no temp file", () => {
+    const state = join(work, "state");
+    const r = spawnSync("prlimit", ["--fsize=0", process.execPath, "-e", `process.on("SIGXFSZ",()=>{});import(${JSON.stringify(join(import.meta.dirname, "../../core/backup/lock.ts"))}).then(m=>{const l=m.acquireDataLock(${JSON.stringify(state)},"hub");process.exitCode=l.ok?3:4})`], { stdio: "ignore" });
+    expect(r.status).toBe(4);
+    expect(readdirSync(state)).toEqual([]);
+  });
+});
+
+describe("review 5 (6): a source folder that is not there", () => {
+  it("fails the backup with its own code, whatever the engine would do: it is never left out quietly", async () => {
+    const f = await referenceFixture();
+    let asked = 0;
+    const engine = new Proxy(f.port, { get: (t, k) => (k === "backup" ? () => (asked++, Promise.resolve(err(new NovaUnavailableError("x")))) : (t as unknown as Record<string, (...a: unknown[]) => unknown>)[k as string]!.bind(t)) });
+    mkdirSync(join(work, "chat"));
+    const s = new BackupService({ engine, sources: () => ["memory", "chat"].map((name) => ({ name, path: join(work, name) })), stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus, log: () => {} });
+    await s.start();
+    const r = await s.backupNow("manual");
+    expect(r).toMatchObject({ ok: false, error: { message: expect.stringContaining("the memory folder is not there") } });
+    expect(s.status().lastBackup).toMatchObject({ outcome: "failed", code: "source-missing" });
+    expect(asked).toBe(0);
+    await s.close();
   });
 });
