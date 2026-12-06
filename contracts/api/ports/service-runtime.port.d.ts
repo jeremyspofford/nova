@@ -41,6 +41,12 @@ export interface ServiceRuntimePort {
      * Stops a version (graceful first, forced after the runtime's grace
      * period). Not running: returns its info unchanged. Not installed:
      * NovaNotFoundError. The version stays installed.
+     *
+     * Everything the version started goes with it: helper processes, even
+     * ones that ignore the graceful signal or outlive the main process, and
+     * even when the main process had already exited on its own. The same
+     * holds wherever a runtime stops a version (update, rollback, remove,
+     * starting an exited version again, the runtime shutting down).
      */
     stop(ref: InstanceRef): Promise<Result<InstanceInfo>>;
     /** Current state of a version. Not installed: NovaNotFoundError. */

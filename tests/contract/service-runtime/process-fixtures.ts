@@ -12,7 +12,12 @@ export const processFixtures: RuntimeFixtures = {
     run: {
       process: {
         command: process.execPath,
-        args: [SERVICE, ...(o.unhealthy ? ["--unhealthy"] : [])],
+        args: [
+          SERVICE,
+          ...(o.unhealthy ? ["--unhealthy"] : []),
+          ...(o.helper ? ["--helper"] : []),
+          ...(o.exitAfterMs !== undefined ? ["--exit-after-ms", String(o.exitAfterMs)] : []),
+        ],
         ...(o.env ? { env: o.env } : {}),
       },
     },

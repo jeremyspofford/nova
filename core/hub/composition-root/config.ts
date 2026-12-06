@@ -2,7 +2,11 @@
 // the directory of the config file itself.
 //
 // {
-//   "listen":  { "host": "127.0.0.1", "port": 7300 },
+//   "listen":  { "host": "127.0.0.1", "port": 7300,
+//                "publicHosts": ["nova.example.ts.net"] },  // optional: Host names besides
+//                                                 // loopback the hub answers to
+//   "allowedOrigins": ["http://localhost:5173"],  // optional: browser origins (the console's)
+//                                                 // that may call the API
 //   "dataDir": "../../../.tmp/hub-data",          // service records + logs
 //   "runtime": { "kind": "process", "workDir": "../../..", "stopGraceMs": 5000 },
 //   "health":  { "intervalOverrideMs": 2000 },    // optional HealthPolicy overrides
@@ -18,7 +22,8 @@ import { dirname, resolve } from "node:path";
 import type { HealthPolicy } from "@nova/service-manager/health-policy";
 
 export interface HubConfig {
-  listen: { host: string; port: number };
+  listen: { host: string; port: number; publicHosts: string[] };
+  allowedOrigins: string[];
   dataDir: string;
   runtime: { kind: "process"; workDir: string; stopGraceMs?: number };
   health: Partial<HealthPolicy>;
@@ -39,6 +44,15 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   const port = listen["port"] ?? 7300;
   if (typeof host !== "string" || host === "") problems.push("listen.host must be a non-empty string");
   if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535) problems.push("listen.port must be 0-65535");
+  const publicHosts = listen["publicHosts"] ?? [];
+  if (!Array.isArray(publicHosts) || publicHosts.some((h) => typeof h !== "string" || !/^[A-Za-z0-9.-]+(:\d{1,5})?$/.test(h))) {
+    problems.push('listen.publicHosts must be a list of host names, e.g. "nova.example.ts.net" or "nova.lan:7300"');
+  }
+  for (const k of Object.keys(listen)) if (!["host", "port", "publicHosts"].includes(k)) problems.push(`unknown setting "listen.${k}"`);
+  const origins = o["allowedOrigins"] ?? [];
+  if (!Array.isArray(origins) || origins.some((x) => typeof x !== "string" || !/^https?:\/\/[A-Za-z0-9.[\]:-]+$/.test(x))) {
+    problems.push('allowedOrigins must be a list of origins, e.g. "http://localhost:5173" (scheme://host[:port], no path)');
+  }
   if (typeof o["dataDir"] !== "string" || o["dataDir"] === "") problems.push("dataDir is required");
   const runtime = (o["runtime"] ?? { kind: "process" }) as Record<string, unknown>;
   if (runtime["kind"] !== "process") problems.push('runtime.kind must be "process" (the only runtime so far)');
@@ -53,12 +67,15 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   const devNs = o["devAuthNamespaces"] ?? [ns];
   if (!Array.isArray(devNs) || devNs.some((n) => typeof n !== "string")) problems.push("devAuthNamespaces must be a list of namespaces");
   for (const k of Object.keys(o)) {
-    if (!["listen", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces"].includes(k)) problems.push(`unknown setting "${k}"`);
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces"].includes(k)) {
+      problems.push(`unknown setting "${k}"`);
+    }
   }
   if (problems.length > 0) throw new Error(`hub config is invalid:\n  - ${problems.join("\n  - ")}`);
 
   return {
-    listen: { host: host as string, port: port as number },
+    listen: { host: host as string, port: port as number, publicHosts: publicHosts as string[] },
+    allowedOrigins: origins as string[],
     dataDir: resolve(baseDir, o["dataDir"] as string),
     runtime: {
       kind: "process",

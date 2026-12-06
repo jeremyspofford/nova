@@ -5,7 +5,7 @@ composition root that wires adapters and services together.
 
 ```sh
 npm run hub                    # denies every request (no sign-in configured)
-npm run hub -- --dev-auth      # DEV ONLY: requests from this machine are the owner
+npm run hub -- --dev-auth      # DEV ONLY: prints a sign-in token; see "Dev sign-in" below
 npm run hub -- --config <file> # another config; see composition-root/config.ts
 ```
 
@@ -26,14 +26,63 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 
 Errors: `{ "error": { code, message, retryable, details? } }` (the shared taxonomy, `contracts/errors/`).
 
+Responses never show a service's environment values: `run.process.env` keeps
+its variable names, every value reads `"[redacted]"`.
+
+## Browser guards (every request, before sign-in)
+
+So that a web page open in the owner's browser, or a DNS-rebinding page,
+cannot drive the API:
+
+| Rule | Refused with |
+|---|---|
+| `Host` must be `127.0.0.1`, `localhost` or `[::1]` at the hub's port, or one of `listen.publicHosts` in the config | 421 |
+| `Sec-Fetch-Site: cross-site` | 403 |
+| an `Origin` other than the hub's own or one in `allowedOrigins` in the config | 403 |
+| a request body without `Content-Type: application/json` | 415 |
+
+They apply to every method, `GET /api/events` included. An origin in
+`allowedOrigins` (e.g. the console's dev server, `"http://localhost:5173"`)
+gets CORS answers: `OPTIONS` preflight (methods GET, POST; headers
+`authorization`, `content-type`) and `Access-Control-Allow-Origin` on
+responses. No other origin does.
+
+An event-stream client that stops reading is dropped once 1 MiB is queued for
+it, and its subscription ends.
+
 ## Sign-in seam
 
 Every request goes through `RequestAuthPort` (`contracts/ports/request-auth.port.ts`)
 before routing. Default: `DenyAllRequestAuth`, so a fresh hub serves nothing.
-`--dev-auth` switches on `DevLoopbackRequestAuth`: only when the hub listens on
-a loopback address, only for requests whose peer is loopback, and never for
-proxied requests (any `Forwarded`/`X-Forwarded-*`/`X-Real-IP` header). It is a
-command-line flag only, never a config setting.
+Both implementations here pass the port's contract suite
+(`tests/contract/request-auth/hub-auth.test.ts`).
+
+### Dev sign-in (`--dev-auth`)
+
+`--dev-auth` switches on `DevTokenRequestAuth`. At every start the hub makes a
+random token (32 bytes, base64url), prints it once to the terminal and writes
+it to `<dataDir>/dev-auth-token` (mode 0600; removed on a clean shutdown). A
+request is the owner only when it carries
+
+```
+Authorization: Bearer <token>
+```
+
+and comes straight from this machine (loopback peer, no
+`Forwarded`/`X-Forwarded-*`/`X-Real-IP` header), to a hub that listens on a
+loopback address. No token, wrong token, or a token from an earlier start:
+401. It is a command-line flag only, never a config setting.
+
+```sh
+npm run hub -- --dev-auth
+curl -H "Authorization: Bearer $(cat .tmp/hub-data/dev-auth-token)" http://127.0.0.1:7300/health
+curl -H "Authorization: Bearer $(cat .tmp/hub-data/dev-auth-token)" \
+     -H "Content-Type: application/json" --data @manifest.json http://127.0.0.1:7300/api/services
+```
+
+A browser client (the console) needs the token too, and its origin in
+`allowedOrigins`. `EventSource` cannot send an `Authorization` header, so it
+reads `/api/events` with `fetch()` and a streamed body.
 
 Web SSO (Authentik, #27) lands as an adapter behind the same port, wired in
 `composition-root/build.ts`, with a break-glass local admin. Nothing else in the

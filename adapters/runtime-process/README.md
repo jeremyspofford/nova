@@ -21,8 +21,13 @@ base URL; health is one HTTP GET, healthy on any 2xx.
 
 Only `PATH` is passed through from the hub's environment, so hub secrets never
 reach a service through its environment. Each child runs in its own process
-group; stop sends SIGTERM to the group, then SIGKILL after the grace period
-(default 5 s). Output goes to `<logDir>/<id>@<version>.log` when a log dir is
+group. Stopping a version, by any route (stop, update, rollback, remove,
+restarting an exited version, `close()`), sends SIGTERM to the group, waits
+for the group to empty or the grace period (default 5 s) to end, then sends
+SIGKILL to the group regardless, so helpers that ignore SIGTERM or outlive the
+main process do not survive it. A version whose main process exited on its own
+keeps its group id until that group is reaped. After `close()` starts, nothing
+starts any more. Output goes to `<logDir>/<id>@<version>.log` when a log dir is
 configured, and is discarded otherwise.
 
 ## Known gaps vs the port
