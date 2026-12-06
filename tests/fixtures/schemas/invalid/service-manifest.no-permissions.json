@@ -1,0 +1,13 @@
+{
+  "manifestVersion": 1,
+  "id": "search-tavily",
+  "name": "Tavily search",
+  "kind": "adapter",
+  "version": "0.1.0",
+  "licence": "proprietary",
+  "upstream": { "name": "Tavily" },
+  "implements": [{ "port": "search", "contractVersion": "1.0.0" }],
+  "capabilities": [],
+  "namespaces": [],
+  "health": { "endpoint": "/healthz" }
+}

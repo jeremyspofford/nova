@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "github-issues",
+  "name": "GitHub issues",
+  "kind": "mcp-server",
+  "version": "0.3.0",
+  "description": "GitHub issues and PRs as tools.",
+  "permissions": {
+    "files": { "read": [], "write": [] },
+    "network": { "egress": ["api.github.com"] },
+    "secrets": { "scope": ["github/token"] }
+  },
+  "namespaceScope": [{ "namespace": "personal", "mode": "read-write" }],
+  "source": { "type": "git", "location": "https://github.com/example/github-issues-mcp", "trust": "unverified" }
+}

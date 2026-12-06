@@ -1,1 +1,16 @@
-{}
+{
+  "errors/errors": "1.0.0",
+  "errors/result": "1.0.0",
+  "events/base-events": "1.0.0",
+  "events/envelope": "1.0.0",
+  "events/known": "1.0.0",
+  "ports/primitives": "1.0.0",
+  "schemas/common": "1.0.0",
+  "schemas/journal-entry": "1.0.0",
+  "schemas/memory-record": "1.0.0",
+  "schemas/nova-error": "1.0.0",
+  "schemas/package-manifest": "1.0.0",
+  "schemas/run": "1.0.0",
+  "schemas/service-manifest": "1.0.0",
+  "schemas/skill-manifest": "1.0.0"
+}

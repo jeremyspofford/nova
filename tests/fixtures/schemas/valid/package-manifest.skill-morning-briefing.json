@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "morning-briefing",
+  "name": "Morning briefing",
+  "kind": "skill",
+  "version": "1.2.0",
+  "description": "Weather, calendar, news and inbox in one push each morning.",
+  "licence": "MIT",
+  "permissions": {
+    "files": { "read": [], "write": [] },
+    "network": { "egress": ["api.open-meteo.com"] },
+    "secrets": { "scope": [] }
+  },
+  "namespaceScope": [{ "namespace": "personal", "mode": "read" }],
+  "source": { "type": "agentskills", "location": "https://agentskills.io/skills/morning-briefing", "trust": "community" },
+  "integrity": { "algorithm": "sha256", "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+  "signature": { "algorithm": "ed25519", "keyId": "SHA256:Zm9vYmFy", "value": "c2lnbmF0dXJl", "signedAt": "2026-12-01T09:00:00Z" }
+}

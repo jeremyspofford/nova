@@ -1,0 +1,16 @@
+{
+  "frontmatter": {
+    "name": "morning-briefing",
+    "description": "Builds the morning briefing: weather, today's calendar, top news and inbox highlights. Use when asked for the morning briefing or at the scheduled 07:30 push.",
+    "license": "MIT",
+    "compatibility": "Needs network access to a weather API.",
+    "metadata": { "author": "nova", "version": "1.2.0" },
+    "allowed-tools": "Read WebFetch"
+  },
+  "permissions": {
+    "files": { "read": [], "write": [] },
+    "network": { "egress": ["api.open-meteo.com"] },
+    "secrets": { "scope": [] }
+  },
+  "namespaceScope": [{ "namespace": "personal", "mode": "read" }]
+}

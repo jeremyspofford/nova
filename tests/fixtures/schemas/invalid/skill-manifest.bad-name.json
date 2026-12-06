@@ -1,0 +1,9 @@
+{
+  "frontmatter": { "name": "Morning--Briefing", "description": "Builds the morning briefing." },
+  "permissions": {
+    "files": { "read": [], "write": [] },
+    "network": { "egress": [] },
+    "secrets": { "scope": [] }
+  },
+  "namespaceScope": []
+}

@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 1,
+  "id": "search-searxng",
+  "name": "SearXNG search",
+  "kind": "adapter",
+  "version": "0.1.0",
+  "licence": "AGPL-3.0-only",
+  "upstream": { "name": "SearXNG", "version": "2026.11.30", "url": "https://github.com/searxng/searxng" },
+  "implements": [{ "port": "search", "contractVersion": "1.0.0" }],
+  "capabilities": [
+    { "name": "search.search", "optional": false, "supported": true },
+    { "name": "search.extract", "optional": true, "supported": false, "note": "SearXNG returns results, not page content; Crawl4AI covers extract." }
+  ],
+  "permissions": {
+    "files": { "read": [], "write": [] },
+    "network": { "egress": ["searxng:8080"] },
+    "secrets": { "scope": [] }
+  },
+  "namespaces": [
+    { "namespace": "personal", "mode": "read" },
+    { "namespace": "vividcloud", "mode": "read" }
+  ],
+  "health": { "endpoint": "/healthz", "intervalSeconds": 30, "timeoutMs": 2000 }
+}
