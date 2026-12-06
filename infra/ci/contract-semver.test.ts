@@ -94,6 +94,15 @@ describe("required members added to interfaces and object types", () => {
     const b = `export interface A {\n    y: string;\n    x: string;\n}\n`;
     expect(addedRequiredMembers(a, b)).toEqual([]);
   });
+  it("treats required members of a newly added type as additive", () => {
+    const before = `export interface Manifest {\n    id: string;\n}\n`;
+    const optionalUse = `export interface RunSpec {\n    command: string;\n    args: {\n        value: string;\n    };\n}\nexport interface Manifest {\n    id: string;\n    run?: RunSpec;\n}\n`;
+    expect(addedRequiredMembers(before, optionalUse)).toEqual([]);
+    const requiredUse = optionalUse.replace("run?: RunSpec;", "run: RunSpec;");
+    expect(addedRequiredMembers(before, requiredUse)).toEqual(["run: RunSpec;"]);
+    const inlineOptional = `export interface Manifest {\n    id: string;\n    run?: {\n        command: string;\n    };\n}\n`;
+    expect(addedRequiredMembers(before, inlineOptional)).toEqual([]);
+  });
   it("treats an added exported type at top level as additive", () => {
     expect(addedRequiredMembers(PORT_V1, PORT_ADDED)).toEqual([]);
   });

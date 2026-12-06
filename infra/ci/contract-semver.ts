@@ -100,18 +100,21 @@ function openedKind(line: string, parent: BlockKind | undefined): BlockKind {
  * different interfaces counts as two different members, and reordering does
  * not read as a change. `memberOf` is the kind of the innermost block.
  */
-export function entries(snapshot: string): { key: string; line: string; memberOf: BlockKind | undefined }[] {
-  const out: { key: string; line: string; memberOf: BlockKind | undefined }[] = [];
+export function entries(
+  snapshot: string,
+): { key: string; context: string; line: string; memberOf: BlockKind | undefined }[] {
+  const out: { key: string; context: string; line: string; memberOf: BlockKind | undefined }[] = [];
   const stack: { opener: string; kind: BlockKind }[] = [];
   for (const raw of snapshot.split("\n")) {
     const t = raw.trim();
     if (!t) continue;
+    const context = stack.map((b) => b.opener).join(" > ");
     if (isCommentLine(t)) {
-      out.push({ key: `${stack.map((b) => b.opener).join(" > ")} | ${t}`, line: t, memberOf: undefined });
+      out.push({ key: `${context} | ${t}`, context, line: t, memberOf: undefined });
       continue;
     }
     const memberOf = stack.at(-1)?.kind;
-    out.push({ key: `${stack.map((b) => b.opener).join(" > ")} | ${t}`, line: t, memberOf });
+    out.push({ key: `${context} | ${t}`, context, line: t, memberOf });
     let popped: BlockKind | undefined;
     for (const ch of t) {
       if (ch !== "}") break;
@@ -132,10 +135,19 @@ function isRequiredMember(line: string): boolean {
 /**
  * Lines added inside an interface or object type (at any depth) that declare
  * a required member. Each one breaks every implementer of that type.
+ *
+ * Only blocks that already existed on the base count: the members of a newly
+ * added type break nobody (nothing implements it yet). If the new type is
+ * then used as a required member of an existing type, that member line is
+ * itself flagged.
  */
 export function addedRequiredMembers(before: string, after: string): string[] {
   const counts = new Map<string, number>();
-  for (const e of entries(before)) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+  const contexts = new Set<string>();
+  for (const e of entries(before)) {
+    counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+    contexts.add(e.context);
+  }
   const added: string[] = [];
   for (const e of entries(after)) {
     const n = counts.get(e.key) ?? 0;
@@ -143,6 +155,7 @@ export function addedRequiredMembers(before: string, after: string): string[] {
       counts.set(e.key, n - 1);
       continue;
     }
+    if (!contexts.has(e.context)) continue; // inside a block that is new in this change
     if ((e.memberOf === "interface" || e.memberOf === "object") && isRequiredMember(e.line)) added.push(e.line);
   }
   return added;
