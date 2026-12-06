@@ -29,14 +29,23 @@ The Beelink mini PC is the always-on hub.
 - Edit a file by hand and Nova picks it up on the next read/search/scan (change is
   detected by content hash). A file Nova cannot parse is reported by
   `POST /api/memory/scan`, is not served, and is never deleted.
-- Removing a file by hand deletes that memory everywhere (indexes, tombstone, and any
-  copies named for it, see below).
-- Moving a file by hand (say to another month folder) is a move: the record follows
-  its id to the new path. Two files with one id are a duplicate: the second is
+- Nova writes new memories in the layout above, but a memory is any file named
+  `<id>.md` inside its namespace's folder, at any depth. Its namespace is the one its
+  `provenance` names (a child namespace's folder, `taxes/2026/`, lies inside its
+  parent's, so the folder alone cannot say); a file outside that namespace's folder
+  is reported and not served, and never deleted.
+- Moving or renaming by hand is never a deletion while a file named `<id>.md` is
+  left anywhere under the memory root: the record follows the first one Nova finds
+  (`personal/archive/<id>.md`, a year folder renamed to `2026-old`, ...). An update
+  writes it where it now sits. Two files with one id are a duplicate: the second is
   reported and not served. `read`, `write` and `delete` of an id Nova has not seen
   yet look for `<id>.md` in the caller's folders, so no scan is needed first.
-- `.md` files outside the layout are reported and not served (by count in the logs;
-  only `scan` names them). Symbolic links are never followed at any depth: a linked
+- Removing a file by hand (or renaming it so no `<id>.md` is left, e.g. to
+  `<id>.backup.md`) deletes that memory from Nova (indexes, tombstone) and **removes
+  no file**: a copy you kept, `<id>.backup.md` or a sync conflict copy, stays yours.
+  Only a delete you or an agent ask for removes copies (see below).
+- `.md` files that are not named `<id>.md` (notes, copies) are reported and not
+  served (by count in the logs; only `scan` names them). Symbolic links are never followed at any depth: a linked
   namespace, year or month folder, or a linked file, is reported by `scan` and
   nothing behind it is served, written or deleted.
 - `search` and `scan` are reserved: they are route words of the hub API
@@ -76,6 +85,12 @@ An update (`POST /api/memory` with `id`, or `write` with `id` through the port):
   memory came from, which an edit does not change. The edit is recorded on the record
   as `lastEdit: { at, author, source }`, the latest one only. An edit made by hand in
   the file is not attributed (Nova cannot know who); `updatedAt` still moves.
+  `updatedAt` is the write's own clock reading (Nova sets the file's modified time to
+  it) and is never before `provenance.createdAt`.
+- **is refused while the file has a problem**: if the file cannot be parsed (say a
+  hand edit broke its frontmatter), an update answers 409 `conflict` and writes
+  nothing, because it could not keep the provenance or the extra frontmatter keys
+  it cannot read. Fix the file by hand first.
 - **merges**: `title`, `tags` and `observedAt` left out are kept. Through the API,
   `null` clears one; through the port, `clear: ["title", "tags", "observedAt"]`. A
   given `observedAt` replaces the old one. The body is always replaced.
@@ -102,6 +117,10 @@ In-process writers (chat, agents) set their own provenance through the port.
 | `.tmp/` | Temp files for atomic writes (write, fsync, rename). A failed write removes its temp file; `open()` empties the folder; a deletion removes any temp file for its id. |
 
 ## Deletion is checked, not assumed
+
+This section is about a delete you or an agent ask for (`delete()`, `DELETE
+/api/memory/<id>`). A memory whose file you removed by hand removes nothing more
+(see above).
 
 `delete()` writes a tombstone (`deleting`, targets `store` and `index`) and from
 that moment the record is not served. The `store` target confirms only after every
@@ -133,6 +152,19 @@ memory:
 
 So: if a deletion must be complete, check those folders; Nova cannot.
 
+### Known limitation: a name you chose outlives the memory
+
+Ids Nova generates (`m-<time>-<random>`) say nothing. But a memory file you make by
+hand is named by you, and its id is that name (`personal/notes/pin-for-bank.md` is
+id `pin-for-bank`). After the memory is deleted, that name stays in places that are
+kept on purpose: `.tombstones/pin-for-bank.json` (which keeps a restored file
+hidden), journal lines (`ref.id`, and `ref.path` while the file existed), and the
+`memory.written` / `memory.deleted` events. ADR 0001 says it: what stays behind
+after deletion is identifiers, and "a path is a name the owner or agent chose, so a
+writer that names files after their content would leak through it". Storing a keyed
+hash instead of a hand-chosen id there is not done yet. Until it is: **do not put
+anything secret in a memory's file name.**
+
 ## The journal is history, not truth
 
 A change is reported as failed only if it did not land. If the journal cannot be
@@ -161,8 +193,9 @@ write or deletion by them, `system` otherwise (devices, services, changes found 
 disk); the full author of an edit is the record's `lastEdit`. There is no text field: the schema is closed and every string is a bounded
 identifier, and the store validates each line before appending it. Never add a
 title, tag, excerpt or body to a journal line; history of what a memory *said* is
-not kept anywhere once it is deleted. Memory file names are the id, so the path
-carries nothing the owner wrote.
+not kept anywhere once it is deleted. Memory files Nova writes are named by
+a generated id, so their path carries nothing the owner wrote; a file you named by
+hand carries your name (see the known limitation above).
 
 ## Indexes
 

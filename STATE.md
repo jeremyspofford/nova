@@ -68,6 +68,17 @@ torn-line check before every append. Logs count notes, never name them. Reserved
 `search`/`scan`; CRLF normalised; namespace refusal 403. Semver checker ignores
 top-level import lines. Left as-is: O(N) walk per request.
 
+### PR #5 review 3 fixes (2026-12-06)
+
+Hand move/rename never deletes: a vanished file is followed to any `<id>.md` under
+the root; a vanished-file deletion removes no file (copies stay); only owner/agent
+delete removes copies. A memory is any `<id>.md` in its namespace's folder; its
+namespace is the one its provenance names (scans enforce the boundary, so a child
+`taxes/2026` never sees `taxes`). Update of a problem file = 409, nothing written.
+updatedAt = write clock (file mtime set), never before createdAt. Semver checker
+compares import bindings (module, name, alias). Hand-chosen ids outliving deletion:
+documented as a known limitation (README), not changed.
+
 ## Done (Phase 0)
 
 - Contracts (versions in `contracts/versions.json`):

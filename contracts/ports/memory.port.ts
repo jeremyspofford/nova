@@ -63,6 +63,9 @@
 //   returns its tombstone again (idempotent).
 // - A file for a deleted record that comes back (e.g. restored from an old
 //   backup) stays hidden and is reported by scan(), never resurrected.
+// - All of the above is for a delete() the owner or an agent asks for. A
+//   record whose file was removed by hand is deleted everywhere Nova derives
+//   it (tombstone, indexes) and no file is removed: copies stay the owner's.
 //
 // Files that cannot be read
 // - Only "no such file" means a file is gone. A folder or file that exists
@@ -80,8 +83,12 @@
 // Hand-edited files
 // - When the owner edits, adds or removes a file directly, the next read(),
 //   list(), search() or scan() reflects the file and updates the indexes.
-//   A file moved by hand (same id, new path) is followed, not deleted; two
-//   files for one id are a problem reported by scan().
+//   A file moved or renamed by hand is followed, not deleted, while a file
+//   named <id>.md is left anywhere under the memory root; two files for one
+//   id are a problem reported by scan(). A record's namespace is the one its
+//   provenance names, and its file must be inside that namespace's folder.
+//   An update of a record whose file cannot be parsed is NovaConflictError
+//   and writes nothing.
 //   A file that cannot be parsed is reported by scan(), never deleted and
 //   never served from stale index content.
 //

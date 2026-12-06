@@ -340,17 +340,7 @@ describe("deletion sweeps every copy named for the record", () => {
     expect(holding("SECRET-conflict")).toEqual([]);
   });
 
-  it("a file removed by hand also takes its conflict copies with it", async () => {
-    const { store } = await openStore();
-    const w = await store.write(PERSONAL, { namespace: "personal", body: "SECRET-hand", provenance: provenance("personal") });
-    const rec = w.ok ? w.value : undefined!;
-    const conflict = fileOf(rec.path).replace(".md", ".sync-conflict-20261206-120000-ABCDEFG.md");
-    writeFileSync(conflict, readFileSync(fileOf(rec.path)));
-    rmSync(fileOf(rec.path));
-    const scan = await store.scan(PERSONAL);
-    expect(scan.ok && scan.value.removed).toEqual([rec.id]);
-    expect(holding("SECRET-hand")).toEqual([]);
-  });
+  // A file removed by hand removes nothing else (review 3): see memory-store-review3.test.ts.
 });
 
 describe("logs never name a note", () => {

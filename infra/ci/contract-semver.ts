@@ -20,7 +20,9 @@
 // that type stops compiling, or an `abstract` member added to an existing
 // abstract class, which every subclass must then implement. Optional members
 // (`name?:`, `name?(`), comments and JSDoc (added, edited or removed), and
-// concrete members added to a class body stay additive.
+// concrete members added to a class body stay additive. Imports are compared
+// as (module, imported name, local name) bindings: a binding removed,
+// retargeted or re-aliased is breaking; new or regrouped bindings are not.
 //
 // Deprecating a module: put this block at the very top of the contract file,
 // directly above the first exported declaration:
@@ -121,24 +123,90 @@ export function entries(snapshot: string): Entry[] {
   return out;
 }
 
+/** One name an import statement brings in: where from, the name there, and the name here. */
+export interface ImportBinding {
+  module: string;
+  imported: string; // "*" for `import * as x`, "default" for `import x`
+  local: string;
+}
+
+const IMPORT_STATEMENT = /^[ \t]*import\s+(?:type\s+)?([\s\S]*?)\s+from\s+(["'])([^"']+)\2\s*;?[ \t]*$|^[ \t]*import\s+(["'])([^"']+)\4\s*;?[ \t]*$/gm;
+
+/**
+ * Splits a snapshot into its top-level import bindings and the rest of the
+ * text (the declarations). Imports may span lines; `type` modifiers (on the
+ * statement or one name) do not change a binding.
+ */
+export function splitImports(snapshot: string): { bindings: ImportBinding[]; rest: string } {
+  const bindings: ImportBinding[] = [];
+  const rest = snapshot.replace(IMPORT_STATEMENT, (_m, clause: string | undefined, _q, from: string | undefined, _q2, bare: string | undefined) => {
+    if (clause === undefined) {
+      bindings.push({ module: bare!, imported: "", local: "" }); // side-effect import
+      return "";
+    }
+    const module = from!;
+    let c = clause.trim();
+    const ns = /^(?:([\w$]+)\s*,\s*)?\*\s+as\s+([\w$]+)$/.exec(c);
+    if (ns) {
+      if (ns[1]) bindings.push({ module, imported: "default", local: ns[1] });
+      bindings.push({ module, imported: "*", local: ns[2]! });
+      return "";
+    }
+    const def = /^([\w$]+)\s*(?:,\s*([\s\S]*))?$/.exec(c);
+    if (def && !c.startsWith("{")) {
+      bindings.push({ module, imported: "default", local: def[1]! });
+      c = (def[2] ?? "").trim();
+    }
+    const named = /^\{([\s\S]*)\}$/.exec(c);
+    if (named) {
+      for (const part of named[1]!.split(",")) {
+        const t = part.trim().replace(/^type\s+/, "");
+        if (!t) continue;
+        const m = /^([\w$]+|"[^"]*"|'[^']*')(?:\s+as\s+([\w$]+))?$/.exec(t);
+        if (m) bindings.push({ module, imported: m[1]!, local: m[2] ?? m[1]! });
+        else bindings.push({ module, imported: t, local: t }); // unparsed: compared as written
+      }
+    }
+    return "";
+  });
+  return { bindings, rest };
+}
+
+const bindingKey = (b: ImportBinding) => `${b.module}\u0000${b.imported}\u0000${b.local}`;
+const describeBinding = (b: ImportBinding) =>
+  b.imported === ""
+    ? `import "${b.module}"`
+    : b.imported === "*"
+      ? `import * as ${b.local} from "${b.module}"`
+      : b.imported === "default"
+        ? `import ${b.local} from "${b.module}"`
+        : `import { ${b.imported === b.local ? b.imported : `${b.imported} as ${b.local}`} } from "${b.module}"`;
+
 /**
  * Declaration lines of `before` missing from `after`, compared per block (the
  * entries() key: enclosing block chain + trimmed line, as a multiset). A line
  * that moves to another block counts as removed; reordering inside one block
  * does not. Comment and JSDoc lines never count: editing them is additive.
- * Top-level `import` lines never count either: an import is not part of the
- * module's API (a type that stops being available shows up as a change in
- * the declarations that use it), and adding a name to an existing import
- * rewrites its line.
+ *
+ * Top-level imports are compared as bindings (module, imported name, local
+ * name), not as lines: a binding of `before` that is not in `after` (removed,
+ * retargeted to another module, or aliased differently) is a removal,
+ * reported as `import { Name } from "module"`. New bindings, and the same
+ * bindings regrouped, reordered or reformatted, are not: adding a name to an
+ * existing import rewrites its line without changing what any name means.
  */
 export function removedLines(before: string, after: string): string[] {
-  const counts = new Map<string, number>();
-  for (const e of entries(after)) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+  const b = splitImports(before);
+  const a = splitImports(after);
+  const have = new Set(a.bindings.map(bindingKey));
   const removed: string[] = [];
-  for (const e of entries(before)) {
+  for (const binding of b.bindings) if (!have.has(bindingKey(binding))) removed.push(describeBinding(binding));
+  const counts = new Map<string, number>();
+  for (const e of entries(a.rest)) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
+  for (const e of entries(b.rest)) {
     const n = counts.get(e.key) ?? 0;
     if (n > 0) counts.set(e.key, n - 1);
-    else if (!e.comment && !(e.context === "" && /^import\s/.test(e.line))) removed.push(e.line);
+    else if (!e.comment) removed.push(e.line);
   }
   return removed;
 }
@@ -167,6 +235,8 @@ const MODIFIERS = /^((public|protected|private|static|override|readonly|accessor
 export function addedRequiredMembers(before: string, after: string): string[] {
   const counts = new Map<string, number>();
   const contexts = new Set<string>();
+  before = splitImports(before).rest;
+  after = splitImports(after).rest;
   for (const e of entries(before)) {
     counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
     contexts.add(e.context);

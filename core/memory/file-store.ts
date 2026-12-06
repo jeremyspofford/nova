@@ -3,7 +3,9 @@
 //
 // On disk (all under one memory root):
 //
-//   <root>/<namespace path>/<yyyy>/<mm>/<id>.md            one file per record (the truth)
+//   <root>/<namespace path>/<yyyy>/<mm>/<id>.md            one file per record (the truth);
+//                                                           where Nova writes; a record moved by hand may sit
+//                                                           anywhere inside its namespace's folder
 //   <root>/.journal/<device>/<agent>/<project>/<date>.jsonl  append-only journal (journal.ts)
 //   <root>/.tombstones/<id>.json                            deletion tombstones (no content)
 //   <root>/.tmp/                                            temp files for atomic writes (emptied on open)
@@ -31,8 +33,16 @@
 // the id is not known yet (a file added or moved by hand) looks for
 // <id>.md in the scope's folders.
 //
-// Deletion is real and checked: the "store" target of a deletion is
-// confirmed only after a search of the record's whole namespace folder finds
+// A record's namespace is the one its provenance names, not the folder: a
+// child namespace's folder lies inside its parent's. Scans report and serve
+// each record to its own namespace only.
+//
+// A file gone from its path is a move while a file named <id>.md is left
+// anywhere under the root, and otherwise a deletion that removes no file
+// (the owner removed it; copies they kept stay theirs).
+//
+// Deletion asked for through delete() is real and checked: the "store"
+// target is confirmed only after a search of the record's whole namespace folder finds
 // no file for the id (<id>.md, or a copy named <id>.<anything>.md such as a
 // Syncthing conflict copy), no folder in it was unreadable, and no temp file
 // for it is left in .tmp/. A deletion that
@@ -149,6 +159,27 @@ export function parseLayout(rel: string): { namespace: string; id: string; path:
   const namespace = seg.slice(0, -3).join("/");
   if (!validId(id) || !NAMESPACE.test(namespace)) return null;
   return { namespace, id, path: `${yyyy}/${mm}/${file}` };
+}
+
+/** The record id a root-relative path names (<id>.md, a valid id), or null. `<id>.<anything>.md` is a copy, never a record. */
+export function fileId(rel: string): string | null {
+  const name = basename(rel);
+  if (!name.endsWith(".md")) return null;
+  const id = name.slice(0, -3);
+  return validId(id) ? id : null;
+}
+
+/**
+ * The namespace a file's folders say it is in, used for a file whose own
+ * frontmatter cannot say (it cannot be parsed, or is not a memory): the
+ * layout's namespace for <ns>/<yyyy>/<mm>/<file>, otherwise the folder it is
+ * in when that is a namespace name. "" when there is none (a file at the root).
+ */
+export function folderNamespace(rel: string): string {
+  const layout = parseLayout(rel);
+  if (layout) return layout.namespace;
+  const dir = rel.includes("/") ? dirname(rel) : "";
+  return NAMESPACE.test(dir) ? dir : "";
 }
 
 /** A short excerpt of body around the first match of the query (literal first, then any word). */
@@ -345,6 +376,10 @@ export class FileMemoryStore implements MemoryPort {
       if (entry.namespace !== input.namespace) {
         return err(new NovaConflictError(`memory ${input.id} is in namespace "${entry.namespace}"; moving it to "${input.namespace}" is not supported`));
       }
+      if (entry.problem || !entry.record) {
+        // Its provenance and extra frontmatter cannot be read, so an update would replace or drop them.
+        return err(new NovaConflictError(`the file for memory ${input.id} (${entry.rel}) has a problem: ${entry.problem ?? "it cannot be read"}; fix it by hand first, then update it`));
+      }
       if (input.expectedContentSha256 !== undefined && input.expectedContentSha256 !== entry.sha) {
         return err(new NovaConflictError(`memory ${input.id} has changed since it was read (its file was edited); read it again and retry`));
       }
@@ -385,17 +420,19 @@ export class FileMemoryStore implements MemoryPort {
       return err(new NovaInvalidInputError(`a memory file is at most ${sizeName(this.#maxBytes)}`, [{ path: "/body", message: `the memory file would be larger than ${sizeName(this.#maxBytes)}` }]));
     }
     const candidate = this.#record(rel, id, input.namespace, text, fields, now);
+    candidate.updatedAt = laterOf(now, input.provenance.createdAt);
     const valid = this.#o.validate.record(candidate);
     if (!valid.ok) return err(valid.error);
 
     // Nothing has changed until this rename lands; if it fails, the old file
     // stays, the temp file is removed, and the caller hears the failure.
     const abs = join(this.#o.root, rel);
-    await this.#atomicWrite(rel, text);
+    // The file's mtime is this write's clock reading, so updatedAt read back after a restart is the same.
+    await this.#atomicWrite(rel, text, now);
     // From here on the write has landed: it is reported as done whatever
     // happens to the index, the journal or the bus (each is repaired or logged).
     const st = await stat(abs).catch(() => null);
-    const record: LiveMemoryRecord = { ...candidate, updatedAt: (st?.mtime ?? this.#now()).toISOString() };
+    const record: LiveMemoryRecord = candidate;
     const entry: FileEntry = { rel, namespace: input.namespace, id, sig: st ? sigOf(st) : "", sha: record.contentSha256!, record, extra };
     this.#files.set(rel, entry);
     this.#byId.set(id, rel);
@@ -406,18 +443,17 @@ export class FileMemoryStore implements MemoryPort {
   }
 
   #record(rel: string, id: string, namespace: string, text: string, f: { title?: string | undefined; tags?: string[] | undefined; body: string; provenance: unknown; lastEdit?: unknown }, mtime: Date): LiveMemoryRecord {
-    const layout = parseLayout(rel)!;
     return {
       id,
       namespace,
-      path: layout.path,
+      path: rel.slice(namespace.length + 1),
       ...(f.title !== undefined && f.title !== "" ? { title: f.title } : {}),
       body: f.body,
       ...(f.tags !== undefined && f.tags.length > 0 ? { tags: f.tags } : {}),
       contentSha256: sha256(text),
       provenance: f.provenance as LiveMemoryRecord["provenance"],
       ...(f.lastEdit !== undefined ? { lastEdit: f.lastEdit as MemoryEdit } : {}),
-      updatedAt: mtime.toISOString(),
+      updatedAt: laterOf(mtime, (f.provenance as { createdAt?: unknown } | null)?.createdAt),
       deletion: { state: "active" },
     };
   }
@@ -434,7 +470,7 @@ export class FileMemoryStore implements MemoryPort {
   async #find(scope: MemoryScope, id: string): Promise<FileEntry | undefined> {
     if (typeof id !== "string" || !validId(id) || this.#hidden(id)) return undefined;
     const known = this.#byId.get(id);
-    if (known !== undefined && inNamespaces(parseLayout(known)!.namespace, scope.namespaces)) {
+    if (known !== undefined && inNamespaces(this.#files.get(known)?.namespace ?? "", scope.namespaces)) {
       await this.#refreshFile(known); // a vanished file is followed to where it moved, or becomes a deletion
     }
     if (this.#byId.get(id) === undefined && !this.#hidden(id)) {
@@ -523,6 +559,11 @@ export class FileMemoryStore implements MemoryPort {
    */
   async #removeStoreCopies(tomb: DeletedMemoryRecord): Promise<boolean> {
     const id = tomb.id;
+    if (removedOnDisk(tomb)) {
+      // The owner (or a sync peer) removed the file; Nova removes nothing more. Copies stay theirs.
+      this.#forget(id);
+      return (await this.#sweepTemp(id)) === 0;
+    }
     let found: Located;
     try {
       found = await this.#locate(id, [tomb.namespace], { copies: true });
@@ -642,18 +683,21 @@ export class FileMemoryStore implements MemoryPort {
       for (const rel of files) {
         report.files++;
         seen.add(rel);
-        const layout = parseLayout(rel);
-        if (!layout) {
+        const id = fileId(rel);
+        if (id === null) {
           const stem = basename(rel).slice(0, -".md".length);
+          if (!rel.endsWith(".md")) continue;
           if (RESERVED_IDS.has(stem)) {
             this.#problems.set(rel, { file: rel, problem: `the name "${stem}" is reserved by the hub API (/api/memory/${stem}), so no memory can use it; give the file and its id another name` });
-          } else if (rel.endsWith(".md")) {
-            this.#problems.set(rel, { file: rel, problem: "not in the memory layout <namespace>/<yyyy>/<mm>/<id>.md, so not served" });
+          } else {
+            // Includes <id>.<anything>.md: a copy named for a memory (a backup, a sync conflict) is kept as it is, never served.
+            this.#problems.set(rel, { file: rel, problem: 'not a memory file name (<id>.md, where the id is letters, digits, "-" and "_"), so not served; a copy named <id>.<anything>.md is kept as it is' });
           }
           continue;
         }
         const changed = await this.#refreshFile(rel, announce);
-        if (changed) report.changed.push(layout.id);
+        const now = this.#files.get(rel);
+        if (changed && now?.record && inArea(now.namespace)) report.changed.push(id);
       }
     }
     for (const entry of [...this.#files.values()]) {
@@ -663,14 +707,16 @@ export class FileMemoryStore implements MemoryPort {
       if (await this.#fileGone(entry)) report.removed.push(entry.id);
     }
     for (const f of this.#files.values()) if (f.problem && inArea(f.namespace)) report.problems.push({ file: f.rel, problem: f.problem });
-    for (const p of this.#problems.values()) if (within(p.file)) report.problems.push(p);
+    // A file is reported to the namespace it belongs to, not to every caller whose folder it sits in (a child namespace's folder lies inside its parent's).
+    for (const p of this.#problems.values()) if (within(p.file) && inArea(folderNamespace(p.file))) report.problems.push(p);
     for (const [k, p] of this.#unreadable) if (within(k)) report.problems.push(p);
     return report;
   }
 
   /** Re-reads one file if its stat moved. Returns true when it became a new or changed live record. */
   async #refreshFile(rel: string, announce = true): Promise<boolean> {
-    const layout = parseLayout(rel)!;
+    const id = fileId(rel)!;
+    const guess = folderNamespace(rel);
     const abs = join(this.#o.root, rel);
     const prev = this.#files.get(rel);
     const where = await pathState(this.#o.root, rel);
@@ -697,16 +743,16 @@ export class FileMemoryStore implements MemoryPort {
     const fail = async (problem: string, sha = ""): Promise<false> => {
       if (prev?.record) await this.#indexRemove(prev.id);
       if (prev?.record && announce) await this.#journalLine(prev.namespace, "memory.unreadable", prev.id, rel);
-      this.#files.set(rel, { rel, namespace: layout.namespace, id: layout.id, sig, sha, extra: [], problem });
-      if (!this.#byId.has(layout.id)) this.#byId.set(layout.id, rel);
+      this.#files.set(rel, { rel, namespace: guess, id, sig, sha, extra: [], problem });
+      if (!this.#byId.has(id)) this.#byId.set(id, rel);
       return false;
     };
 
-    const tomb = this.#tombstones.get(layout.id);
-    if (tomb || this.#badTombstones.has(layout.id)) {
+    const tomb = this.#tombstones.get(id);
+    if (tomb || this.#badTombstones.has(id)) {
       this.#files.delete(rel);
       const problem = !tomb
-        ? `the deletion record for this memory (.tombstones/${layout.id}.json) cannot be read; the file stays hidden`
+        ? `the deletion record for this memory (.tombstones/${id}.json) cannot be read; the file stays hidden`
         : tomb.deletion.state === "deleted"
           ? // A deleted record's file came back (an old backup, a sync peer): hidden, reported, not resurrected.
             `this memory was deleted on ${tomb.deletion.completedAt}; the file came back (e.g. from an old backup) and stays hidden`
@@ -736,27 +782,30 @@ export class FileMemoryStore implements MemoryPort {
       return false;
     }
 
-    const owner = this.#byId.get(layout.id);
+    const owner = this.#byId.get(id);
     if (owner !== undefined && owner !== rel && this.#files.get(owner)?.record) {
       // Two paths, one id: a genuine duplicate unless the other file is known to be gone; otherwise it moved here.
-      if ((await pathState(this.#o.root, owner)).kind !== "missing") return fail(`id ${layout.id} is already used by ${owner}`, sha);
+      if ((await pathState(this.#o.root, owner)).kind !== "missing") return fail(`id ${id} is already used by ${owner}`, sha);
       this.#files.delete(owner);
     }
     const parsed = parseMemoryFile(bytes.toString("utf8"));
     if (!parsed.ok) return fail(parsed.problem, sha);
-    if (parsed.file.id !== layout.id) return fail(`the frontmatter id does not match the file name "${layout.id}.md"`, sha);
+    if (parsed.file.id !== id) return fail(`the frontmatter id does not match the file name "${id}.md"`, sha);
+    // The record's namespace is the one its provenance names; the file must sit inside that namespace's folder.
+    // (A child namespace's folder lies inside its parent's, so the folder alone cannot say which.)
     const p = parsed.file.provenance as { namespace?: unknown } | null;
-    if (p === null || typeof p !== "object" || p.namespace !== layout.namespace) {
-      return fail(`provenance namespace is not "${layout.namespace}", the folder the file is in`, sha);
+    const ns = p !== null && typeof p === "object" && typeof p.namespace === "string" ? p.namespace : "";
+    if (!NAMESPACE.test(ns) || !rel.startsWith(`${ns}/`)) {
+      return fail("the namespace its provenance names is not a folder this file is in (a memory file stays inside its namespace's folder)", sha);
     }
-    const record = this.#record(rel, layout.id, layout.namespace, bytes.toString("utf8"), parsed.file, st.mtime);
+    const record = this.#record(rel, id, ns, bytes.toString("utf8"), parsed.file, st.mtime);
     record.contentSha256 = sha;
     const valid = this.#o.validate.record(record);
     // Name where the frontmatter is wrong, never what it says.
     if (!valid.ok) return fail(`the frontmatter does not match the memory record schema at ${issuePaths(valid.error)}`, sha);
 
-    this.#files.set(rel, { rel, namespace: layout.namespace, id: layout.id, sig, sha, record, extra: parsed.file.extra });
-    this.#byId.set(layout.id, rel);
+    this.#files.set(rel, { rel, namespace: ns, id, sig, sha, record, extra: parsed.file.extra });
+    this.#byId.set(id, rel);
     if (announce) {
       await this.#indexUpsert(record);
       await this.#journalLine(record.namespace, "memory.changed-on-disk", record.id, rel);
@@ -766,10 +815,14 @@ export class FileMemoryStore implements MemoryPort {
   }
 
   /**
-   * A catalogued file is no longer at its path. If a file for the same id is
-   * anywhere else under the root, the owner moved it: follow it, nothing is
-   * deleted. Otherwise it was removed: a deletion everywhere. Returns true
-   * for a deletion.
+   * A catalogued file is no longer at its path. If a file named <id>.md is
+   * anywhere else under the root (any folder, layout or not, outside
+   * dot-folders), the owner moved it: the first one found is followed and
+   * nothing is deleted (a move into another namespace's folder is reported,
+   * not served, not deleted). Otherwise it was removed: a deletion of the
+   * record everywhere Nova derives it (tombstone, indexes), which removes no
+   * file: copies named <id>.<anything>.md are the owner's and stay. Returns
+   * true for a deletion.
    */
   async #fileGone(entry: FileEntry): Promise<boolean> {
     this.#files.delete(entry.rel);
@@ -815,9 +868,9 @@ export class FileMemoryStore implements MemoryPort {
 
   /**
    * Root-relative paths of the regular files for an id under the given
-   * folders ("" is the whole root): by default <id>.md in the layout; with
-   * `copies`, every file named <id>.md or <id>.<anything>.md wherever it
-   * sits (what a deletion removes). Links are never followed or returned.
+   * folders ("" is the whole root): by default every file named <id>.md
+   * wherever it sits; with `copies`, also every <id>.<anything>.md (what a
+   * deletion the owner or an agent asked for removes). Links are never followed or returned.
    * Also returns the folders that could not be searched: a caller must not
    * take "not found" for "not there" while any is listed.
    */
@@ -828,10 +881,7 @@ export class FileMemoryStore implements MemoryPort {
     for (const dir of dirs) {
       const w = await walk(this.#o.root, dir, match);
       out.unreadable.push(...w.unreadable);
-      for (const rel of w.files) {
-        if (options.copies) out.files.push(rel);
-        else if (parseLayout(rel)?.id === id) out.files.push(rel);
-      }
+      out.files.push(...w.files);
     }
     return out;
   }
@@ -941,7 +991,7 @@ export class FileMemoryStore implements MemoryPort {
    * failure the temp file is removed before the error is passed on, so no
    * content is left behind in .tmp/ (open() empties .tmp/ too, for a crash).
    */
-  async #atomicWrite(rel: string, text: string): Promise<void> {
+  async #atomicWrite(rel: string, text: string, mtime?: Date): Promise<void> {
     // Never write through a link: every folder on the way must be a real folder under the root (or not exist yet).
     for (const dir of [".tmp", dirname(rel)]) {
       const where = await pathState(this.#o.root, dir);
@@ -956,6 +1006,7 @@ export class FileMemoryStore implements MemoryPort {
       const fh = await open(tmp, "wx", 0o600);
       try {
         await fh.writeFile(text, "utf8");
+        if (mtime) await fh.utimes(mtime, mtime);
         await fh.sync();
       } finally {
         await fh.close();
@@ -988,6 +1039,12 @@ export class FileMemoryStore implements MemoryPort {
   }
 }
 
+const removedOnDisk = (t: DeletedMemoryRecord) => t.deletion.requestedBy.kind === REMOVED_ON_DISK.kind && t.deletion.requestedBy.id === REMOVED_ON_DISK.id;
+/** The later of a time and an ISO timestamp (ignored when it is not one), as ISO. */
+function laterOf(at: Date, iso: unknown): string {
+  const other = typeof iso === "string" ? Date.parse(iso) : Number.NaN;
+  return new Date(Number.isNaN(other) ? at.getTime() : Math.max(at.getTime(), other)).toISOString();
+}
 const notFound = (id: string) => new NovaNotFoundError(`no memory with id "${id}"`);
 const unreadableError = (id: string, p: MemoryFileProblem) => new NovaUnavailableError(`memory ${id} cannot be read right now: ${p.file} ${p.problem}`);
 

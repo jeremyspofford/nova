@@ -42,9 +42,49 @@ describe("removedLines", () => {
     const before = `import type { Actor, Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n}\n`;
     const after = `import type { Actor, Source, Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n    source?: Source;\n}\n`;
     expect(removedLines(before, after)).toEqual([]);
-    // A declaration that changes because an imported type went away still counts.
+    // A declaration that changes because an imported type went away still counts, and so does the binding.
     const gone = `import type { Actor } from "./common.ts";\nexport interface A {\n    at: string;\n}\n`;
-    expect(removedLines(before, gone)).toEqual(["at: Timestamp;"]);
+    expect(removedLines(before, gone)).toEqual([`import { Timestamp } from "./common.ts"`, "at: Timestamp;"]);
+  });
+
+  describe("import bindings (module, imported name, local name)", () => {
+    const decl = `export interface A {\n    who: Actor;\n    src: Source;\n}\n`;
+    const v = (imp: string) => `${imp}\n${decl}`;
+    const check = (before: string, after: string, version: string) =>
+      semverProblems(side(before, "1.0.0"), side(after, version), false).join("\n");
+
+    it("swapping two aliases is breaking (patch bump, no ADR fails)", () => {
+      const before = v(`import type { Actor, Source } from "./common.ts";`);
+      const after = v(`import type { Actor as Source, Source as Actor } from "./common.ts";`);
+      expect(removedLines(before, after).length).toBeGreaterThan(0);
+      const p = check(before, after, "1.0.1");
+      expect(p).toMatch(/major bump/);
+      expect(p).toMatch(/ADR/);
+    });
+    it("retargeting an import to another module is breaking", () => {
+      const before = `import type { Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n}\n`;
+      const after = before.replace("./common.ts", "./other.ts");
+      expect(removedLines(before, after)).toEqual([`import { Timestamp } from "./common.ts"`]);
+      expect(check(before, after, "1.0.1")).toMatch(/major bump/);
+    });
+    it("a removed binding is breaking; a reordered or regrouped one is not", () => {
+      const before = v(`import type { Actor, Source } from "./common.ts";`);
+      expect(removedLines(before, v(`import type { Actor } from "./common.ts";`))).toEqual([`import { Source } from "./common.ts"`]);
+      expect(removedLines(before, v(`import type { Source, Actor } from "./common.ts";`))).toEqual([]);
+      expect(removedLines(before, v(`import type { Actor } from "./common.ts";\nimport type { Source } from "./common.ts";`))).toEqual([]);
+      expect(removedLines(before, v(`import type {\n    Source,\n    Actor,\n} from "./common.ts";`))).toEqual([]);
+    });
+    it("adding a binding is additive (minor bump, no ADR)", () => {
+      const before = v(`import type { Actor, Source } from "./common.ts";`);
+      const after = `import type { Actor, Source, Timestamp } from "./common.ts";\nimport type { Id } from "./ids.ts";\n${decl}export type T = Timestamp | Id;\n`;
+      expect(removedLines(before, after)).toEqual([]);
+      expect(check(before, after, "1.1.0")).toBe("");
+    });
+    it("namespace and default imports are bindings too", () => {
+      const before = v(`import * as C from "./common.ts";`);
+      expect(removedLines(before, v(`import * as C from "./other.ts";`))).toEqual([`import * as C from "./common.ts"`]);
+      expect(removedLines(before, v(`import * as C from "./common.ts";`))).toEqual([]);
+    });
   });
 
   it("treats an edited or removed comment as additive, not breaking", () => {
