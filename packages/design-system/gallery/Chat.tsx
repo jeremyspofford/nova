@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CircleAlert, CloudOff, Plus, RefreshCw, SquarePen } from "lucide-react";
 import {
   BackLink,
@@ -40,10 +41,13 @@ function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: stri
   );
 }
 
-/** Real events from this build (git, GitHub), times in ET on 2026-12-05. */
-function Conversation() {
+/**
+ * Real events from this build (git, GitHub), times in ET on 2026-12-05.
+ * `notices` sit after the messages, in the conversation's one scroll region.
+ */
+function Conversation({ notices }: { notices?: ReactNode }) {
   return (
-    <MessageList>
+    <MessageList notices={notices}>
       <Message from="nova" time="22:22" dateTime="2026-12-05T22:22">
         <p>Committed the design system to phase0/design-system: tokens, components and a gallery, with screenshots of three variants — Graphite, Linen and Deep Field.</p>
       </Message>
@@ -137,8 +141,7 @@ export function ChatScreen({
       return (
         <>
           {header("offline")}
-          <Notice icon={CloudOff}>The hub (Beelink) is not answering. Showing saved messages; anything you send is queued on this device until it is back.</Notice>
-          <Conversation />
+          <Conversation notices={<Notice icon={CloudOff}>The hub (Beelink) is not answering. Showing saved messages; anything you send is queued on this device until it is back.</Notice>} />
           {composer("Hub offline — messages are queued on this device", queuedOnDevice)}
         </>
       );
@@ -146,10 +149,13 @@ export function ChatScreen({
       return (
         <>
           {header("idle")}
-          <Notice tone="critical" icon={CircleAlert} action={<Button>Continue with Codex</Button>}>
-            Claude is not responding on the Dell.
-          </Notice>
-          <Conversation />
+          <Conversation
+            notices={
+              <Notice tone="critical" icon={CircleAlert} action={<Button>Continue with Codex</Button>}>
+                Claude is not responding on the Dell.
+              </Notice>
+            }
+          />
           {composer("Claude is not responding — messages wait until it is back", waitingForClaude)}
         </>
       );

@@ -131,3 +131,28 @@ ok   390x500 chat/ready, 12-line draft + "Not sent — the gallery is not connec
 ok   390x500 chat/hub-offline, 12-line draft + "Queued on this device until the hub is back": main 456px, conversation 149px (33%), field 137px, status lines in view · 1 scrolling [nova-message-list]
 ok   390x500 chat/service-down, 12-line draft + "Waiting on the hub until Claude responds": main 456px, conversation 143px (31%), field 137px, status lines in view · 1 scrolling [nova-message-list]
 ```
+
+
+## Review 2 of PR #8 (2026-12-06)
+
+The composer no longer shrinks (`flex: none`): notices live in the
+conversation's scroll region (`MessageList`'s and `StatePanel`'s `notices`),
+so the chat states put their notice after the messages. Re-run headed
+(Chromium 1255 under Xvfb): every gate passes.
+
+| Flow | CLS total | Interactions ≥16 ms | INP | Gate |
+|---|---|---|---|---|
+| chat-desktop | 0 | 12 | 16 ms | pass |
+| chat-phone | 0 | 14 | 16 ms | pass |
+| home-desktop | 0 | 3 | 16 ms | pass |
+| home-phone | 0 | 3 | 16 ms | pass |
+
+One scroll container: 216 checks, 0 failures. Live
+resize: 18 checks, 0 failures. Long drafts: 5
+checks, 0 failures. Short phones: 12 checks,
+0 failures.
+
+Headless Chromium reports 1392-1496 ms for Chat, desktop: the Enter keydown,
+with 0 ms of processing and 0 ms of input delay, all presentation delay
+(headless produced no frame for over a second). Headed, the same flow is
+16 ms. The console's perf.md has the same finding for its desktop send.

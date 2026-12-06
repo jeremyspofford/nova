@@ -17,15 +17,15 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 | `BackLink` | The link for `Header`'s `back`: a chevron and the place it goes back to ("Sessions"). A real `href`; `onClick` navigates in the app. |
 | `Orb` | The Nova mark: the owner's artwork, once per view. Glows (accent) only while listening/working. |
 | `SessionList`, `SessionRow` | Sessions grouped machine → agent → project, small live-status dot, quiet metadata on the right. With `fit`, as in the desktop sidebar, it never scrolls: it shows the selected and most recent sessions that fit, then an "All sessions" row that opens the full list as a page in the main surface. The selected session is never dropped: on a very short window it is shown alone, without its machine heading (and below 420px of height the sidebar drops the "Nova" wordmark to make room). A row's `statusLabel` replaces the dot's status word when the state is not known ("State unknown" while the hub is not answering). |
-| `MessageList`, `Message` | The conversation. No avatars: the owner's messages are right-aligned bubbles, Nova's are left-aligned text. Every message has a time. Code and file lists go in the quiet `panel`. With `onDelete`, a quiet Delete next to the time asks once, in place ("Delete for good?"); each of its buttons is named after its message ("Delete your message from 14:02") and described by the message's text. While the reader is at the bottom, `MessageList` stays there as the conversation grows and as the list itself resizes (a notice above it changes, the keyboard opens); only the reader scrolling up stops that. |
-| `Composer` | The message field. The placeholder says who receives it; the hint says the seat or why sending is queued. Enter sends, Shift+Enter is a new line (Enter while an input method is composing does not send). Without `onSend`, Send is disabled. `onSend` returns `"sent"`, `{ queued: note }` or `{ notSent: reason }`. On sent or queued only the text that was sent leaves the field, so anything typed while the send was pending stays exactly as typed (spaces and new lines included); if the owner changed the sent text itself while the send was pending (cleared and retyped it, pasted over it, edited inside it), the field is left untouched. Queued shows its note under the field. On `notSent` or an error the text stays and a "Not sent — <reason>" line says why, until the owner edits the draft. Sent text is removed as an edit, never by assigning the field's value: the caret stays where the owner left it, the browser's undo history is kept (Ctrl+Z brings the sent text back), and while an input method is composing nothing is touched until the composition ends. **Drafts** (see below): `draftKey`, and optionally a controlled `value` + `onDraftChange`. A long draft scrolls inside the field, which grows to at most 200px or 30% of the main area, and gives way first when the view is short (see "Layout"). Dictate (a mic button next to Send) shows only with `onDictate`: a button that does nothing is never shown. A `{ notSent, cause }` result is cleared by `clearNotSent(cause)` once its cause is over (the console clears "signed-out" lines when the owner signs in again); the text stays. |
-| `Choices` | One choice from a short list (radio buttons, a `legend`), each option with a status dot and words and one plain line (`detail`). An `unavailable` option can still be chosen, so its `detail` says why; whatever submits the choice must refuse it. |
+| `MessageList`, `Message` | The conversation. No avatars: the owner's messages are right-aligned bubbles, Nova's are left-aligned text. Every message has a time. Code and file lists go in the quiet `panel`. With `onDelete`, a quiet Delete next to the time asks once, in place ("Delete for good?"); each of its buttons is named after its message ("Delete your message from 14:02") and described by the message's text. While the reader is at the bottom, `MessageList` stays there as the conversation grows and as the list itself resizes (a notice changes, the keyboard opens); only the reader scrolling up stops that. `notices` (Notice elements) sit after the messages, in the same scroll region. Message text is plain: `.nova-message-body > p` keeps single line breaks (white-space: pre-wrap). Keyboard focus follows Delete: the confirming Delete when it opens, back to Delete after Keep or a refused delete, the next message (or the list) after a delete. |
+| `Composer` | The message field. The placeholder says who receives it; the hint says the seat or why sending is queued. Enter sends, Shift+Enter is a new line (Enter while an input method is composing does not send). Without `onSend`, Send is disabled. `onSend` returns `"sent"`, `{ queued: note }`, `{ notSent: reason }` or `{ unconfirmed: reason }` (it is not known whether the message arrived: "Not confirmed — <reason>", the text kept, never called "Not sent"). On sent or queued only the text that was sent leaves the field, so anything typed while the send was pending stays exactly as typed (spaces and new lines included); if the owner changed the sent text itself while the send was pending (cleared and retyped it, pasted over it, edited inside it), the field is left untouched. Queued shows its note under the field. On `notSent` or an error the text stays and a "Not sent — <reason>" line says why, until the owner edits the draft. Sent text is removed as an edit, never by assigning the field's value: the caret stays where the owner left it, the browser's undo history is kept (Ctrl+Z brings the sent text back), and while an input method is composing nothing is touched until the composition ends. **Drafts** (see below): `draftKey`, and optionally a controlled `value` + `onDraftChange`. A long draft scrolls inside the field, which grows to at most 200px or 30% of the main area, and never shrinks below its full height (see "Layout"). Dictate (a mic button next to Send) shows only with `onDictate`: a button that does nothing is never shown. A `{ notSent, cause }` result is cleared by `clearNotSent(cause)` once its cause is over (the console clears "signed-out" lines when the owner signs in again); the text stays. |
+| `Choices` | One choice from a short list (radio buttons, a `legend`), each option with a status dot and words and one plain line (`detail`). An `unavailable` option is shown muted (dashed edge) with its `detail` in view, and can still be chosen (the hub answers a chosen seat with its own refusal); whatever submits the choice must refuse it. Each radio is named by its label and status and described by its detail, so the detail is announced once. |
 | `Page`, `Section` | The scroll container for a non-chat page; a titled group (a room, scenes). One scroll container per view. |
 | `Tile`, `TileGrid` | One device, one tile (Apple Home). Status in plain words. `on` uses the accent; `unavailable` says "No response". |
 | `Button` | `primary` (one per surface at most), `secondary`, `quiet`. Text says what happens. Icon-only buttons need `label`. |
 | `StatusText`, `StatusDot` | Status as small quiet text + dot: `live`, `attention`, `idle`, `down`, `off`. |
 | `StatePanel` | Loading, empty and error surfaces. |
-| `Notice` | An in-flow line above content that is still shown: hub offline, a service down. Never a popover. |
+| `Notice` | An in-flow line above content that is still shown: hub offline, a service down. Never a popover. In a conversation or an empty state, pass notices to `MessageList`/`StatePanel` (`notices`): compact cards inside the scroll region. |
 
 Every screen designs five states besides the happy path: loading, empty,
 error, hub-offline, service-down (Chat, Sessions and Home in `gallery/`).
@@ -69,12 +69,15 @@ the composer's own field scrolls a long draft once it reaches its maximum
 height, as every chat app's does; `gallery/check-gates.js` skips form fields
 explicitly.
 
-In a chat view, the parts share the main area in this order: the header, a
-notice and the composer's status lines (the "Queued" / "Not sent" line and the
-hint) always keep their full height; **the conversation keeps at least 25% of
-the main area**; the composer's field takes what is left, up to 200px or 30%
-of the main area, and shrinks down to one line when the view is short (its
-draft then scrolls inside it). On a short phone window (760px wide or less,
+In a chat view, the parts share the main area in this order: the header and
+the whole composer (its field, up to 200px or 30% of the main area with a long
+draft scrolling inside it, and its status lines: the "Queued" / "Not sent" /
+"Not confirmed" line and the hint) always keep their full height; **the
+conversation takes the rest, at least 25% of the main area**. Notices about
+the conversation are not stacked above it: they sit after the last message,
+inside its scroll region (`MessageList`'s `notices`, or an empty
+`StatePanel`'s), so however many there are they never squeeze the
+composer. On a short phone window (760px wide or less,
 520px tall or less: a phone on its side, or with little height) the frame
 gives the content more room: a compact tab bar (icon beside label, still
 44px), the back link in the header's row, the header's meta on one line, a
@@ -146,8 +149,10 @@ phone windows, phone layout:
 (a queued send, then a 12-line draft) and
 `states/sessions-hub-offline-<size>-<theme>.png`; the desktop sidebar at
 `graphite/chat-desktop-1024x360-<theme>.png` (the open session kept).
-Before/after for this round's review fixes (against commit 90c5408):
-`screenshots/before-after/`. Gate
+The parts the console's drill-in pages use (BackLink, Field with a hint, an
+error and a password, Form, Choices with an unavailable choice, Facts):
+`graphite/parts-<device>-<theme>.png` and, scrolled to its end,
+`graphite/parts-end-<device>-<theme>.png` (gallery `?screen=parts`). Gate
 measurements: `screenshots/perf.md`.
 
 ## The Nova mark
@@ -216,4 +221,6 @@ Screenshots are taken with the Playwright MCP: run
 while the gallery runs, then `uv run --with pillow python scripts/composite.py`.
 `gallery/check-gates.js` (same way) measures the scroll-container, CLS and INP
 gates. `scripts/before-after.py` builds side-by-side before/after images from
-an older copy of `screenshots/` into `screenshots/before-after/`.
+an older copy of `screenshots/` into `screenshots/before-after/` when a review
+asks for them (none are kept now: the last set compared a design long since
+replaced).

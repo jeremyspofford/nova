@@ -1,5 +1,5 @@
 // Gallery: renders the reference screens for design review.
-//   ?screen=chat|sessions|home
+//   ?screen=chat|sessions|home|parts
 //   ?state=ready|loading|empty|error|hub-offline|service-down
 //   ?theme=light|dark (omit to follow the system setting)
 // Chat, Home, a session row and "All sessions" navigate in place.
@@ -12,9 +12,10 @@ import type { Destination, SessionGroupData } from "../src/index.ts";
 import { ChatScreen, SessionsScreen } from "./Chat.tsx";
 import { conversationSessionId, hubFooter, hubNotAnswering, lastSeen, sessionGroups } from "./data.ts";
 import { HomeScreen } from "./Home.tsx";
+import { PartsScreen } from "./Parts.tsx";
 
 export type GalleryState = "ready" | "loading" | "empty" | "error" | "hub-offline" | "service-down";
-type Screen = "chat" | "sessions" | "home";
+type Screen = "chat" | "sessions" | "home" | "parts";
 
 const destinations: Destination[] = [
   { id: "chat", label: "Chat", icon: MessageSquare },
@@ -27,7 +28,7 @@ const destinations: Destination[] = [
 const params = new URLSearchParams(location.search);
 const screenFromUrl = (): Screen => {
   const s = new URLSearchParams(location.search).get("screen");
-  return s === "sessions" || s === "home" ? s : "chat";
+  return s === "sessions" || s === "home" || s === "parts" ? s : "chat";
 };
 const state = (params.get("state") ?? "ready") as GalleryState;
 const theme = params.get("theme");
@@ -84,7 +85,7 @@ function App() {
     go("chat");
   };
   const groups = groupsFor(state);
-  const isChat = screen === "chat" || screen === "sessions";
+  const isChat = screen === "chat" || screen === "sessions" || screen === "parts";
   const listUnavailable = screen === "sessions" && (state === "loading" || state === "error");
   const sidebar = isChat ? (
     <SessionList
@@ -116,6 +117,8 @@ function App() {
     >
       {screen === "home" ? (
         <HomeScreen state={state} />
+      ) : screen === "parts" ? (
+        <PartsScreen onBack={() => go("chat")} />
       ) : screen === "sessions" ? (
         <SessionsScreen state={state} groups={groups} onOpen={open} />
       ) : (

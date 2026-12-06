@@ -22,6 +22,14 @@ async (page) => {
         await shoot(`screen=${screen}`, `graphite/${screen}-${device}-${theme}.png`);
       }
       await shoot("screen=sessions", `graphite/sessions-${device}-${theme}.png`);
+      // BackLink, Field (hint, error, password), Form, Choices (one unavailable) and Facts.
+      await shoot("screen=parts", `graphite/parts-${device}-${theme}.png`);
+      await page.evaluate(() => {
+        const p = document.querySelector(".nova-page");
+        if (p) p.scrollTop = p.scrollHeight;
+      });
+      await page.screenshot({ path: `${out}/graphite/parts-end-${device}-${theme}.png` });
+      written.push(`graphite/parts-end-${device}-${theme}.png`);
       for (const screen of ["chat", "sessions", "home"]) {
         for (const state of ["loading", "empty", "error", "hub-offline", "service-down"]) {
           await shoot(`screen=${screen}&state=${state}`, `states/${screen}-${state}-${device}-${theme}.png`);
