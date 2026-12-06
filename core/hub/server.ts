@@ -15,6 +15,27 @@
 //   POST /api/agents/:id/resume        undo an owner pause
 //   POST /api/agents/:id/stop          cancel (subagents too)
 //   POST /api/agents/:id/answer        answer a parked run; body { "answer": "..." }
+//   GET    /api/memory[?namespace=&limit=&offset=]   memory records, newest first (no bodies)
+//   GET    /api/memory/search?q=[&namespace=&limit=] search, with snippets and provenance
+//   POST   /api/memory/scan                          pick up files edited by hand; report broken ones
+//   GET    /api/memory/:id[?namespace=]              one record (namespace: exactly that one, when
+//                                                    the id is in more than one; ids are per namespace)
+//   POST   /api/memory                               write; body { namespace, body, title?, tags?,
+//                                                    id? (update), observedAt?, expectedContentSha256? };
+//                                                    provenance is stamped by the hub (stampProvenance).
+//                                                    An update keeps the record's provenance and records
+//                                                    the edit in lastEdit; title, tags and observedAt
+//                                                    left out are kept, null clears them; a stale
+//                                                    expectedContentSha256 is 409 and writes nothing.
+//
+// "search" and "scan" are reserved: the memory store refuses them as ids, so
+// /api/memory/search and /api/memory/scan can never shadow a record.
+//   DELETE /api/memory/:id[?namespace=]              real deletion; returns the tombstone
+//
+// Memory is scoped to the signed-in principal's namespaces: a record outside
+// them does not exist for the caller, and naming a namespace outside them is
+// 403 (signed in, not allowed), not 401. Provenance is stamped here: the author
+// is the principal, never something the request body claims.
 //
 // Devices (contracts/ports/device-registry.port.ts), owner only:
 //   POST /api/pairings                 start a pairing: the code (shown once) and the novad command
@@ -68,9 +89,10 @@ import {
 import type { AgentRuntimePort } from "@nova/contracts/ports/agent-runtime.port";
 import { isLoopback } from "./auth.ts";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
+import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
-import type { HealthStatus, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { Actor, HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
 import type { RunStatus } from "@nova/contracts/schemas/run";
 import { namespaceMatches } from "./event-bus.ts";
 import type { ServiceRecord } from "@nova/contracts/schemas/service-record";
@@ -90,6 +112,8 @@ export interface HubServerOptions {
   agents?: AgentRuntimePort;
   auth: RequestAuthPort;
   bus: EventBusPort;
+  /** Memory; the /api/memory routes exist only when it is given. */
+  memory?: MemoryPort;
   /** Device registry; without it the pairing and device routes answer 404. */
   devices?: DeviceRegistryPort;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
@@ -143,7 +167,13 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-function sendError(res: ServerResponse, error: NovaError, status = STATUS_BY_CODE[error.code] ?? 500): void {
+/** HTTP status for an error: a refusal by namespace or by principal kind is 403 (signed in, not allowed); other permission-denied is 401. */
+function statusOf(error: NovaError): number {
+  if (error.code === "permission-denied" && (error.details?.["reason"] === "namespace" || error.details?.["reason"] === "approval-tier")) return 403;
+  return STATUS_BY_CODE[error.code] ?? 500;
+}
+
+function sendError(res: ServerResponse, error: NovaError, status = statusOf(error)): void {
   send(res, status, { error: error.toWire() });
 }
 
@@ -217,6 +247,46 @@ export function worst(statuses: HealthStatus[]): HealthStatus {
   const rank: Record<HealthStatus, number> = { healthy: 0, unknown: 1, degraded: 2, unhealthy: 3 };
   return statuses.reduce<HealthStatus>((w, s) => (rank[s] > rank[w] ? s : w), "healthy");
 }
+
+/** Who a principal is, as the author or requester of a memory change. */
+function actorOf(p: Principal): Actor {
+  if (p.kind === "user") {
+    // Actor has no "user" kind; attributing a user's change to the owner would be a false provenance.
+    throw new HttpError(403, new NovaPermissionDeniedError("only the owner, devices and services can change memory for now", { reason: "permission" }));
+  }
+  return { kind: p.kind, id: p.id };
+}
+
+/**
+ * Where a memory written through the hub API came from, by who is signed in.
+ * The hub stamps every part a caller could forge (spec row #6: provenance
+ * says where and when a memory came from, so it must be true):
+ * - author: the signed-in principal;
+ * - source: its kind follows the principal (the owner typing or editing:
+ *   "owner-edit"; a device: "capture"; a service: "connector"), ref "hub-api";
+ * - createdAt: now, on the hub.
+ * The one part a caller supplies is observedAt, when the fact was true in the
+ * world (e.g. an email from last year): only the caller can know it. It is
+ * the author's own claim, attributed to them, and must be a timestamp that is
+ * not in the future.
+ */
+export function stampProvenance(principal: Principal, namespace: string, observedAt: unknown, now: Date): Provenance {
+  const author = actorOf(principal);
+  const kind = principal.kind === "device" ? "capture" : principal.kind === "service" ? "connector" : "owner-edit";
+  if (observedAt !== undefined) {
+    const t = typeof observedAt === "string" && TIMESTAMP.test(observedAt) ? Date.parse(observedAt) : Number.NaN;
+    if (!Number.isFinite(t)) throw new HttpError(400, new NovaInvalidInputError("observedAt must be a timestamp", [{ path: "/observedAt", message: "must be an ISO 8601 timestamp, e.g. 2025-03-01T09:00:00Z" }]));
+    if (t > now.getTime() + 5 * 60_000) throw new HttpError(400, new NovaInvalidInputError("observedAt is in the future", [{ path: "/observedAt", message: "must not be in the future" }]));
+  }
+  return {
+    source: { kind, ref: "hub-api" },
+    createdAt: now.toISOString(),
+    namespace,
+    author,
+    ...(observedAt !== undefined ? { observedAt: observedAt as string } : {}),
+  };
+}
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 export function createHubServer(options: HubServerOptions): Server {
   const startedAt = new Date();
@@ -349,6 +419,73 @@ export function createHubServer(options: HubServerOptions): Server {
     send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
   }
 
+  async function memoryRoute(req: IncomingMessage, res: ServerResponse, url: URL, rest: string[], method: string, principal: Principal, memory: MemoryPort): Promise<void> {
+    const scope: MemoryScope = { namespaces: principal.namespaces };
+    const q = url.searchParams;
+    const namespace = q.get("namespace") ?? undefined;
+    const num = (name: string): number | undefined => {
+      const v = q.get(name);
+      if (v === null) return undefined;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 0) throw new HttpError(400, new NovaInvalidInputError(`${name} must be a whole number`));
+      return n;
+    };
+    const limit = num("limit");
+    const id = rest[0];
+    if (rest.length === 0 && method === "GET") {
+      const offset = num("offset");
+      const r = await memory.list(scope, { ...(namespace ? { namespace } : {}), ...(limit !== undefined ? { limit } : {}), ...(offset !== undefined ? { offset } : {}) });
+      return r.ok ? send(res, 200, { records: r.value }) : sendError(res, r.error);
+    }
+    if (rest.length === 1 && id === "search" && method === "GET") {
+      const text = q.get("q") ?? "";
+      if (text.trim() === "") return sendError(res, new NovaInvalidInputError("q is required, e.g. /api/memory/search?q=tailnet"));
+      const r = await memory.search(scope, { text, ...(namespace ? { namespace } : {}), ...(limit !== undefined ? { limit } : {}) });
+      return r.ok ? send(res, 200, { hits: r.value }) : sendError(res, r.error);
+    }
+    if (rest.length === 1 && id === "scan" && method === "POST") {
+      const r = await memory.scan(scope, { owner: principal.kind === "owner" });
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    if (rest.length === 0 && method === "POST") {
+      actorOf(principal); // refuses a principal that cannot change memory before the body is read
+      const body = (await readJson(req, maxBody)) as Record<string, unknown>;
+      if (body === null || typeof body !== "object" || Array.isArray(body)) return sendError(res, new NovaInvalidInputError("body must be a JSON object"));
+      const allowed = ["id", "namespace", "body", "title", "tags", "observedAt", "expectedContentSha256"];
+      const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
+      if (unknown.length > 0) {
+        return sendError(res, new NovaInvalidInputError("unknown fields (provenance is set by the hub from who is signed in)", unknown.map((k) => ({ path: `/${k}`, message: "is not allowed" }))));
+      }
+      const ns = body["namespace"] as string;
+      // null clears an optional field on update; on create it is the same as leaving it out.
+      const clear = (["title", "tags", "observedAt"] as const).filter((k) => body[k] === null);
+      const given = (k: string) => body[k] !== undefined && body[k] !== null;
+      const provenance = stampProvenance(principal, ns, given("observedAt") ? body["observedAt"] : undefined, new Date());
+      const r = await memory.write(scope, {
+        namespace: ns,
+        body: body["body"] as string,
+        provenance,
+        ...(body["id"] !== undefined ? { id: body["id"] as string } : {}),
+        ...(given("title") ? { title: body["title"] as string } : {}),
+        ...(given("tags") ? { tags: body["tags"] as string[] } : {}),
+        ...(clear.length > 0 ? { clear: [...clear] } : {}),
+        ...(body["expectedContentSha256"] !== undefined ? { expectedContentSha256: body["expectedContentSha256"] as string } : {}),
+      });
+      if (r.ok) log(`${principal.id} wrote memory ${r.value.id} in ${r.value.namespace}`);
+      return r.ok ? send(res, body["id"] !== undefined ? 200 : 201, r.value) : sendError(res, r.error);
+    }
+    if (id !== undefined && rest.length === 1 && method === "GET") {
+      const r = await memory.read(scope, id, namespace ? { namespace } : {});
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    if (id !== undefined && rest.length === 1 && method === "DELETE") {
+      const r = await memory.delete(scope, id, actorOf(principal), namespace ? { namespace } : {});
+      if (r.ok) log(`${principal.id} deleted memory ${id}: ${r.value.deletion.state}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://hub.invalid");
     const method = req.method ?? "GET";
@@ -361,7 +498,7 @@ export function createHubServer(options: HubServerOptions): Server {
       // CORS preflight: it carries no credential; answered only for an allowed origin.
       if (!corsOrigin) throw refused(403, "no cross-origin access from here");
       res.writeHead(204, {
-        "access-control-allow-methods": "GET, POST",
+        "access-control-allow-methods": "GET, POST, DELETE",
         "access-control-allow-headers": "authorization, content-type",
         "access-control-max-age": "600",
       });
@@ -390,6 +527,7 @@ export function createHubServer(options: HubServerOptions): Server {
     if (url.pathname === "/health" && method === "GET") return health(res);
     if (parts[0] === "api" && parts[1] === "events" && parts.length === 2 && method === "GET") return events(req, res, url, principal);
     if (parts[0] === "api" && parts[1] === "agents" && options.agents) return agentsRoute(req, res, url, method, parts, principal, options.agents);
+    if (parts[0] === "api" && parts[1] === "memory" && options.memory) return memoryRoute(req, res, url, parts.slice(2), method, principal, options.memory);
     if (parts[0] === "api" && parts[1] === "services") {
       const id = parts[2];
       const action = parts[3];

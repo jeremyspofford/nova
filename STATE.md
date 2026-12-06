@@ -7,7 +7,9 @@ Updated: 2026-12-06
 Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime`
 (PR #6, now on main: #4 merged), worktree `.worktrees/p1-4-agents`.
 origin/main (through #18: novad + device events, base-events 2.0.0) merged in
-2026-12-06; the agent events then land as base-events 3.0.0.
+2026-12-06; the agent events then land as base-events 3.0.0. origin/main at
+487ebce (#5 memory files) merged in 2026-12-06 too: memory and agents sit side
+by side in the hub (routes, config, components, /health).
 
 ### Phase 1 item 4: NOT done yet: runtime + API done, Activity view pending
 
@@ -142,9 +144,10 @@ view in the console (PR #8 line), which reads `GET /api/agents`.
 
 ## Previous milestone
 
-Phase 0 item 3 (part) — hub skeleton + Service Manager core.
-Branch `phase0/hub-skeleton` (PR #4, now targeting main; main merged in),
-worktree `.worktrees/p0-3-hub`.
+Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
+with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`,
+PR #5 MERGED to main as 487ebce (2026-12-06), merged into this branch the same
+day. Its record (done, owner questions, review fixes) follows "Merged to main".
 
 ## Merged to main
 
@@ -156,8 +159,153 @@ worktree `.worktrees/p0-3-hub`.
 - #4 phase0/hub-skeleton — 4a21837.
 - #16 phase1/novad — 3ff6a54 (device pairing, device events, ADR 0004,
   base-events 2.0.0). #18 fix/novad-e2e-health-event — b3b657b.
+- #5 phase1/memory-files — 487ebce (memory files, journal, grep retrieval).
 
-## Done
+### #5 memory files: done
+
+- Contracts: `ports/memory.port` 1.0.0, `ports/memory-index.port` 1.0.0 (+ snapshots).
+- Suites: `tests/contract/memory/`, `tests/contract/memory-index/` (rebuild equivalence,
+  delete propagation, namespace isolation).
+- `core/memory/`: file store (Markdown + own frontmatter parser, atomic writes,
+  content-hash change detection, real deletion with tombstones, restored-file hiding),
+  append-only journal, grep index. `core/context/retrieve.ts`.
+- `packages/shared/src/memory-validator.ts` (Ajv) injected by the composition root.
+- Hub: `/api/memory` routes, `memory` config (root, device), memory in `/health`.
+- Live demo done (write, search, hand edit, delete, journal).
+
+### #5 owner questions (conservative reading in code)
+
+1. Journal vs real deletion: RULED 2026-12-06 ("Journal holds no text"), ADR 0001.
+   Journal lines carry `kind` + `ref`, never content; content lives in its own
+   deletable file. Schema changed on `phase0/contracts-scaffolding`, merged up.
+2. Journal shards are device/agent/project/date, not namespace; one file mixes
+   namespaces (each line carries its namespace). Readers must filter.
+3. A `.md` file with no memory id in its frontmatter (e.g. an Obsidian note) is
+   reported and not served; a file holding an id is that memory under any name.
+4. A file removed by hand = the memory is removed from Nova (indexes, tombstone
+   attributed to `{kind: owner, id: file-removed-on-disk}`) but no other file is
+   removed (copies stay the owner's), and it is not final: the memory comes back
+   when a file holding its id appears again. Only a delete the owner or an agent
+   asks for is final and removes copies.
+5. A malformed hand edit drops the record from indexes until fixed (privacy over recall).
+6. A restored file of a deleted record stays hidden + reported, never deleted by Nova.
+7. Principal kind "user" cannot write/delete memory (Actor has no "user" kind).
+8. An update keeps the record's provenance; the latest edit is `lastEdit` {at, author, source}
+   (schemas/memory-record 1.1.0). Fixed in review 2 (was: replaced by the latest writer's).
+9. Namespace denial on /api/memory returns 403 (fixed in review 2; unauthenticated stays 401).
+10. Hub API provenance (PR #5 review): the hub stamps source by principal kind
+    (owner -> owner-edit, device -> capture, service -> connector; ref hub-api),
+    author and createdAt; the caller may only claim observedAt (not in the future).
+11. Memory file size limit 1 MiB (refused on write, reported and not read on disk).
+
+### PR #5 review fixes (2026-12-06)
+
+Interrupted deletion finishes for real (store target confirmed by looking again),
+temp files never keep content, deleting = not served, memory.deleted only on
+"deleted", hand moves followed, read/write/delete find hand-added ids, symlinks
+reported, problems quote no content, size cap, journal failure after a landed
+write = success + degraded + retried backlog, hub stamps provenance.
+
+### PR #5 review 2 fixes (2026-12-06)
+
+Only ENOENT is "gone": unreadable folders/files are reported, not served, never
+tombstoned; deletion stays `deleting` until it can look; unreadable `.tombstones/`
+fails open(). Update keeps provenance + `lastEdit`, merges omitted fields, `clear`,
+`expectedContentSha256` (409). Links never followed at any depth (lstat per
+component). Delete sweeps `<id>.*.md` copies; dot-folder caveat in README. Journal
+torn-line check before every append. Logs count notes, never name them. Reserved ids
+`search`/`scan`; CRLF normalised; namespace refusal 403. Semver checker ignores
+top-level import lines. Left as-is: O(N) walk per request.
+
+### PR #5 review 3 fixes (2026-12-06)
+
+Hand move/rename never deletes: a vanished file is followed to any `<id>.md` under
+the root; a vanished-file deletion removes no file (copies stay); only owner/agent
+delete removes copies. A memory is any `<id>.md` in its namespace's folder; its
+namespace is the one its provenance names (scans enforce the boundary, so a child
+`taxes/2026` never sees `taxes`). Update of a problem file = 409, nothing written.
+updatedAt = write clock (file mtime set), never before createdAt. Semver checker
+compares import bindings (module, name, alias). Hand-chosen ids outliving deletion:
+documented as a known limitation (README), not changed.
+
+### PR #5 review 4 fixes (2026-12-06)
+
+A memory is its frontmatter id, not its file name: a hand rename (Obsidian inline
+title) is followed; id->file catalogue keyed by (dev, ino, size, mtime). A file named
+`<id>.<anything>.md` is a copy. A tombstone made only because the file vanished
+(`file-removed-on-disk`) is revived when a file holding the id reappears (journal
+`memory.restored-on-disk`, event `memory.written`); owner/agent deletion stays final.
+Misfiled file = its provenance namespace's (not readable/deletable via the folder's
+namespace; the real namespace can delete it, misfiled file included). `lastEdit.fields`
+(memory-record stays 1.1.0, not on main). Child scans never touch parent records.
+Journal seq recounted whenever the file ends mid-line (a whole line without newline is
+counted), cache dropped on failed append. Journal `ref.path` only for `<id>.md` names.
+Item 6 left as asked.
+
+### PR #5 review 5 fixes (2026-12-06)
+
+Delete removes every path the store knew for the id (a hand-renamed file whose
+frontmatter then broke, is over 1 MiB, or lost a valid id), kept in
+`.deleting/<id>.json` (paths only) across interrupted deletes and restarts; `store`
+confirms only when all are gone. A known file whose frontmatter id is removed or made
+invalid stays that memory's file (problem, not served) instead of a removed-on-disk
+deletion. `delete()` on a removed-on-disk tombstone starts a real deletion (copies
+removed, requester recorded). Journal `ref.path` only for the exact
+`<ns>/<yyyy>/<mm>/<id>.md` layout (parseLayout); no schema change. Tests:
+`tests/e2e/memory-store-review5.test.ts` (marker absent from every file, log, event,
+index after each delete).
+
+### PR #5 review 6 fixes (2026-12-06)
+
+A delete removes only the record's own files: frontmatter id + provenance namespace,
+paths the store linked (incl. Nova's layout path `<ns>/<yyyy>/<mm>/<id>.md`), or an
+`<id>.sync-conflict-*.md` holding no other memory; a plain note `<id>.md` or another
+memory named `<id>.x.md` survives. Ids are per namespace: records keyed by
+`<id>@<ns with / as .>` in every map; tombstones `.tombstones/<key>.json`, `.deleting/<key>.json`,
+temp files `.tmp/<key>.<hex>.tmp` (layout change, no migration). Duplicates only within
+a namespace. `read`/`delete` take optional `{ namespace }` (exact); ambiguous id in scope =
+409; hub `?namespace=` on GET/DELETE `/api/memory/:id`; retrieval reads with the hit's
+namespace. `MemoryIndexPort.remove(id, namespace)` (port not on main, still 1.0.0); grep
+index keyed by (ns, id). Logs and returned errors carry error codes only (no Node
+message, no absolute or owner-typed path). Semver import parser: side-effect import no
+longer swallows declarations. Tests: `tests/e2e/memory-store-review6.test.ts`.
+
+### PR #5 review 7 fixes (2026-12-06)
+
+1. Delete after the main file was removed while the hub was down: `open()` reads the
+   journal's (namespace, id) pairs and turns a known record whose files are all gone
+   into a removed-on-disk tombstone; `delete()` with no live record and no tombstone
+   looks for copies left in the caller's namespaces (`#leftBehind`: a copy holding the
+   id + namespace, an `<id>.sync-conflict-*.md` holding no other memory, or a journal
+   line) and runs a real deletion. 2. Frontmatter parsed with `yaml` 2.9.1 (dependency of
+   `@nova/core`): core schema, no explicit tags, uniqueKeys, stringKeys, maxAliasCount 16,
+   depth 32, no timestamps; extra keys kept as `[key, value][]` and written back as YAML.
+   3. read/update errors carry id + code only; scan lists a file only to a caller who
+   sees its folder and its provenance namespace; files in no namespace's folder only to
+   `scan(scope, { owner: true })` (hub sets it from the principal; `MemoryScanOptions`,
+   port still 1.0.0, not on main). 4. A `deleted` tombstone no longer makes a later delete
+   ambiguous next to a live record. 5. Conflict-copy matching excludes child namespace
+   folders (known namespaces). Tests: `tests/e2e/memory-store-review7.test.ts`.
+
+### PR #5 review 8 fixes (2026-12-06)
+
+1. Frontmatter bounded: `uniqueKeys: false` + a Set per map (linear; yaml's check was
+   quadratic: 134k keys took 218 s); block <= 64 KiB and <= 1,000 top-level lines
+   checked on the text before parsing, <= 10,000 values while visiting; a scan/locate
+   yields to the event loop every 16 files. 2. `.links/<key>.json` (new on-disk file):
+   per record, `{key, files: [{path, file: "dev:ino:birthtime"}]}`, written atomically
+   on write/follow, removed when the deletion's store target confirms (asked-for or
+   removed-on-disk). A file is matched by file identity, then path; a broken file whose
+   `id:` line (`sniffId`) names a known record in the deepest namespace folder is that
+   record's. A broken/oversized/frontmatter-less linked file stays the record's (problem,
+   deletion target, no tombstone). At open (and on later scans for held ones), no
+   removed-on-disk tombstone while an unlinked unparsable file sits in the namespace
+   folder (`#heldMissing`, reported on the namespace folder). 3. Delimiters only at
+   column 0. 4. No id from the layout path: a no-frontmatter file is a memory only if
+   linked. 5. `#strayTops` skips namespace-named folders (owner scan counted twice).
+   Tests: `tests/e2e/memory-store-review8.test.ts`.
+
+## Done (Phase 0)
 
 - Contracts (versions in `contracts/versions.json`):
   - `ports/service-runtime.port` 1.0.0, `ports/event-bus.port` 1.0.0,
@@ -195,8 +343,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #5 phase1/memory-files (on #4). Memory as files, journal, grep retrieval.
-- #6 phase1/agent-runtime -> main. Background agent runtime. main (b3b657b, through #18) merged in 2026-12-06.
+- #6 phase1/agent-runtime -> main. Background agent runtime. main (487ebce, through #5) merged in 2026-12-06; review 8 fixes in progress.
+- #5 phase1/memory-files: MERGED (487ebce).
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.

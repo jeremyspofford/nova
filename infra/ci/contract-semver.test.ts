@@ -5,6 +5,7 @@ import {
   isDeprecatedModule,
   removedLines,
   semverProblems,
+  splitImports,
   type Side,
 } from "./contract-semver.ts";
 
@@ -38,6 +39,66 @@ describe("removedLines", () => {
     const b = `export interface A {\n    y: string;\n    x: string;\n}\n`;
     expect(removedLines(a, b)).toEqual([]);
   });
+  it("does not count a rewritten top-level import line (a name added to it) as removed", () => {
+    const before = `import type { Actor, Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n}\n`;
+    const after = `import type { Actor, Source, Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n    source?: Source;\n}\n`;
+    expect(removedLines(before, after)).toEqual([]);
+    // A declaration that changes because an imported type went away still counts, and so does the binding.
+    const gone = `import type { Actor } from "./common.ts";\nexport interface A {\n    at: string;\n}\n`;
+    expect(removedLines(before, gone)).toEqual([`import { Timestamp } from "./common.ts"`, "at: Timestamp;"]);
+  });
+
+  describe("import bindings (module, imported name, local name)", () => {
+    const decl = `export interface A {\n    who: Actor;\n    src: Source;\n}\n`;
+    const v = (imp: string) => `${imp}\n${decl}`;
+    const check = (before: string, after: string, version: string) =>
+      semverProblems(side(before, "1.0.0"), side(after, version), false).join("\n");
+
+    it("swapping two aliases is breaking (patch bump, no ADR fails)", () => {
+      const before = v(`import type { Actor, Source } from "./common.ts";`);
+      const after = v(`import type { Actor as Source, Source as Actor } from "./common.ts";`);
+      expect(removedLines(before, after).length).toBeGreaterThan(0);
+      const p = check(before, after, "1.0.1");
+      expect(p).toMatch(/major bump/);
+      expect(p).toMatch(/ADR/);
+    });
+    it("retargeting an import to another module is breaking", () => {
+      const before = `import type { Timestamp } from "./common.ts";\nexport interface A {\n    at: Timestamp;\n}\n`;
+      const after = before.replace("./common.ts", "./other.ts");
+      expect(removedLines(before, after)).toEqual([`import { Timestamp } from "./common.ts"`]);
+      expect(check(before, after, "1.0.1")).toMatch(/major bump/);
+    });
+    it("a removed binding is breaking; a reordered or regrouped one is not", () => {
+      const before = v(`import type { Actor, Source } from "./common.ts";`);
+      expect(removedLines(before, v(`import type { Actor } from "./common.ts";`))).toEqual([`import { Source } from "./common.ts"`]);
+      expect(removedLines(before, v(`import type { Source, Actor } from "./common.ts";`))).toEqual([]);
+      expect(removedLines(before, v(`import type { Actor } from "./common.ts";\nimport type { Source } from "./common.ts";`))).toEqual([]);
+      expect(removedLines(before, v(`import type {\n    Source,\n    Actor,\n} from "./common.ts";`))).toEqual([]);
+    });
+    it("adding a binding is additive (minor bump, no ADR)", () => {
+      const before = v(`import type { Actor, Source } from "./common.ts";`);
+      const after = `import type { Actor, Source, Timestamp } from "./common.ts";\nimport type { Id } from "./ids.ts";\n${decl}export type T = Timestamp | Id;\n`;
+      expect(removedLines(before, after)).toEqual([]);
+      expect(check(before, after, "1.1.0")).toBe("");
+    });
+    it("namespace and default imports are bindings too", () => {
+      const before = v(`import * as C from "./common.ts";`);
+      expect(removedLines(before, v(`import * as C from "./other.ts";`))).toEqual([`import * as C from "./common.ts"`]);
+      expect(removedLines(before, v(`import * as C from "./common.ts";`))).toEqual([]);
+    });
+    it("a side-effect import is its own statement: the declarations after it are still compared", () => {
+      // Review 6: the import clause ran lazily across lines to the next `from "..."`, swallowing the interface.
+      const before = `import "./side";\nexport interface A {\n  a: string;\n  b: number;\n}\nexport { B } from "./b";\n`;
+      const after = `import "./side";\nexport interface A {\n  a: string;\n}\nexport { B } from "./b";\n`;
+      expect(splitImports(before).bindings).toEqual([{ module: "./side", imported: "", local: "" }]);
+      expect(splitImports(before).rest).toContain("b: number;");
+      expect(removedLines(before, after)).toEqual(["b: number;"]);
+      // Same with a default import followed by declarations and a re-export.
+      const b2 = `import D from "./d";\nexport interface X {\n  d: D;\n  n: number;\n}\nexport * from "./y";\n`;
+      expect(removedLines(b2, b2.replace("  n: number;\n", ""))).toEqual(["n: number;"]);
+    });
+  });
+
   it("treats an edited or removed comment as additive, not breaking", () => {
     const before = `export interface SearchPort {\n    /** Runs a search. */\n    search(q: string): Promise<string[]>;\n}\n`;
     const edited = before.replace("Runs a search.", "Runs a web search.");

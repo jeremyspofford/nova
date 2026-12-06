@@ -20,6 +20,8 @@
 //     "overCap": "defer",                         // or "refuse"
 //     "timeZone": "America/New_York"              // the pacing day; default the machine's
 //   },
+//   "memory": { "root": "../../../.tmp/memory",   // memory files; default <dataDir>/memory
+//               "device": "dev" },                // journal shard device id; default "hub"
 //   "devices": { "heartbeatMs": 15000,            // optional: heartbeat interval asked of novad,
 //                "offlineAfterMs": 50000,         // silence before a device reads offline,
 //                "pairingTtlMs": 600000 }         // how long a pairing code lives
@@ -53,11 +55,12 @@ export interface HubConfig {
   eventNamespace: string;
   devAuthNamespaces: string[];
   agents: AgentsConfig;
+  memory: { root: string; device: string };
   devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
 }
 
+const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
-const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 function parseAgents(raw: unknown, problems: string[]): AgentsConfig {
   const a = (raw ?? {}) as Record<string, unknown>;
@@ -67,13 +70,13 @@ function parseAgents(raw: unknown, problems: string[]): AgentsConfig {
   const machines = (a["machines"] ?? [{ id: "hub", maxConcurrent: 4 }]) as MachineConfig[];
   if (!Array.isArray(machines) || machines.length === 0) problems.push("agents.machines must list at least one machine");
   else for (const m of machines) {
-    if (typeof m?.id !== "string" || !ID.test(m.id)) problems.push("agents.machines[].id must be a lower-case id");
+    if (typeof m?.id !== "string" || !IDENTIFIER.test(m.id)) problems.push("agents.machines[].id must be a lower-case id");
     if (!isCount(m?.maxConcurrent)) problems.push(`agents.machines[${String(m?.id)}].maxConcurrent must be a whole number >= 0`);
   }
   const seats = (a["seats"] ?? []) as SeatConfig[];
   if (!Array.isArray(seats)) problems.push("agents.seats must be a list");
   else for (const s of seats) {
-    if (typeof s?.id !== "string" || !ID.test(s.id)) problems.push("agents.seats[].id must be a lower-case id");
+    if (typeof s?.id !== "string" || !IDENTIFIER.test(s.id)) problems.push("agents.seats[].id must be a lower-case id");
     if (typeof s?.provider !== "string" || s.provider === "") problems.push(`agents.seats[${String(s?.id)}].provider is required`);
     if (!Array.isArray(machines) || !machines.some((m) => m?.id === s?.machine)) problems.push(`agents.seats[${String(s?.id)}].machine must be one of agents.machines`);
     if (s?.maxConcurrent !== undefined && !isCount(s.maxConcurrent)) problems.push(`agents.seats[${String(s?.id)}].maxConcurrent must be a whole number >= 0`);
@@ -137,13 +140,18 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   if (typeof ns !== "string") problems.push("eventNamespace must be a string");
   const devNs = o["devAuthNamespaces"] ?? [ns];
   if (!Array.isArray(devNs) || devNs.some((n) => typeof n !== "string")) problems.push("devAuthNamespaces must be a list of namespaces");
+  const memory = (o["memory"] ?? {}) as Record<string, unknown>;
+  if (memory["root"] !== undefined && (typeof memory["root"] !== "string" || memory["root"] === "")) problems.push("memory.root must be a path");
+  const device = memory["device"] ?? "hub";
+  if (typeof device !== "string" || !IDENTIFIER.test(device)) problems.push("memory.device must be an identifier like \"beelink\"");
+  for (const k of Object.keys(memory)) if (!["root", "device"].includes(k)) problems.push(`unknown setting "memory.${k}"`);
   const devices = (o["devices"] ?? {}) as Record<string, unknown>;
   for (const [k, v] of Object.entries(devices)) {
     if (!["heartbeatMs", "offlineAfterMs", "pairingTtlMs"].includes(k)) problems.push(`unknown setting "devices.${k}"`);
     else if (typeof v !== "number" || !Number.isInteger(v) || v < 100) problems.push(`devices.${k} must be a whole number of milliseconds, at least 100`);
   }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "agents", "devices"].includes(k)) {
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "devices"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
@@ -163,6 +171,10 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     eventNamespace: ns as string,
     devAuthNamespaces: devNs as string[],
     agents,
+    memory: {
+      root: typeof memory["root"] === "string" ? resolve(baseDir, memory["root"]) : resolve(baseDir, o["dataDir"] as string, "memory"),
+      device: device as string,
+    },
     devices: devices as HubConfig["devices"],
   };
 }

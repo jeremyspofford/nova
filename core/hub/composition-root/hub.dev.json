@@ -4,5 +4,6 @@
   "runtime": { "kind": "process", "workDir": "../../..", "stopGraceMs": 5000 },
   "health": { "intervalOverrideMs": 2000, "retryBaseMs": 500 },
   "eventNamespace": "system",
-  "devAuthNamespaces": ["system", "personal"]
+  "devAuthNamespaces": ["system", "personal"],
+  "memory": { "device": "dev" }
 }

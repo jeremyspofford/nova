@@ -240,7 +240,7 @@ describe("hub API", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, any>;
     expect(body).toMatchObject({ status: "healthy", version: "0.1.0-test", services: [] });
-    expect(Object.keys(body["components"]).sort()).toEqual(["agents", "auth", "devices", "event-bus", "runtime", "service-manager"]);
+    expect(Object.keys(body["components"]).sort()).toEqual(["agents", "auth", "devices", "event-bus", "memory", "runtime", "service-manager"]);
   });
 
   it("installs a service, lists it, shows it healthy, and streams its health events", async () => {
