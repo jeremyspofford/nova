@@ -37,6 +37,10 @@ export interface Run {
   checkpointRef?: string;
   /** The question for the owner while status is 'parked'. */
   parkedQuestion?: string;
+  /** What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal. */
+  progress?: string;
+  /** Why a paused run is paused. owner: the owner paused it (stays paused until the owner resumes it). preempted: the owner started live work on its machine or seat (resumes when that ends). paced: the daily background budget is used up (resumes when the day rolls over). */
+  pauseReason?: "owner" | "preempted" | "paced";
   createdAt: Timestamp;
   updatedAt: Timestamp;
   finishedAt?: Timestamp;
@@ -154,6 +158,21 @@ export const runSchema = {
       "type": "string",
       "minLength": 1,
       "maxLength": 4096
+    },
+    "progress": {
+      "description": "What the run is doing right now, in plain words, as last reported by its worker. The Activity view shows it under the goal.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "pauseReason": {
+      "description": "Why a paused run is paused. owner: the owner paused it (stays paused until the owner resumes it). preempted: the owner started live work on its machine or seat (resumes when that ends). paced: the daily background budget is used up (resumes when the day rolls over).",
+      "type": "string",
+      "enum": [
+        "owner",
+        "preempted",
+        "paced"
+      ]
     },
     "createdAt": {
       "$ref": "common.schema.json#/$defs/Timestamp"

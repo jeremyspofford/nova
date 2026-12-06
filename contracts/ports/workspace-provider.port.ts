@@ -1,0 +1,40 @@
+// Workspace provider port: an isolated place for one background agent to
+// write files (#48 Isolation, #38 sandboxes). Coding agents each get their own
+// worktree or sandbox, so parallel agents never write the same files.
+//
+// The background-agent runtime asks this port before it starts a worker that
+// declares requires.workspace, and refuses to start that worker when no
+// provider is configured. Implementations (a git-worktree adapter, an E2B or
+// microsandbox adapter) live in adapters/.
+//
+// Guarantees every implementation keeps:
+// - acquire() is idempotent per runId: asking again for the same run returns
+//   the same lease (a resumed run keeps its files).
+// - Two different runs never get the same path.
+// - release() is idempotent; releasing an unknown ref is Ok.
+// - Errors are the shared taxonomy; NovaUnavailableError when the backing
+//   service (git, the sandbox host) cannot be reached.
+//
+// Contract suite: tests/contract/workspace-provider/.
+
+import type { Namespace, Result, ServiceHealth } from "./primitives.ts";
+
+export interface WorkspaceRequest {
+  runId: string;
+  namespace: Namespace;
+  /** Plain words, e.g. the run's goal. Shown wherever the workspace is listed. */
+  purpose: string;
+}
+
+export interface WorkspaceLease {
+  /** Opaque; pass back to release(). Stored in the run's file, so plain text. */
+  ref: string;
+  /** Where the worker may write (a worktree path, a sandbox mount). */
+  path: string;
+}
+
+export interface WorkspaceProviderPort {
+  acquire(request: WorkspaceRequest): Promise<Result<WorkspaceLease>>;
+  release(ref: string): Promise<Result<void>>;
+  health(): Promise<ServiceHealth>;
+}

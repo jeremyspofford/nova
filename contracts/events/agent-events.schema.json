@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/events/agent-events.schema.json",
+  "title": "AgentEvent",
+  "description": "Background agent events beyond spawn and finish (#48): status changes the Activity view shows, a run parking on a question only the owner can answer, and the handoff of a result (or a question) to whatever spawned the run. agent.spawned and agent.finished stay in base-events.schema.json.",
+  "oneOf": [
+    { "$ref": "#/$defs/AgentStatusChangedEvent" },
+    { "$ref": "#/$defs/AgentParkedEvent" },
+    { "$ref": "#/$defs/AgentHandoffEvent" }
+  ],
+  "$defs": {
+    "AgentStatusChangedPayload": {
+      "title": "AgentStatusChangedPayload",
+      "description": "A run moved between states (started, paused, preempted, paced, resumed, migrated to another seat). Finishing is agent.finished.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "previous", "current"],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "previous": { "$ref": "../schemas/run.schema.json#/$defs/RunStatus" },
+        "current": { "$ref": "../schemas/run.schema.json#/$defs/RunStatus" },
+        "pauseReason": { "type": "string", "enum": ["owner", "preempted", "paced"] },
+        "reason": { "description": "Plain words, e.g. 'seat claude-a hit its usage limit; moved to codex-b'.", "type": "string", "minLength": 1, "maxLength": 1024 },
+        "machine": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seat": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "AgentParkedPayload": {
+      "title": "AgentParkedPayload",
+      "description": "A run needs an answer only the owner can give. It waits (parked) until answered; it never guesses.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "question", "spawnedBy"],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "spawnedBy": { "$ref": "../schemas/run.schema.json#/properties/spawnedBy" }
+      }
+    },
+    "AgentHandoffPayload": {
+      "title": "AgentHandoffPayload",
+      "description": "Delivered to whatever spawned the run (spawn and forget: no polling). 'finished' carries the outcome; 'parked' carries the owner question.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "to", "kind"],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "to": { "$ref": "../schemas/run.schema.json#/properties/spawnedBy" },
+        "kind": { "type": "string", "enum": ["finished", "parked"] },
+        "status": { "type": "string", "enum": ["succeeded", "failed", "cancelled"] },
+        "summary": { "description": "Plain-words result.", "type": "string", "maxLength": 4096 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "spentCents": { "type": "integer", "minimum": 0 },
+        "error": { "$ref": "../schemas/nova-error.schema.json" }
+      },
+      "oneOf": [
+        {
+          "properties": { "kind": { "const": "finished" }, "question": false },
+          "required": ["status", "spentCents"]
+        },
+        {
+          "properties": { "kind": { "const": "parked" }, "status": false, "summary": false, "error": false },
+          "required": ["question"]
+        }
+      ]
+    },
+    "AgentStatusChangedEvent": {
+      "title": "AgentStatusChangedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "agent.status-changed" },
+        "payload": { "$ref": "#/$defs/AgentStatusChangedPayload" }
+      }
+    },
+    "AgentParkedEvent": {
+      "title": "AgentParkedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "agent.parked" },
+        "payload": { "$ref": "#/$defs/AgentParkedPayload" }
+      }
+    },
+    "AgentHandoffEvent": {
+      "title": "AgentHandoffEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "agent.handoff" },
+        "payload": { "$ref": "#/$defs/AgentHandoffPayload" }
+      }
+    }
+  }
+}

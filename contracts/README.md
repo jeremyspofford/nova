@@ -8,7 +8,7 @@ Background: `docs/architecture/14-repo-structure-and-contracts.md`.
 | Folder | What lives there |
 |---|---|
 | `schemas/` | JSON Schemas (draft 2020-12), the cross-language truth: service manifest, package manifest, skill manifest, memory record, journal entry, run, error wire form, and `common` (namespace, approval tier, provenance, permissions, service health, budget envelope). |
-| `events/` | Event-bus envelope and the first event types (`service.health-changed`, `agent.spawned`, `agent.finished`, `memory.written`, `memory.deleted`), also as schemas. |
+| `events/` | Event-bus envelope and the event types, also as schemas: `base-events` (`service.health-changed`, `agent.spawned`, `agent.finished`, `memory.written`, `memory.deleted`) and `agent-events` (`agent.status-changed`, `agent.parked`, `agent.handoff`). |
 | `errors/` | The error taxonomy every port returns instead of vendor errors (`NovaTimeoutError`, `NovaUpstreamError`, ...) and `Result<T>`. |
 | `ports/` | One file per capability interface. `primitives.ts` re-exports what every port uses. Ports are added one at a time, right before their first adapter. |
 | `api/` | Committed API snapshots (generated, do not edit). |

@@ -1,0 +1,161 @@
+// Background agent runtime port (#48): what sessions, the scheduler, the
+// proactive loop, the hub API and the console may ask of the runtime that
+// runs background agents. The implementation is core/agents/.
+//
+// Guarantees the runtime keeps:
+// - Spawn and forget. spawn() returns as soon as the run is recorded; the
+//   result arrives later as an `agent.handoff` event addressed to the
+//   spawner (onHandoff), never by polling.
+// - Four kinds, one machinery: subagent, worker, scheduled, idle.
+// - Nesting is capped. Only a run that is not itself a subagent may spawn,
+//   and what it spawns is a subagent. A subagent spawning anything, or a run
+//   spawning a non-subagent, is NovaPermissionDeniedError (reason
+//   "permission").
+// - Inherited authority. A run's approval tier is <= its spawner's and its
+//   namespace is one of the spawner's namespaces or lies below one.
+//   Anything wider is NovaPermissionDeniedError ("approval-tier" /
+//   "namespace"). A subagent's budget limit is at most what its parent has
+//   left (NovaBudgetExceededError otherwise); its spend is charged to the
+//   parent when it finishes.
+// - Hard limits. At most N runs at once per machine, per seat and per
+//   provider (configured); more wait, queued. A run's spend past its budget
+//   envelope stops it with NovaBudgetExceededError. Background work is paced:
+//   once the day's background spend reaches the daily cap, new runs wait (or
+//   are refused, by configuration) and running runs pause until the next day.
+// - Interactive work always wins and is never paced: beginInteractive() never
+//   fails for budget or limits, and background runs on that machine or seat
+//   pause (preempted) until the lease ends, then resume from their checkpoint.
+// - Survives interruption. Run state and checkpoints are plain files; a
+//   runtime opened over the same data directory resumes runnable runs from
+//   their last checkpoint. A seat usage limit moves the run to another eligible
+//   seat, or parks it with a question when there is none.
+// - Visible and killable. list() returns every run with what it is doing, how
+//   long it has existed and what it has spent; pause/resume/stop act on any run.
+
+import type { JsonValue, NovaErrorWire } from "../errors/errors.ts";
+import type { AgentHandoffPayload } from "../events/agent-events.ts";
+import type { Run, RunOrigin } from "../schemas/run.ts";
+import type { ApprovalTier, Namespace, Result, ServiceHealth } from "./primitives.ts";
+
+export type RunKind = Run["kind"];
+
+/** Who is spawning, and the most they may hand down. */
+export interface SpawnerAuthority {
+  approvalTier: ApprovalTier;
+  namespaces: Namespace[];
+}
+
+export interface SpawnRequest {
+  kind: RunKind;
+  /** Registered worker id (AgentWorker.id). NovaNotFoundError when unknown. */
+  worker: string;
+  /** Plain words; shown in the Activity view. */
+  goal: string;
+  input?: JsonValue;
+  /** Results hand off back here. kind "run" (a coordinator) means kind must be "subagent". */
+  spawnedBy: RunOrigin;
+  /**
+   * The spawner's authority. Required unless spawnedBy is a run, in which
+   * case the parent run's own tier and namespace are used and this is ignored.
+   */
+  authority?: SpawnerAuthority;
+  /** Default: the spawner's namespace, when it has exactly one. */
+  namespace?: Namespace;
+  /** Default: the spawner's tier. */
+  approvalTier?: ApprovalTier;
+  budget: { limitCents: number; maxDurationSeconds?: number };
+  /** Machine to run on. Default: the runtime's default machine, or the chosen seat's machine. */
+  machine?: string;
+  /** Preferred seat, for a worker that requires one. Default: any eligible seat. */
+  seat?: string;
+}
+
+/** A subagent spawned from inside a coordinator's work (WorkContext.spawnSubagent). */
+export interface SubagentRequest {
+  worker: string;
+  goal: string;
+  input?: JsonValue;
+  namespace?: Namespace;
+  approvalTier?: ApprovalTier;
+  budget: { limitCents: number; maxDurationSeconds?: number };
+  machine?: string;
+  seat?: string;
+}
+
+export interface RunResult {
+  summary: string;
+  output?: JsonValue;
+}
+
+/** How a finished run ended. */
+export interface RunOutcome {
+  runId: string;
+  status: "succeeded" | "failed" | "cancelled";
+  spentCents: number;
+  result?: RunResult;
+  error?: NovaErrorWire;
+}
+
+/** A run as the Activity view shows it. */
+export interface RunView {
+  run: Run;
+  worker: string;
+  /** Plain words: the latest progress, the park question, or why it is waiting. */
+  doing: string;
+  /** Since the run was created, to now or to when it finished. */
+  elapsedMs: number;
+  spentCents: number;
+  result?: RunResult;
+  error?: NovaErrorWire;
+}
+
+export interface RunListFilter {
+  /** Only runs in these namespaces (or below them). Absent: every run. */
+  namespaces?: Namespace[];
+  /** Absent: every status. */
+  statuses?: Run["status"][];
+}
+
+/** Where live owner work is happening. At least one of machine / seat. */
+export interface InteractiveScope {
+  machine?: string;
+  seat?: string;
+}
+
+export interface InteractiveLease {
+  readonly id: string;
+  /** Ends the live work; preempted background runs resume. Idempotent. */
+  end(): void;
+}
+
+/** An agent.handoff payload, as delivered to onHandoff handlers. */
+export type HandoffHandler = (handoff: AgentHandoffPayload) => void | Promise<void>;
+
+export interface HandoffSubscription {
+  /** Idempotent. */
+  unsubscribe(): void;
+}
+
+export interface AgentRuntimePort {
+  /** Records the run and returns it (status "queued", or "running" if a slot was free). */
+  spawn(request: SpawnRequest): Promise<Result<Run>>;
+  /** NovaNotFoundError when no such run. */
+  get(runId: string): Promise<Result<RunView>>;
+  list(filter?: RunListFilter): Promise<Result<RunView[]>>;
+  /** Owner pause. A coordinator's live subagents pause too. NovaConflictError for a finished or parked run. */
+  pause(runId: string): Promise<Result<Run>>;
+  /** Undoes an owner pause (the run queues for a slot). NovaConflictError when the run is not paused by the owner. */
+  resume(runId: string): Promise<Result<Run>>;
+  /** Cancels the run and its live subagents. Ok for a run that already finished (no change). */
+  stop(runId: string): Promise<Result<Run>>;
+  /** Answers the question a parked run is waiting on; the run resumes. NovaConflictError when it is not parked. */
+  answer(runId: string, answer: string): Promise<Result<Run>>;
+  /** Owner live work starts on a machine or seat. Never refused for budget or limits. */
+  beginInteractive(scope: InteractiveScope): Result<InteractiveLease>;
+  /**
+   * Delivers agent.handoff events addressed to `to` (a session, a schedule,
+   * the proactive loop, or a run), from the given namespaces.
+   */
+  onHandoff(to: RunOrigin, namespaces: Namespace[], handler: HandoffHandler): Result<HandoffSubscription>;
+  health(): Promise<ServiceHealth>;
+}

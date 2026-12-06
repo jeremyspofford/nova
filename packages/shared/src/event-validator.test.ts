@@ -16,10 +16,23 @@ const healthChanged = () => ({
 });
 
 describe("validateEvent", () => {
-  it("knows every base event type", () => {
+  it("knows every base and agent event type", () => {
     expect([...knownEventTypes].sort()).toEqual(
-      ["agent.finished", "agent.spawned", "memory.deleted", "memory.written", "service.health-changed"],
+      [
+        "agent.finished", "agent.handoff", "agent.parked", "agent.spawned", "agent.status-changed",
+        "memory.deleted", "memory.written", "service.health-changed",
+      ],
     );
+  });
+
+  it("checks agent.handoff payloads, finished and parked forms", () => {
+    const base = { ...healthChanged(), type: "agent.handoff", source: { kind: "core", id: "agent-runtime" } };
+    const to = { kind: "session", ref: "chat-1" };
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "succeeded", spentCents: 3, summary: "done" } }).ok).toBe(true);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "parked", question: "Which repo?" } }).ok).toBe(true);
+    // a parked handoff carries no status; a finished one needs its spend
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "parked", question: "q", status: "failed" } }).ok).toBe(false);
+    expect(validateEvent({ ...base, payload: { runId: "r1", to, kind: "finished", status: "succeeded" } }).ok).toBe(false);
   });
 
   it("accepts a valid base event", () => {
