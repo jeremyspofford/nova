@@ -350,7 +350,11 @@ describe("finding 8: failures inside the runtime do not escape it", () => {
   it("a write failure in the timer's housekeeping is reported in health, not thrown", async () => {
     h = harness();
     const pacer = new Pacer();
-    const rt = await open(h, { workers: [counter("count", pacer).worker], pacing: { dailyBackgroundCents: 1 }, tickMs: 1000 });
+    // The clock fires every tick of the day below, each one real work (and,
+    // past midnight, failed writes): a 1 s tick is 86,400 of them, seconds of
+    // CPU that timed out on CI. The runtime's default is 30 s.
+    const tickMs = 30_000;
+    const rt = await open(h, { workers: [counter("count", pacer).worker], pacing: { dailyBackgroundCents: 1 }, tickMs });
     const run = must(await rt.spawn(spawnReq("count")));
     pacer.release(1);
     await settle();
@@ -364,7 +368,7 @@ describe("finding 8: failures inside the runtime do not escape it", () => {
     expect(health.status).toBe("degraded");
     rmSync(runs);
     renameSync(`${runs}.gone`, runs);
-    h.clock.advance(1000);
+    h.clock.advance(tickMs);
     expect((await rt.health()).status).toBe("healthy");
   });
 
