@@ -1,0 +1,26 @@
+{
+  "name": "@nova/design-system",
+  "private": true,
+  "type": "module",
+  "description": "Nova's design tokens, themes and approved components. Screens are assembled only from these.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens": "./src/tokens/index.ts",
+    "./styles.css": "./src/styles/index.css",
+    "./assets/*": "./assets/*"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "tokens": "node scripts/build-tokens.ts",
+    "gallery": "vite --config gallery/vite.config.ts"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
+  },
+  "dependencies": {
+    "lucide-react": "1.88.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

@@ -15,7 +15,7 @@
     "tools/*"
   ],
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "check:boundaries": "node infra/ci/check-boundaries.ts",
     "contracts:api": "node infra/ci/contract-api.ts --write",

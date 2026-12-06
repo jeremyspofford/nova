@@ -1,0 +1,25 @@
+// @nova/design-system -- the approved components. Screens are assembled only
+// from these; a screen that needs something else adds it here first, with
+// screenshots, through review.
+export { AppShell } from "./components/AppShell.tsx";
+export type { AppShellProps, Destination } from "./components/AppShell.tsx";
+export { Button } from "./components/Button.tsx";
+export type { ButtonProps, ButtonVariant } from "./components/Button.tsx";
+export { Composer } from "./components/Composer.tsx";
+export type { ComposerProps } from "./components/Composer.tsx";
+export { Header } from "./components/Header.tsx";
+export type { HeaderProps } from "./components/Header.tsx";
+export { Message, MessageList } from "./components/Message.tsx";
+export type { MessageProps } from "./components/Message.tsx";
+export { Orb } from "./components/Orb.tsx";
+export type { OrbProps, OrbState } from "./components/Orb.tsx";
+export { Page, Section } from "./components/Section.tsx";
+export { SessionList, SessionRow } from "./components/SessionList.tsx";
+export type { SessionGroupData, SessionListProps, SessionRowData } from "./components/SessionList.tsx";
+export { Notice, StatePanel } from "./components/StatePanel.tsx";
+export type { NoticeProps, StatePanelProps } from "./components/StatePanel.tsx";
+export { StatusDot, StatusText } from "./components/StatusText.tsx";
+export type { Status, StatusTextProps } from "./components/StatusText.tsx";
+export { Tile, TileGrid } from "./components/Tile.tsx";
+export type { TileProps } from "./components/Tile.tsx";
+export * as tokens from "./tokens/index.ts";
