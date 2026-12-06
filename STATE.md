@@ -4,26 +4,45 @@ Updated: 2026-12-05
 
 ## Current milestone
 
-Phase 0 item 1 — repo foundation: spec docs + agent files in the repo, npm
-workspace skeleton, CI with the import-boundary and contract-drift checks.
-Branch `phase0/foundation`, worktree `.worktrees/p0-1-foundation`.
+Phase 0 item 3 (part) — hub skeleton + Service Manager core.
+Branch `phase0/hub-skeleton` (based on `phase0/contracts-scaffolding`),
+worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
 
 ## Done
 
-- Builder packet files committed (docs/spec, docs/architecture, AGENTS/CLAUDE/GEMINI.md, .mcp.json, .claude/settings.json).
-- MCP setup verified: github + playwright connected; Playwright MCP screenshot of about:blank saved (/tmp/mcp-check.png).
-- Import-boundary checker (`infra/ci/boundaries.ts`) — own tokenizer, because TypeScript 7 has no JS compiler API yet. Fixture repo with 7 planted violations: all 7 reported, nothing else.
-- Contract drift + semver checks (`infra/ci/contract-api.ts`, `contract-semver.ts`), unit-tested; drift failure proven end to end.
-- CI workflow `.github/workflows/ci.yml`.
+- Contracts (versions in `contracts/versions.json`):
+  - `ports/service-runtime.port` 1.0.0, `ports/event-bus.port` 1.0.0,
+    `ports/request-auth.port` 1.0.0, `ports/service-manager.port` 1.0.0
+  - `schemas/service-record` 1.0.0 (new); `schemas/service-manifest` 1.0.0 -> 1.1.0
+    (optional `run.process`: command, args, cwd, env)
+- Contract suites: `tests/contract/service-runtime/`, `tests/contract/event-bus/`.
+- `adapters/runtime-process/`: child-process runtime, manifest.yaml, README; passes its suite.
+- `core/hub/event-bus.ts`: in-process bus; passes its suite.
+- `services/service-manager/`: registry on plain JSON files, install / update
+  (stage -> health gate -> promote, else auto rollback) / one-click rollback,
+  restart recovery, designed health polling, `service.health-changed` events.
+- `core/hub/`: node:http API (`/health`, `/api/services...`, SSE `/api/events`),
+  default-deny auth seam with `--dev-auth` (loopback only, no proxies),
+  composition root from a JSON config; `npm run hub`.
+- Boundary rule: composition root may import `services/*` (to wire the
+  in-process Service Manager). Flagged to the owner (see below).
+- `npm run ci` green; live demo done (install -> green -> kill -9 -> red + event;
+  default deny; restart restores from disk; SIGINT stops all children).
 
 ## Next
 
-1. Phase 0 item 2 — design system (`packages/design-system/`): tokens, light/dark themes, components, nova_icon.jpeg moved to `packages/design-system/assets/` as the Nova mark. Variants for chat + home screens, screenshots to the owner.
-2. Phase 0 item 3 — contracts scaffolding (schemas, error taxonomy, manifest formats), hub skeleton, Service Manager, Authentik SSO.
+1. Builder session: review this branch, push, open the PR for cross-review.
+2. Phase 0 item 3 remainder: Authentik SSO behind `RequestAuthPort` (needs Docker).
+3. Uptime Kuma (#37) feeding the Service Manager (needs Docker).
 
 ## Blockers / owner items
 
-- `main` has no commits, so no PR can target it until a first commit exists there (decision item raised to owner).
-- Docker is not available in this WSL distro (Docker Desktop WSL integration off) — needed for Phase 0 item 3 (Authentik) and Phase 1.
-- Go is not installed — needed for novad (Phase 1 item 1).
-- No Codex (Track B) session seen yet — cross-review/merge of Track A PRs depends on it.
+- Docker not available in this WSL distro: blocks Authentik (#27) and Uptime Kuma (#37).
+- Owner questions raised by this milestone (conservative reading taken in code):
+  1. Composition root importing `services/*` (boundary rule extended).
+  2. Namespace for service health events: used `system` (configurable).
+  3. `/health` is behind sign-in too; Uptime Kuma will need a credential or a public liveness route.
+  4. "Not signed in" reuses `permission-denied` (no new `unauthenticated` error code); HTTP 401.
+  5. No automatic restart of a crashed service (it is reported unhealthy only); restart policy undecided.
+  6. Update to a lower version is allowed (any different version); only "same version" is refused.
+- `main` has no contracts yet; this branch stacks on `phase0/contracts-scaffolding`.
