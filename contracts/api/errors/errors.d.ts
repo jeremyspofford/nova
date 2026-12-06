@@ -11,14 +11,34 @@ export type ErrorDetails = {
 export interface NovaErrorOptions {
     /** Override the code's default retryability. */
     retryable?: boolean;
-    details?: ErrorDetails;
 }
+/** One allowed detail value: returns the cleaned value, or undefined to drop it. */
+export type DetailRule = (v: JsonValue) => JsonValue | undefined;
+/**
+ * The detail keys each code may carry, and what each may hold. Built from
+ * what the error classes need; nothing else survives. Adding a key is a
+ * contract change (minor bump of errors/errors).
+ */
+export declare const ERROR_DETAIL_RULES: {
+    readonly [C in NovaErrorCode]: Readonly<Record<string, DetailRule>>;
+};
+/** The allowed detail keys of every code (ERROR_DETAIL_RULES without the rules). */
+export declare const ERROR_DETAIL_KEYS: {
+    readonly [C in NovaErrorCode]: readonly string[];
+};
+/**
+ * The details a `code` may carry, from untrusted input: generic sanitising
+ * first (plain JSON, redaction, size caps, no prototype keys), then only the
+ * code's allowed keys, each of its allowed type. An unknown code keeps nothing.
+ */
+export declare function allowedDetails(code: NovaErrorCode, details: unknown): ErrorDetails;
 /** Base of the taxonomy. Construct a subclass, not this. */
 export declare abstract class NovaError extends Error {
     abstract readonly code: NovaErrorCode;
     readonly retryable: boolean;
     readonly details: ErrorDetails;
-    constructor(message: string, retryable: boolean, options?: NovaErrorOptions);
+    /** `details` are the code's typed fields; anything the code does not allow is dropped. */
+    protected constructor(code: NovaErrorCode, message: string, retryable: boolean, details: ErrorDetails, options?: NovaErrorOptions);
     get name(): string;
     /** The wire form, safe to log, store, or send to another service. */
     toWire(): NovaErrorWire;
@@ -70,7 +90,7 @@ export interface InputIssue {
     path: string;
     message: string;
 }
-/** The input is malformed or fails its schema. */
+/** The input is malformed or fails its schema. At most 50 issues are kept. */
 export declare class NovaInvalidInputError extends NovaError {
     readonly code = "invalid-input";
     readonly issues: InputIssue[];
@@ -109,14 +129,28 @@ export declare class NovaNotSupportedError extends NovaError {
     readonly capability: string;
     constructor(message: string, capability: string, options?: NovaErrorOptions);
 }
+export declare const REDACTED = "[redacted]";
 /**
- * Backstop redaction of obvious credentials in text (bearer tokens,
- * key=value secrets, common token prefixes, JWTs, URL passwords). It is a
- * second line of defence: adapters must not put secrets in messages at all.
+ * Backstop redaction of obvious credentials in text: PEM/PGP private key
+ * blocks, Authorization/Cookie headers, name=value secrets (also URL-encoded,
+ * JSON-escaped and in query strings, including a bare `key=`), PINs,
+ * multi-word passwords (to the end of the line), bearer/basic credentials,
+ * well-known token prefixes (AWS, Google, GitHub, GitLab, Slack, sk-/pk-,
+ * Hugging Face, npm, SendGrid, Vault), JWTs, Telegram bot tokens, Slack and
+ * Discord webhook URLs, Azure AccountKey / SAS values, and URL passwords
+ * (also with an empty user). It is a pattern backstop and will never be
+ * complete: adapters must not put secrets in messages at all, and error
+ * details do not rely on it (they are an allow-list). Idempotent; every
+ * pattern runs in linear time.
  */
 export declare function redactSecrets(text: string): string;
-export declare const isSecretKey: (key: string) => boolean;
-export declare const REDACTED = "[redacted]";
+/**
+ * Keys whose values are never kept, whatever they hold. The key is split into
+ * words (camelCase, "_", "-", ".", spaces) and matched by word, so "Api Key",
+ * "x.api.key", "X-Auth" and "sessionToken" match, while "sessionId",
+ * "maxTokens", "tokenCount" and "secretary" do not.
+ */
+export declare function isSecretKey(key: string): boolean;
 export declare const TRUNCATED = "[truncated]";
 /** Size caps on error details, so an error cannot carry a payload. */
 export declare const DETAILS_LIMITS: {
@@ -139,6 +173,14 @@ export declare const DETAILS_LIMITS: {
  * Anything that is not a plain object returns {}.
  */
 export declare function sanitizeDetails(details: unknown): ErrorDetails;
-/** Rebuilds a typed error from its wire form (e.g. received from a Python sidecar). */
+/**
+ * Rebuilds a typed error from its wire form (e.g. received from a Python
+ * sidecar). The input is untrusted and may not match the schema: details are
+ * cut to the code's allow-list before any field is read, a non-string message
+ * becomes "", a non-boolean retryable falls back to the code's default, and
+ * an unknown code becomes a NovaUpstreamError with no details (the other side
+ * failed in a way this side has no code for), so the result is always a
+ * NovaError.
+ */
 export declare function fromWire(wire: NovaErrorWire): NovaError;
 export declare function isNovaError(e: unknown): e is NovaError;

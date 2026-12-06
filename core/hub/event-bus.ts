@@ -4,8 +4,7 @@
 
 import { NovaInvalidInputError, type InputIssue } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
-import type { EventEnvelope } from "@nova/contracts/events/envelope";
-import type { EventBusPort, EventFilter, EventHandler, Subscription } from "@nova/contracts/ports/event-bus.port";
+import type { BusEvent, EventBusPort, EventFilter, EventHandler, Subscription } from "@nova/contracts/ports/event-bus.port";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
@@ -21,7 +20,7 @@ export type HandlerErrorReporter = (info: { eventId: string; eventType: string; 
 interface Subscriber {
   filter: EventFilter;
   handler: EventHandler;
-  queue: EventEnvelope[];
+  queue: BusEvent[];
   draining: boolean;
   active: boolean;
 }
@@ -50,7 +49,7 @@ export class InProcessEventBus implements EventBusPort {
       ((i) => console.error(`event bus: handler for ${i.eventType} (${i.eventId}) failed: ${String(i.error)}`));
   }
 
-  async publish(event: EventEnvelope): Promise<Result<void>> {
+  async publish(event: BusEvent): Promise<Result<void>> {
     const valid = this.#validate(event);
     if (!valid.ok) return err(valid.error);
     // Each subscriber gets its own frozen copy, so one handler cannot change what another sees.

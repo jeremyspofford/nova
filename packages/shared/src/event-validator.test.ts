@@ -57,4 +57,26 @@ describe("validateEvent", () => {
     expect(r.ok).toBe(false);
     expect(!r.ok && r.error.message).toContain("service.health-changed");
   });
+
+  it("validates the agent events, whose payloads point into the run schema", () => {
+    const base = { specVersion: 1, time: "2026-12-05T14:03:00Z", namespace: "personal", source: { kind: "core", id: "agents" } };
+    const spawned = {
+      ...base,
+      id: "evt-2",
+      type: "agent.spawned",
+      payload: { runId: "run-1", kind: "worker", approvalTier: 1, budget: { limitCents: 100, spentCents: 0 } },
+    };
+    const failed = {
+      ...base,
+      id: "evt-3",
+      type: "agent.finished",
+      payload: { runId: "run-1", status: "failed", spentCents: 3, error: { code: "timeout", retryable: true } },
+    };
+    for (const e of [spawned, failed]) {
+      const r = validateEvent(e);
+      expect(r.ok ? [] : r.error.issues).toEqual([]);
+    }
+    expect(validateEvent({ ...spawned, payload: { ...spawned.payload, goal: "the owner's words" } }).ok).toBe(false);
+    expect(validateEvent({ ...spawned, payload: { ...spawned.payload, runId: "run 1" } }).ok).toBe(false);
+  });
 });

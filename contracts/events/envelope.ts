@@ -6,6 +6,7 @@ import type { Namespace, Timestamp } from "../schemas/common.ts";
 /** Who emitted the event. */
 export interface EventSource {
   kind: "core" | "service" | "adapter" | "agent" | "device";
+  /** An identifier such as 'agents', 'search-searxng' or 'claude@dell', never text. */
   id: string;
 }
 
@@ -13,7 +14,7 @@ export interface EventSource {
 export interface EventEnvelope {
   /** Envelope format version. */
   specVersion: 1;
-  /** Unique per event; consumers de-duplicate on it. */
+  /** Unique per event; consumers de-duplicate on it. An identifier, never text. */
   id: string;
   /** '<family>.<event>', lower-case, hyphens inside words. */
   type: string;
@@ -22,11 +23,11 @@ export interface EventEnvelope {
   namespace: Namespace;
   /** Who emitted the event. */
   source: EventSource;
-  /** Groups events of one flow (e.g. one run). */
+  /** Groups events of one flow (e.g. one run id). */
   correlationId?: string;
   /** Id of the event that caused this one. */
   causationId?: string;
-  /** Event-specific body; its shape is fixed by the event type. */
+  /** Event-specific body; its shape is fixed by the event type, which replaces this open object with its own closed payload (ADR 0001: identifiers, never content). */
   payload: Record<string, unknown>;
 }
 
@@ -53,10 +54,11 @@ export const envelopeSchema = {
       "const": 1
     },
     "id": {
-      "description": "Unique per event; consumers de-duplicate on it.",
+      "description": "Unique per event; consumers de-duplicate on it. An identifier, never text.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
     },
     "type": {
       "description": "'<family>.<event>', lower-case, hyphens inside words.",
@@ -91,26 +93,30 @@ export const envelopeSchema = {
           ]
         },
         "id": {
+          "description": "An identifier such as 'agents', 'search-searxng' or 'claude@dell', never text.",
           "type": "string",
           "minLength": 1,
-          "maxLength": 256
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._@:-]*$"
         }
       }
     },
     "correlationId": {
-      "description": "Groups events of one flow (e.g. one run).",
+      "description": "Groups events of one flow (e.g. one run id).",
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
     },
     "causationId": {
       "description": "Id of the event that caused this one.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
     },
     "payload": {
-      "description": "Event-specific body; its shape is fixed by the event type.",
+      "description": "Event-specific body; its shape is fixed by the event type, which replaces this open object with its own closed payload (ADR 0001: identifiers, never content).",
       "type": "object"
     }
   }
