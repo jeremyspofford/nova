@@ -11,6 +11,7 @@ import { baseEventsSchema } from "@nova/contracts/events/base-events";
 import { envelopeSchema, type EventEnvelope } from "@nova/contracts/events/envelope";
 import { commonSchema } from "@nova/contracts/schemas/common";
 import { novaErrorSchema } from "@nova/contracts/schemas/nova-error";
+import { runSchema } from "@nova/contracts/schemas/run";
 import { issuesFrom } from "./manifest-validator.ts";
 
 const addFormats = addFormatsModule.default;
@@ -19,6 +20,7 @@ const ajv = new Ajv2020({ allErrors: true, strict: true, strictTypes: false, str
 addFormats(ajv);
 ajv.addSchema(commonSchema);
 ajv.addSchema(novaErrorSchema);
+ajv.addSchema(runSchema);
 ajv.addSchema(envelopeSchema);
 ajv.addSchema(baseEventsSchema);
 

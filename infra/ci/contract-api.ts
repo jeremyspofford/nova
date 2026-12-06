@@ -43,8 +43,34 @@ export function normalise(dts: string): string {
 /** Module id ("ports/search.port") for a snapshot path relative to contracts/api. */
 export const moduleId = (snapshotRel: string): string => snapshotRel.replace(/\.d\.ts$/, "");
 
-/** Modules that must carry a version: everything except barrel index files. */
+/**
+ * Modules that must carry a version: everything except barrel index files.
+ * A barrel is exempt only because it declares nothing: barrelProblems()
+ * fails any index that does more than re-export versioned modules.
+ */
 export const isVersioned = (id: string): boolean => !/(^|\/)index$/.test(id);
+
+const RE_EXPORT =
+  /^export\s+(type\s+)?(\*(\s+as\s+[\w$]+)?|\{[^}]*\})\s+from\s+(["'])[^"']+\4$|^export\s*\{\s*\}$/;
+
+/** Every barrel index snapshot must hold re-exports only (`export * from`, `export { } from`, `export {}`). */
+export function barrelProblems(snapshots: Map<string, string>): string[] {
+  const problems: string[] = [];
+  for (const [path, body] of snapshots) {
+    if (isVersioned(moduleId(path))) continue;
+    const code = body.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    for (const raw of code.split(";")) {
+      const stmt = raw.replace(/\s+/g, " ").trim();
+      if (!stmt || RE_EXPORT.test(stmt)) continue;
+      const first = raw.split("\n").map((l) => l.trim()).find(Boolean)!;
+      problems.push(
+        `contracts/api/${path}: a barrel index may only re-export (export * / export { } from); found: ${first}`,
+      );
+      break;
+    }
+  }
+  return problems;
+}
 
 export function generate(root: string): Map<string, string> {
   const out = join(root, ".tmp/contracts-api");
@@ -113,12 +139,16 @@ function main(): void {
       writeFileSync(join(dir, path), body);
     }
     console.log(`contracts api: wrote ${fresh.size} snapshot(s) to contracts/api/`);
-    const problems = versionProblems(fresh, versions);
+    const problems = [...versionProblems(fresh, versions), ...barrelProblems(fresh)];
     for (const p of problems) console.error(p);
     process.exit(problems.length ? 1 : 0);
   }
 
-  const problems = [...diffSnapshots(readCommitted(root), fresh), ...versionProblems(fresh, versions)];
+  const problems = [
+    ...diffSnapshots(readCommitted(root), fresh),
+    ...versionProblems(fresh, versions),
+    ...barrelProblems(fresh),
+  ];
   if (problems.length === 0) {
     console.log(`contracts api: ok (${fresh.size} module(s))`);
     return;
