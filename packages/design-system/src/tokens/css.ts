@@ -2,13 +2,12 @@
 // src/styles/tokens.css (run `npm run tokens -w @nova/design-system`); a test
 // fails if the committed file drifts from this output.
 //
-// Theme selection, set on <html>:
-//   data-nova-variant="graphite" | "linen" | "deep-field"   (default: graphite)
-//   data-nova-theme="light" | "dark"                          (default: follow the system)
+// Light or dark follows the system setting. To force one, set on <html>:
+//   data-nova-theme="light" | "dark"
 
 import { density, font, layout, motion, radius, space, type, weight } from "./scale.ts";
-import type { ColorTokens, Variant } from "./themes.ts";
-import { variants } from "./themes.ts";
+import type { ColorTokens } from "./themes.ts";
+import { theme } from "./themes.ts";
 
 const kebab = (s: string): string => s.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
@@ -38,20 +37,12 @@ function colorLines(c: ColorTokens, mode: "light" | "dark"): string[] {
   ];
 }
 
-function variantCss(v: Variant, isDefault: boolean): string {
-  const base = `[data-nova-variant="${v.id}"]`;
-  const lightSel = isDefault ? `:root:not([data-nova-variant]),\n${base}` : base;
-  const autoDarkSel = isDefault
-    ? `:root:not([data-nova-variant]):not([data-nova-theme="light"]),\n  ${base}:not([data-nova-theme="light"])`
-    : `${base}:not([data-nova-theme="light"])`;
-  const forcedDarkSel = isDefault
-    ? `:root:not([data-nova-variant])[data-nova-theme="dark"],\n${base}[data-nova-theme="dark"]`
-    : `${base}[data-nova-theme="dark"]`;
+function themeCss(): string {
   return [
-    `/* ${v.name} -- follows ${v.follows}. ${v.summary} */\n`,
-    block(lightSel, colorLines(v.light, "light")),
-    `@media (prefers-color-scheme: dark) {\n${block(autoDarkSel, colorLines(v.dark, "dark"), "  ")}}\n`,
-    block(forcedDarkSel, colorLines(v.dark, "dark")),
+    `/* ${theme.name} -- follows ${theme.follows}. */\n`,
+    block(":root", colorLines(theme.light, "light")),
+    `@media (prefers-color-scheme: dark) {\n${block(':root:not([data-nova-theme="light"])', colorLines(theme.dark, "dark"), "  ")}}\n`,
+    block(':root[data-nova-theme="dark"]', colorLines(theme.dark, "dark")),
   ].join("\n");
 }
 
@@ -77,7 +68,7 @@ export function generateCss(): string {
     block(":root", root),
     `@media (max-width: ${layout.mobileMaxWidth}px) {\n${block(":root", [...typeLines(type.mobile), ...densityLines(density.mobile)], "  ")}}\n`,
     `@media (prefers-reduced-motion: reduce) {\n${block(":root", ["--nova-motion-fast: 0ms;", "--nova-motion-base: 0ms;", "--nova-motion-slow: 0ms;"], "  ")}}\n`,
-    ...variants.map((v, i) => variantCss(v, i === 0)),
+    themeCss(),
   ];
   return out.join("\n");
 }

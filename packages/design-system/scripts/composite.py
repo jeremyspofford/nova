@@ -1,8 +1,8 @@
-"""Side-by-side composites of the review screenshots, one per variant.
+"""Side-by-side composite of the Graphite review screenshots.
 
 Run from packages/design-system/ after the screenshot pass:
     uv run --with pillow python scripts/composite.py
-Writes screenshots/<variant>/composite.png: desktop chat + home (light, dark)
+Writes screenshots/graphite/composite.png: desktop chat + home (light, dark)
 on top, phone sessions, chat, home (light, dark) below.
 """
 
@@ -11,7 +11,7 @@ from PIL import Image
 GAP = 24
 BG = (128, 128, 128)
 
-for variant in ["graphite", "linen", "deep-field"]:
+for variant in ["graphite"]:
     d = f"screenshots/{variant}"
     desk = [Image.open(f"{d}/{s}-desktop-{t}.png").resize((720, 450), Image.LANCZOS) for s in ["chat", "home"] for t in ["light", "dark"]]
     phone = [Image.open(f"{d}/{s}-phone-{t}.png") for t in ["light", "dark"] for s in ["sessions", "chat", "home"]]

@@ -37,10 +37,11 @@ The typed source of truth is `src/tokens/`:
 
 - `scale.ts` — font stacks (system-native), type scale (desktop and mobile),
   weights, spacing (4px grid), radius, motion, density, layout.
-- `themes.ts` — colour. Each variant is a `light` and a `dark` token set with
-  exactly the same keys. Neutral foundation plus ONE accent, used for state
-  (live, on, primary action, focus) and the orb's glow. `critical` is only for
-  errors and things that are down.
+- `themes.ts` — colour. Nova has one theme, **Graphite** (follows Linear +
+  Raycast): a `light` and a `dark` token set with exactly the same keys,
+  designed together. Cool neutral grey plus ONE accent, cobalt blue from the
+  Nova mark's inner ring, used for state (live, on, primary action, focus) and
+  the orb's glow. `critical` is only for errors and things that are down.
 
 `src/styles/tokens.css` is generated from them — never edit it by hand:
 
@@ -52,12 +53,12 @@ In CSS, use the custom properties: `var(--nova-color-text-muted)`,
 `var(--nova-space-4)`, `var(--nova-text-md-size)`, `var(--nova-radius-lg)`,
 `var(--nova-size-control)`. `components.css` contains no raw colour values (tested).
 
-Import the styles once, then set the variant and (optionally) theme on `<html>`:
+Import the styles once. Light or dark follows the system setting; to force
+one, set it on `<html>`:
 
 ```ts
 import "@nova/design-system/styles.css";
-document.documentElement.dataset.novaVariant = "graphite"; // or "linen", "deep-field"
-document.documentElement.dataset.novaTheme = "dark";       // omit to follow the system
+document.documentElement.dataset.novaTheme = "dark"; // or "light"; omit to follow the system
 ```
 
 Tests (`npm test` from the repo root) check: every text/background token pair
@@ -65,18 +66,12 @@ in every theme is at least 4.5:1 (WCAG), every theme has the same keys, the
 generated CSS is current, and component sources have no emoji, gradients,
 glass, inline SVG or raw colours.
 
-## Variants (for the owner to pick one)
+## Screenshots
 
-| Variant | Follows | Neutral | Accent |
-|---|---|---|---|
-| Graphite | Linear + Raycast | cool grey | cobalt blue, from the mark's inner ring |
-| Linen | Claude app + Things 3 | warm grey | ember orange, from the mark's lower curve |
-| Deep Field | Apple Home, with the mark's night-sky navy | blue-tinted grey, deep navy in dark | magenta, from the mark's right edge |
-
-Same components and layout; only tokens differ. Screenshots:
-`screenshots/<variant>/<screen>-<device>-<theme>.png` and
-`screenshots/<variant>/composite.png`; designed states (Graphite):
-`screenshots/states/`.
+Graphite, light and dark: `screenshots/graphite/<screen>-<device>-<theme>.png`
+(Chat and Home, phone 390x844 and desktop 1440x900, plus the phone session
+list) and `screenshots/graphite/composite.png`. The five designed states for
+Chat and Home: `screenshots/states/<screen>-<state>-<device>-<theme>.png`.
 
 ## The Nova mark
 
@@ -92,7 +87,7 @@ PNG. Never draw a replacement mark.
 npm run gallery -w @nova/design-system   # http://127.0.0.1:5199/
 ```
 
-Query: `?variant=graphite|linen|deep-field&screen=chat|sessions|home&state=ready|loading|empty|error|hub-offline|service-down&theme=light|dark`.
+Query: `?screen=chat|sessions|home&state=ready|loading|empty|error|hub-offline|service-down&theme=light|dark`.
 All content is real (the owner's machines, seats, namespaces, home).
 
 Screenshots are taken with the Playwright MCP: run

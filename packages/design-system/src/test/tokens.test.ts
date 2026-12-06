@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { contrast } from "../tokens/contrast.ts";
 import { generateCss } from "../tokens/css.ts";
-import { backgroundTokens, extraTextPairs, textTokens, variants } from "../tokens/themes.ts";
+import { backgroundTokens, extraTextPairs, modes, textTokens, theme } from "../tokens/themes.ts";
 import type { ColorTokens } from "../tokens/themes.ts";
 
-const themes = variants.flatMap((v) => (["light", "dark"] as const).map((mode) => ({ name: `${v.id}/${mode}`, colors: v[mode] })));
+const themes = modes.map((mode) => ({ name: `${theme.name} ${mode}`, colors: theme[mode] }));
 
 describe("contrast", () => {
   it("matches known WCAG values", () => {
@@ -43,10 +43,9 @@ describe("themes", () => {
     }
   });
 
-  it("has light and dark for each of 2-3 variants with unique ids", () => {
-    expect(variants.length).toBeGreaterThanOrEqual(2);
-    expect(variants.length).toBeLessThanOrEqual(3);
-    expect(new Set(variants.map((v) => v.id)).size).toBe(variants.length);
+  it("has exactly one theme, in light and dark", () => {
+    expect(theme.name).toBe("Graphite");
+    expect([...modes]).toEqual(["light", "dark"]);
   });
 });
 
@@ -56,12 +55,11 @@ describe("generated CSS", () => {
     expect(committed).toBe(generateCss());
   });
 
-  it("emits every colour token for every variant in both themes", () => {
+  it("emits every colour token in light and dark", () => {
     const css = generateCss();
-    for (const v of variants) {
-      for (const mode of ["light", "dark"] as const) {
-        for (const value of Object.values(v[mode])) expect(css).toContain(value);
-      }
+    for (const mode of modes) {
+      for (const value of Object.values(theme[mode])) expect(css).toContain(value);
     }
+    expect(css).not.toContain("data-nova-variant");
   });
 });

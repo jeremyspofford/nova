@@ -1,5 +1,5 @@
 // Gallery: renders the reference screens for design review.
-//   ?variant=graphite|linen|deep-field  ?screen=chat|sessions|home
+//   ?screen=chat|sessions|home
 //   ?state=ready|loading|empty|error|hub-offline|service-down
 //   ?theme=light|dark (omit to follow the system setting)
 import { BookOpen, House, MessageSquare, Server, Settings } from "lucide-react";
@@ -23,12 +23,10 @@ const destinations: Destination[] = [
 ];
 
 const params = new URLSearchParams(location.search);
-const variant = params.get("variant") ?? "graphite";
 const screen = params.get("screen") ?? "chat";
 const state = (params.get("state") ?? "ready") as GalleryState;
 const theme = params.get("theme");
 
-document.documentElement.dataset.novaVariant = variant;
 if (theme === "light" || theme === "dark") document.documentElement.dataset.novaTheme = theme;
 
 const hubDown = state === "hub-offline";

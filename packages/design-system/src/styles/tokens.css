@@ -78,10 +78,9 @@
   }
 }
 
-/* Graphite -- follows Linear (density, borders over shadows, quiet status) and Raycast (list rows). Cool neutral grey; accent is the cobalt blue from the inner ring of the Nova mark. */
+/* Graphite -- follows Linear (density, borders over shadows, quiet status) and Raycast (list rows). */
 
-:root:not([data-nova-variant]),
-[data-nova-variant="graphite"] {
+:root {
   color-scheme: light;
   --nova-color-canvas: #FFFFFF;
   --nova-color-sidebar: #F6F7F9;
@@ -102,8 +101,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-nova-variant]):not([data-nova-theme="light"]),
-  [data-nova-variant="graphite"]:not([data-nova-theme="light"]) {
+  :root:not([data-nova-theme="light"]) {
     color-scheme: dark;
     --nova-color-canvas: #111214;
     --nova-color-sidebar: #0B0C0E;
@@ -124,8 +122,7 @@
   }
 }
 
-:root:not([data-nova-variant])[data-nova-theme="dark"],
-[data-nova-variant="graphite"][data-nova-theme="dark"] {
+:root[data-nova-theme="dark"] {
   color-scheme: dark;
   --nova-color-canvas: #111214;
   --nova-color-sidebar: #0B0C0E;
@@ -143,132 +140,4 @@
   --nova-color-on-accent: #08101F;
   --nova-color-critical: #F27B6A;
   --nova-color-critical-soft: #2E1714;
-}
-
-/* Linen -- follows Claude app (chat calm, warm paper neutral) and Things 3 (typography doing the work). Warm neutral grey; accent is the ember orange from the lower curve of the Nova mark. */
-
-[data-nova-variant="linen"] {
-  color-scheme: light;
-  --nova-color-canvas: #FDFCFA;
-  --nova-color-sidebar: #F5F3EF;
-  --nova-color-surface: #F2F0EB;
-  --nova-color-surface-hover: #EBE8E2;
-  --nova-color-surface-selected: #E4E0D8;
-  --nova-color-bubble-own: #EFECE6;
-  --nova-color-border: #E5E1D9;
-  --nova-color-border-strong: #CEC8BD;
-  --nova-color-text: #1E1C19;
-  --nova-color-text-muted: #5E5850;
-  --nova-color-accent: #B94818;
-  --nova-color-accent-text: #A23F15;
-  --nova-color-accent-soft: #FBEDE3;
-  --nova-color-on-accent: #FFFFFF;
-  --nova-color-critical: #B0261F;
-  --nova-color-critical-soft: #FBECEA;
-}
-
-@media (prefers-color-scheme: dark) {
-  [data-nova-variant="linen"]:not([data-nova-theme="light"]) {
-    color-scheme: dark;
-    --nova-color-canvas: #181715;
-    --nova-color-sidebar: #121110;
-    --nova-color-surface: #211F1C;
-    --nova-color-surface-hover: #292623;
-    --nova-color-surface-selected: #312E2A;
-    --nova-color-bubble-own: #2B2825;
-    --nova-color-border: #2C2926;
-    --nova-color-border-strong: #433F3A;
-    --nova-color-text: #EFEBE5;
-    --nova-color-text-muted: #A8A197;
-    --nova-color-accent: #F0803F;
-    --nova-color-accent-text: #F59B66;
-    --nova-color-accent-soft: #35231A;
-    --nova-color-on-accent: #1C0E06;
-    --nova-color-critical: #F47A6A;
-    --nova-color-critical-soft: #301816;
-  }
-}
-
-[data-nova-variant="linen"][data-nova-theme="dark"] {
-  color-scheme: dark;
-  --nova-color-canvas: #181715;
-  --nova-color-sidebar: #121110;
-  --nova-color-surface: #211F1C;
-  --nova-color-surface-hover: #292623;
-  --nova-color-surface-selected: #312E2A;
-  --nova-color-bubble-own: #2B2825;
-  --nova-color-border: #2C2926;
-  --nova-color-border-strong: #433F3A;
-  --nova-color-text: #EFEBE5;
-  --nova-color-text-muted: #A8A197;
-  --nova-color-accent: #F0803F;
-  --nova-color-accent-text: #F59B66;
-  --nova-color-accent-soft: #35231A;
-  --nova-color-on-accent: #1C0E06;
-  --nova-color-critical: #F47A6A;
-  --nova-color-critical-soft: #301816;
-}
-
-/* Deep Field -- follows Apple Home (white tiles on a tinted ground, larger targets) with the Nova mark's night-sky navy. Blue-tinted neutral that goes deep navy in dark mode; accent is the magenta from the right edge of the Nova mark. */
-
-[data-nova-variant="deep-field"] {
-  color-scheme: light;
-  --nova-color-canvas: #F2F4F8;
-  --nova-color-sidebar: #E9EDF3;
-  --nova-color-surface: #FFFFFF;
-  --nova-color-surface-hover: #E4E8F0;
-  --nova-color-surface-selected: #DCE2EC;
-  --nova-color-bubble-own: #E2E7F0;
-  --nova-color-border: #D9DFE9;
-  --nova-color-border-strong: #BCC4D2;
-  --nova-color-text: #121726;
-  --nova-color-text-muted: #4C566B;
-  --nova-color-accent: #A231C2;
-  --nova-color-accent-text: #8E2AAB;
-  --nova-color-accent-soft: #F6E9FA;
-  --nova-color-on-accent: #FFFFFF;
-  --nova-color-critical: #B3262B;
-  --nova-color-critical-soft: #FBECEC;
-}
-
-@media (prefers-color-scheme: dark) {
-  [data-nova-variant="deep-field"]:not([data-nova-theme="light"]) {
-    color-scheme: dark;
-    --nova-color-canvas: #0B1020;
-    --nova-color-sidebar: #070B17;
-    --nova-color-surface: #141A2C;
-    --nova-color-surface-hover: #1A2135;
-    --nova-color-surface-selected: #212940;
-    --nova-color-bubble-own: #1E2538;
-    --nova-color-border: #1F2639;
-    --nova-color-border-strong: #323B55;
-    --nova-color-text: #E8EBF4;
-    --nova-color-text-muted: #9CA4BB;
-    --nova-color-accent: #D46EEB;
-    --nova-color-accent-text: #E095F1;
-    --nova-color-accent-soft: #2A1838;
-    --nova-color-on-accent: #1A0820;
-    --nova-color-critical: #F47B70;
-    --nova-color-critical-soft: #2E1418;
-  }
-}
-
-[data-nova-variant="deep-field"][data-nova-theme="dark"] {
-  color-scheme: dark;
-  --nova-color-canvas: #0B1020;
-  --nova-color-sidebar: #070B17;
-  --nova-color-surface: #141A2C;
-  --nova-color-surface-hover: #1A2135;
-  --nova-color-surface-selected: #212940;
-  --nova-color-bubble-own: #1E2538;
-  --nova-color-border: #1F2639;
-  --nova-color-border-strong: #323B55;
-  --nova-color-text: #E8EBF4;
-  --nova-color-text-muted: #9CA4BB;
-  --nova-color-accent: #D46EEB;
-  --nova-color-accent-text: #E095F1;
-  --nova-color-accent-soft: #2A1838;
-  --nova-color-on-accent: #1A0820;
-  --nova-color-critical: #F47B70;
-  --nova-color-critical-soft: #2E1418;
 }

@@ -18,15 +18,13 @@ async (page) => {
     await page.setViewportSize({ width, height });
     for (const theme of themes) {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-      for (const variant of ["graphite", "linen", "deep-field"]) {
-        for (const screen of ["chat", "home"]) {
-          await shoot(`variant=${variant}&screen=${screen}`, `${variant}/${screen}-${device}-${theme}.png`);
-        }
-        if (device === "phone") await shoot(`variant=${variant}&screen=sessions`, `${variant}/sessions-phone-${theme}.png`);
+      for (const screen of ["chat", "home"]) {
+        await shoot(`screen=${screen}`, `graphite/${screen}-${device}-${theme}.png`);
       }
+      if (device === "phone") await shoot("screen=sessions", `graphite/sessions-phone-${theme}.png`);
       for (const screen of ["chat", "home"]) {
         for (const state of ["loading", "empty", "error", "hub-offline", "service-down"]) {
-          await shoot(`variant=graphite&screen=${screen}&state=${state}`, `states/${screen}-${state}-${device}-${theme}.png`);
+          await shoot(`screen=${screen}&state=${state}`, `states/${screen}-${state}-${device}-${theme}.png`);
         }
       }
     }
