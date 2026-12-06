@@ -1,8 +1,43 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (seat driving hardening)
+Updated: 2026-12-06 (backup/restore)
+
+Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
 ## Current milestone
+
+Backup/restore (Phase 1 item 5): restic is the engine (Track B), Nova builds the
+restore-proof flow and the recovery page; wipe-and-restore proven by test. Branch
+`phase1/backup-restore` (from main 25578e8), worktree `.worktrees/p1-8-backup-restore`.
+Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
+
+### Done (PR 1 of 2: contracts, core flow, reference engine, the proof)
+
+- Contracts (additive): `ports/backup.port` 1.0.0, `schemas/backup-status` 1.0.0
+  (the status file novad reads). Suite `tests/contract/backup/` (12 cases) + 12
+  broken variants; test-only reference engine `tests/contract/backup/reference-repo.ts`.
+- Core: `core/backup/` (BackupService: manifest twice, snapshot, retention,
+  restore-proof, nightly schedule, after-delete backup, `/health` component `backup`,
+  status file; `restoreFromBackup`: hub-lock check, staged + manifest-checked, newer
+  deletions carried in, atomic per source, replaced folders kept). Carriers:
+  `core/memory/restore-deletions.ts`, `core/chat/restore-deletions.ts`.
+- Hub: `backup` config, key-file checks, `GET /api/backup`, `POST /api/backup/run|proof`
+  (owner only), `npm run hub:restore` (typed word "restore"). No engine wired:
+  `installedBackupEngine` returns none until #25.
+- Proof: `tests/e2e/backup-restore.test.ts` (populate incl. deleted memory/message, run,
+  paired device; back up; rm -rf the data dir; restore; byte-identical tree; deletions
+  stay deleted; journals intact; device heartbeat accepted with the same hub key; older
+  snapshot: tombstones win). Unit tests `tests/backup/backup-core.test.ts`.
+- Cross-tool issue #25: restic adapter for Track B.
+
+### Next
+
+- PR 2: novad recovery page (`GET /recovery`, reads `backup-status.json`, works with the
+  hub down), screenshots phone/desktop light/dark.
+- Wire the restic adapter when #25 lands; re-run the e2e on it.
+- Owner decision items D1-D5 (design note).
+
+## Previous milestone: seat driving hardening (#23 MERGED 25578e8)
 
 Seat driving hardening (review 2 of #22, follow-up PR). Branch
 `phase1/seat-driving-hardening` (from main 4c9f393, which has #22), worktree

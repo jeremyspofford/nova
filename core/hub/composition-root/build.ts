@@ -34,6 +34,10 @@
 //                       subscription seat when its machine's novad is polling and offers it.
 //                       What the machine reports (CLI missing, usage limit) is the seat's
 //                       availability, and the picker says why in plain words.
+//   backup           -> core/backup BackupService when config.backup is set; the engine from
+//                       installedBackupEngine (none yet: adapters/backup-restic/ is Track B's),
+//                       or BuildOptions.backupEngine (tests hand in the reference repository).
+//                       The hub holds <stateDir>/hub.lock while it runs (a restore refuses then).
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -66,6 +70,10 @@ import type { Seat, SeatAvailability } from "../../seats/seat.ts";
 import { problemWords, SeatRelay } from "../../seats/relay.ts";
 import { DrivenSeatProvider } from "../../seats/driven-provider.ts";
 import { seatDriveValidators } from "@nova/shared/seat-drive-validator";
+import { validateBackupStatus } from "@nova/shared/backup-status-validator";
+import { BackupService } from "../../backup/service.ts";
+import { hubRunning, releaseHubLock, takeHubLock } from "../../backup/state.ts";
+import { backupSettingProblems, hubBackupSources, installedBackupEngine, type BackupEngineFactory } from "./backup.ts";
 
 export interface BuildOptions {
   /** Switch on dev sign-in. Only honoured when the hub listens on a loopback address. */
@@ -87,6 +95,8 @@ export interface BuildOptions {
    * Absent: no seat is connected. Tests hand in the reference client.
    */
   providers?: ProviderResolver;
+  /** The backup engine for config.backup. Default: the installed one (none yet). Tests hand in the reference repository. */
+  backupEngine?: BackupEngineFactory;
 }
 
 /** Name of the dev sign-in token file inside the data directory. */
@@ -107,12 +117,39 @@ export interface Hub {
   readonly chat: ChatService;
   readonly devices: FileDeviceRegistry;
   readonly seatRelay: SeatRelay;
+  /** Backups, when config.backup is set. */
+  readonly backup?: BackupService;
   /** The dev sign-in token, when --dev-auth is on. */
   readonly devToken?: string;
 }
 
 export async function buildHub(config: HubConfig, options: BuildOptions = {}): Promise<Hub> {
   const log = options.log ?? ((l: string) => console.log(l));
+
+  // Backups first: a hub with bad backup settings, or a second hub on the same
+  // state folder, does not start. The lock (a restore refuses while it is
+  // held) is taken once everything is built.
+  let backup: BackupService | undefined;
+  if (config.backup) {
+    const problems = backupSettingProblems(config);
+    if (problems.length > 0) throw new Error(`backup settings are invalid:\n  - ${problems.join("\n  - ")}`);
+    if (hubRunning(config.backup.stateDir)) throw new Error("another hub is running with this backup state folder (its hub.lock names a live process)");
+    const b = config.backup;
+    backup = new BackupService({
+      ...(() => {
+        const engine = (options.backupEngine ?? installedBackupEngine)(b);
+        return engine ? { engine } : {};
+      })(),
+      sources: () => hubBackupSources(config),
+      stateDir: b.stateDir,
+      schedule: { backupAt: b.backupAt, proofAt: b.proofAt, timeZone: b.timeZone },
+      retention: b.keep,
+      afterDeleteMs: b.afterDeleteMs,
+      ...(config.configFile ? { hubConfigFile: config.configFile } : {}),
+      validateStatus: validateBackupStatus,
+      log,
+    });
+  }
 
   const authLog = (l: string) => log(`hub: auth: ${l}`);
   let auth: RequestAuthPort = new DenyAllRequestAuth({ log: authLog });
@@ -252,15 +289,22 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     chat: { chat, store: chatStore, seats },
     devices,
     seatRelay,
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, agents, devices, seats: seatRelay },
+    ...(backup ? { backup, onDeleted: () => backup.noteDeletion() } : {}),
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, agents, devices, seats: seatRelay, ...(backup ? { backup } : {}) },
     version: options.version ?? "0.0.0",
     publicHosts: config.listen.publicHosts,
     allowedOrigins: config.allowedOrigins,
     log: (l) => log(`hub: ${l}`),
   });
 
+  if (backup && config.backup) {
+    takeHubLock(config.backup.stateDir);
+    await backup.start();
+  }
+
   let address: AddressInfo | undefined;
   return {
+    ...(backup ? { backup } : {}),
     bus,
     manager,
     runtime,
@@ -294,6 +338,8 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       await manager.close();
       await runtime.close();
       if (devToken !== undefined) rmSync(tokenFile, { force: true });
+      backup?.close();
+      if (config.backup) releaseHubLock(config.backup.stateDir);
     },
   };
 }

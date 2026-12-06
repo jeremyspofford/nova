@@ -1,0 +1,73 @@
+import type { Result, ServiceHealth, Timestamp } from "./primitives.ts";
+/** One folder to back up, under a stable name. */
+export interface BackupSource {
+    /** Identifier (lower-case letters, digits, single hyphens), e.g. "memory". The folder's place in a restore. */
+    name: string;
+    /** Absolute path of the folder. */
+    path: string;
+    /** Paths relative to the folder (files or folders, "/"-separated) left out, with everything under them. */
+    exclude?: string[];
+}
+export interface BackupRequest {
+    /** At least one; names are unique. */
+    sources: BackupSource[];
+    /** Identifiers, e.g. "scheduled", "after-delete", "manual". */
+    tags?: string[];
+}
+export interface BackupSnapshot {
+    id: string;
+    /** When the snapshot was taken. */
+    time: Timestamp;
+    /** Names of the sources it holds. */
+    sources: string[];
+    tags: string[];
+    /** Regular files in the snapshot, when the engine reports it. */
+    files?: number;
+    /** Total size of those files in bytes, when the engine reports it. */
+    bytes?: number;
+}
+export interface RestoreRequest {
+    snapshotId: string;
+    /** Absolute path; missing or an empty folder. */
+    target: string;
+    /** Only these sources. Default: all of the snapshot's. */
+    sources?: string[];
+    /** Only these "<source>/<relative path>" files or folders (and what is under them). */
+    paths?: string[];
+}
+export interface RestoreSummary {
+    snapshotId: string;
+    /** Regular files written. */
+    files: number;
+    bytes: number;
+}
+/** How many snapshots to keep (restic's --keep-* flags). The newest is always kept. */
+export interface RetentionPolicy {
+    last?: number;
+    daily?: number;
+    weekly?: number;
+    monthly?: number;
+}
+export interface VerifyReport {
+    /** False when any data in the repository is damaged or changed. */
+    ok: boolean;
+    /** Snapshots that cannot be restored as they were, when the engine can tell. */
+    damagedSnapshots?: string[];
+}
+export interface BackupPort {
+    /** Creates the repository when it does not exist; checks the key opens it. Idempotent. */
+    init(): Promise<Result<{
+        created: boolean;
+    }>>;
+    backup(request: BackupRequest): Promise<Result<BackupSnapshot>>;
+    /** Every snapshot, oldest first. */
+    snapshots(): Promise<Result<BackupSnapshot[]>>;
+    restore(request: RestoreRequest): Promise<Result<RestoreSummary>>;
+    /** Checks the repository's data (restic check --read-data). */
+    verify(): Promise<Result<VerifyReport>>;
+    /** Removes snapshots the policy does not keep and frees their space (backup.forget). Answers the removed ids. */
+    forget(policy: RetentionPolicy): Promise<Result<{
+        removed: string[];
+    }>>;
+    health(): Promise<ServiceHealth>;
+}

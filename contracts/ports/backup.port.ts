@@ -1,0 +1,141 @@
+// Backup port: an encrypted, versioned backup repository ("Backups &
+// restore" in docs/spec/13-build-vs-integrate-map-v3.md). restic is the
+// engine (INTEGRATE); its adapter (adapters/backup-restic/) is Track B's.
+// Nova builds what sits on top (core/backup/): what is backed up, the
+// schedule, the restore-proof (a scheduled test restore checked against a
+// manifest), restore with deletions honoured, and the recovery page.
+// Design: docs/plans/phase1-backup-restore.md.
+//
+// A backup takes named sources (folders) and makes one snapshot of all of
+// them. A restore lays a snapshot out as <target>/<source name>/<path>, the
+// same for every implementation, whatever the engine stores internally
+// (restic keeps absolute paths; its adapter maps them).
+//
+// Guarantees every implementation keeps:
+//
+// Content
+// - restore() gives back every regular file byte for byte, with its
+//   permission bits (mode & 0o777: a 0600 key file comes back 0600), every
+//   folder (empty ones too), and every symbolic link as a link with the same
+//   target. A link is never followed when backing up, at any depth.
+// - Only what a source holds is backed up: an `exclude` entry (a path
+//   relative to the source, file or folder) is left out with everything
+//   under it.
+// - restore() writes only inside the target, which must be missing or an
+//   empty folder (else NovaConflictError, nothing written). `sources`
+//   restores only those sources; `paths` only those "<source>/<relative
+//   path>" files or folders (with everything under them). Restoring the same
+//   snapshot twice gives the same tree.
+// - On an Err, what restore() left in the target is not to be used (the
+//   caller restores into a staging folder and discards it).
+//
+// Secrets
+// - The repository is encrypted at rest: no file in it holds a backed-up
+//   file's content in plain text. The key (restic's repository password) is
+//   the adapter's configuration: a file path or a command it runs, never a
+//   value core holds. It never appears in an error, a log line, health(),
+//   a snapshot, or a command line (restic: --password-file or
+//   --password-command, never the RESTIC_PASSWORD variable in a log or argv).
+// - A wrong key is NovaPermissionDeniedError (reason "permission"), and
+//   nothing is read or written.
+//
+// Integrity
+// - A repository whose data was changed or damaged never restores wrong
+//   bytes as if they were right: restore() of an affected snapshot fails
+//   (NovaUpstreamError, summary "integrity"), and verify() reports it.
+//
+// Snapshots
+// - backup() always makes a new snapshot, also when nothing changed, and
+//   answers it. snapshots() lists every snapshot, oldest first; ids are
+//   stable identifiers (letters, digits, "-", at most 64).
+// - An unknown snapshot id is NovaNotFoundError.
+// - Snapshot info holds ids, times, source names, tags and counts only:
+//   never a path, a file name or content.
+//
+// Optional capabilities
+// - backup.forget (retention): an implementation that cannot remove old
+//   snapshots answers NovaNotSupportedError("backup.forget") and says so in
+//   its manifest. forget() never removes the newest snapshot.
+//
+// Errors are the shared taxonomy only; an unreachable repository (a remote
+// that is down, a disk not mounted) is NovaUnavailableError.
+//
+// Contract suite: tests/contract/backup/.
+
+import type { Result, ServiceHealth, Timestamp } from "./primitives.ts";
+
+/** One folder to back up, under a stable name. */
+export interface BackupSource {
+  /** Identifier (lower-case letters, digits, single hyphens), e.g. "memory". The folder's place in a restore. */
+  name: string;
+  /** Absolute path of the folder. */
+  path: string;
+  /** Paths relative to the folder (files or folders, "/"-separated) left out, with everything under them. */
+  exclude?: string[];
+}
+
+export interface BackupRequest {
+  /** At least one; names are unique. */
+  sources: BackupSource[];
+  /** Identifiers, e.g. "scheduled", "after-delete", "manual". */
+  tags?: string[];
+}
+
+export interface BackupSnapshot {
+  id: string;
+  /** When the snapshot was taken. */
+  time: Timestamp;
+  /** Names of the sources it holds. */
+  sources: string[];
+  tags: string[];
+  /** Regular files in the snapshot, when the engine reports it. */
+  files?: number;
+  /** Total size of those files in bytes, when the engine reports it. */
+  bytes?: number;
+}
+
+export interface RestoreRequest {
+  snapshotId: string;
+  /** Absolute path; missing or an empty folder. */
+  target: string;
+  /** Only these sources. Default: all of the snapshot's. */
+  sources?: string[];
+  /** Only these "<source>/<relative path>" files or folders (and what is under them). */
+  paths?: string[];
+}
+
+export interface RestoreSummary {
+  snapshotId: string;
+  /** Regular files written. */
+  files: number;
+  bytes: number;
+}
+
+/** How many snapshots to keep (restic's --keep-* flags). The newest is always kept. */
+export interface RetentionPolicy {
+  last?: number;
+  daily?: number;
+  weekly?: number;
+  monthly?: number;
+}
+
+export interface VerifyReport {
+  /** False when any data in the repository is damaged or changed. */
+  ok: boolean;
+  /** Snapshots that cannot be restored as they were, when the engine can tell. */
+  damagedSnapshots?: string[];
+}
+
+export interface BackupPort {
+  /** Creates the repository when it does not exist; checks the key opens it. Idempotent. */
+  init(): Promise<Result<{ created: boolean }>>;
+  backup(request: BackupRequest): Promise<Result<BackupSnapshot>>;
+  /** Every snapshot, oldest first. */
+  snapshots(): Promise<Result<BackupSnapshot[]>>;
+  restore(request: RestoreRequest): Promise<Result<RestoreSummary>>;
+  /** Checks the repository's data (restic check --read-data). */
+  verify(): Promise<Result<VerifyReport>>;
+  /** Removes snapshots the policy does not keep and frees their space (backup.forget). Answers the removed ids. */
+  forget(policy: RetentionPolicy): Promise<Result<{ removed: string[] }>>;
+  health(): Promise<ServiceHealth>;
+}
