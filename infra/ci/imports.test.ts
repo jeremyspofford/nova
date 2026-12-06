@@ -78,6 +78,37 @@ describe("extractImports", () => {
     expect(specs(`const u = import.meta.url; obj.require("no"); obj.import("no");`)).toEqual([]);
   });
 
+  it("treats a no-substitution template literal as a plain string", () => {
+    expect(extractImports("const a = await import(`@nova/search-a`);")).toEqual([
+      { specifier: "@nova/search-a", line: 1 },
+    ]);
+  });
+
+  it("flags a dynamic import or require whose argument is not a single plain literal", () => {
+    const refs = extractImports(`
+      const a = await import(\`@nova/adapter-\${cfg.search}\`);
+      const b = await import("@nova/search-" + x);
+      const c = require(name);
+      const d = await import(spec);
+      const e = require("ok" + suffix);
+      const f = await import("fine", { with: { type: "json" } });
+    `);
+    expect(refs.filter((r) => r.nonLiteral).map((r) => r.line)).toEqual([2, 3, 4, 5, 6]);
+    expect(refs.filter((r) => !r.nonLiteral).map((r) => r.specifier)).toEqual(["fine"]);
+  });
+
+  it("reads triple-slash reference directives as imports", () => {
+    expect(
+      specs(`/// <reference path="../types/a.d.ts" />
+/// <reference path="local.d.ts" />
+/// <reference types="@nova/adapter-x" />
+/// <reference lib="es2024" />
+// /// <reference path="commented.d.ts" />
+const s = "/// <reference path=\\"in-string.d.ts\\" />";
+`),
+    ).toEqual(["../types/a.d.ts", "./local.d.ts", "@nova/adapter-x"]);
+  });
+
   it("reports line numbers", () => {
     expect(extractImports(`\n\nimport x from "m";`)[0]?.line).toBe(3);
   });

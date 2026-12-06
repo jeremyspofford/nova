@@ -14,7 +14,7 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
-import { extractImports } from "./imports.ts";
+import { extractImports, type ImportRef } from "./imports.ts";
 
 export interface Zone {
   /** Zone id, e.g. "core", "adapter:search-searxng". */
@@ -105,15 +105,26 @@ export interface Violation {
 }
 
 const SOURCE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".worktrees", ".tmp", "fixtures"]);
+const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".worktrees", ".tmp"]);
+/**
+ * Repo-relative directories never scanned: this checker's own planted-violation
+ * fixtures, and the contracts/api snapshots (generated from contracts/, which
+ * is scanned itself). Only these exact paths; a `fixtures` directory anywhere
+ * else is ordinary code and is checked.
+ */
+const SKIP_PATHS = new Set(["infra/ci/test/fixtures", "contracts/api"]);
 
+const skipped = (root: string, full: string, name: string): boolean =>
+  SKIP_DIRS.has(name) || name.startsWith(".") || SKIP_PATHS.has(toPosix(relative(root, full)));
+
+/** Every source file under root, .d.ts included (outside the skipped paths). */
 export function listSourceFiles(root: string, dir = root): string[] {
   const out: string[] = [];
   for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name) || name.startsWith(".")) continue;
     const full = join(dir, name);
+    if (skipped(root, full, name)) continue;
     if (statSync(full).isDirectory()) out.push(...listSourceFiles(root, full));
-    else if (SOURCE_EXT.test(name) && !name.endsWith(".d.ts")) out.push(full);
+    else if (SOURCE_EXT.test(name)) out.push(full);
   }
   return out;
 }
@@ -133,8 +144,8 @@ export function workspacePackages(root: string): Map<string, string> {
     }
     if (depth === 0) return;
     for (const name of readdirSync(dir)) {
-      if (SKIP_DIRS.has(name) || name.startsWith(".")) continue;
       const full = join(dir, name);
+      if (skipped(root, full, name)) continue;
       if (statSync(full).isDirectory()) visit(full, depth - 1);
     }
   };
@@ -179,6 +190,10 @@ export function checkFile(
   const from = zoneOf(file);
   const out: Violation[] = [];
   for (const ref of extractImports(source)) {
+    if (ref.nonLiteral) {
+      if (from.kind !== "unrestricted") out.push(nonLiteralViolation(file, ref));
+      continue;
+    }
     const target = resolveSpecifier(file, ref.specifier, packages);
     if (target === null) continue;
     if (target === "<outside repo>") {
@@ -191,6 +206,18 @@ export function checkFile(
     if (reason) out.push({ file, line: ref.line, specifier: ref.specifier, target, reason });
   }
   return out;
+}
+
+function nonLiteralViolation(file: string, ref: ImportRef): Violation {
+  return {
+    file,
+    line: ref.line,
+    specifier: ref.specifier,
+    target: "<unknown>",
+    reason:
+      "dynamic import()/require() argument is not a single plain string literal, so its target " +
+      "cannot be checked; use a literal specifier (fails closed in every restricted zone)",
+  };
 }
 
 export function checkRepo(root: string): Violation[] {
