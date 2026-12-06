@@ -999,106 +999,138 @@ const memoryFile = (marker: string) => grep(join(dataDir, "memory", "personal"),
 const scan = async () => expect((await postJson("/api/memory/scan", {})).status).toBe(200);
 const lastRestore = () => (JSON.parse(readFileSync(join(stateDir, "backup-status.json"), "utf8")) as { lastRestore: Record<string, unknown> }).lastRestore;
 
-describe("review 3 (B1): a memory whose file was removed by hand stays removed after a restore", () => {
-  it("restoring older, newer, older again never brings it back, and the report is what the hub then does", async () => {
+const CAME_BACK = /(\d+) memory file\(s\) that had been removed by hand/;
+const cameBack = (out: string) => Number(CAME_BACK.exec(out)?.[1] ?? 0);
+
+describe("review 3 (B1, D6): a memory whose file was removed by hand comes back with a backup that holds it", () => {
+  /** S1 holds the memory, S2 knows its file was removed by hand. The hub is stopped. */
+  async function removedByHand(marker: string) {
     await startHub();
-    const m = await writeMemory("secret 3a3a-removed", "x");
+    const m = await writeMemory(`by hand ${marker}`, "x");
     const s1 = await snap();
-    rmSync(memoryFile("3a3a-removed"));
+    const file = memoryFile(marker);
+    const bytes = readFileSync(file);
+    rmSync(file);
     await scan();
     expect((await api(`/api/memory/${m}`)).status).toBe(404);
     const s2 = await snap();
     await stopHub();
-    for (const [s, wiped] of [[s1, false], [s2, false], [s1, true], [s1, false]] as const) {
-      if (wiped) wipe();
-      const r = await runRestore("restore", s.snapshotId);
-      expect(r.code, r.out).toBe(0);
-      expect(r.out.includes("1 memory(ies) in that backup were deleted later; they stay deleted.")).toBe(s === s1);
-      expect(lastRestore()["hiddenMemories"]).toBe(s === s1 ? 1 : 0);
-      await startHub();
-      expect((await api(`/api/memory/${m}`)).status).toBe(404);
-      await scan();
-      expect((await api(`/api/memory/${m}`)).status).toBe(404);
-      expect(grep(join(dataDir, "memory"), "3a3a-removed")).toEqual([]);
-      const s3 = await snap();
-      await stopHub();
-      expect(grep(await lookInside(s3.snapshotId), "3a3a-removed")).toEqual([]);
-    }
-  });
+    return { m, s1, s2, file, bytes };
+  }
 
-  it("a file the owner puts back by hand after that restore revives the memory, and a later restore of the old backup keeps it", async () => {
-    await startHub();
-    const m = await writeMemory("by accident 3b3b-putback", "x");
-    const s1 = await snap();
-    const file = memoryFile("3b3b-putback");
-    const bytes = readFileSync(file);
-    rmSync(file);
-    await scan();
-    await snap();
-    await stopHub();
-    expect((await runRestore("restore", s1.snapshotId)).code).toBe(0);
-    await startHub();
-    expect((await api(`/api/memory/${m}`)).status).toBe(404);
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, bytes);
-    await scan();
-    expect((await api(`/api/memory/${m}`)).status).toBe(200);
-    await snap();
-    await stopHub();
-    wipe();
-    const r = await runRestore("restore", s1.snapshotId);
+  it("R3a: it is served, the report says it came back and how to make it final, and nothing is said to stay deleted", async () => {
+    const t = await removedByHand("3a3a");
+    const r = await runRestore("restore", t.s1.snapshotId);
     expect(r.code, r.out).toBe(0);
+    expect(cameBack(r.out)).toBe(1);
+    expect(r.out).toContain("delete it in Nova");
+    expect(r.out).not.toContain(t.m);
     expect(r.out).not.toContain("stay deleted");
+    expect(lastRestore()["hiddenMemories"]).toBe(0);
     await startHub();
-    expect((await api(`/api/memory/${m}`)).status).toBe(200);
+    const got = await api(`/api/memory/${t.m}`);
+    expect(got.status).toBe(200);
+    expect(await got.text()).toContain("3a3a");
+    expect(existsSync(join(dataDir, "memory", ".tombstones", `${t.m}@personal.json`))).toBe(false);
   });
 
-  it("a memory removed by hand and put back before the newest backup is not dropped, nor reported deleted", async () => {
-    await startHub();
-    const m = await writeMemory("back again 3c3c-revived", "x");
-    const s1 = await snap();
-    const file = memoryFile("3c3c-revived");
-    const bytes = readFileSync(file);
-    rmSync(file);
-    await scan();
-    await snap(); // knows the removal
-    writeFileSync(file, bytes);
-    await scan();
-    await snap(); // knows it came back
-    await stopHub();
-    for (const wiped of [true, false, true]) {
+  it("it stays through hub starts, scans and later restores: older, newer, older again", async () => {
+    config = { ...config, backup: { ...config.backup!, keep: { last: 50 } } };
+    const { m, s1, s2 } = await removedByHand("3b3b");
+    let s3: string | undefined;
+    for (const [which, wiped] of [["s1", false], ["s3", false], ["s1", false], ["s2", false], ["s1", true], ["s3", true]] as const) {
       if (wiped) wipe();
-      const r = await runRestore("restore", s1.snapshotId);
+      const r = await runRestore("restore", which === "s1" ? s1.snapshotId : which === "s2" ? s2.snapshotId : s3!);
       expect(r.code, r.out).toBe(0);
       expect(r.out).not.toContain("stay deleted");
-      await startHub();
-      expect((await api(`/api/memory/${m}`)).status).toBe(200);
-      await snap();
-      await stopHub();
+      const want = which === "s2" ? 404 : 200; // S2 was taken while the file was absent
+      for (let i = 0; i < 2; i++) {
+        await startHub();
+        await scan();
+        expect((await api(`/api/memory/${m}`)).status, which).toBe(want);
+        const n = await snap();
+        if (which === "s1") s3 ??= n.snapshotId;
+        await stopHub();
+      }
     }
   });
 
-  for (const between of [true, false]) it(`restoring a backup from before the memory existed does not turn its revival into a removal (${between ? "a" : "no"} backup knows the removal)`, async () => {
+  it("the report counts only what the restore brought back: not a memory put back before, nor one that already came back", async () => {
+    const t = await removedByHand("3c3c");
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(1);
+    await startHub();
+    await snap();
+    await stopHub();
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(0); // it was already back
+    wipe();
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(0); // the newest backup has it
+    await startHub();
+    rmSync(memoryFile("3c3c"));
+    await scan();
+    expect((await api(`/api/memory/${t.m}`)).status).toBe(404);
+    writeFileSync(t.file, t.bytes);
+    await scan();
+    await stopHub();
+    expect(cameBack((await runRestore("restore", t.s1.snapshotId)).out)).toBe(0); // put back by hand
+    await startHub();
+    expect((await api(`/api/memory/${t.m}`)).status).toBe(200);
+  });
+
+  for (const how of ["deleted while its file is gone", "put back, then deleted", "put back, removed again, then deleted", "brought back by a restore, then deleted"] as const) {
+    it(`a delete() always wins: removed by hand, ${how}`, async () => {
+      const t = await removedByHand("3d3d");
+      if (how.startsWith("brought back")) expect((await runRestore("restore", t.s1.snapshotId)).code).toBe(0);
+      await startHub();
+      if (how.startsWith("put back")) {
+        writeFileSync(t.file, t.bytes);
+        await scan();
+        expect((await api(`/api/memory/${t.m}`)).status).toBe(200);
+        await snap();
+      }
+      if (how.includes("removed again")) {
+        rmSync(t.file);
+        await scan();
+        await snap();
+      }
+      expect((await api(`/api/memory/${t.m}`, { method: "DELETE" })).status).toBe(200);
+      const s4 = await snap();
+      await stopHub();
+      for (const [s, wiped] of [[t.s1, true], [t.s2, false], [t.s1, false], [s4, true], [t.s1, true]] as const) {
+        if (wiped) wipe();
+        const r = await runRestore("restore", s.snapshotId);
+        expect(r.code, r.out).toBe(0);
+        expect(cameBack(r.out)).toBe(0);
+        expect(lastRestore()["hiddenMemories"]).toBe(s === t.s1 ? 1 : 0);
+        expect(r.out.includes("1 memory(ies) in that backup were deleted later; they stay deleted.")).toBe(s === t.s1);
+        await startHub();
+        await scan();
+        expect((await api(`/api/memory/${t.m}`)).status).toBe(404);
+        expect(grep(join(dataDir, "memory"), "by hand 3d3d")).toEqual([]);
+        await stopHub();
+      }
+    });
+  }
+
+  it("restoring a backup from before the memory existed records no removal of it", async () => {
     await startHub();
     await writeMemory("other", "o");
     const s0 = await snap();
-    const m = await writeMemory("later 3d3d-later", "x");
-    await snap();
-    const file = memoryFile("3d3d-later");
+    const m = await writeMemory("later 3e3e", "x");
+    const s1 = await snap();
+    const file = memoryFile("3e3e");
     const bytes = readFileSync(file);
     rmSync(file);
     await scan();
-    if (between) await snap();
+    await snap();
     writeFileSync(file, bytes);
     await scan();
-    const s3 = await snap(); // live again
     await stopHub();
     expect((await runRestore("restore", s0.snapshotId)).code).toBe(0);
     await startHub();
-    expect((await api(`/api/memory/${m}`)).status).toBe(404);
+    expect(grep(join(dataDir, "memory"), m)).toEqual([]);
     await snap();
     await stopHub();
-    const r = await runRestore("restore", s3.snapshotId);
+    const r = await runRestore("restore", s1.snapshotId);
     expect(r.code, r.out).toBe(0);
     await startHub();
     expect((await api(`/api/memory/${m}`)).status).toBe(200);

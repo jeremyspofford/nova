@@ -238,6 +238,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
       );
     }
     if (v.hiddenMemories > 0) say(`${v.hiddenMemories} memory(ies) in that backup were deleted later; they stay deleted.`);
+    if (v.returnedMemories > 0) say(`${v.returnedMemories} memory file(s) that had been removed by hand (or by a sync tool) after that backup came back. To remove one for good, delete it in Nova.`);
     if (v.droppedMessages > 0) say(`${v.droppedMessages} chat message(s) in that backup were deleted later; they were left out.`);
     if (v.removedDevices > 0) say(`${v.removedDevices} paired machine(s) in that backup were unpaired later; they stay unpaired.`);
     for (const [name, kept] of v.replaced) say(`The ${name} folder that was there is kept at ${kept}.`);

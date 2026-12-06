@@ -9,7 +9,7 @@ Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 Backup/restore (Phase 1 item 5): restic is the engine (Track B), Nova builds the
 restore-proof flow and the recovery page; wipe-and-restore proven by test. Branch
 `phase1/backup-restore` (from main 25578e8), worktree `.worktrees/p1-8-backup-restore`.
-Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
+Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
 
 ### Done (PR 1 of 2: contracts, core flow, reference engine, the proof)
 
@@ -69,8 +69,8 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
 
 ### Done (review 3 of #26)
 
-- B1: a memory removed by hand stays removed after a restore: the memory carrier leaves its
-  file out of the staged tree unless a later put-back is recorded; the report matches.
+- B1: a memory removed by hand comes back with a backup that holds it (D6): removed-on-disk
+  tombstones are not carried, a delete() still always wins, and the report counts both truly.
 - N1 devices.json made when the snapshot has none. N2 `--recover` asks ("clear") when the lock
   cannot be checked; a live lock or takeover is never cleared. N3 Ctrl-C before the first move
   leaves nothing; a dead restore's lock without a journal of steps is taken over. N4 pending
@@ -80,12 +80,10 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
 
 ### Next
 
-- Owner: should a restore be able to bring back files removed by hand (e.g. a whole folder
-  removed by accident)? Today: no (design note, "Memory removed by hand").
 - PR 2: novad recovery page (`GET /recovery`, reads `backup-status.json`, works with the
   hub down), screenshots phone/desktop light/dark.
 - Wire the restic adapter when #25 lands; re-run the e2e on it.
-- Owner decision items D1-D5 (design note).
+- Owner decision items D1-D6 (design note).
 
 ## Previous milestone: seat driving hardening (#23 MERGED 25578e8)
 

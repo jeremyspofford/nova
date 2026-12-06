@@ -92,110 +92,39 @@ describe("memory carrier", () => {
   });
 });
 
-describe("memory carrier: a file removed by hand (review 3, B1)", () => {
-  const ROD = { kind: "owner", id: "file-removed-on-disk" };
-  const key = (id: string) => recordKey("personal", id);
-  async function liveMemory() {
-    const live = join(work, "live");
-    const m = await openMemory(live);
-    const w = await m.write(scope, { namespace: "personal", body: "body 6f6f-marker", provenance: { source: { kind: "owner-edit", ref: "hub-api" }, createdAt: new Date().toISOString(), namespace: "personal", author: owner } });
-    if (!w.ok) throw w.error;
-    const [file] = grepTree(live, "6f6f-marker");
-    const bytes = readFileSync(file!);
-    const staged = (n: string) => {
-      cpSync(live, join(work, n), { recursive: true });
-      return join(work, n);
-    };
-    const tick = () => new Promise((r) => setTimeout(r, 3));
-    return {
-      live,
-      m,
-      id: w.value.id,
-      file: file!,
-      staged,
-      remove: async () => {
-        await tick();
-        rmSync(file!);
-        await m.scan(scope);
-      },
-      putBack: async () => {
-        await tick();
-        writeFileSync(file!, bytes);
-        await m.scan(scope);
-      },
-      bytes,
-    };
+describe("memory carrier: removed by hand is not carried, a delete() is (review 3, B1)", () => {
+  const at = (n: number) => `2026-12-0${n}T00:00:00.000Z`;
+  const tomb = (root: string, by: string, when: string) => {
+    mkdirSync(join(root, ".tombstones"), { recursive: true });
+    writeFileSync(join(root, ".tombstones", "m-1@personal.json"), JSON.stringify({ id: "m-1", namespace: "personal", deletion: { state: "deleted", requestedAt: when, requestedBy: { kind: "owner", id: by }, completedAt: when, pending: [] } }));
+  };
+  const file = (root: string) => {
+    mkdirSync(join(root, "personal"), { recursive: true });
+    writeFileSync(join(root, "personal", "m-1.md"), `---\nid: m-1\nprovenance: {"source":{"kind":"owner-edit","ref":"x"},"createdAt":"${at(1)}","namespace":"personal","author":{"kind":"owner","id":"o"}}\n---\n\nbody 7g7g\n`);
+  };
+  const ROD = "file-removed-on-disk";
+
+  for (const order of [[ROD, "dev-owner"], ["dev-owner", ROD]] as const) {
+    it(`newer snapshots say ${order.join(", then ")}: the delete() wins whatever the times`, async () => {
+      const [staged, a, b] = ["staged", "a", "b"].map((n) => join(work, n)) as [string, string, string];
+      file(staged);
+      tomb(a, order[0], at(2));
+      tomb(b, order[1], at(3));
+      expect(await memoryCarrier.carry([a, b], staged)).toBe(1);
+      expect(await memoryCarrier.cameBack([a, b], staged)).toBe(0);
+      expect(grepTree(staged, "7g7g")).toEqual([]);
+      expect(grepTree(join(staged, ".tombstones"), "dev-owner")).toHaveLength(1);
+    });
   }
-  const served = async (root: string, id: string) => (await (await openMemory(root)).read(scope, id)).ok;
 
-  it("its file under any name is left out; a copy (<id>.orig.md) stays the owner's and is not served", async () => {
-    const t = await liveMemory();
-    const copy = t.file.replace(/\.md$/, ".orig.md");
-    writeFileSync(copy, t.bytes);
-    const staged = t.staged("staged");
-    const inStaged = join(staged, t.file.slice(t.live.length + 1));
-    writeFileSync(join(inStaged, "..", "Renamed by hand.md"), t.bytes);
-    await t.remove();
-    expect(await memoryCarrier.carry([t.live], staged)).toBe(1);
-    expect(grepTree(staged, "6f6f-marker").map((f) => f.slice(staged.length))).toEqual([inStaged.replace(/\.md$/, ".orig.md").slice(staged.length)]);
-    expect(await served(staged, t.id)).toBe(false);
-    expect(await served(staged, t.id)).toBe(false);
-  });
-
-  it("removed, put back, removed, put back: the last one decides, also through a chain of restores", async () => {
-    const t = await liveMemory();
-    const s1 = t.staged("s1");
-    await t.remove();
-    const s2 = t.staged("s2");
-    await t.putBack();
-    await t.remove();
-    const s3 = t.staged("s3");
-    const a = join(work, "a");
-    cpSync(s1, a, { recursive: true });
-    expect(await memoryCarrier.carry([s2, s3], a)).toBe(1);
-    expect(await served(a, t.id)).toBe(false);
-    // S2 (removed, not put back yet) is restored while S3 is known: what it carries still says "removed last".
-    const b = join(work, "b");
-    cpSync(s2, b, { recursive: true });
-    await memoryCarrier.carry([s3], b);
-    const c = join(work, "c");
-    cpSync(s1, c, { recursive: true });
-    expect(await memoryCarrier.carry([b], c)).toBe(1);
-    expect(await served(c, t.id)).toBe(false);
-
-    await t.putBack();
-    const d = join(work, "d");
-    cpSync(s1, d, { recursive: true });
-    expect(await memoryCarrier.carry([s2, s3, t.live], d)).toBe(0);
-    expect(await served(d, t.id)).toBe(true);
-    // Only what d carried is known now, beside the older snapshots.
-    const e = join(work, "e");
-    cpSync(s1, e, { recursive: true });
-    expect(await memoryCarrier.carry([s2, s3, d], e)).toBe(0);
-    expect(await served(e, t.id)).toBe(true);
-  });
-
-  it("a file put back in the live folder the hub has not looked at yet comes back, as it would have without the restore", async () => {
-    const t = await liveMemory();
-    const s1 = t.staged("s1");
-    await t.remove();
-    writeFileSync(t.file, t.bytes);
-    expect(existsSync(join(t.live, ".tombstones", `${key(t.id)}.json`))).toBe(true);
-    expect(await memoryCarrier.carry([t.live], s1)).toBe(0);
-    expect(await served(s1, t.id)).toBe(true);
-  });
-
-  it("a deletion asked for after it was removed by hand stays final", async () => {
-    const t = await liveMemory();
-    const s1 = t.staged("s1");
-    await t.remove();
-    const s2 = t.staged("s2");
-    expect(JSON.parse(readFileSync(join(s2, ".tombstones", `${key(t.id)}.json`), "utf8")).deletion.requestedBy).toEqual(ROD);
-    await t.putBack();
-    expect((await t.m.delete(scope, t.id, owner)).ok).toBe(true);
-    expect(await memoryCarrier.carry([s2, t.live], s1)).toBe(1);
-    expect(await served(s1, t.id)).toBe(false);
-    expect(grepTree(s1, "6f6f-marker")).toEqual([]);
+  it("only removed by hand: nothing is carried, the file stays and counts as come back", async () => {
+    const [staged, a] = ["staged", "a"].map((n) => join(work, n)) as [string, string];
+    file(staged);
+    tomb(a, ROD, at(2));
+    expect(await memoryCarrier.carry([a], staged)).toBe(0);
+    expect(await memoryCarrier.cameBack([a], staged)).toBe(1);
+    expect(existsSync(join(staged, ".tombstones"))).toBe(false);
+    expect(await memoryCarrier.cameBack([a], join(work, "empty"))).toBe(0);
   });
 });
 

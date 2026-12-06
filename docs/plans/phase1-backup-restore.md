@@ -191,9 +191,9 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    day keeps Monday's and the fresh hub's, so restoring Monday's brings the memory back.
    The report says "N of N newer backup(s) still kept" and that removed ones are not read.
    To avoid it: restore before the fresh hub backs up, or give it a new repository.
-   - Memory (`core/memory/restore-deletions.ts`): newer tombstones go into the restored
-     `.tombstones/` (an owner's or agent's deletion also replaces a weaker removed-on-disk
-     or unfinished one there). A deletion the owner or an agent asked for goes in as
+   - Memory (`core/memory/restore-deletions.ts`): a deletion the owner or an agent asked for
+     goes into the restored `.tombstones/` (also replacing a weaker removed-on-disk or
+     unfinished one there), as
      unfinished, with every path the restored tree knew for the record, and the memory
      store is opened on the restored tree to finish it with its own rules: the record's
      file wherever it sits, copies (`<id>.*.md`), conflict copies, a linked file renamed
@@ -201,20 +201,14 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
      nor in any later backup. The deletion's journal lines (ids only) are carried into the
      restored journal, once per memory and kind (the store writes its own
      `memory.deleted` when it finishes a carried deletion; that line is not carried twice).
-   - Memory removed by hand: a file the owner (or a sync peer) removed after the snapshot
-     stays out. Its file is left out of the restored tree, its tombstone goes in, and the
-     report counts it as deleted. The store alone would serve it again: it takes a file next
-     to a removed-on-disk tombstone for one the owner put back. Copies (`<id>.<anything>.md`)
-     stay, not served. Removals and put-backs are ordered by time (the tombstone against the
-     journal's `memory.restored-on-disk`), so a memory put back before the newest backup is
-     kept, through any later restores too.
-     *Removed by accident?* A restore of the whole hub does not bring it back; the backup
-     still holds it. Get the file out of the snapshot with restic itself, into a scratch
-     folder (`restic -r <repository> --password-file <key file> restore <snapshot id>
-     --target <scratch folder> --include <the memory file or folder>`), and copy it into the
-     memory folder: the hub serves it again at its next look, and later restores keep it.
-     A file removed while the hub was stopped, with the restore run before the hub starts
-     again, does come back: Nova never saw it go.
+   - Memory removed by hand: a memory whose file was removed from the folder (by the owner, an
+     editor or a sync peer) after the snapshot comes back with it, and stays (D6). Nobody asked
+     Nova to delete it, so the removal is not final (the memory port), and a backup is the way
+     back from an accident. Its tombstone and journal lines are not carried. A snapshot taken
+     while the file was absent does not hold it. The report says how many came back ("1 memory
+     file(s) that had been removed by hand ... came back") and that deleting one in Nova makes
+     it final; they are not in the "stay deleted" count. A delete in Nova always wins, whether
+     the file was also removed by hand before it or after.
    - Chat (`core/chat/restore-deletions.ts`): the messages newer journals record as
      `message.deleted` are left out, and those journal lines are carried into the restored
      journal, so the next backup still knows the deletion and a later restore of the same
@@ -299,7 +293,7 @@ wipe-and-restore proof).
 
 ## Decision items for the owner
 
-Each has a default in the code that is one config line to change.
+Each has a default in the code; most are one config line to change.
 
 - **D1. Where does a second, off-site copy of the backups live?** Today backups go only to
   `backup.repository` on the hub machine. If the Beelink's disk dies, the backups on it die
@@ -333,6 +327,15 @@ Each has a default in the code that is one config line to change.
   *Example:* from your phone over the tailnet you can see "last backup 03:00, proof passed"
   but cannot start a restore. Allowing it would need the page to check your sign-in while
   the hub (which holds sign-in) is down, which is new auth the spec does not ask for.
+- **D6. Should a restore bring back memory files you removed by hand?** Default: yes, because
+  the same removal can be an accident or a sync peer's doing, and a backup is the way back.
+  *Example (an accident):* a mistake on the laptop empties the `personal` memory folder and
+  Syncthing removes the same files on the hub. Restoring last night's backup brings them all
+  back; with "no", none would. *Example (on purpose):* you remove a memory's file in the file
+  manager on Monday and restore Sunday's backup on Wednesday. That memory returns, the report
+  says so, and it stays until you delete it in Nova, which is final.
+  Nothing is lost either way: the backup still holds the file. Reversible: a change in the
+  memory carrier, not a config line.
 
 ## Deferred
 

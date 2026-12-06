@@ -46,6 +46,8 @@
 //    carrier (memory: tombstones, files removed, journal lines; chat: files
 //    removed, journal lines; devices: machines unpaired since dropped, by
 //    device id or key fingerprint, whatever hub key the record comes from).
+//    A memory whose file was only removed by hand is not such a deletion: it
+//    comes back, and the report says so (D6).
 //    Newer knowledge is every newer snapshot (oldest first) and then the
 //    folder being replaced, when it is still there. The deletions then stay
 //    in the data and in every later backup.
@@ -85,6 +87,8 @@ export interface DeletionCarrier {
   paths: readonly string[];
   /** Applies the deletions recorded under each of `newer` (oldest first) to `staged`; answers how many restored items they removed. */
   carry(newer: readonly string[], staged: string): Promise<number>;
+  /** After carry: how many items newer knowledge says are gone, but not for good, come back with `staged`. */
+  cameBack?(newer: readonly string[], staged: string): Promise<number>;
 }
 
 /** The phases of one source's swap, each written to the marker before it is done. */
@@ -128,8 +132,10 @@ export interface RestoreReport {
   checkedFiles: number;
   /** Files that differ from the manifest, restored because acceptUnverified was given. */
   unverified: number;
-  /** Memories the snapshot holds that were deleted later (here, or by removing the file): their files left out, their tombstones kept. */
+  /** Memories the snapshot holds that were deleted in Nova later: their files removed, their tombstones kept. */
   hiddenMemories: number;
+  /** Memories whose files had been removed by hand since the snapshot, and are back. */
+  returnedMemories: number;
   /** Chat messages the snapshot holds that were deleted later: left out. */
   droppedMessages: number;
   /** Paired machines the snapshot holds that were unpaired later: left out. */
@@ -463,6 +469,7 @@ async function restoreLocked(
 
   // Deletion wins: carry newer deletions into the staged tree.
   const carried: Record<string, number> = {};
+  let returnedMemories = 0;
   for (const s of inSnapshot) {
     const carrier = o.carriers?.[s.name];
     if (!carrier) continue;
@@ -470,6 +477,7 @@ async function restoreLocked(
     const from = [...newerRoots.map((r) => join(r, s.name)), s.path].filter((p) => existsSync(p));
     try {
       carried[s.name] = from.length > 0 ? await carrier.carry(from, join(staging, s.name)) : 0;
+      if (s.name === "memory" && from.length > 0) returnedMemories = (await carrier.cameBack?.(from, join(staging, s.name))) ?? 0;
     } catch (e) {
       return fail(new NovaUnavailableError(`deletions made after the snapshot could not be carried into the ${s.name} folder (${codeOf(e)}); nothing was restored`), snap.id);
     }
@@ -583,7 +591,7 @@ async function restoreLocked(
     };
   });
   log(
-    `restore: snapshot ${snap.id} put back (${inSnapshot.length} source(s), ${checkedFiles} files checked, ${unverifiedCount} unverified, ${newerRoots.length}/${newerList.length} newer snapshot(s) read, ${hiddenMemories} deleted memories, ${droppedMessages} deleted messages, ${removedDevices} unpaired machines left out)`,
+    `restore: snapshot ${snap.id} put back (${inSnapshot.length} source(s), ${checkedFiles} files checked, ${unverifiedCount} unverified, ${newerRoots.length}/${newerList.length} newer snapshot(s) read, ${returnedMemories} memories removed by hand back, ${hiddenMemories} deleted memories, ${droppedMessages} deleted messages, ${removedDevices} unpaired machines left out)`,
   );
   return ok({
     snapshotId: snap.id,
@@ -593,6 +601,7 @@ async function restoreLocked(
     checkedFiles,
     unverified: unverified < 0 ? -1 : unverifiedCount,
     hiddenMemories,
+    returnedMemories,
     droppedMessages,
     removedDevices,
     newerSnapshots: newerList.length,
