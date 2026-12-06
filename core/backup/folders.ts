@@ -10,7 +10,7 @@
 //                                 leaves one; removed by the next restore or hub start.
 
 import { copyFile, lstat, readdir, rename, rm } from "node:fs/promises";
-import { constants, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { constants, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { BackupSource } from "@nova/contracts/ports/backup.port";
@@ -190,6 +190,44 @@ export async function prepareStagedTree(root: string): Promise<StagedTreeVerdict
 
 /** A problem's identifier for codes ("symbolic link" -> "symbolic-link"). */
 export const problemCode = (p: TreeProblem | "unreadable") => p.replace(/ /g, "-");
+
+/** The mount points a Linux mountinfo file (/proc/self/mountinfo) lists. */
+export function mountPointsIn(mountinfo: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of mountinfo.split("\n")) {
+    const at = line.split(" ")[4]; // a space, tab, newline or backslash in it is written as \ooo
+    if (at) out.add(at.replace(/\\([0-7]{3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8))));
+  }
+  return out;
+}
+
+function systemMountPoints(): Set<string> | undefined {
+  try {
+    return mountPointsIn(readFileSync("/proc/self/mountinfo", "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Why a restore cannot replace the folder at `path` (a source's, already
+ * through resolveSourceRoot); undefined when it can. A restore renames the
+ * live folder away and the restored one into its place: a mount point cannot
+ * be renamed, and a link that points nowhere has no folder to stand for.
+ */
+export function unrestorable(path: string, mounts: ReadonlySet<string> | undefined = systemMountPoints()): "dangling-link" | "mount-point" | undefined {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (st === undefined) return undefined;
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return st.isSymbolicLink() ? "dangling-link" : undefined;
+  }
+  // Without a list of mounts (not Linux): another device than the folder it is in.
+  const mounted = mounts ? mounts.has(real) : statSync(real).dev !== statSync(dirname(real)).dev;
+  return mounted ? "mount-point" : undefined;
+}
 
 /**
  * A source whose folder is a symbolic link (the memory folder moved to

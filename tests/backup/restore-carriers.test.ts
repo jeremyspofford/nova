@@ -92,6 +92,113 @@ describe("memory carrier", () => {
   });
 });
 
+describe("memory carrier: a file removed by hand (review 3, B1)", () => {
+  const ROD = { kind: "owner", id: "file-removed-on-disk" };
+  const key = (id: string) => recordKey("personal", id);
+  async function liveMemory() {
+    const live = join(work, "live");
+    const m = await openMemory(live);
+    const w = await m.write(scope, { namespace: "personal", body: "body 6f6f-marker", provenance: { source: { kind: "owner-edit", ref: "hub-api" }, createdAt: new Date().toISOString(), namespace: "personal", author: owner } });
+    if (!w.ok) throw w.error;
+    const [file] = grepTree(live, "6f6f-marker");
+    const bytes = readFileSync(file!);
+    const staged = (n: string) => {
+      cpSync(live, join(work, n), { recursive: true });
+      return join(work, n);
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 3));
+    return {
+      live,
+      m,
+      id: w.value.id,
+      file: file!,
+      staged,
+      remove: async () => {
+        await tick();
+        rmSync(file!);
+        await m.scan(scope);
+      },
+      putBack: async () => {
+        await tick();
+        writeFileSync(file!, bytes);
+        await m.scan(scope);
+      },
+      bytes,
+    };
+  }
+  const served = async (root: string, id: string) => (await (await openMemory(root)).read(scope, id)).ok;
+
+  it("its file under any name is left out; a copy (<id>.orig.md) stays the owner's and is not served", async () => {
+    const t = await liveMemory();
+    const copy = t.file.replace(/\.md$/, ".orig.md");
+    writeFileSync(copy, t.bytes);
+    const staged = t.staged("staged");
+    const inStaged = join(staged, t.file.slice(t.live.length + 1));
+    writeFileSync(join(inStaged, "..", "Renamed by hand.md"), t.bytes);
+    await t.remove();
+    expect(await memoryCarrier.carry([t.live], staged)).toBe(1);
+    expect(grepTree(staged, "6f6f-marker").map((f) => f.slice(staged.length))).toEqual([inStaged.replace(/\.md$/, ".orig.md").slice(staged.length)]);
+    expect(await served(staged, t.id)).toBe(false);
+    expect(await served(staged, t.id)).toBe(false);
+  });
+
+  it("removed, put back, removed, put back: the last one decides, also through a chain of restores", async () => {
+    const t = await liveMemory();
+    const s1 = t.staged("s1");
+    await t.remove();
+    const s2 = t.staged("s2");
+    await t.putBack();
+    await t.remove();
+    const s3 = t.staged("s3");
+    const a = join(work, "a");
+    cpSync(s1, a, { recursive: true });
+    expect(await memoryCarrier.carry([s2, s3], a)).toBe(1);
+    expect(await served(a, t.id)).toBe(false);
+    // S2 (removed, not put back yet) is restored while S3 is known: what it carries still says "removed last".
+    const b = join(work, "b");
+    cpSync(s2, b, { recursive: true });
+    await memoryCarrier.carry([s3], b);
+    const c = join(work, "c");
+    cpSync(s1, c, { recursive: true });
+    expect(await memoryCarrier.carry([b], c)).toBe(1);
+    expect(await served(c, t.id)).toBe(false);
+
+    await t.putBack();
+    const d = join(work, "d");
+    cpSync(s1, d, { recursive: true });
+    expect(await memoryCarrier.carry([s2, s3, t.live], d)).toBe(0);
+    expect(await served(d, t.id)).toBe(true);
+    // Only what d carried is known now, beside the older snapshots.
+    const e = join(work, "e");
+    cpSync(s1, e, { recursive: true });
+    expect(await memoryCarrier.carry([s2, s3, d], e)).toBe(0);
+    expect(await served(e, t.id)).toBe(true);
+  });
+
+  it("a file put back in the live folder the hub has not looked at yet comes back, as it would have without the restore", async () => {
+    const t = await liveMemory();
+    const s1 = t.staged("s1");
+    await t.remove();
+    writeFileSync(t.file, t.bytes);
+    expect(existsSync(join(t.live, ".tombstones", `${key(t.id)}.json`))).toBe(true);
+    expect(await memoryCarrier.carry([t.live], s1)).toBe(0);
+    expect(await served(s1, t.id)).toBe(true);
+  });
+
+  it("a deletion asked for after it was removed by hand stays final", async () => {
+    const t = await liveMemory();
+    const s1 = t.staged("s1");
+    await t.remove();
+    const s2 = t.staged("s2");
+    expect(JSON.parse(readFileSync(join(s2, ".tombstones", `${key(t.id)}.json`), "utf8")).deletion.requestedBy).toEqual(ROD);
+    await t.putBack();
+    expect((await t.m.delete(scope, t.id, owner)).ok).toBe(true);
+    expect(await memoryCarrier.carry([s2, t.live], s1)).toBe(1);
+    expect(await served(s1, t.id)).toBe(false);
+    expect(grepTree(s1, "6f6f-marker")).toEqual([]);
+  });
+});
+
 describe("chat carrier", () => {
   it("drops the deleted message and writes its journal line into the staged journal once, however often it is carried", async () => {
     const live = join(work, "chat");
@@ -159,5 +266,22 @@ describe("devices carrier", () => {
     writeFileSync(join(newer, "devices.json"), registry([]));
     expect(await carryDeviceUnpairings([newer], staged)).toBe(0);
     expect(read(staged).devices.map((d) => d.deviceId)).toEqual(["d-5"]);
+  });
+
+  it("review 3 (N1): a staged folder with no devices.json gets one holding the records; a damaged one is left for the hub to refuse", async () => {
+    const staged = join(work, "staged");
+    const newer = join(work, "newer");
+    for (const d of [staged, newer]) mkdirSync(d);
+    writeFileSync(join(newer, "devices.json"), registry([], [{ deviceId: "d-1", fingerprint: "f-1", unpairedAt: "2026-12-03T00:00:00.000Z" }]));
+    expect(await carryDeviceUnpairings([newer], staged)).toBe(0);
+    expect(read(staged)).toMatchObject({ devices: [], lastAccepted: {}, unpaired: [{ deviceId: "d-1" }] });
+    writeFileSync(join(staged, "devices.json"), "not json");
+    await carryDeviceUnpairings([newer], staged);
+    expect(readFileSync(join(staged, "devices.json"), "utf8")).toBe("not json");
+    // Nothing to carry: nothing is made.
+    rmSync(join(staged, "devices.json"));
+    rmSync(join(newer, "devices.json"));
+    await carryDeviceUnpairings([newer], staged);
+    expect(existsSync(join(staged, "devices.json"))).toBe(false);
   });
 });

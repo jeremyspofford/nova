@@ -60,7 +60,8 @@ checking it, so hard links never block a restore.
 
 **Nothing in plain text in the state folder.** The manifest (file names), the config copy
 and the SOUL copy are staged in `<stateDir>/meta/` only for the engine to read, and the
-folder is removed as soon as the snapshot is taken (or failed). What stays is sha256 of
+folder is removed as soon as the snapshot is taken (or failed), and at hub start when a
+crash left it. What stays is sha256 of
 paths, ids, times and counts.
 
 **Secrets.** Nova holds no passwords (the vault does). What is sensitive in the data (the
@@ -82,7 +83,7 @@ status file, because a remote's location can carry a credential.
 - **After a deletion:** a backup `afterDeleteMs` (default 60 s) after a memory or a chat
   message is deleted through the API (one backup for a burst), so the newest snapshot
   knows the deletion (D3). The pending backup is noted in `<stateDir>/after-delete-pending`
-  (a time only) until a backup taken after the deletion succeeds; one still pending when
+  (a time only) until a backup started after every noted deletion succeeds; one still pending when
   the hub stops runs first at the next start.
 - **Busy:** a scheduled backup or restore-proof that finds another operation running tries
   again with back-off (1, 2, 5, 10, 20, 30, 60, 120, 180 minutes: the same day).
@@ -132,7 +133,8 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
 `--recover`, which is the way out.
 
 1. **One lock.** `<stateDir>/data.lock` (`core/backup/lock.ts`) has one holder: the hub,
-   from before it opens any store until it closes, or a restore, for all of it. It is taken
+   from before it opens any store until it closes (a running backup gets up to 20 s to end
+   first; past that the lock stays until it ends or the process is gone), or a restore, for all of it. It is taken
    with an exclusive create (the full lock file is hard-linked into place, so two takers
    can never both win), and names its holder and where it runs: pid, start time, boot id,
    machine id, host name, pid namespace, container id. A restore refuses while the hub
@@ -142,12 +144,16 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    boot), no process has its pid or that pid is another program now. A holder in another
    container, pid namespace or machine cannot be proven dead and is never taken over. A
    dead hub's lock is taken over, and the log says so; a dead restore's lock means a
-   restore was interrupted (step 6). `--clear-lock` removes a dead holder's lock; one whose
-   holder cannot be checked, or that does not say who holds it, only after it shows what
+   restore was interrupted (step 6) if it had begun to move folders, and is taken over
+   otherwise. `--clear-lock` removes a dead holder's lock; one whose
+   holder cannot be checked, or that does not say who holds it (or a takeover left half way
+   elsewhere), only after it shows what
    is known (holder, host, container; or the file's size, time and owner) and the owner
    types `clear`. There is no restore route in the hub API.
 2. **Typed word.** The command says what it will replace and from when, and goes on only
-   when the owner types `restore` (spec 10, top approval tier). Being signed in to the hub
+   when the owner types `restore` (spec 10, top approval tier). Ctrl-C up to the first folder
+   being moved leaves nothing behind (no lock, no staging). Before asking, it refuses a folder
+   it could not replace: a link that points nowhere, or a mount point (it cannot be renamed). Being signed in to the hub
    machine's shell is the owner's authority, as for `novad pair`; no new auth.
 3. **Staged and checked.** The snapshot (default: newest) is restored into a staging folder
    in the state folder. Hard links become separate copies; it goes no further when it holds
@@ -174,9 +180,17 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    where its records are) refuses the restore, code `newer-unread`: it could hold a
    deletion. The owner can go on with `--accept-unread-newer`; the report and the status
    file (`unreadNewerSnapshots`) then say that deletions recorded only there may have come
-   back. The report never says "stays deleted" for what it could not read. (A snapshot the
-   retention policy removed is not read: what it recorded is in every later snapshot of
-   the same hub.)
+   back. The report never says "stays deleted" for what it could not read.
+
+   **Limit: a snapshot retention removed is not read.** For one hub that loses nothing: what
+   a snapshot recorded is in every later one. A hub set up again from nothing on the same
+   repository, without restoring, breaks that: its snapshots do not hold the old hub's
+   deletions, and its retention can remove the old hub's last snapshot and keep an earlier
+   one. *Example:* the old hub backs up Monday, you delete a memory Tuesday, its last backup
+   is Tuesday; the disk dies and a fresh hub backs up Tuesday evening. Keeping one backup a
+   day keeps Monday's and the fresh hub's, so restoring Monday's brings the memory back.
+   The report says "N of N newer backup(s) still kept" and that removed ones are not read.
+   To avoid it: restore before the fresh hub backs up, or give it a new repository.
    - Memory (`core/memory/restore-deletions.ts`): newer tombstones go into the restored
      `.tombstones/` (an owner's or agent's deletion also replaces a weaker removed-on-disk
      or unfinished one there). A deletion the owner or an agent asked for goes in as
@@ -187,6 +201,20 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
      nor in any later backup. The deletion's journal lines (ids only) are carried into the
      restored journal, once per memory and kind (the store writes its own
      `memory.deleted` when it finishes a carried deletion; that line is not carried twice).
+   - Memory removed by hand: a file the owner (or a sync peer) removed after the snapshot
+     stays out. Its file is left out of the restored tree, its tombstone goes in, and the
+     report counts it as deleted. The store alone would serve it again: it takes a file next
+     to a removed-on-disk tombstone for one the owner put back. Copies (`<id>.<anything>.md`)
+     stay, not served. Removals and put-backs are ordered by time (the tombstone against the
+     journal's `memory.restored-on-disk`), so a memory put back before the newest backup is
+     kept, through any later restores too.
+     *Removed by accident?* A restore of the whole hub does not bring it back; the backup
+     still holds it. Get the file out of the snapshot with restic itself, into a scratch
+     folder (`restic -r <repository> --password-file <key file> restore <snapshot id>
+     --target <scratch folder> --include <the memory file or folder>`), and copy it into the
+     memory folder: the hub serves it again at its next look, and later restores keep it.
+     A file removed while the hub was stopped, with the restore run before the hub starts
+     again, does come back: Nova never saw it go.
    - Chat (`core/chat/restore-deletions.ts`): the messages newer journals record as
      `message.deleted` are left out, and those journal lines are carried into the restored
      journal, so the next backup still knows the deletion and a later restore of the same
@@ -199,7 +227,8 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
      with the same config brings back the snapshot's hub key, and a newer snapshot can be
      of a hub set up again, so "the same hub" is not relied on. An unpaired key stays
      unpaired on any hub restored from these backups; a machine paired again after its
-     unpairing is a new pairing and stays. The registry also never loads a device a record
+     unpairing is a new pairing and stays. A snapshot from before any pairing gets a
+     `devices.json` holding just the records. The registry also never loads a device a record
      covers.
    - Agents: no carrier. A finished run is removed only by retention, which removes a
      restored run again at the runtime's next housekeeping once it is past the window.
@@ -221,6 +250,9 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    place, finishes it), removes its staging and `.<folder>.restoring-*` leftovers, and
    records the outcome. It reports what it did per folder ("memory: put back as it was";
    "memory: the folder it replaced is gone; the restored copy was put in place").
+   When the interrupted restore's lock cannot be checked (another container or machine, an
+   unreadable file), `--recover` shows what is known of it and goes on when the owner types
+   `clear`; never while its holder is known to run.
    `--remove-replaced` and `--clear-lock` refuse while the journal of steps is there: a
    `.replaced-` folder may be the only copy of the data until it is put back. Leftovers of a crash are also removed by the next restore or hub
    start once it holds the lock.
@@ -228,7 +260,7 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    `<stateDir>/restored/`. When one is the same as the file in place, the report says so.
    When it differs, the command offers to put it where the hub config says it goes
    (`configFile`, `chat.soulFile`) and does so only when the owner types `put back`, the
-   file there kept as `<file>.replaced-<time>`; otherwise it stays in `restored/` and the
+   file there kept as `<file>.replaced-<time>`, readable or not; otherwise it stays in `restored/` and the
    report says so. The status file records which (`hubConfig`, `soulFile`: `put-back`,
    `kept`, `same`).
 8. **Devices keep their keys.** The hub's key pair and the paired devices come back as they

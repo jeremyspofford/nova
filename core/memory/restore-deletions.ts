@@ -27,8 +27,27 @@
 //    journal, so the next backup holds them too: once per memory and kind
 //    (the store writes memory.deleted itself when it finishes a carried
 //    deletion; the same line in several newer roots is carried once).
-// A removed-on-disk deletion is carried as it is: the store hides the memory
-// and, as always for those, leaves the owner's copies alone.
+// 4. A memory whose file was removed by hand (or by a sync peer) after the
+//    snapshot stays removed: its file is left out of the restored tree and
+//    its tombstone goes in. Left in, the store would take the pair for "the
+//    owner put the file back" and serve it again (memory.port: such a
+//    deletion is undone when a file holding the memory appears), and a
+//    restore is not the owner putting that file back. Copies
+//    (<id>.<anything>.md) stay, as they do when the file is removed; they
+//    are not served.
+//    Removals and revivals are ordered by time: the latest removal any newer
+//    tombstone holds, against the latest memory.restored-on-disk line any
+//    newer journal (or the restored one) holds. When the revival is later,
+//    the file is kept. Both kinds of line are carried, every one, so that
+//    holds through later restores. A restored tree with no file for such a
+//    memory always gets the tombstone, also when it was revived: a journal
+//    naming a memory with neither file nor tombstone would make the store
+//    record a new removal, dated now, that wins over the revival. For the
+//    same reason no line (3) is carried for a memory the restored tree then
+//    has neither a tombstone nor a file for.
+//    A file put back in the live folder that the hub has not looked at yet
+//    counts as put back: file and tombstone both go in, and the store
+//    revives it at its next open, as it would have without the restore.
 //
 // Nothing is read through a link (lstat, O_NOFOLLOW): the folder being
 // replaced is the owner's and may hold anything. Nothing is logged but counts.
@@ -39,7 +58,8 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { DeletedMemoryRecord } from "@nova/contracts/schemas/memory-record";
-import { FileMemoryStore, parseRecordKey, recordKey, type MemoryValidators } from "./file-store.ts";
+import { FileMemoryStore, MAX_MEMORY_FILE_BYTES, parseRecordKey, recordKey, type MemoryValidators } from "./file-store.ts";
+import { parseMemoryFile } from "./frontmatter.ts";
 import { carryJournalLines, readJournalEntries } from "./journal.ts";
 
 /** What under the memory root holds its deletion records, relative to it. */
@@ -48,6 +68,10 @@ export const MEMORY_DELETION_PATHS = [".tombstones", ".deleting", ".journal"] as
 const REMOVED_ON_DISK_ID = "file-removed-on-disk";
 const removedOnDisk = (t: DeletedMemoryRecord) => t.deletion.requestedBy.kind === "owner" && t.deletion.requestedBy.id === REMOVED_ON_DISK_ID;
 const DELETION_KINDS = new Set(["memory.delete-requested", "memory.deleted", "memory.removed-on-disk"]);
+const REVIVED = "memory.restored-on-disk";
+/** Kinds that can happen to one memory again and again: every line is carried, not one per memory. */
+const REPEATING_KINDS = new Set(["memory.removed-on-disk", REVIVED]);
+const requestedAt = (t: DeletedMemoryRecord) => Date.parse(t.deletion.requestedAt);
 const SAFE_REL = (rel: string) => rel.length > 0 && rel.length <= 4096 && !rel.includes("\0") && rel.split("/").every((s) => s !== "" && !s.startsWith("."));
 
 export interface MemoryCarrierOptions {
@@ -155,28 +179,111 @@ async function heldCount(stagedRoot: string, keys: { id: string; namespace: stri
 }
 
 /**
+ * The files under `root` the store would serve as one of these records (by
+ * record key): a .md file in the record's namespace folder whose frontmatter
+ * holds its id and namespace, whatever its name, except a copy
+ * (<id>.<anything>.md). With `lenient`, what cannot be read is skipped.
+ */
+async function recordFiles(root: string, keys: ReadonlySet<string>, lenient = false): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (keys.size === 0) return out;
+  const skip = (e: unknown): undefined => {
+    if (!lenient) throw e;
+    return undefined;
+  };
+  const walk = async (dir: string, rel: string): Promise<void> => {
+    for (const n of (await namesIn(dir).catch(skip)) ?? []) {
+      if (n.startsWith(".")) continue;
+      const abs = join(dir, n);
+      const r = rel ? `${rel}/${n}` : n;
+      const st = await lstat(abs).catch(skip);
+      if (st?.isDirectory()) await walk(abs, r);
+      if (!st?.isFile() || !n.endsWith(".md")) continue;
+      const text = await readSmall(abs, MAX_MEMORY_FILE_BYTES).catch(skip);
+      const parsed = text === undefined ? undefined : parseMemoryFile(text);
+      if (!parsed?.ok) continue;
+      const { id, provenance } = parsed.file;
+      const ns = provenance !== null && typeof provenance === "object" ? (provenance as { namespace?: unknown }).namespace : undefined;
+      if (typeof ns !== "string" || !r.startsWith(`${ns}/`) || (n !== `${id}.md` && n.startsWith(`${id}.`))) continue;
+      const key = recordKey(ns, id);
+      if (keys.has(key)) out.set(key, [...(out.get(key) ?? []), abs]);
+    }
+  };
+  await walk(root, "");
+  return out;
+}
+
+/** When each memory last came back after its file was removed by hand (memory.restored-on-disk), by record key, over these roots' journals. */
+async function revivals(roots: readonly string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  for (const root of roots) {
+    for (const e of await readJournalEntries(root)) {
+      const ref = e["ref"] as { id?: unknown } | undefined;
+      if (e["kind"] !== REVIVED || typeof e["namespace"] !== "string" || typeof ref?.id !== "string" || typeof e["time"] !== "string") continue;
+      const key = recordKey(e["namespace"], ref.id);
+      const at = Date.parse(e["time"]);
+      if (!Number.isNaN(at)) out.set(key, Math.max(at, out.get(key) ?? 0));
+    }
+  }
+  return out;
+}
+
+/**
+ * The memories whose files were removed by hand after the snapshot (4 above):
+ * leaves the files out of `stagedRoot` unless they were put back since.
+ * Answers the tombstones the staged tree needs, and how many memories were
+ * left out.
+ */
+async function leaveOutRemovedByHand(removed: readonly DeletedMemoryRecord[], staged: ReadonlyMap<string, DeletedMemoryRecord>, newerRoots: readonly string[], stagedRoot: string): Promise<{ tombstones: DeletedMemoryRecord[]; leftOut: number }> {
+  const out: { tombstones: DeletedMemoryRecord[]; leftOut: number } = { tombstones: [], leftOut: 0 };
+  if (removed.length === 0) return out;
+  const keys = new Set(removed.map((t) => recordKey(t.namespace, t.id)));
+  const inStaged = await recordFiles(stagedRoot, keys);
+  const revivedAt = await revivals([...newerRoots, stagedRoot]);
+  // Only the live folder has memory files among the newer roots (the others are deletion records only).
+  const putBack = new Set<string>();
+  for (const root of newerRoots) for (const key of (await recordFiles(root, keys, true)).keys()) putBack.add(key);
+  for (const t of removed) {
+    const key = recordKey(t.namespace, t.id);
+    const files = inStaged.get(key) ?? [];
+    if (files.length > 0 && (revivedAt.get(key) ?? -Infinity) > requestedAt(t)) continue; // put back since: it stays, with no tombstone
+    if (files.length > 0 && !putBack.has(key)) {
+      for (const f of files) await rm(f, { force: true });
+      await rm(join(stagedRoot, ".links", `${key}.json`), { force: true }); // as the store does when such a deletion finishes
+      out.leftOut++;
+    }
+    const had = staged.get(key);
+    if (had === undefined || requestedAt(t) > requestedAt(had)) out.tombstones.push(t);
+  }
+  return out;
+}
+
+/**
  * Carries the deletions `newerRoot` knows into `stagedRoot` and removes what
  * they cover from it. Answers how many memories the staged tree held that
  * are deleted now.
  */
 export async function carryMemoryDeletions(newerRoots: readonly string[], stagedRoot: string, o: MemoryCarrierOptions): Promise<number> {
-  // The strongest deletion any newer root knows per record: an owner's or agent's beats removed-on-disk.
+  // The strongest deletion any newer root knows per record: an owner's or agent's beats removed-on-disk, the latest of which counts.
   const newer = new Map<string, DeletedMemoryRecord>();
   for (const root of newerRoots) {
     for (const [key, t] of await readTombstones(root, o.validate)) {
       const had = newer.get(key);
-      if (had === undefined || (removedOnDisk(had) && !removedOnDisk(t))) newer.set(key, t);
+      if (had === undefined || (removedOnDisk(had) && (!removedOnDisk(t) || requestedAt(t) > requestedAt(had)))) newer.set(key, t);
     }
   }
   const staged = await readTombstones(stagedRoot, o.validate);
-  const carried: DeletedMemoryRecord[] = [];
+  const real: DeletedMemoryRecord[] = [];
+  const byHand: DeletedMemoryRecord[] = [];
   for (const [key, t] of newer) {
     const s = staged.get(key);
-    const stronger = s === undefined || (!removedOnDisk(t) && (removedOnDisk(s) || s.deletion.state === "deleting"));
-    if (stronger) carried.push(t);
+    if (removedOnDisk(t)) {
+      if (s === undefined || removedOnDisk(s)) byHand.push(t);
+    } else if (s === undefined || removedOnDisk(s) || s.deletion.state === "deleting") real.push(t);
   }
-  const real = carried.filter((t) => !removedOnDisk(t));
-  const count = await heldCount(stagedRoot, carried.map((t) => ({ id: t.id, namespace: t.namespace })));
+  const held = await heldCount(stagedRoot, real.map((t) => ({ id: t.id, namespace: t.namespace })));
+  const { tombstones, leftOut } = await leaveOutRemovedByHand(byHand, staged, newerRoots, stagedRoot);
+  const carried = [...real, ...tombstones];
 
   if (carried.length > 0) {
     await mkdir(join(stagedRoot, ".tombstones"), { recursive: true, mode: 0o700 });
@@ -212,12 +319,16 @@ export async function carryMemoryDeletions(newerRoots: readonly string[], staged
     const k = deletionKey(e);
     if (k) seen.add(k);
   }
+  const settled = await settledHere(newerRoots, stagedRoot, o.validate);
   for (const root of newerRoots) {
     await carryJournalLines(
       root,
       stagedRoot,
       (e) => {
         const k = deletionKey(e as unknown as Record<string, unknown>);
+        if (!k && e.kind !== REVIVED) return false;
+        if (e.ref === undefined || !settled.has(recordKey(e.namespace, e.ref.id))) return false;
+        if (REPEATING_KINDS.has(e.kind)) return true;
         if (!k || seen.has(k)) return false;
         if (e.kind === "memory.deleted" && finishing.has(k.slice("memory.deleted ".length))) return false;
         seen.add(k);
@@ -242,7 +353,21 @@ export async function carryMemoryDeletions(newerRoots: readonly string[], staged
     if (unfinished.length > 0) throw Object.assign(new Error("a carried memory deletion could not finish in the restored tree"), { code: "deletion-unfinished" });
   }
 
-  return count;
+  return held + leftOut;
+}
+
+/** Of the memories newer journals say were deleted or came back: those `stagedRoot` has a tombstone or a file for. */
+async function settledHere(newerRoots: readonly string[], stagedRoot: string, validate: MemoryValidators): Promise<Set<string>> {
+  const named = new Set<string>();
+  for (const root of newerRoots) {
+    for (const e of await readJournalEntries(root)) {
+      const ref = e["ref"] as { id?: unknown } | undefined;
+      if ((deletionKey(e) !== undefined || e["kind"] === REVIVED) && typeof e["namespace"] === "string" && typeof ref?.id === "string") named.add(recordKey(e["namespace"], ref.id));
+    }
+  }
+  const tombstones = await readTombstones(stagedRoot, validate);
+  const files = await recordFiles(stagedRoot, named);
+  return new Set([...named].filter((k) => tombstones.has(k) || files.has(k)));
 }
 
 /** "<kind> <namespace> <memory id>" of a memory deletion line; undefined for any other line. */

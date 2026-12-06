@@ -13,15 +13,22 @@
 // interrupted (restore-in-progress.json), except --recover, which is the way
 // out: a folder an interrupted restore moved may be the only copy of the
 // data, so nothing else touches the folders until it is put back. --list
-// only reads.
+// only reads. When the lock an interrupted restore left cannot be checked
+// (another container or machine, an unreadable file), --recover says what is
+// known of it and goes on only when the owner types "clear"; never when its
+// holder is known to run.
+//
+// Ctrl-C (or a stop signal) until the first folder is touched leaves nothing
+// behind: no lock, no staging. While folders are being swapped it kills the
+// process as always, and --recover is the way out.
 
 import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline";
 import { readFileSync, rmSync } from "node:fs";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { findReplacedFolders } from "../../backup/folders.ts";
-import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type LockState } from "../../backup/lock.ts";
-import { noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
+import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
+import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
 import { engineError } from "../../backup/service.ts";
 import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 import type { HubConfig } from "./config.ts";
@@ -43,7 +50,36 @@ export interface RestoreCommandOptions {
   engine?: BackupEngineFactory;
   input: Readable;
   output: Writable;
+  /** Subscribes to the signals that stop the command; answers how to unsubscribe. Default: none (a signal kills the process). */
+  interrupts?: Interrupts;
 }
+
+/** Calls `cleanUp` when the command is told to stop, and then ends it. Answers how to unsubscribe. */
+export type Interrupts = (cleanUp: () => void) => () => void;
+
+/** This process's stop signals: clean up, then exit as a signal would (128 + its number). */
+export const processInterrupts: Interrupts = (cleanUp) => {
+  const codes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
+  const on = (signal: NodeJS.Signals) => {
+    try {
+      cleanUp();
+    } finally {
+      process.exit(codes[signal as keyof typeof codes]);
+    }
+  };
+  for (const s of Object.keys(codes)) process.on(s, on);
+  return () => {
+    for (const s of Object.keys(codes)) process.off(s, on);
+  };
+};
+
+/** Ctrl-C while the data lock is held: on, it cancels cleanly; off, it kills the process. */
+interface Cancel {
+  on(words: string): void;
+  off(): void;
+}
+
+const NOTHING_CHANGED = "Cancelled. Nothing was changed.";
 
 const INTERRUPTED = "A restore was interrupted. Nothing else touches the data folders until what it moved is put back: npm run hub:restore -- --recover";
 
@@ -72,7 +108,17 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
   const sources = hubBackupSources(o.config);
 
   if (o.recover) {
-    const r = recoverInterruptedRestore({ stateDir: b.stateDir, sources, validateStatus: validateBackupStatus, schedule });
+    const recover = () => recoverInterruptedRestore({ stateDir: b.stateDir, sources, validateStatus: validateBackupStatus, schedule });
+    let r = recover();
+    if (!r.ok && r.error.code === "conflict") {
+      // The lock is in the way. Known to be live: refused below. Otherwise the owner decides here (--clear-lock refuses while a restore is interrupted).
+      const state = inspectDataLock(b.stateDir);
+      if (state.kind === "unreadable" || (state.kind === "held" && state.alive !== "yes")) {
+        const code = await clearLockAsking(b.stateDir, say, ask);
+        if (code !== 0) return code;
+        r = recover();
+      }
+    }
     if (!r.ok) {
       say(`Recovery failed (${r.error.code}): ${r.error.message}`);
       return 1;
@@ -89,7 +135,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
   if (o.clearLock) return clearLock(b.stateDir, say, ask);
 
   if (o.removeReplaced) {
-    return withLock(b.stateDir, say, async () => {
+    return withLock(o, b.stateDir, schedule, say, async (_lock, cancel) => {
       const found = findReplacedFolders(sources);
       if (found.length === 0) {
         say("No folder replaced by a restore is kept.");
@@ -101,6 +147,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
         say("Nothing was removed.");
         return 1;
       }
+      cancel.off();
       for (const f of found) rmSync(f.path, { recursive: true, force: true });
       say(`Removed ${found.length} folder(s).`);
       return 0;
@@ -133,12 +180,17 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     return 0;
   }
 
-  return withLock(b.stateDir, say, async (lock) => {
+  return withLock(o, b.stateDir, schedule, say, async (lock, cancel) => {
     const list = await readList();
     if (!list.ok) return 1;
     const snap = o.snapshotId ? list.value.find((s) => s.id === o.snapshotId) : list.value.at(-1);
     if (!snap) {
       say(o.snapshotId ? "No snapshot with that id (see --list)." : "The repository holds no snapshot yet.");
+      return 1;
+    }
+    const blocked = cannotReplace(sources, snap);
+    if (blocked) {
+      say(`Nothing was restored: ${blocked}.`);
       return 1;
     }
     const newer = list.value.length - 1 - list.value.indexOf(snap);
@@ -164,9 +216,11 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
       schedule,
       schemaCheck: hubSchemaCheck,
       lock,
+      beforeChanges: cancel.off,
       ...(o.acceptUnverified ? { acceptUnverified: true } : {}),
       ...(o.acceptUnreadNewer ? { acceptUnreadNewer: true } : {}),
     });
+    cancel.on(r.ok ? "Stopped. The data was restored and is in place; start the hub again." : NOTHING_CHANGED);
     if (!r.ok) {
       say(`Restore failed (${r.error.code}): ${r.error.message}`);
       return 1;
@@ -177,7 +231,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     else if (v.unverified > 0) say(`${v.unverified} file(s) differ from that backup's list of what it holds; restored anyway (--accept-unverified).`);
     if (v.materialized > 0) say(`${v.materialized} hard-linked file(s) came back as separate copies.`);
     const read = v.newerSnapshots - v.unreadNewerSnapshots;
-    say(v.newerSnapshots > 0 ? `Deletions were read from ${read} of the ${v.newerSnapshots} newer backup(s) and from the folders that were there.` : "Deletions were read from the folders that were there (no backup is newer than this one).");
+    say(v.newerSnapshots > 0 ? `Deletions were read from ${read} of the ${v.newerSnapshots} newer backup(s) still kept and from the folders that were there. Backups already removed to save space are not read.` : "Deletions were read from the folders that were there (no backup is newer than this one).");
     if (v.unreadNewerSnapshots > 0) {
       say(
         `${v.unreadNewerSnapshots} newer backup(s) could not be read (restored anyway: --accept-unread-newer). Anything deleted, or any machine unpaired, that only those backups recorded may have come back: check, and delete or unpair it again.`,
@@ -257,24 +311,54 @@ function sameBytes(a: string, b: string): boolean {
   }
 }
 
-/** Runs `body` holding the data lock as a restore, after checking no restore was interrupted; says why when it cannot. */
-async function withLock(stateDir: string, say: (l: string) => void, body: (lock: import("../../backup/lock.ts").DataLock) => Promise<number>): Promise<number> {
+/**
+ * Runs `body` holding the data lock as a restore, after checking no restore
+ * was interrupted; says why when it cannot. Until `body` calls cancel.off(),
+ * an interruption cleans up and lets go of the lock.
+ */
+async function withLock(
+  o: RestoreCommandOptions,
+  stateDir: string,
+  schedule: Parameters<typeof cancelRestore>[0]["schedule"],
+  say: (l: string) => void,
+  body: (lock: DataLock, cancel: Cancel) => Promise<number>,
+): Promise<number> {
   const lock = acquireDataLock(stateDir, "restore");
   if (!lock.ok) {
     const state = inspectDataLock(stateDir);
     if (state.kind === "held" && state.alive === "yes" && state.info.holder === "hub") say("The hub is running. Stop it first (Ctrl-C in its terminal, or stop its service), then run this again.");
     else if (state.kind === "held" && state.alive === "yes") say("Another restore is running. Wait for it to finish.");
-    else if (state.kind === "held" && state.alive === "dead" && state.info.holder === "restore") say(INTERRUPTED);
+    else if (state.kind === "held" && state.alive === "dead" && restoreInterrupted(stateDir)) say(INTERRUPTED);
     else say(`${lock.error.message.charAt(0).toUpperCase()}${lock.error.message.slice(1)}.`);
     return 1;
   }
+  let unsubscribe: (() => void) | undefined;
+  const cancel: Cancel = {
+    on: (words) => {
+      cancel.off();
+      unsubscribe = o.interrupts?.(() => {
+        say(`\n${words}`);
+        try {
+          cancelRestore({ stateDir, validateStatus: validateBackupStatus, schedule });
+        } finally {
+          lock.value.release();
+        }
+      });
+    },
+    off: () => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    },
+  };
   try {
     if (restoreInterrupted(stateDir)) {
       say(INTERRUPTED);
       return 1;
     }
-    return await body(lock.value);
+    cancel.on(NOTHING_CHANGED);
+    return await body(lock.value, cancel);
   } finally {
+    cancel.off();
     lock.value.release();
   }
 }
@@ -285,6 +369,11 @@ async function clearLock(stateDir: string, say: (l: string) => void, ask: (promp
     say(`${INTERRUPTED} (it takes over the lock the interrupted restore left).`);
     return 1;
   }
+  return clearLockAsking(stateDir, say, ask);
+}
+
+/** Removes a lock that is not known to be live, asking first unless its holder is provably dead. Answers 0 when nothing holds it any more. */
+async function clearLockAsking(stateDir: string, say: (l: string) => void, ask: (prompt: string) => Promise<string>): Promise<number> {
   const first = clearDataLock(stateDir);
   if (!first.ok) {
     say(`The lock was not removed: ${first.error.message}.`);
@@ -292,11 +381,12 @@ async function clearLock(stateDir: string, say: (l: string) => void, ask: (promp
   }
   if (first.value.needsConfirmation) {
     say(describeState(first.value.state, stateDir));
+    if (first.value.takeover) say("Another process began to take the lock over and did not finish; whether it still runs cannot be told from here.");
     if ((await ask('If no hub or restore is running on this data anywhere, type the word "clear" to remove the lock: ')) !== "clear") {
       say("The lock was left as it is.");
       return 1;
     }
-    const again = clearDataLock(stateDir, { confirmed: true });
+    const again = clearDataLock(stateDir, { confirmed: true, seen: first.value.state });
     if (!again.ok || again.value.needsConfirmation) {
       say(`The lock was not removed${again.ok ? "" : `: ${again.error.message}`}.`);
       return 1;

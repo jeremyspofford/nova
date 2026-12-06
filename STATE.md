@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore, review 2 fixes)
+Updated: 2026-12-06 (backup/restore, review 3 fixes)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
@@ -67,8 +67,21 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
   pid ns, container, no takeover without proof; NB7 `--clear-lock` asks for "clear" on an
   unreadable or uncheckable lock; NB8 no duplicate memory.deleted lines.
 
+### Done (review 3 of #26)
+
+- B1: a memory removed by hand stays removed after a restore: the memory carrier leaves its
+  file out of the staged tree unless a later put-back is recorded; the report matches.
+- N1 devices.json made when the snapshot has none. N2 `--recover` asks ("clear") when the lock
+  cannot be checked; a live lock or takeover is never cleared. N3 Ctrl-C before the first move
+  leaves nothing; a dead restore's lock without a journal of steps is taken over. N4 pending
+  note counts deletions. N5 limit documented, report words. N6 unreadable file kept on put
+  back, `meta/` cleaned at start, close waits for a backup (20 s), dangling link and mount
+  point refused early.
+
 ### Next
 
+- Owner: should a restore be able to bring back files removed by hand (e.g. a whole folder
+  removed by accident)? Today: no (design note, "Memory removed by hand").
 - PR 2: novad recovery page (`GET /recovery`, reads `backup-status.json`, works with the
   hub down), screenshots phone/desktop light/dark.
 - Wire the restic adapter when #25 lands; re-run the e2e on it.

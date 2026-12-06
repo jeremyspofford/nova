@@ -6,7 +6,7 @@
 //   snapshots/<id>.json     { unstable: [sha256 of path] }: files that changed while
 //                           that snapshot was taken (never the paths). 0600.
 //   meta/                   staging for the snapshot's "meta" source (manifest.json,
-//                           hub-config.json); rebuilt for every backup.
+//                           hub-config.json); removed after each backup and at hub start.
 //   proof-scratch/          the restore-proof's scratch restore; removed after each proof
 //                           and at start.
 //   restore-*/              a restore's staging; removed after it (and, left by a crash,

@@ -1,6 +1,6 @@
 // Restores the hub's data from a backup:
 //   npm run hub:restore -- --config <file> [--snapshot <id>] [--list] [--accept-unverified] [--accept-unread-newer]
-//   npm run hub:restore -- --config <file> --recover          put back what an interrupted restore moved
+//   npm run hub:restore -- --config <file> --recover          put back what an interrupted restore moved (asks first when its lock cannot be checked)
 //   npm run hub:restore -- --config <file> --clear-lock       remove a data lock whose holder is not running
 //   npm run hub:restore -- --config <file> --remove-replaced  remove the folders restores replaced
 //
@@ -10,7 +10,7 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadHubConfig } from "./config.ts";
-import { restoreCommand } from "./restore-command.ts";
+import { processInterrupts, restoreCommand } from "./restore-command.ts";
 
 const { values } = parseArgs({
   options: {
@@ -36,5 +36,6 @@ const code = await restoreCommand({
   removeReplaced: values["remove-replaced"],
   input: process.stdin,
   output: process.stdout,
+  interrupts: processInterrupts,
 });
 process.exit(code);

@@ -11,8 +11,9 @@ import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/backup/manifest";
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
+import { mountPointsIn, unrestorable } from "@nova/core/backup/folders";
 import { acquireDataLock, clearDataLock, inspectDataLock, lockIdentity } from "@nova/core/backup/lock";
-import { checkStagedTree } from "@nova/core/backup/restore";
+import { checkStagedTree, putBackRestoredFile } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { referenceFixture } from "../contract/backup/reference-repo.ts";
@@ -162,7 +163,13 @@ describe("the data lock (one holder: the hub or a restore)", () => {
   it("a lock left by a dead restore stops the hub and names the way out; a live holder is never taken over", () => {
     mkdirSync(dir(), { recursive: true });
     writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token: "t3", startedAt: new Date().toISOString(), ...lockIdentity() }));
+    writeFileSync(join(dir(), "restore-in-progress.json"), "{}"); // it had begun to move folders
     expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringMatching(/npm run hub:restore -- --recover/) } });
+    // One that died before it moved anything (no journal of steps) has nothing to put back: taken over like a dead hub's.
+    rmSync(join(dir(), "restore-in-progress.json"));
+    const t = acquireDataLock(dir(), "hub");
+    expect(t.ok).toBe(true);
+    if (t.ok) t.value.release();
     writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t4", startedAt: new Date().toISOString(), ...lockIdentity() }));
     const r = acquireDataLock(dir(), "restore");
     expect(r).toMatchObject({ ok: false, error: { message: expect.stringMatching(/--clear-lock/) } });
@@ -522,5 +529,111 @@ describe("review 2: the data lock proves death or does not take over", () => {
     const c = acquireDataLock(dir(), "hub");
     expect(c.ok).toBe(true);
     if (c.ok) c.value.release();
+  });
+});
+
+// ---- review 3 of #26 ---------------------------------------------------------
+
+describe("review 3: a confirmed clear never removes what is known to be live", () => {
+  it("a takeover in progress by a live process is not cleared, confirmed or not", () => {
+    const dir = join(work, "state");
+    mkdirSync(dir, { recursive: true });
+    const guard = JSON.stringify({ holder: "restore", pid: process.pid, token: "g", startedAt: new Date().toISOString(), ...lockIdentity() });
+    writeFileSync(join(dir, "data.lock"), "garbage");
+    writeFileSync(join(dir, "data.lock.takeover"), guard);
+    expect(clearDataLock(dir, { confirmed: true })).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(readFileSync(join(dir, "data.lock"), "utf8")).toBe("garbage");
+    expect(readFileSync(join(dir, "data.lock.takeover"), "utf8")).toBe(guard);
+  });
+});
+
+describe("review 3: the backup service", () => {
+  /** A service whose engine's backup waits at a gate. */
+  async function gated(afterDeleteMs = 60_000) {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "a.md"), "a");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const engine = new Proxy(f.port, {
+      get: (t, k) =>
+        k === "backup"
+          ? async (req: Parameters<typeof f.port.backup>[0]) => {
+              entered();
+              await gate;
+              return t.backup(req);
+            }
+          : (t as unknown as Record<string, (...a: unknown[]) => unknown>)[k as string]!.bind(t),
+    }) as typeof f.port;
+    const s = new BackupService({ engine, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule, afterDeleteMs, validateStatus: validateBackupStatus });
+    await s.start();
+    return { s, release, inside };
+  }
+  const pending = () => existsSync(join(work, "state", "after-delete-pending"));
+
+  it("N4: a second deletion while a backup runs stays pending after it; one made before it does not", async () => {
+    const { s, release, inside } = await gated();
+    s.noteDeletion();
+    const run = s.backupNow("manual");
+    await inside;
+    s.noteDeletion();
+    release();
+    expect((await run).ok).toBe(true);
+    expect(pending()).toBe(true);
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(pending()).toBe(false);
+    await s.close();
+  });
+
+  it("N6: close waits for a running backup, but not for ever", async () => {
+    const { s, release, inside } = await gated(0);
+    const run = s.backupNow("manual");
+    await inside;
+    expect(await s.close(30)).toBe(false);
+    release();
+    await run;
+    expect(await s.close(30)).toBe(true);
+  });
+
+  it("N6: plain-text staging and a stale restore note left by a crash are gone when the hub starts", async () => {
+    const meta = join(work, "state", "meta");
+    mkdirSync(meta, { recursive: true });
+    writeFileSync(join(meta, "manifest.json"), "{}");
+    const at = new Date().toISOString();
+    writeFileSync(join(work, "state", "backup-status.json"), JSON.stringify({ updatedAt: at, engine: "ready", schedule, snapshots: 0, restoreInProgress: { startedAt: at, snapshotId: "a", pid: 7 } }));
+    const { s } = await gated(0);
+    expect(existsSync(meta)).toBe(false);
+    expect(s.status().restoreInProgress).toBeUndefined();
+    await s.close();
+  });
+});
+
+describe("review 3: putting back, and folders a restore cannot replace", () => {
+  it("N6: a file that cannot be read is kept beside its place, never replaced for good", () => {
+    const place = join(work, "SOUL.md");
+    const restored = join(work, "restored.md");
+    writeFileSync(place, "mine");
+    writeFileSync(restored, "from the backup");
+    chmodSync(place, 0o000);
+    const r = putBackRestoredFile(restored, place);
+    expect(readFileSync(place, "utf8")).toBe("from the backup");
+    expect(r).toMatchObject({ outcome: "put-back", kept: expect.any(String) });
+    chmodSync(r.kept!, 0o600);
+    expect(readFileSync(r.kept!, "utf8")).toBe("mine");
+  });
+
+  it("N6: a mount point and a link that points nowhere are found; a plain, missing or linked folder is fine", () => {
+    const mounts = mountPointsIn(`36 35 98:0 / ${work}/my\\040disk rw,noatime master:1 - ext3 /dev/root rw\n`);
+    mkdirSync(join(work, "my disk"));
+    mkdirSync(join(work, "plain"));
+    symlinkSync(join(work, "plain"), join(work, "link"));
+    symlinkSync(join(work, "nowhere"), join(work, "dangling"));
+    expect(unrestorable(join(work, "my disk"), mounts)).toBe("mount-point");
+    expect(unrestorable(join(work, "dangling"), mounts)).toBe("dangling-link");
+    for (const n of ["plain", "missing", "link"]) expect(unrestorable(join(work, n), mounts)).toBeUndefined();
+    if (process.platform === "linux") expect(unrestorable("/proc")).toBe("mount-point");
   });
 });

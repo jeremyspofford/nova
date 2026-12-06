@@ -22,8 +22,14 @@
 //    (code newer-unread): it could hold a deletion. The owner can go on with
 //    --accept-unread-newer (acceptUnreadNewer); the report then says how
 //    many were not read and that deletions recorded only there may come
-//    back. (A snapshot the retention policy removed is not newer knowledge
-//    any more; what it recorded is in every later snapshot of the same hub.)
+//    back. A snapshot the retention policy removed cannot be read. While one
+//    hub (and what is restored from its backups) uses the repository nothing
+//    is lost by that: what a snapshot recorded is in every later one. A hub
+//    set up again from nothing on the same repository breaks that chain: its
+//    snapshots do not hold the old hub's deletions, and its retention can
+//    remove the old hub's last snapshot and keep an earlier one. Deletions
+//    recorded only in the removed one are then unknown here. The report
+//    counts the backups "still kept", and says the removed ones are not read.
 // 4. It is checked against the manifest it carries. The files that changed
 //    while it was taken are known from the state folder, or from a later
 //    snapshot's meta (each carries the lists of the earlier ones); they are
@@ -65,7 +71,7 @@ import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaUnavai
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
 import type { BackupSchedule, BackupStatus, RestoreRun } from "@nova/contracts/schemas/backup-status";
-import { prepareStagedTree, problemCode, removeRestoringLeftovers, removeStagingLeftovers, resolveSourceRoot, stampOf } from "./folders.ts";
+import { prepareStagedTree, problemCode, removeRestoringLeftovers, removeStagingLeftovers, resolveSourceRoot, stampOf, unrestorable } from "./folders.ts";
 import type { SchemaCheck } from "./manifest.ts";
 import { acquireDataLock, type DataLock } from "./lock.ts";
 import { META_FILES, META_SOURCE, engineError, knownUnstable, verifyRestored } from "./service.ts";
@@ -106,6 +112,8 @@ export interface RestoreOptions {
   lock?: DataLock;
   log?: (line: string) => void;
   now?: () => Date;
+  /** Called right before the first folder is touched: from here an interruption needs --recover. */
+  beforeChanges?: () => void;
   /** Test only: answer true to stop dead at a swap step, as a crash would (nothing cleaned up, the lock left). */
   crashAt?: (step: SwapStep, source: string) => boolean;
 }
@@ -120,7 +128,7 @@ export interface RestoreReport {
   checkedFiles: number;
   /** Files that differ from the manifest, restored because acceptUnverified was given. */
   unverified: number;
-  /** Memories the snapshot holds that were deleted later: their files removed, their tombstones kept. */
+  /** Memories the snapshot holds that were deleted later (here, or by removing the file): their files left out, their tombstones kept. */
   hiddenMemories: number;
   /** Chat messages the snapshot holds that were deleted later: left out. */
   droppedMessages: number;
@@ -256,6 +264,30 @@ function recordRestore(o: { stateDir: string; validateStatus: StatusValidator; s
   }
 }
 
+/**
+ * A restore cancelled before it touched a folder (Ctrl-C): its staging and
+ * its note in the status file go. Does nothing once the journal of steps is
+ * there. The caller holds the data lock.
+ */
+export function cancelRestore(o: { stateDir: string; validateStatus: StatusValidator; schedule: BackupSchedule }): void {
+  if (restoreInterrupted(o.stateDir)) return;
+  removeStagingLeftovers(o.stateDir);
+  if (readStatus(o.stateDir, o.validateStatus)?.restoreInProgress) recordRestore({ ...o, now: () => new Date(), log: () => {} }, (s) => delete s.restoreInProgress);
+}
+
+/** Why these sources' folders cannot be replaced by a restore of `snapshot`, in plain words; undefined when they can. */
+export function cannotReplace(sources: readonly BackupSource[], snapshot: { sources: readonly string[] }): string | undefined {
+  const words = {
+    "dangling-link": "is a symbolic link that points nowhere; plug in or make the folder it points at, or remove the link",
+    "mount-point": "is a mount point (a disk or volume is mounted there), and a restore replaces a folder by renaming it, which a mount point does not allow; unmount it, or keep the data in a folder inside the mounted disk and set the hub config to that folder",
+  };
+  const found = sources.map(resolveSourceRoot).flatMap((s) => {
+    const why = snapshot.sources.includes(s.name) ? unrestorable(s.path) : undefined;
+    return why ? [`the ${s.name} folder ${words[why]}`] : [];
+  });
+  return found.length > 0 ? found.join("; ") : undefined;
+}
+
 export interface RecoverOptions {
   stateDir: string;
   sources: BackupSource[];
@@ -356,6 +388,8 @@ async function restoreLocked(
   const newest = list.value.at(-1)!;
   const snap = o.snapshotId === undefined ? newest : list.value.find((s) => s.id === o.snapshotId);
   if (!snap) return fail(new NovaNotFoundError("no snapshot with that id"));
+  const blocked = cannotReplace(o.sources, snap);
+  if (blocked) return fail(new NovaConflictError(`${blocked}. Nothing was restored`), snap.id);
   const newerList = list.value.slice(list.value.indexOf(snap) + 1);
   recordRestore(ctx, (s) => (s.restoreInProgress = { startedAt: lock.info.startedAt, snapshotId: snap.id, pid: process.pid }));
 
@@ -453,6 +487,7 @@ async function restoreLocked(
     return false;
   };
   try {
+    o.beforeChanges?.();
     saveMarker(o.stateDir, marker);
     for (const s of inSnapshot) {
       mkdirSync(dirname(s.path), { recursive: true, mode: 0o700 });
@@ -580,8 +615,9 @@ export const putBackWords: Record<PutBack, string> = {
 /**
  * Puts a file a restore brought back (<stateDir>/restored/...) where the hub
  * config says it goes, the file there now kept beside it as
- * <file>.replaced-<time>. Answers "same" when the bytes there already match
- * (nothing is moved), "put-back" otherwise. The owner asked for it (the
+ * <file>.replaced-<time> (also when it cannot be read: only "no such file"
+ * means there is nothing to keep). Answers "same" when the bytes there
+ * already match (nothing is moved), "put-back" otherwise. The owner asked for it (the
  * restore command's typed "put back").
  */
 export function putBackRestoredFile(restored: string, place: string, now: Date = new Date()): { outcome: "put-back" | "same"; kept?: string } {
@@ -597,7 +633,7 @@ export function putBackRestoredFile(restored: string, place: string, now: Date =
     return { outcome: "same" };
   }
   mkdirSync(dirname(place), { recursive: true });
-  const kept = have !== undefined ? `${place}.replaced-${stampOf(now)}` : undefined;
+  const kept = present(place) ? `${place}.replaced-${stampOf(now)}` : undefined;
   const tmp = `${place}.${randomBytes(6).toString("hex")}.restoring`;
   copyFileSync(restored, tmp);
   if (kept) renameSync(place, kept);

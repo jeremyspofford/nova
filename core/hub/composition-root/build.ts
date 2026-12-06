@@ -354,6 +354,8 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
+      // No request can ask for one any more; a running backup gets its time while the rest shuts down.
+      const backupDone = backup?.close() ?? Promise.resolve(true);
       await agents.close();
       // Changes in progress finish (an update's health gate is cut short) before
       // the runtime stops everything, so no process starts after close().
@@ -361,8 +363,12 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
       await manager.close();
       await runtime.close();
       if (devToken !== undefined) rmSync(tokenFile, { force: true });
-      backup?.close();
-      lock?.release();
+      if (await backupDone) lock?.release();
+      else {
+        // Still reading the data: the lock stays until it ends, or until this process does (a dead hub's lock is taken over).
+        log("backup: still running after the wait; the data lock is kept until it ends");
+        void backup!.idle().then(() => lock?.release());
+      }
     },
   };
 }

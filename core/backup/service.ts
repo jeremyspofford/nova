@@ -66,6 +66,9 @@ export const PROOF_STALE_AFTER_MS = 48 * 3600_000;
 /** Waits before a scheduled run that found another operation running tries again (about 7 hours in all: the same day). */
 export const RETRY_DELAYS_MS = [1, 2, 5, 10, 20, 30, 60, 120, 180].map((m) => m * 60_000);
 
+/** How long close() waits for a backup or restore-proof that is running. */
+export const CLOSE_WAIT_MS = 20_000;
+
 /** The state folder's note that a deletion waits for its backup (an ISO time, nothing else). */
 export const AFTER_DELETE_PENDING = "after-delete-pending";
 
@@ -135,6 +138,10 @@ export class BackupService {
   #afterDelete: NodeJS.Timeout | undefined;
   /** When the oldest deletion not yet in a snapshot was noted (persisted in AFTER_DELETE_PENDING). */
   #pendingSince: string | undefined;
+  /** Deletions noted so far: a backup covers those noted before it started, and no others. */
+  #deletions = 0;
+  /** Told when the running backup or restore-proof ends. */
+  #idle: (() => void)[] = [];
   #wakers = new Set<() => void>();
   #closed = false;
 
@@ -159,7 +166,10 @@ export class BackupService {
   /** Prepares the state folder and the repository, writes the status, and starts the schedule. */
   async start(): Promise<void> {
     ensureStateDir(this.#o.stateDir);
-    rmSync(join(this.#o.stateDir, "proof-scratch"), { recursive: true, force: true });
+    // Plain text a crash in the middle of a backup or a proof left: the data lock is ours, so nothing else is using it.
+    for (const n of ["proof-scratch", "meta"]) rmSync(join(this.#o.stateDir, n), { recursive: true, force: true });
+    // No restore runs beside the hub: a note of one is of a restore that died before it moved anything.
+    delete this.#status.restoreInProgress;
     if (this.#o.engine) {
       const init = await this.#o.engine.init();
       if (!init.ok) this.#log(`backup: the repository cannot be opened (${init.error.code})`);
@@ -180,14 +190,34 @@ export class BackupService {
     }
   }
 
-  /** Stops the schedule. A deletion's backup still waiting stays noted in the state folder and runs at the next start. */
-  close(): void {
+  /**
+   * Stops the schedule, and waits (at most waitMs) for a backup or
+   * restore-proof that is running: it reads the data the hub's lock protects.
+   * Answers whether none is running any more. A deletion's backup still
+   * waiting stays noted in the state folder and runs at the next start.
+   */
+  async close(waitMs: number = CLOSE_WAIT_MS): Promise<boolean> {
     this.#closed = true;
     for (const t of this.#timers) clearTimeout(t);
     this.#timers = [];
     if (this.#afterDelete) clearTimeout(this.#afterDelete);
     for (const w of this.#wakers) w();
     this.#wakers.clear();
+    if (!this.#busy) return true;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.idle(), new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]);
+    clearTimeout(timer);
+    return !this.#busy;
+  }
+
+  /** Resolves once no backup or restore-proof is running. */
+  idle(): Promise<void> {
+    return this.#busy ? new Promise((r) => this.#idle.push(r)) : Promise.resolve();
+  }
+
+  #ended(): void {
+    this.#busy = false;
+    for (const r of this.#idle.splice(0)) r();
   }
 
   status(): BackupStatus {
@@ -204,6 +234,7 @@ export class BackupService {
   noteDeletion(): void {
     const ms = this.#o.afterDeleteMs ?? 0;
     if (ms <= 0 || this.#closed || !this.#o.engine) return;
+    this.#deletions++;
     if (this.#pendingSince === undefined) {
       this.#pendingSince = this.#now().toISOString();
       try {
@@ -270,6 +301,7 @@ export class BackupService {
     if (this.#busy) return err(new NovaConflictError("a backup or restore-proof is already running"));
     this.#busy = true;
     const startedAt = this.#now().toISOString();
+    const deletions = this.#deletions;
     const meta = join(this.#o.stateDir, "meta");
     const done = (run: Omit<BackupRun, "startedAt" | "finishedAt" | "trigger">): BackupRun => {
       const full: BackupRun = { startedAt, finishedAt: this.#now().toISOString(), trigger, ...run };
@@ -324,7 +356,8 @@ export class BackupService {
       const links = before.filter((e) => e.type === "link").length;
       const hardLinks = files.filter((e) => (e.links ?? 1) > 1).length;
       if (links > 0) this.#log(`backup: ${links} symbolic link(s) in the backed-up folders; a restore refuses a snapshot that holds one`);
-      if (this.#pendingSince !== undefined && startedAt >= this.#pendingSince) {
+      // A deletion noted while this backup ran may not be in it: that one stays pending.
+      if (this.#pendingSince !== undefined && deletions === this.#deletions) {
         this.#pendingSince = undefined;
         rmSync(join(this.#o.stateDir, AFTER_DELETE_PENDING), { force: true });
       }
@@ -348,7 +381,7 @@ export class BackupService {
     } finally {
       // The manifest (file names), the config and the SOUL file live in the encrypted snapshot only.
       rmSync(meta, { recursive: true, force: true });
-      this.#busy = false;
+      this.#ended();
     }
   }
 
@@ -402,7 +435,7 @@ export class BackupService {
       return ok(done({ outcome: "failed", code: codeOf(e) }));
     } finally {
       rmSync(scratch, { recursive: true, force: true });
-      this.#busy = false;
+      this.#ended();
     }
   }
 
