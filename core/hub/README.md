@@ -23,6 +23,34 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `POST /api/services/:id/update` | stage, health-check, promote or roll back; body: the new manifest |
 | `POST /api/services/:id/rollback` | one-click rollback to the previous version |
 | `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
+| `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy |
+| `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
+| `GET /api/pairings/:id` | owner: one pairing, with the claimed key's fingerprint to compare |
+| `POST /api/pairings/:id/confirm` | owner: body `{ "fingerprint": "..." }`, the one novad printed; a different one cancels the pairing |
+| `POST /api/pairings/:id/cancel` | owner |
+| `GET /api/devices` | owner: every paired device (`DeviceRecord`): presence, honest health, last report |
+| `GET /api/devices/:id` | owner |
+| `POST /api/devices/:id/unpair` | owner: the device's key is refused from now on |
+
+### Device routes (novad)
+
+These do not use the owner's sign-in (the browser guards still apply). The
+claim carries the one-time pairing code; every other request is signed with
+the device's Ed25519 key (`contracts/ports/device-registry.port.ts`). See
+`apps/novad/README.md`.
+
+| Route | |
+|---|---|
+| `POST /api/device/claim` | body `PairingClaimRequest`; 403 for a wrong, spent or expired code |
+| `GET /api/device/pairing` | signed with the claimed key: how the pairing stands |
+| `POST /api/device/heartbeat` | signed: body `DeviceReport`; answers `HeartbeatResponse` (next interval, peers) |
+| `POST /api/device/unpair` | signed: the device leaves |
+
+The device registry keeps paired devices in `<dataDir>/devices/devices.json`
+and the hub's own key in `<dataDir>/devices/hub-identity.json` (both 0600).
+Pairings in progress live in memory only: a hub restart ends them. After a
+restart every device reads offline until its next heartbeat. Config:
+`"devices": { "heartbeatMs", "offlineAfterMs", "pairingTtlMs" }`.
 
 Errors: `{ "error": { code, message, retryable, details? } }` (the shared taxonomy, `contracts/errors/`).
 

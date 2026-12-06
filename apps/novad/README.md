@@ -1,0 +1,96 @@
+# novad
+
+Nova's small program on every machine (#5a in `docs/spec/13-build-vs-integrate-map-v3.md`).
+Go, standard library only, one static binary. This first slice does three things:
+
+1. **Pairs** the machine with the hub.
+2. **Keeps it present**: a signed heartbeat with an honest health report and
+   what the machine's mesh client says.
+3. **Lets machines see each other**: the hub introduces the other paired
+   machines, and novad checks it can reach each one directly over the mesh.
+
+Wake-on-LAN, self-heal and the recovery page are later slices.
+
+## Pairing a machine
+
+On the hub (signed in as the owner), start a pairing:
+
+```sh
+curl -X POST -H "Authorization: Bearer $(cat .tmp/hub-data/dev-auth-token)" http://127.0.0.1:7300/api/pairings
+```
+
+The answer holds a **pairing code** (shown once, single use, 10 minutes) and a
+**command** to copy to the machine:
+
+```sh
+novad pair --hub http://127.0.0.1:7300 --hub-fingerprint 3f2a-91c0-...
+```
+
+novad asks for the code on its input (never on the command line, so it stays
+out of shell history and the process list), makes the machine's key, and
+prints the key's **fingerprint**. Compare it with the one the hub shows
+(`GET /api/pairings/<id>`) and confirm with it:
+
+```sh
+curl -X POST -H "Authorization: Bearer ..." -H "Content-Type: application/json" \
+     --data '{"fingerprint":"<what novad printed>"}' http://127.0.0.1:7300/api/pairings/<id>/confirm
+```
+
+A fingerprint that differs cancels the pairing (another machine may have
+claimed the code). novad also refuses a hub whose key does not match the
+`--hub-fingerprint` in the command. Five wrong codes in a row cancel every
+pairing still waiting for a claim.
+
+Then keep the machine present:
+
+```sh
+novad run                         # reads the local Tailscale client
+novad run --tailscale-bin "/mnt/c/Program Files/Tailscale/tailscale.exe"   # WSL reading the Windows client
+novad run --mesh off              # no mesh on this machine
+```
+
+`novad status` shows the pairing; `novad unpair` leaves (the hub forgets the
+key); unpaired on the hub, a running novad stops with exit code 3 and forgets
+its key.
+
+## What crosses the network
+
+- The pairing code, once, in the claim. Nothing reusable after it: every later
+  request is signed with the machine's Ed25519 key (scheme and replay rules in
+  `contracts/ports/device-registry.port.ts`); the private key never leaves the
+  machine.
+- The report (`DeviceReport` in `contracts/schemas/device.schema.json`):
+  novad version, OS/arch, health checks (`mesh`, `state-dir`) with statuses
+  only, the mesh state and addresses, uptime, the local status port, and which
+  peers it reached directly. No file names, no content.
+
+The state file (`$XDG_STATE_HOME/nova/novad/novad-state.json`, or
+`~/.local/state/nova/novad/`) holds the key seed: file 0600, directory 0700.
+
+## The mesh
+
+Nova integrates the mesh (#3), it does not build one. `--mesh tailscale`
+(default) runs `tailscale status --json` (read-only) and reports `running`,
+`needs-login`, `stopped`, `starting`, `not-installed` or `error`, with the
+machine's tailnet addresses and DNS name. The same client works whether the
+coordination server is Tailscale's or a self-hosted Headscale.
+
+`--mesh loopback-dev` is a development stand-in used by the tests: it reports
+`provider: "loopback-dev"` and `127.0.0.1`, so it is never mistaken for a real
+mesh.
+
+## Local status
+
+`novad run` answers `GET /health` on `--listen` (default `127.0.0.1:7310`;
+`off` for none): device id, version, health, whether the hub answered the last
+heartbeat, the mesh state, and the peers with whether each was reached
+directly. Ids and statuses only. Peers probe each other on this port at their
+mesh addresses, so for direct reachability between machines it must listen on
+the mesh address (e.g. `--listen 100.101.102.103:7310`).
+
+## Development
+
+```sh
+npm run test:novad                       # gofmt, go vet, go test
+npm test -- tests/e2e/novad.test.ts      # a real hub + two real novad processes
+```
