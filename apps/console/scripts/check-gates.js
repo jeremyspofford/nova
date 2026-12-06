@@ -5,9 +5,11 @@
 // this tab first (the sign-in token is kept in the tab's sessionStorage, and
 // every page this script opens is in the same tab).
 //
-// 1. One scroll container per view: at 1440x900, 1100x600 and 390x844, for
-//    Sessions, an open chat, the seat page and Start a session, count the
-//    elements that overflow vertically and scroll, plus the document. <= 1.
+// 1. One scroll container per view: at desktop 1440x900, 1440x600,
+//    1440x768, 1440x1200 and 1100x600, phones 390x844 and 360x640, and
+//    landscape phones 844x390 and 667x375, for Sessions, an open chat, the
+//    seat page and Start a session, count the elements that overflow
+//    vertically and scroll, plus the document. <= 1.
 // 2. CLS (layout shifts without recent input) <= 0.1 and INP (the slowest
 //    interaction's event duration) <= 200ms, for opening a session and
 //    sending a message, on desktop and phone. Sending creates a real message
@@ -15,7 +17,13 @@
 // 3. Text contrast >= 4.5:1 (WCAG AA, normal text): every visible text
 //    element's colour against its nearest opaque background, for every view
 //    above plus the chat after a send (its notices), light and dark, 1440x900
-//    and 390x844. Disabled controls are left out (WCAG exempts them).
+//    and 390x844, 844x390 and 667x375. Disabled controls are left out (WCAG
+//    exempts them). Placeholders count too: an empty field's ::placeholder
+//    colour against the field's background.
+// 4. The newest message stays in view after a send (review 1, B1): at every
+//    size above, send in the open chat (the hub stores it and answers that no
+//    seat is connected), then the list must be at its bottom and the saved
+//    message above the composer. The message is deleted again afterwards.
 async (page) => {
   const base = "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
@@ -28,11 +36,14 @@ async (page) => {
   for (const s of sessions) counts.push((await get(`${base}api/sessions/${s.id}/messages`)).messages.length);
   const withMessages = sessions[counts.findIndex((n) => n > 0)] ?? sessions[0];
   const other = sessions.find((s) => s.id !== withMessages.id);
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [] };
+  // Every message this run sends is deleted again at the end, so the session is left as it was found.
+  const initial = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [] };
+  const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375]];
 
   const views = { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
-  for (const [w, h] of [[1440, 900], [1100, 600], [390, 844]]) {
+  for (const [w, h] of sizes) {
     await page.setViewportSize({ width: w, height: h });
     for (const [name, hash] of Object.entries(views)) {
       await page.goto(base + hash);
@@ -81,11 +92,17 @@ async (page) => {
         const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
         if (ratio < worst.ratio) worst = { ratio, text: el.textContent.trim().slice(0, 40) };
       }
+      for (const el of document.querySelectorAll("textarea[placeholder], input[placeholder]")) {
+        if (el.value !== "" || el.disabled || el.getBoundingClientRect().width === 0) continue;
+        const a = lum(rgb(getComputedStyle(el, "::placeholder").color)), b = lum(bgOf(el));
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        if (ratio < worst.ratio) worst = { ratio, text: `placeholder: ${el.placeholder.slice(0, 30)}` };
+      }
       return worst;
     });
   for (const theme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    for (const [w, h] of [[1440, 900], [390, 844]]) {
+    for (const [w, h] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {
       await page.setViewportSize({ width: w, height: h });
       for (const [name, hash] of [...Object.entries(views), ["chat after send", views.chat]]) {
         await page.goto(base + hash);
@@ -102,6 +119,29 @@ async (page) => {
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+
+  const lastId = async () => (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.at(-1)?.id;
+  const del = (id) => page.evaluate(async ([u, t]) => fetch(u, { method: "DELETE", headers: { authorization: `Bearer ${t}` } }), [`${base}api/sessions/${withMessages.id}/messages/${id}`, token]);
+  for (const [w, h] of sizes) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(base + views.chat);
+    await page.reload();
+    await page.waitForTimeout(900);
+    const before = await lastId();
+    await page.fill("textarea[name=message]", `Follow check at ${w}x${h}.`);
+    await page.click("button[aria-label=Send]");
+    await page.waitForTimeout(1200);
+    const r = await page.evaluate(() => {
+      const l = document.querySelector(".nova-message-list");
+      const msgs = l.querySelectorAll(".nova-message");
+      const last = msgs[msgs.length - 1];
+      return { gap: Math.round(l.scrollHeight - l.clientHeight - l.scrollTop), below: Math.round(last.getBoundingClientRect().bottom - l.getBoundingClientRect().bottom), saved: last.textContent.includes("Saved · nothing answered") };
+    });
+    const ok = r.gap <= 2 && r.below <= 0 && r.saved;
+    result.follow.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}: ${r.gap}px from the bottom, last message ${r.below <= 0 ? "in view" : `${r.below}px under the list`}${r.saved ? ", marked Saved · nothing answered" : ", NOT the saved message"}`);
+    const added = await lastId();
+    if (added && added !== before) await del(added);
+  }
 
   await page.addInitScript(() => {
     window.__cls = 0;
@@ -152,5 +192,6 @@ async (page) => {
     await row(".nova-main", other).click();
   });
   await measure("phone send message", views.chat, async () => send("Gate check from the phone layout: measuring layout shift while sending."));
+  for (const m of (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages) if (!initial.has(m.id)) await del(m.id);
   return result;
 }

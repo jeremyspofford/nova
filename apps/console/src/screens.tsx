@@ -238,6 +238,8 @@ export function failureKind(e: WireError): { icon: LucideIcon; action: "seat" | 
 /** A move to another seat, in words. The hub's reason names both seats; a hidden move names none. */
 export function moveWords(m: SeatMove): string {
   if (m.seatHidden) return "This session moved to another seat: its seat hit its usage limit. The seats are not ones this device can see, so they aren't named.";
+  // A move the hub gave no reason for is still said, never an empty notice.
+  if (m.reason.trim() === "") return "This session moved to another seat: its seat hit its usage limit.";
   return sentence(m.reason);
 }
 
@@ -514,7 +516,8 @@ export function seatOptions(p: { pick: Pick | null; seats: readonly Seat[]; seat
   const auto: ChoiceOption = {
     value: "",
     label: "Let Nova pick",
-    detail: p.pick ? (p.pick.seatId ? `${named(p.pick.seatId)}. ${p.pick.reason}` : p.pick.reason) : "Type a namespace to see which seat Nova would pick and why.",
+    // The picker's reason names the seat it chose ("Qwen (local) on dell: ..."); only a reason that doesn't is prefixed.
+    detail: p.pick ? (p.pick.seatId && !p.pick.reason.startsWith(named(p.pick.seatId)) ? `${named(p.pick.seatId)}. ${p.pick.reason}` : p.pick.reason) : "Type a namespace to see which seat Nova would pick and why.",
     ...(p.pick && !p.pick.seatId ? { unavailable: true } : {}),
   };
   return [

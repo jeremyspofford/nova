@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { createHubClient } from "../api.ts";
 import type { Fetch } from "../api.ts";
 import { applyChatEvent, emptyConversation } from "../conversation.ts";
-import { ChatView, NewSessionView, SeatView } from "../screens.tsx";
+import { ChatView, moveWords, NewSessionView, SeatView } from "../screens.tsx";
 import type { Pick } from "../wire.ts";
 import { ownerMessage, seats, session } from "./fixtures.ts";
 
@@ -126,5 +126,18 @@ describe("B3: the override goes to the hub", () => {
     await c.createSession({ namespace: "personal", project: "general", seat: "local-qwen" });
     expect(urls[0]).toBe("/api/seats?task=chat&namespace=personal&seat=local-qwen");
     expect(bodies[0]).toEqual({ namespace: "personal", project: "general", seat: "local-qwen" });
+  });
+});
+
+describe("a seat move with no reason is still said", () => {
+  it("never an empty notice", () => {
+    expect(moveWords({ seatHidden: false, from: "claude-sub", to: "local-qwen", reason: "" })).toBe("This session moved to another seat: its seat hit its usage limit.");
+  });
+});
+
+describe("Let Nova pick names the seat once", () => {
+  it("the picker's reason already names the seat: not prefixed again", () => {
+    const html = renderToStaticMarkup(createElement(NewSessionView, { namespace: "personal", project: "general", onNamespace: noop, onProject: noop, pick: AUTO_OK, seats: connectedSeats, problem: null, submitting: false, onSubmit: noop, onBack: noop, seatChoice: "", onSeatChoice: noop, seatPick: null }));
+    expect(text(html)).not.toContain("Claude (subscription) on beelink. Claude (subscription) on beelink");
   });
 });

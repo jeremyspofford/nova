@@ -27,6 +27,25 @@ conflicts). Console adapted to the chat API as merged:
   drives the real Composer through each case.
 - Screenshots regenerated (new scenes included) and gates re-run: `apps/console/screenshots/`, `perf.md`.
 
+Review 1 (2026-12-06), all findings fixed:
+- B1: MessageList stops following the bottom only when the reader scrolls up
+  (scrollTop went down), never because a scroll event was read after the next
+  layout change (that left the saved message 99px under the phone composer);
+  the pre-send "not connected" notice stays through the send.
+- B2: Composer shows Dictate only with `onDictate`; the console passes none.
+- B3: Start a session has the seat override (new design-system `Choices`):
+  Let Nova pick (the picker's choice and reason) or any visible seat, each
+  with status and the hub's reason; a picked seat re-queries `seat=`, a
+  refused one can't be started; POST sends `seat`. Seat page copy now true.
+- 4: a stream cut before `owner-message` re-fetches the messages; a new stored
+  owner message with the text is shown "Saved · nothing answered".
+- 5: a 401 "Not sent" carries cause "signed-out"; signing in clears it
+  (`clearNotSent`), text kept. 6: Delete/Keep named after their message.
+  7: `BackLink` in the design system.
+- Gates widened (desktop 600/768/900/1200 high, 360x640, 844x390, 667x375,
+  placeholder contrast, follow-after-send) and re-run; screenshots (104)
+  regenerated; design-system screenshots regenerated (no mic).
+
 ### Done earlier in this milestone
 
 - Sign-in screen for the hub's dev token (sessionStorage, this tab; a later 401
@@ -42,7 +61,7 @@ conflicts). Console adapted to the chat API as merged:
 
 ### Next
 
-- Fresh-context review (spec-19 gate), then merge #8.
+- Review 1 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
 - Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
 - Streaming text measured live once a provider adapter exists (none yet).
 
@@ -60,8 +79,7 @@ conflicts). Console adapted to the chat API as merged:
    without "nothing answered". Persisting that fact would need a hub change.
 5. Only one destination (Chat) exists, so the phone tab bar has one tab. Other
    destinations arrive with their screens.
-6. No seat override in "Start a session" (the brief: the seat comes from the
-   picker with its reason). The API supports `seat=`; adding a choice is small.
+6. (Closed in review 1: Start a session has the seat override.)
 7. Wire shapes (session, seat, pick, events) are restated in
    `apps/console/src/wire.ts` because they are TS types in core, not contract
    schemas (part A, owner question 7 below). They should become schemas.
