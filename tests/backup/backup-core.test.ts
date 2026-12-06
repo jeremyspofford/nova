@@ -72,9 +72,9 @@ describe("the manifest", () => {
     chmodSync(join(restored, "devices", "k.json"), 0o644); // mode lost
     writeFileSync(join(restored, "devices", "m.md"), "memorY"); // a byte changed
     const c = await checkTree(restored, entries, new Set());
-    expect(c).toMatchObject({ checked: 3, mismatched: 2, missing: 0 });
+    expect(c).toMatchObject({ checked: 2, mismatched: 2, missing: 0 });
     const skipped = await checkTree(restored, entries, new Set([pathKey("devices/m.md"), pathKey("devices/k.json")]));
-    expect(skipped).toMatchObject({ checked: 1, mismatched: 0, skipped: 2 });
+    expect(skipped).toMatchObject({ checked: 0, mismatched: 0, skipped: 2 });
   });
 });
 
@@ -180,7 +180,7 @@ describe("BackupService", () => {
     const parsed = validateBackupStatus(JSON.parse(text));
     expect(parsed.ok).toBe(true);
     expect(text).not.toContain(work);
-    expect(parsed.ok && parsed.value).toMatchObject({ engine: "ready", snapshots: 1, lastProof: { outcome: "passed", checkedFiles: 2 } });
+    expect(parsed.ok && parsed.value).toMatchObject({ engine: "ready", snapshots: 1, lastProof: { outcome: "passed", checkedFiles: 1 } });
     expect(parsed.ok && Date.parse(parsed.value.nextBackupAt!)).toBeGreaterThan(Date.now());
     s.close();
   });

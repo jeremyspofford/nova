@@ -92,6 +92,7 @@ export function unstablePaths(before: readonly ManifestEntry[], after: readonly 
 export const pathKey = (p: string) => createHash("sha256").update(p).digest("hex");
 
 export interface TreeCheck {
+  /** Regular files checked (folders and links are checked too, not counted here). */
   checked: number;
   mismatched: number;
   missing: number;
@@ -108,7 +109,7 @@ export async function checkTree(root: string, entries: readonly ManifestEntry[],
       r.skipped++;
       continue;
     }
-    r.checked++;
+    if (e.type === "file") r.checked++;
     const abs = join(root, ...e.path.split("/"));
     let st;
     try {
