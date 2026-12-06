@@ -19,7 +19,7 @@ import { applyChatEvent, emptyConversation } from "../conversation.ts";
 import { ChatView } from "../screens.tsx";
 import { sendMessage } from "../send.ts";
 import type { ChatMessage, ChatStreamEvent } from "../wire.ts";
-import { LOCATION_CHANGED, MOVED, NO_SEAT, ownerMessage, seats, session } from "./fixtures.ts";
+import { LOCATION_CHANGED, MOVED, NO_SEAT, noRuns, ownerMessage, seats, session } from "./fixtures.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,6 +46,7 @@ let asked = 0;
 function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
   const notUsed = () => Promise.reject(new Error("not used"));
   return {
+    ...noRuns,
     health: notUsed,
     checkToken: notUsed,
     seats: notUsed,

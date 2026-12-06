@@ -7,8 +7,8 @@
 // `Content-Type: application/json` (the hub answers 415 otherwise). The
 // token comes from the sign-in screen (auth.ts); the hub never hands it out.
 
-import { readChatStream } from "./sse.ts";
-import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Session, SessionsList, WireError } from "./wire.ts";
+import { readChatStream, readEvents } from "./sse.ts";
+import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Run, RunAction, RunView, Session, SessionsList, WireError } from "./wire.ts";
 
 /** Why a request did not give an answer, as the console needs to show it. */
 export type HubProblem =
@@ -72,7 +72,27 @@ export interface HubClient {
    */
   send(sessionId: string, text: string, signal?: AbortSignal): Promise<AsyncIterable<ChatStreamEvent>>;
   deleteMessage(sessionId: string, messageId: string): Promise<void>;
+  /**
+   * Every background run this device may see. Rejects when the answer is not
+   * such a list: a run this console could not read is never left out quietly.
+   * This and the calls below give up after RUN_TIMEOUT_MS (offline), so a hub
+   * that hangs is not waited on forever.
+   */
+  agents(): Promise<RunView[]>;
+  agent(id: string): Promise<RunView>;
+  controlAgent(id: string, action: RunAction): Promise<Run>;
+  answerAgent(id: string, answer: string): Promise<Run>;
+  /**
+   * Yields "open" once connected, then "change" for every agent event (they
+   * hold no content: ask agents() again). Ends or rejects when the stream
+   * does, also when nothing (not even a keep-alive) came for STREAM_IDLE_MS.
+   */
+  agentEvents(signal: AbortSignal): AsyncIterable<"open" | "change">;
 }
+
+export const RUN_TIMEOUT_MS = 10_000;
+/** The hub sends a keep-alive every 15 s: three missed means the stream is dead. */
+export const STREAM_IDLE_MS = 50_000;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -82,6 +102,16 @@ async function readBody(res: Response): Promise<unknown> {
   } catch {
     return undefined;
   }
+}
+
+const NOT_READABLE: WireError = { code: "upstream-error", message: "The hub's answer about background work could not be read.", retryable: true };
+const isRun = (v: unknown): v is Run =>
+  isRecord(v) && ["id", "status", "goal", "createdAt", "updatedAt"].every((k) => typeof v[k] === "string") && isRecord(v["budget"]);
+const isRunView = (v: unknown): v is RunView => isRecord(v) && isRun(v["run"]) && typeof v["elapsedMs"] === "number" && typeof v["doing"] === "string";
+/** The value, if it reads as it should; otherwise an error that says nothing about what the hub did. */
+function readable<T>(v: unknown, is: (v: unknown) => v is T): T {
+  if (!is(v)) throw new HubRequestError({ kind: "error", status: 200, error: NOT_READABLE });
+  return v;
 }
 
 /** Turns a non-2xx response into the problem it describes. */
@@ -161,6 +191,37 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     },
     async deleteMessage(id, mid) {
       await call(`/api/sessions/${enc(id)}/messages/${enc(mid)}`, { method: "DELETE" });
+    },
+    async agents() {
+      const r = await json<unknown>("/api/agents", { signal: AbortSignal.timeout(RUN_TIMEOUT_MS) });
+      return readable(isRecord(r) ? r["agents"] : undefined, (v): v is RunView[] => Array.isArray(v) && v.every(isRunView));
+    },
+    agent: async (id) => readable(await json<unknown>(`/api/agents/${enc(id)}`, { signal: AbortSignal.timeout(RUN_TIMEOUT_MS) }), isRunView),
+    controlAgent: async (id, action) => readable(await json<unknown>(`/api/agents/${enc(id)}/${action}`, { method: "POST", signal: AbortSignal.timeout(RUN_TIMEOUT_MS) }), isRun),
+    answerAgent: async (id, answer) =>
+      readable(await json<unknown>(`/api/agents/${enc(id)}/answer`, { method: "POST", body: JSON.stringify({ answer }), signal: AbortSignal.timeout(RUN_TIMEOUT_MS) }), isRun),
+    async *agentEvents(signal) {
+      const inner = new AbortController();
+      const abort = () => inner.abort();
+      signal.addEventListener("abort", abort);
+      let idle = setTimeout(abort, STREAM_IDLE_MS);
+      const alive = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, c) {
+          clearTimeout(idle);
+          idle = setTimeout(abort, STREAM_IDLE_MS);
+          c.enqueue(chunk);
+        },
+      });
+      try {
+        const res = await call("/api/events?types=agent.*", { headers: { accept: "text/event-stream" }, signal: inner.signal });
+        yield "open";
+        if (!res.body) return;
+        for await (const e of readEvents(res.body.pipeThrough(alive))) if (e.event.startsWith("agent.")) yield "change";
+      } finally {
+        clearTimeout(idle);
+        signal.removeEventListener("abort", abort);
+        inner.abort();
+      }
     },
   };
 }

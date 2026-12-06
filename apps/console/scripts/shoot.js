@@ -1,7 +1,7 @@
 // Screenshots of the real console against a real dev hub, through the
 // Playwright MCP (browser_run_code_unsafe). Paste this function into a code
 // body and call shoot(page, scene, hash, { token, prepare, routes, after }).
-// Saves apps/console/screenshots/<scene>-<device>-<light|dark>.png, for the
+// Saves <out>/<scene>-<device>-<light|dark>.png, for the
 // devices asked for: phone 390x844 and desktop 1440x900 by default; small
 // (a 360x640 phone), landscape (an 844x390 phone on its side) and se (an
 // iPhone SE on its side, 568x320) on request.
@@ -19,10 +19,12 @@
 // the hub (see perf.md). Its files are named <scene>-simulated-<device>-
 // <theme>.png and carry a small "Simulated" caption in the top-right corner,
 // so a simulated screenshot is never mistaken for the real hub's.
+// out: the folder to save in. Always given, so a run in one worktree never
+// writes into another.
 // base: the console's address (another dev server, e.g. one on a hub that
 // drives a seat).
-async function shoot(page, scene, hash, { token = null, prepare, routes = [], after, devices = ["phone", "desktop"], themes = ["light", "dark"], simulated = false, base = "http://127.0.0.1:5200/" } = {}) {
-  const out = "/home/jeremy/workspace/nova/.worktrees/p1-3-console/apps/console/screenshots";
+async function shoot(page, scene, hash, { token = null, prepare, routes = [], after, devices = ["phone", "desktop"], themes = ["light", "dark"], simulated = false, base = "http://127.0.0.1:5200/", out } = {}) {
+  if (!out) throw new Error("say where the screenshots go: out, this worktree's apps/console/screenshots");
   const sizes = { phone: [390, 844], desktop: [1440, 900], small: [360, 640], landscape: [844, 390], se: [568, 320] };
   const done = [];
   for (const device of devices) {
