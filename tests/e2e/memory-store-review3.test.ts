@@ -135,7 +135,7 @@ describe("a file moved or renamed by hand is never deleted by Nova", () => {
     expect(await listed(store, PERSONAL)).toEqual([rb.id]);
   });
 
-  it("moved into another namespace's folder: not served there, reported, not deleted", async () => {
+  it("moved into another namespace's folder: not served there, reported to its own namespace, not deleted", async () => {
     const { store } = await openStore();
     const w = await store.write(PERSONAL, { namespace: "personal", body: "wandered", provenance: provenance("personal") });
     const rec = w.ok ? w.value : undefined!;
@@ -147,8 +147,11 @@ describe("a file moved or renamed by hand is never deleted by Nova", () => {
     expect(tombstones()).toEqual([]);
     expect(existsSync(dst)).toBe(true);
     expect(await listed(store, { namespaces: ["work"] })).toEqual([]);
+    // It is personal's memory (its provenance says so), so work hears nothing of it; personal is told where it is.
     const ws = await store.scan({ namespaces: ["work"] });
-    expect(ws.ok && ws.value.problems).toEqual([{ file: `work/${rec.id}.md`, problem: expect.stringMatching(/namespace/) }]);
+    expect(ws.ok && ws.value.problems).toEqual([]);
+    const ps = await store.scan(PERSONAL);
+    expect(ps.ok && ps.value.problems).toEqual([{ file: `work/${rec.id}.md`, problem: expect.stringMatching(/namespace/) }]);
   });
 
   it("a file removed by hand removes nothing else: its conflict copy is kept", async () => {

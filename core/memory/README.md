@@ -29,23 +29,33 @@ The Beelink mini PC is the always-on hub.
 - Edit a file by hand and Nova picks it up on the next read/search/scan (change is
   detected by content hash). A file Nova cannot parse is reported by
   `POST /api/memory/scan`, is not served, and is never deleted.
-- Nova writes new memories in the layout above, but a memory is any file named
-  `<id>.md` inside its namespace's folder, at any depth. Its namespace is the one its
-  `provenance` names (a child namespace's folder, `taxes/2026/`, lies inside its
-  parent's, so the folder alone cannot say); a file outside that namespace's folder
-  is reported and not served, and never deleted.
-- Moving or renaming by hand is never a deletion while a file named `<id>.md` is
-  left anywhere under the memory root: the record follows the first one Nova finds
-  (`personal/archive/<id>.md`, a year folder renamed to `2026-old`, ...). An update
-  writes it where it now sits. Two files with one id are a duplicate: the second is
-  reported and not served. `read`, `write` and `delete` of an id Nova has not seen
-  yet look for `<id>.md` in the caller's folders, so no scan is needed first.
-- Removing a file by hand (or renaming it so no `<id>.md` is left, e.g. to
-  `<id>.backup.md`) deletes that memory from Nova (indexes, tombstone) and **removes
-  no file**: a copy you kept, `<id>.backup.md` or a sync conflict copy, stays yours.
-  Only a delete you or an agent ask for removes copies (see below).
-- `.md` files that are not named `<id>.md` (notes, copies) are reported and not
-  served (by count in the logs; only `scan` names them). Symbolic links are never followed at any depth: a linked
+- Nova writes new memories in the layout above, but **a memory is the `id` in a
+  file's frontmatter, not the file's name**: any `.md` file inside its namespace's
+  folder, at any depth, under any name. Its namespace is the one its `provenance`
+  names (a child namespace's folder, `taxes/2026/`, lies inside its parent's, so the
+  folder alone cannot say). A file outside that namespace's folder is reported to
+  that namespace only, not served, and never deleted; nobody whose namespaces do
+  not include the record's own can read or delete it through the misplaced file.
+- Moving or renaming by hand is never a deletion while a file holding the memory's
+  id is left anywhere under the memory root: Obsidian's inline-title rename
+  (`<id>.md` to `Dell tailnet.md`), `personal/archive/`, a year folder renamed to
+  `2026-old`, ... The record follows it (one inside its namespace's folder first),
+  and an update writes it where it now sits. Two files with one id are a duplicate:
+  the second is reported and not served. `read`, `write` and `delete` of an id Nova
+  has not seen yet look for a file holding it in the caller's folders, so no scan
+  is needed first. Nova remembers which id each file holds by its inode, size and
+  modified time (which a rename keeps), so it reads only files it has not seen.
+- A file named `<id>.<anything>.md` that holds that id is a **copy** (a backup, a
+  Syncthing conflict copy), never the memory: it is kept as it is and reported.
+- Removing a file by hand (or renaming it to a copy's name, e.g. `<id>.backup.md`,
+  so no file holds the memory) deletes that memory from Nova (indexes, tombstone)
+  and **removes no file**: a copy you kept stays yours. Because nobody asked for
+  that deletion, it is not final: when a file holding the id appears again (renamed
+  back, an editor that removes and rewrites a file, a sync tool that deletes before
+  it creates), the memory comes back (journal `memory.restored-on-disk`, event
+  `memory.written`). A delete you or an agent ask for is final (see below).
+- `.md` files that hold no memory id (notes) are reported and not served (by
+  count in the logs; only `scan` names them). Symbolic links are never followed at any depth: a linked
   namespace, year or month folder, or a linked file, is reported by `scan` and
   nothing behind it is served, written or deleted.
 - `search` and `scan` are reserved: they are route words of the hub API
@@ -83,7 +93,9 @@ An update (`POST /api/memory` with `id`, or `write` with `id` through the port):
 
 - **keeps the memory's provenance** (source, createdAt, author, ...): it says where the
   memory came from, which an edit does not change. The edit is recorded on the record
-  as `lastEdit: { at, author, source }`, the latest one only. An edit made by hand in
+  as `lastEdit: { at, author, source, fields }`, the latest one only; `fields`
+  names what the edit changed (`body`, `title`, `tags`, `observedAt`), so a changed
+  `observedAt` is the editor's claim, not the original author's. An edit made by hand in
   the file is not attributed (Nova cannot know who); `updatedAt` still moves.
   `updatedAt` is the write's own clock reading (Nova sets the file's modified time to
   it) and is never before `provenance.createdAt`.
@@ -113,7 +125,7 @@ In-process writers (chat, agents) set their own provenance through the port.
 | Path | What |
 |---|---|
 | `.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl` | Append-only journal, one `JournalEntry` per line. No content, ever (see below). |
-| `.tombstones/<id>.json` | Deletion tombstones: id, namespace and deletion state only. A file for a tombstoned id that comes back (an old backup) stays hidden and is reported. |
+| `.tombstones/<id>.json` | Deletion tombstones: id, namespace and deletion state only. A file for an id whose deletion was asked for that comes back (an old backup) stays hidden and is reported; one whose file was only removed by hand comes back with its file. |
 | `.tmp/` | Temp files for atomic writes (write, fsync, rename). A failed write removes its temp file; `open()` empties the folder; a deletion removes any temp file for its id. |
 
 ## Deletion is checked, not assumed
@@ -155,8 +167,7 @@ So: if a deletion must be complete, check those folders; Nova cannot.
 ### Known limitation: a name you chose outlives the memory
 
 Ids Nova generates (`m-<time>-<random>`) say nothing. But a memory file you make by
-hand is named by you, and its id is that name (`personal/notes/pin-for-bank.md` is
-id `pin-for-bank`). After the memory is deleted, that name stays in places that are
+hand has the id you give it (`id: pin-for-bank` in `personal/notes/pin-for-bank.md`). After the memory is deleted, that name stays in places that are
 kept on purpose: `.tombstones/pin-for-bank.json` (which keeps a restored file
 hidden), journal lines (`ref.id`, and `ref.path` while the file existed), and the
 `memory.written` / `memory.deleted` events. ADR 0001 says it: what stays behind
@@ -173,7 +184,9 @@ waits in memory in order, `health()` reports `degraded`, and every later call
 retries it first. A restart while lines wait loses those lines (the files, which
 are the truth, are unaffected). A line torn by a crash or a full disk is left as it
 is, and the next line always starts on a fresh line (checked before every append);
-`seq` counts whole lines only, so it has no gap.
+`seq` counts whole lines only, so it has no gap, and it never repeats: a whole line
+that landed without its newline (its append failed after the line was written)
+is counted, the next line ends it, and seq is counted again from the file.
 
 ## The journal holds no content
 
@@ -187,8 +200,9 @@ content lives in its own file, which deletion removes. A line is:
 ```
 
 Kinds: `memory.written`, `memory.changed-on-disk`, `memory.unreadable` (with the
-path), `memory.delete-requested`, `memory.removed-on-disk`, `memory.deleted` (id
-only). `role` says who made the change when that is known: `owner` or `agent` for a
+path), `memory.delete-requested`, `memory.removed-on-disk`, `memory.restored-on-disk`,
+`memory.deleted` (id only). `ref.path` is given only for a file named `<id>.md`: a
+name you gave a file by hand (`Dell tailnet.md`) never reaches the journal. `role` says who made the change when that is known: `owner` or `agent` for a
 write or deletion by them, `system` otherwise (devices, services, changes found on
 disk); the full author of an edit is the record's `lastEdit`. There is no text field: the schema is closed and every string is a bounded
 identifier, and the store validates each line before appending it. Never add a

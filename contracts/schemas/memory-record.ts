@@ -5,11 +5,13 @@ import type { Actor, Namespace, Provenance, ProvenanceSource, Timestamp } from "
 
 export type MemoryRecordId = string;
 
-/** The latest update made through Nova after the memory was created: when, who, and through what. Absent on a memory never updated through Nova. An edit made by hand in the file is not attributed (Nova cannot know who made it); updatedAt still moves. */
+/** The latest update made through Nova after the memory was created: when, who, through what, and which fields it changed. Absent on a memory never updated through Nova. An edit made by hand in the file is not attributed (Nova cannot know who made it); updatedAt still moves. */
 export interface MemoryEdit {
   at: Timestamp;
   author: Actor;
   source: ProvenanceSource;
+  /** What this edit changed. observedAt is part of the provenance, but a change to it is the editor's claim, named here, not the original author's. */
+  fields?: ("body" | "title" | "tags" | "observedAt")[];
 }
 
 export interface LiveDeletionState {
@@ -204,7 +206,7 @@ export const memoryRecordSchema = {
     },
     "MemoryEdit": {
       "title": "MemoryEdit",
-      "description": "The latest update made through Nova after the memory was created: when, who, and through what. Absent on a memory never updated through Nova. An edit made by hand in the file is not attributed (Nova cannot know who made it); updatedAt still moves.",
+      "description": "The latest update made through Nova after the memory was created: when, who, through what, and which fields it changed. Absent on a memory never updated through Nova. An edit made by hand in the file is not attributed (Nova cannot know who made it); updatedAt still moves.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -221,6 +223,20 @@ export const memoryRecordSchema = {
         },
         "source": {
           "$ref": "common.schema.json#/$defs/Provenance/properties/source"
+        },
+        "fields": {
+          "description": "What this edit changed. observedAt is part of the provenance, but a change to it is the editor's claim, named here, not the original author's.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "body",
+              "title",
+              "tags",
+              "observedAt"
+            ]
+          },
+          "uniqueItems": true
         }
       }
     },

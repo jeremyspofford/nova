@@ -34,8 +34,8 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
    deletable file. Schema changed on `phase0/contracts-scaffolding`, merged up.
 2. Journal shards are device/agent/project/date, not namespace; one file mixes
    namespaces (each line carries its namespace). Readers must filter.
-3. A `.md` file outside `<namespace>/<yyyy>/<mm>/<id>.md` (e.g. an Obsidian note) is
-   reported and not served.
+3. A `.md` file with no memory id in its frontmatter (e.g. an Obsidian note) is
+   reported and not served; a file holding an id is that memory under any name.
 4. A file removed by hand = deletion everywhere, attributed to
    `{kind: owner, id: file-removed-on-disk}`.
 5. A malformed hand edit drops the record from indexes until fixed (privacy over recall).
@@ -78,6 +78,20 @@ namespace is the one its provenance names (scans enforce the boundary, so a chil
 updatedAt = write clock (file mtime set), never before createdAt. Semver checker
 compares import bindings (module, name, alias). Hand-chosen ids outliving deletion:
 documented as a known limitation (README), not changed.
+
+### PR #5 review 4 fixes (2026-12-06)
+
+A memory is its frontmatter id, not its file name: a hand rename (Obsidian inline
+title) is followed; id->file catalogue keyed by (dev, ino, size, mtime). A file named
+`<id>.<anything>.md` is a copy. A tombstone made only because the file vanished
+(`file-removed-on-disk`) is revived when a file holding the id reappears (journal
+`memory.restored-on-disk`, event `memory.written`); owner/agent deletion stays final.
+Misfiled file = its provenance namespace's (not readable/deletable via the folder's
+namespace; the real namespace can delete it, misfiled file included). `lastEdit.fields`
+(memory-record stays 1.1.0, not on main). Child scans never touch parent records.
+Journal seq recounted whenever the file ends mid-line (a whole line without newline is
+counted), cache dropped on failed append. Journal `ref.path` only for `<id>.md` names.
+Item 6 left as asked.
 
 ## Done (Phase 0)
 

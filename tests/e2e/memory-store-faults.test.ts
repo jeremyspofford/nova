@@ -16,7 +16,7 @@ import { memoryValidators } from "@nova/shared/memory-validator";
 import { RecordingBus } from "../contract/memory/suite.ts";
 import { provenance } from "../fixtures/memory/records.ts";
 
-const faults = vi.hoisted(() => ({ enospcOnWrite: false, journalDown: false, journalTorn: false }));
+const faults = vi.hoisted(() => ({ enospcOnWrite: false, journalDown: false, journalTorn: false, journalNoNewline: false }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -46,6 +46,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         // Part of the line reaches the disk, then it is full.
         const [file, data] = args as [string, string];
         await real.appendFile(file, data.slice(0, Math.floor(data.length / 2)));
+        throw enospc();
+      }
+      if (faults.journalNoNewline) {
+        // The whole line reaches the disk but its newline does not.
+        const [file, data] = args as [string, string];
+        await real.appendFile(file, data.replace(/\n$/, ""));
         throw enospc();
       }
       return real.appendFile(...args);
@@ -82,6 +88,7 @@ beforeEach(() => {
   faults.enospcOnWrite = false;
   faults.journalDown = false;
   faults.journalTorn = false;
+  faults.journalNoNewline = false;
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -162,6 +169,22 @@ describe("a journal append torn in the middle", () => {
     expect(raw.length - parsed.length).toBe(1); // only the torn fragment does not parse
     expect(parsed.map((l) => l.kind)).toEqual(["memory.written", "memory.written", "memory.written"]);
     expect(parsed.map((l) => l.seq)).toEqual([0, 1, 2]);
+  });
+
+  it("a whole line written without its newline is counted: seq never repeats, in the same process", async () => {
+    const { store } = await openStore();
+    await store.write(PERSONAL, { namespace: "personal", body: "one", provenance: provenance("personal") });
+    faults.journalNoNewline = true;
+    const w2 = await store.write(PERSONAL, { namespace: "personal", body: "two", provenance: provenance("personal") });
+    faults.journalNoNewline = false;
+    expect(w2.ok).toBe(true);
+    await store.write(PERSONAL, { namespace: "personal", body: "three", provenance: provenance("personal") });
+    const dir = join(root, ".journal", "beelink", "hub", "memory");
+    const text = readdirSync(dir).map((f) => readFileSync(join(dir, f), "utf8")).join("");
+    expect(text.endsWith("\n")).toBe(true);
+    const seqs = text.trim().split("\n").map((l) => (JSON.parse(l) as JournalEntry).seq);
+    // The line that landed without its newline is kept and counted; its retry and every later line get new numbers.
+    expect(seqs).toEqual([0, 1, 2, 3]);
   });
 
   it("a torn tail left by another writer is not glued to the next line", async () => {

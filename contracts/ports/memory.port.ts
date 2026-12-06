@@ -66,6 +66,9 @@
 // - All of the above is for a delete() the owner or an agent asks for. A
 //   record whose file was removed by hand is deleted everywhere Nova derives
 //   it (tombstone, indexes) and no file is removed: copies stay the owner's.
+//   Such a record comes back when a file holding it appears again (renamed
+//   back, rewritten by an editor or a sync tool): that deletion was never
+//   asked for, so it is not final.
 //
 // Files that cannot be read
 // - Only "no such file" means a file is gone. A folder or file that exists
@@ -83,10 +86,14 @@
 // Hand-edited files
 // - When the owner edits, adds or removes a file directly, the next read(),
 //   list(), search() or scan() reflects the file and updates the indexes.
-//   A file moved or renamed by hand is followed, not deleted, while a file
-//   named <id>.md is left anywhere under the memory root; two files for one
+//   A record is the id in its file's frontmatter, not the file's name: a
+//   file moved or renamed by hand (any name) is followed, not deleted, while
+//   a file holding that id is left anywhere under the memory root (a file
+//   named <id>.<anything>.md is a copy, never the record); two files for one
 //   id are a problem reported by scan(). A record's namespace is the one its
-//   provenance names, and its file must be inside that namespace's folder.
+//   provenance names, and its file must be inside that namespace's folder:
+//   a file in another namespace's folder is not served, and is that other
+//   namespace's to neither read nor delete.
 //   An update of a record whose file cannot be parsed is NovaConflictError
 //   and writes nothing.
 //   A file that cannot be parsed is reported by scan(), never deleted and

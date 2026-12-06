@@ -284,7 +284,7 @@ describe("problem reports never quote a file's content", () => {
   it("store problems carry no frontmatter id or schema values from the file", async () => {
     const { store } = await openStore();
     mkdirSync(join(root, "personal/2026/11"), { recursive: true });
-    writeFileSync(join(root, "personal/2026/11/m-a.md"), `---\nid: SECRETID-4921\nprovenance: ${JSON.stringify(provenance("personal"))}\n---\nx`);
+    writeFileSync(join(root, "personal/2026/11/m-a.md"), `---\nid: SECRET ID 4921\nprovenance: ${JSON.stringify(provenance("personal"))}\n---\nx`);
     const prov = { ...provenance("personal"), SECRETKEY4921: "SECRETVALUE" };
     writeFileSync(join(root, "personal/2026/11/m-b.md"), `---\nid: m-b\nprovenance: ${JSON.stringify(prov)}\n---\nx`);
     const logs: string[] = [];
