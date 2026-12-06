@@ -98,6 +98,33 @@ console's dev origins are in the hub's `allowedOrigins`
   `default-src 'self'`, `connect-src 'self'` (the hub is reached through this
   origin), no inline script; only the dev server allows inline styles.
 
+## Activity
+
+The second destination (`#activity`; a run's page is `#activity/<runId>`):
+every background run on the hub, what it is doing, how long, what it has
+spent, with pause, resume, stop and answer. Reference: Things 3.
+
+- **Order**: "Needs your answer" (a coordinator's whole family, when any of
+  it waits for the owner), "Now", "Finished" (10, then "Show older").
+  Subagents sit indented under their coordinator. The navigation shows how
+  many runs wait for an answer.
+- **Keeping current** (`src/activity-store.ts`): events hold no content (ADR
+  0001) and progress has no events, so an `agent.*` event, coming back to the
+  tab, and a poll (4 s on Activity, 15 s elsewhere) each fetch the list again.
+  When a refresh fails, or the list is older than 35 s, the header says "Last
+  known" and when, times stop, the controls are off and the badge goes.
+- **Nothing moves by itself**: while the list is open a run that ends or asks
+  something changes its words in place (a Stop button never moves under a
+  finger). The header then offers Sort; leaving and coming back sorts too.
+- **Pause, resume, stop**: only what the run's state allows. Stop asks first,
+  in place, and says how many subagents stop with it. When the answer is lost,
+  "not confirmed yet" until the hub's list says what happened. A refusal
+  (403: only the owner) is said under the run.
+- **Answering**: the text leaves the field only once the hub has accepted it.
+  Refused: "Not sent". Lost: the console asks for the run; unchanged is "Not
+  sent", anything else "Not confirmed". If the run stops waiting meanwhile,
+  the text stays until "Discard my text".
+
 ## Screenshots and gates
 
 `screenshots/<scene>-<phone|desktop>-<light|dark>.png`, of the real app on a
@@ -105,4 +132,4 @@ real dev hub (`scripts/shoot.js` through the Playwright MCP). A scene whose
 state is simulated with `page.route` is named `<scene>-simulated-...` and
 carries a "Simulated" caption. Gate numbers
 (one scroll container, CLS, INP, text contrast): `screenshots/perf.md`, from
-`scripts/check-gates.js`.
+`scripts/check-gates.js`. Activity's scenes: `scripts/shoot-activity.js`.

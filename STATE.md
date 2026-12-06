@@ -145,6 +145,25 @@ Review 1 (2026-12-06), all findings fixed:
    nothing answered"); keeping it in the field too would invite a duplicate.
    Every refusal before storing keeps the text in the field.
 
+## Activity view (Phase 1 item 4, rest): branch `phase1/activity`, stacked on #8
+
+Worktree `.worktrees/p1-9-activity`. Built: console Activity list and run page
+(`apps/console/README.md` "Activity"), design-system ActivityList, ConfirmBar,
+Prose, Actions, navigation badge. No hub or contract change. Screenshots and
+gates: `apps/console/screenshots/` (`activity-*`, `run-*`), `perf.md` "Activity".
+
+Next: review; after #8 merges, change the PR's base to main.
+
+Owner questions (defaults in code):
+- "Keep paused" on a run Nova paused itself turns it into an owner pause.
+- A coordinator's whole family moves to "Needs your answer" when one subagent asks.
+- Rows hold their place while the list is open, with Sort in the header
+  (re-sorting live measured CLS 0.35 on a phone).
+- Finished shows 10 runs, then "Show older".
+- Spec 13's "2-3 variants, owner picks" was not done for this screen.
+- The answer route takes no question id: the console re-checks the question
+  just before sending, which leaves a small race. Closing it is a hub change.
+
 ## Merged milestone: seat driving hardening (#23 MERGED 25578e8)
 
 Seat driving hardening (review 2 of #22, follow-up PR). Branch

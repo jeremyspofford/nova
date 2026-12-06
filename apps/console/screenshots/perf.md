@@ -459,3 +459,27 @@ request is aborted until "the hub is back"):
 Gallery (design system): `states/chat-jump-latest-*` (phone 390x844 and a
 1440x600 desktop, where the gallery's conversation scrolls): scrolled up
 while a reply arrives, "Jump to latest" at the conversation's foot.
+
+## Activity (2026-12-06)
+
+`check-gates.js` gates 7, 8 and 9, headed Chromium, dev build, against a real
+hub and agent runtime with scripted workers. All passed:
+- 7 layout: 60 checks (six views at ten sizes, 1440x1200 to 568x320): at most
+  one scroll region, nothing past the edge, 44px targets on phones, the answer
+  field whole.
+- 8 contrast, light and dark, phone and desktop: lowest 5.55:1 (the badge).
+- 9 CLS at most 0.0175 (a phone, 12 s of live updates), INP at most 32 ms.
+  Run finishing and changing section is covered only if it happens in those 12 s.
+
+Screenshots (`shoot-activity.js`). Real hub and runtime, scripted workers (the
+runs are made up for the pictures; their states are the runtime's own):
+activity, activity-finished, activity-stop-confirm, activity-paced,
+activity-empty (hub:agents-demo), activity-signed-out, and every `run-*` not
+named `simulated`: running, coordinator, question, usage limit, paused by the
+owner, preempted, seat resting, succeeded, failed at its budget, stopped.
+
+Simulated with `page.route` (`*-simulated-*`): loading, runtime absent (404),
+error (503), hub away (cold and with a last known list), not the owner (403),
+a pause and an answer whose outcome is unknown, an answer refused, a run that
+stopped waiting while an answer was typed. A hub killed and restarted was
+walked for real on the demo hub, without screenshots.

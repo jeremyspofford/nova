@@ -45,26 +45,42 @@
 // 6. Single line breaks show (review 2, B3): a list message and a code-like
 //    message render one line per line of text, indentation kept, at
 //    1440x900 and 390x844. The run posts both and deletes them afterwards.
-// opts.only: the gate numbers to run (e.g. [4, 5]); all when left out.
+// 7. Activity, layout (needs a hub with at least one running run, one that can
+//    be paused, and one that waits for an answer; no sessions needed): at every
+//    size, the list, the list asking before a stop, the list with the hub's
+//    routes aborted, a running run's page, and a waiting run's page (plain,
+//    and with a 12-line draft and a "Not sent" line): at most one scroll
+//    region, nothing past the main area or the window's width; on phones every
+//    button and link in view is at least 44px tall and buttons 44px wide; the
+//    answer field is whole, inside the window and unobscured.
+// 8. Activity, contrast >= 4.5:1 for the same views, light and dark.
+// 9. Activity, CLS <= 0.1 and INP <= 200ms, desktop and phone: 12 s of live
+//    updates (the hub's progress, ticking times); a run paused and resumed
+//    from elsewhere; pausing, resuming and asking to stop by hand; opening a
+//    run and typing an answer.
+// opts.only: the gate numbers to run (e.g. [4, 5]); 1-6 when left out.
+// opts.base: the console's address (http://127.0.0.1:5200/ when left out).
 async (page, opts = {}) => {
-  const run = (n) => !opts.only || opts.only.includes(n);
-  const base = "http://127.0.0.1:5200/";
+  const only = opts.only ?? [1, 2, 3, 4, 5, 6];
+  const run = (n) => only.includes(n);
+  const base = opts.base ?? "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
   const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
   if (!token) throw new Error("sign in on the console in this tab first");
   const get = (u) => page.evaluate(async ([u, t]) => (await fetch(u, { headers: { authorization: `Bearer ${t}` } })).json(), [u, token]);
-  const sessions = (await get(`${base}api/sessions`)).sessions;
-  if (sessions.length < 2) throw new Error("start at least two sessions first");
+  const chat = only.some((n) => n <= 6);
+  const sessions = !chat ? [] : (await get(`${base}api/sessions`)).sessions;
+  if (chat && sessions.length < 2) throw new Error("start at least two sessions first");
   const counts = [];
   for (const s of sessions) counts.push((await get(`${base}api/sessions/${s.id}/messages`)).messages.length);
   const withMessages = sessions[counts.findIndex((n) => n > 0)] ?? sessions[0];
   const other = sessions.find((s) => s.id !== withMessages.id);
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
-  const initial = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [] };
+  const initial = new Set(!chat ? [] : (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], activity: [], activityFailures: 0 };
   const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375], [568, 320]];
 
-  const views = { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
+  const views = !chat ? {} : { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   for (const [w, h] of run(1) ? sizes : []) {
     await page.setViewportSize({ width: w, height: h });
@@ -123,6 +139,137 @@ async (page, opts = {}) => {
       }
       return worst;
     });
+  // ---- 7, 8, 9. Activity.
+  if (run(7) || run(8) || run(9)) {
+    const agents = (await get(`${base}api/agents`)).agents;
+    const pick = (what, f) => agents.find(f) ?? (() => { throw new Error(`the hub needs ${what}`); })();
+    const running = pick("a running run that is not a coordinator", (v) => v.run.status === "running" && !agents.some((x) => x.run.parentRunId === v.run.id));
+    const waiting = pick("a run waiting for an answer", (v) => v.run.status === "parked");
+    const go = async (hash) => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.goto(base + hash);
+      await page.reload();
+      await page.waitForTimeout(900);
+    };
+    const abort = async () => {
+      await page.route("**/api/**", (r) => r.abort());
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await page.waitForTimeout(600);
+    };
+    const scenes = {
+      "list": () => go("#activity"),
+      "list, asking before a stop": async () => { await go("#activity"); await page.locator(".nova-activity-actions button[aria-label^='Stop']").first().click(); },
+      "list, hub away": async () => { await go("#activity"); await abort(); },
+      "run": () => go(`#activity/${running.run.id}`),
+      "run, waiting": () => go(`#activity/${waiting.run.id}`),
+      "run, waiting, long draft + Not sent": async () => {
+        await go(`#activity/${waiting.run.id}`);
+        await abort();
+        await page.fill("textarea[name=message]", Array.from({ length: 12 }, (_, i) => `draft line ${i + 1}`).join("\n"));
+        await page.click("button[aria-label=Send]");
+        await page.waitForSelector(".nova-composer-feedback");
+      },
+    };
+    const done = async () => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("nova-draft:")).forEach((k) => sessionStorage.removeItem(k)));
+    };
+    for (const [w, h] of run(7) ? sizes : []) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const [name, make] of Object.entries(scenes)) {
+        await make();
+        const bad = await page.evaluate(() => {
+          const bad = [];
+          const scrolling = [...document.querySelectorAll("*")].filter((el) => !el.matches("textarea") && /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1);
+          const doc = document.scrollingElement;
+          if (scrolling.length > 1) bad.push(`${scrolling.length} scroll regions`);
+          if (doc.scrollHeight > innerHeight + 1 || doc.scrollWidth > innerWidth) bad.push("the document scrolls");
+          const main = document.querySelector(".nova-main");
+          if (main.scrollHeight > main.clientHeight + 1) bad.push("main overflows");
+          const right = main.getBoundingClientRect().right + 0.5;
+          for (const el of main.querySelectorAll("*")) if (el.getBoundingClientRect().right > right && !el.closest(".nova-activity-title, .nova-activity-line, .nova-activity-rest")) { bad.push(`past the right edge: ${el.className || el.tagName}`); break; }
+          if (innerWidth <= 760) {
+            for (const el of document.querySelectorAll("main button, main a, .nova-tab")) {
+              const r = el.getBoundingClientRect();
+              if (r.height > 0 && (r.height < 43.5 || (el.tagName === "BUTTON" && r.width < 43.5))) bad.push(`small target ${Math.round(r.width)}x${Math.round(r.height)}: ${el.getAttribute("aria-label") ?? el.textContent}`);
+            }
+          }
+          const f = document.querySelector("textarea");
+          if (f) {
+            const c = f.closest(".nova-composer");
+            const r = f.getBoundingClientRect();
+            if (c.scrollHeight > c.getBoundingClientRect().height + 1) bad.push("the composer is squeezed");
+            if (r.top < 0 || r.bottom > innerHeight) bad.push("the field is outside the window");
+            if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== f) bad.push("the field is obscured");
+            if (document.querySelector(".nova-page").clientHeight < 48) bad.push(`the page has ${document.querySelector(".nova-page").clientHeight}px`);
+          }
+          return bad;
+        });
+        if (bad.length > 0) result.activityFailures++;
+        result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} ${name}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
+        await done();
+      }
+    }
+    for (const theme of run(8) ? ["light", "dark"] : []) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      for (const [w, h] of [[1440, 900], [390, 844]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, make] of Object.entries(scenes)) {
+          await make();
+          await page.waitForTimeout(300);
+          const c = await lowestContrast();
+          if (c.ratio < 4.5) result.activityFailures++;
+          result.activity.push(`${c.ratio >= 4.5 ? "ok  " : "FAIL"} contrast ${theme} ${w}x${h} ${name}: lowest ${c.ratio.toFixed(2)}:1 ("${c.text}")`);
+          await done();
+        }
+      }
+    }
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    if (run(9)) {
+      await page.addInitScript(() => {
+        window.__shifts = [];
+        window.__events = [];
+        new PerformanceObserver((l) => l.getEntries().forEach((e) => !e.hadRecentInput && window.__shifts.push(e.value))).observe({ type: "layout-shift", buffered: true });
+        new PerformanceObserver((l) => l.getEntries().forEach((e) => e.interactionId && window.__events.push(e.duration))).observe({ type: "event", buffered: true, durationThreshold: 16 });
+      });
+      const post = (action) => page.evaluate(async ([u, t]) => void (await fetch(u, { method: "POST", headers: { authorization: `Bearer ${t}` } })), [`${base}api/agents/${running.run.id}/${action}`, token]);
+      const own = (verb) => page.locator(`.nova-activity-item:not(:has(.nova-activity)):has(#nova-activity-${running.run.id}) button[aria-label^="${verb}"]`);
+      const flows = {
+        "12 s of live updates": ["#activity", () => page.waitForTimeout(12_000)],
+        "paused and resumed from elsewhere": ["#activity", async () => { await post("pause"); await page.waitForTimeout(1500); await post("resume"); await page.waitForTimeout(1500); }],
+        "the hub goes away": ["#activity", abort],
+        "a coordinator and its subagents stopped from elsewhere (one per size)": ["#activity", async () => {
+          const now = (await get(`${base}api/agents`)).agents;
+          const live = (v) => ["running", "parked", "queued", "paused"].includes(v.run.status);
+          const top = now.filter((v) => live(v) && !v.run.parentRunId && v.run.id !== running.run.id && v.run.id !== waiting.run.id && v.run.id !== waiting.run.parentRunId);
+          const target = top.find((v) => now.some((x) => x.run.parentRunId === v.run.id)) ?? top[0];
+          await page.evaluate(async ([u, t]) => void (await fetch(u, { method: "POST", headers: { authorization: `Bearer ${t}` } })), [`${base}api/agents/${target.run.id}/stop`, token]);
+          await page.waitForTimeout(2500);
+        }],
+        "pause, resume, ask to stop, keep": ["#activity", async () => {
+          await own("Pause").click(); await own("Resume").waitFor(); await page.waitForTimeout(700);
+          await own("Resume").click(); await own("Pause").waitFor(); await page.waitForTimeout(700);
+          await own("Stop").click(); await page.waitForTimeout(700);
+          await page.click("text=Keep it going"); await page.waitForTimeout(700);
+        }],
+        "open a run, type an answer": ["#activity", async () => { await page.click(`#nova-activity-${waiting.run.id}`); await page.waitForTimeout(700); await page.click("textarea"); await page.keyboard.type("Count the four records only.", { delay: 20 }); await page.waitForTimeout(700); await done(); }],
+      };
+      for (const [w, h] of [[1440, 900], [390, 844]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, [hash, flow]] of Object.entries(flows)) {
+          await go(hash);
+          await page.evaluate(() => { window.__shifts = []; window.__events = []; });
+          await flow();
+          const m = await page.evaluate(() => ({ cls: window.__shifts.reduce((a, b) => a + b, 0), inp: Math.max(0, ...window.__events), n: window.__events.length }));
+          const ok = m.cls <= 0.1 && m.inp <= 200;
+          if (!ok) result.activityFailures++;
+          result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: CLS ${m.cls.toFixed(4)}, INP ${Math.round(m.inp)}ms (${m.n} events over 16ms)`);
+        }
+      }
+    }
+    if (!chat) return result;
+  }
+
   for (const theme of run(3) ? ["light", "dark"] : []) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     for (const [w, h] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {
