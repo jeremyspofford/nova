@@ -14,7 +14,8 @@
 //   POST   /api/memory/scan                          pick up files edited by hand; report broken ones
 //   GET    /api/memory/:id                           one record
 //   POST   /api/memory                               write; body { namespace, body, title?, tags?,
-//                                                    id? (update), source?, observedAt? }
+//                                                    id? (update), observedAt? }; provenance is
+//                                                    stamped by the hub (stampProvenance)
 //   DELETE /api/memory/:id                           real deletion; returns the tombstone
 //
 // Memory is scoped to the signed-in principal's namespaces: a record outside
@@ -160,6 +161,37 @@ function actorOf(p: Principal): Actor {
   return { kind: p.kind, id: p.id };
 }
 
+/**
+ * Where a memory written through the hub API came from, by who is signed in.
+ * The hub stamps every part a caller could forge (spec row #6: provenance
+ * says where and when a memory came from, so it must be true):
+ * - author: the signed-in principal;
+ * - source: its kind follows the principal (the owner typing or editing:
+ *   "owner-edit"; a device: "capture"; a service: "connector"), ref "hub-api";
+ * - createdAt: now, on the hub.
+ * The one part a caller supplies is observedAt, when the fact was true in the
+ * world (e.g. an email from last year): only the caller can know it. It is
+ * the author's own claim, attributed to them, and must be a timestamp that is
+ * not in the future.
+ */
+export function stampProvenance(principal: Principal, namespace: string, observedAt: unknown, now: Date): Provenance {
+  const author = actorOf(principal);
+  const kind = principal.kind === "device" ? "capture" : principal.kind === "service" ? "connector" : "owner-edit";
+  if (observedAt !== undefined) {
+    const t = typeof observedAt === "string" && TIMESTAMP.test(observedAt) ? Date.parse(observedAt) : Number.NaN;
+    if (!Number.isFinite(t)) throw new HttpError(400, new NovaInvalidInputError("observedAt must be a timestamp", [{ path: "/observedAt", message: "must be an ISO 8601 timestamp, e.g. 2025-03-01T09:00:00Z" }]));
+    if (t > now.getTime() + 5 * 60_000) throw new HttpError(400, new NovaInvalidInputError("observedAt is in the future", [{ path: "/observedAt", message: "must not be in the future" }]));
+  }
+  return {
+    source: { kind, ref: "hub-api" },
+    createdAt: now.toISOString(),
+    namespace,
+    author,
+    ...(observedAt !== undefined ? { observedAt: observedAt as string } : {}),
+  };
+}
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
 export function createHubServer(options: HubServerOptions): Server {
   const startedAt = new Date();
   const maxBody = options.maxBodyBytes ?? 1024 * 1024;
@@ -278,22 +310,16 @@ export function createHubServer(options: HubServerOptions): Server {
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }
     if (rest.length === 0 && method === "POST") {
-      const actor = actorOf(principal);
+      actorOf(principal); // refuses a principal that cannot change memory before the body is read
       const body = (await readJson(req, maxBody)) as Record<string, unknown>;
       if (body === null || typeof body !== "object" || Array.isArray(body)) return sendError(res, new NovaInvalidInputError("body must be a JSON object"));
-      const allowed = ["id", "namespace", "body", "title", "tags", "source", "observedAt"];
+      const allowed = ["id", "namespace", "body", "title", "tags", "observedAt"];
       const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
       if (unknown.length > 0) {
         return sendError(res, new NovaInvalidInputError("unknown fields (provenance is set by the hub from who is signed in)", unknown.map((k) => ({ path: `/${k}`, message: "is not allowed" }))));
       }
       const ns = body["namespace"] as string;
-      const provenance = {
-        source: body["source"] ?? { kind: "owner-edit", ref: "hub-api" },
-        createdAt: new Date().toISOString(),
-        namespace: ns,
-        author: actor,
-        ...(body["observedAt"] !== undefined ? { observedAt: body["observedAt"] } : {}),
-      } as Provenance;
+      const provenance = stampProvenance(principal, ns, body["observedAt"], new Date());
       const r = await memory.write(scope, {
         namespace: ns,
         body: body["body"] as string,

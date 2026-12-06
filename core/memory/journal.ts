@@ -34,7 +34,11 @@ export interface JournalOptions {
   now?: () => Date;
 }
 
-export type JournalAppend = Pick<JournalEntry, "namespace" | "role" | "kind"> & Partial<Pick<JournalEntry, "ref" | "runId" | "corrects">>;
+export type JournalAppend = Pick<JournalEntry, "namespace" | "role" | "kind"> &
+  Partial<Pick<JournalEntry, "ref" | "runId" | "corrects">> & {
+    /** When it happened, if earlier than now (a line retried after the journal was unavailable). */
+    at?: Date;
+  };
 
 export class Journal {
   readonly #o: JournalOptions;
@@ -57,7 +61,7 @@ export class Journal {
   }
 
   async #append(input: JournalAppend): Promise<Result<JournalEntry>> {
-    const now = (this.#o.now ?? (() => new Date()))();
+    const now = input.at ?? (this.#o.now ?? (() => new Date()))();
     const shard: JournalShard = { device: this.#o.device, agent: this.#o.agent, project: this.#o.project, date: now.toISOString().slice(0, 10) };
     const file = this.shardFile(shard);
     let seq = this.#next.get(file);

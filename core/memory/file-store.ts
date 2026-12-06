@@ -6,7 +6,7 @@
 //   <root>/<namespace path>/<yyyy>/<mm>/<id>.md            one file per record (the truth)
 //   <root>/.journal/<device>/<agent>/<project>/<date>.jsonl  append-only journal (journal.ts)
 //   <root>/.tombstones/<id>.json                            deletion tombstones (no content)
-//   <root>/.tmp/                                            temp files for atomic writes
+//   <root>/.tmp/                                            temp files for atomic writes (emptied on open)
 //
 // Folders starting with "." are never treated as memory (that also skips
 // .obsidian and Syncthing's .stversions). The record format is in
@@ -16,10 +16,28 @@
 // Change detection: each file's (inode, size, mtime, ctime) is remembered; a
 // file whose stat moved is re-read and compared by SHA-256 of its bytes, and
 // only a changed hash counts as an edit. list/search/scan look at the
-// folders of the caller's scope first; read looks at its one file.
+// folders of the caller's scope first; read looks at its one file, and when
+// the id is not known yet (a file added or moved by hand) looks for
+// <id>.md in the scope's folders.
+//
+// Deletion is real and checked: the "store" target of a deletion is
+// confirmed only after a search of the record's namespace folder finds no
+// file for the id and no temp file for it is left in .tmp/. A deletion that
+// could not finish (a read-only folder, a crash) stays "deleting", is not
+// served, and is carried on by the next delete() or the next open().
+//
+// Limits: one memory file is at most maxFileBytes (default 1 MiB). A bigger
+// file on disk is reported and never read whole, so the in-memory catalog
+// and every index hold at most that much per record.
+//
+// The journal is history, not truth. A journal line that cannot be appended
+// after the change it records has landed does not turn that change into a
+// failure: the line is kept in order in memory, health() reports
+// "degraded", and every later call retries it first.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   NovaConflictError,
@@ -71,7 +89,12 @@ export interface FileMemoryStoreOptions {
   journal: { device: string; agent: string; project: string; sessionId: string };
   now?: () => Date;
   log?: (line: string) => void;
+  /** Largest memory file Nova writes or reads, in bytes. Default MAX_MEMORY_FILE_BYTES. */
+  maxFileBytes?: number;
 }
+
+/** One memory file is at most 1 MiB: bigger writes are refused, bigger files on disk are reported, not read. */
+export const MAX_MEMORY_FILE_BYTES = 1024 * 1024;
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -128,17 +151,29 @@ const summary = (r: LiveMemoryRecord): MemorySummary => {
   return rest;
 };
 
+interface PendingJournalLine {
+  namespace: Namespace;
+  kind: string;
+  id: string;
+  rel?: string;
+  at: Date;
+}
+
 export class FileMemoryStore implements MemoryPort {
   readonly #o: FileMemoryStoreOptions;
   readonly #journal: Journal;
+  readonly #maxBytes: number;
   readonly #files = new Map<string, FileEntry>(); // by root-relative path
   readonly #byId = new Map<string, string>(); // id -> rel
   readonly #tombstones = new Map<string, DeletedMemoryRecord>();
   readonly #problems = new Map<string, MemoryFileProblem>(); // files that are not records at all
+  /** Journal lines for changes that landed while the journal could not be appended to, oldest first. */
+  readonly #journalBacklog: PendingJournalLine[] = [];
   #lock: Promise<unknown> = Promise.resolve();
 
   private constructor(options: FileMemoryStoreOptions) {
     this.#o = options;
+    this.#maxBytes = options.maxFileBytes ?? MAX_MEMORY_FILE_BYTES;
     this.#journal = new Journal({ root: options.root, ...options.journal, validate: options.validate.journal, ...(options.now ? { now: options.now } : {}) });
   }
 
@@ -146,6 +181,10 @@ export class FileMemoryStore implements MemoryPort {
   static async open(options: FileMemoryStoreOptions): Promise<FileMemoryStore> {
     const store = new FileMemoryStore(options);
     await mkdir(options.root, { recursive: true });
+    // Every temp file is abandoned once no store is running: a write either
+    // renamed its temp file into place or failed. Old content must not survive in them.
+    await rm(join(options.root, ".tmp"), { recursive: true, force: true }).catch((e: unknown) => store.#log(`emptying .tmp failed: ${errorCode(e)}`));
+    await mkdir(join(options.root, ".tmp"), { recursive: true });
     await store.#loadTombstones();
     await store.#scan(null, false);
     const live = [...store.#files.values()].flatMap((f) => (f.record ? [f.record] : []));
@@ -169,16 +208,12 @@ export class FileMemoryStore implements MemoryPort {
 
   read(scope: MemoryScope, id: string): Promise<Result<LiveMemoryRecord>> {
     return this.#locked(async () => {
-      const rel = this.#byId.get(id);
-      const entry = rel === undefined ? undefined : this.#files.get(rel);
-      if (!entry || !inNamespaces(entry.namespace, scope.namespaces)) return err(notFound(id));
-      await this.#refreshFile(entry.rel);
-      const now = this.#files.get(entry.rel);
-      if (!now) return err(notFound(id));
-      if (now.problem || !now.record) {
-        return err(new NovaConflictError(`the file for memory ${id} (${now.rel}) cannot be read: ${now.problem}`));
+      const entry = await this.#find(scope, id);
+      if (!entry) return err(notFound(id));
+      if (entry.problem || !entry.record) {
+        return err(new NovaConflictError(`the file for memory ${id} (${entry.rel}) cannot be read: ${entry.problem}`));
       }
-      return ok(now.record);
+      return ok(entry.record);
     });
   }
 
@@ -208,7 +243,7 @@ export class FileMemoryStore implements MemoryPort {
         const rel = this.#byId.get(id);
         const record = rel === undefined ? undefined : this.#files.get(rel)?.record;
         // The files decide: an index hit without a live, in-scope file is never served.
-        if (!record || !inNamespaces(record.namespace, ns.value)) continue;
+        if (!record || this.#tombstones.has(id) || !inNamespaces(record.namespace, ns.value)) continue;
         hits.push({ record: summary(record), score, snippet: excerpt(record.body, query.text) });
         if (hits.length >= limit) break;
       }
@@ -223,9 +258,8 @@ export class FileMemoryStore implements MemoryPort {
         if (!inNamespaces(existing.namespace, scope.namespaces)) return err(notFound(id));
         return ok(existing.deletion.state === "deleting" ? await this.#propagate(existing) : existing);
       }
-      const rel = this.#byId.get(id);
-      const entry = rel === undefined ? undefined : this.#files.get(rel);
-      if (!entry || !inNamespaces(entry.namespace, scope.namespaces)) return err(notFound(id));
+      const entry = await this.#find(scope, id);
+      if (!entry) return err(notFound(id));
       return this.#requestDeletion(entry, requestedBy);
     });
   }
@@ -237,11 +271,13 @@ export class FileMemoryStore implements MemoryPort {
   async health(): Promise<ServiceHealth> {
     const pending = [...this.#tombstones.values()].filter((t) => t.deletion.state === "deleting").length;
     const unreadable = [...this.#files.values()].filter((f) => f.problem).length + this.#problems.size;
-    const live = [...this.#files.values()].filter((f) => f.record).length;
-    const status = pending > 0 ? "degraded" : "healthy";
+    const live = [...this.#files.values()].filter((f) => f.record && !this.#tombstones.has(f.id)).length;
+    const backlog = this.#journalBacklog.length;
+    const status = pending > 0 || backlog > 0 ? "degraded" : "healthy";
     const parts = [`${live} records`];
     if (unreadable > 0) parts.push(`${unreadable} files not served (see scan)`);
     if (pending > 0) parts.push(`${pending} deletions still propagating`);
+    if (backlog > 0) parts.push(`${backlog} journal lines not written yet (the journal could not be appended to; retried on the next call)`);
     return { status, checkedAt: this.#now().toISOString(), message: parts.join("; ") };
   }
 
@@ -262,9 +298,8 @@ export class FileMemoryStore implements MemoryPort {
     let id: string;
     let extra: string[] = [];
     if (input.id !== undefined) {
-      const at = this.#byId.get(input.id);
-      const entry = at === undefined ? undefined : this.#files.get(at);
-      if (!entry || this.#tombstones.has(input.id) || !inNamespaces(entry.namespace, scope.namespaces)) return err(notFound(input.id));
+      const entry = await this.#find(scope, input.id);
+      if (!entry) return err(notFound(input.id));
       if (entry.namespace !== input.namespace) {
         return err(new NovaConflictError(`memory ${input.id} is in namespace "${entry.namespace}"; moving it to "${input.namespace}" is not supported`));
       }
@@ -284,15 +319,22 @@ export class FileMemoryStore implements MemoryPort {
       body: input.body,
       extra,
     });
+    if (Buffer.byteLength(text, "utf8") > this.#maxBytes) {
+      return err(new NovaInvalidInputError(`a memory file is at most ${sizeName(this.#maxBytes)}`, [{ path: "/body", message: `the memory file would be larger than ${sizeName(this.#maxBytes)}` }]));
+    }
     const candidate = this.#record(rel, id, input.namespace, text, input, this.#now());
     const valid = this.#o.validate.record(candidate);
     if (!valid.ok) return err(valid.error);
 
+    // Nothing has changed until this rename lands; if it fails, the old file
+    // stays, the temp file is removed, and the caller hears the failure.
     const abs = join(this.#o.root, rel);
     await this.#atomicWrite(abs, text);
-    const st = await stat(abs);
-    const record: LiveMemoryRecord = { ...candidate, updatedAt: st.mtime.toISOString() };
-    const entry: FileEntry = { rel, namespace: input.namespace, id, sig: sigOf(st), sha: record.contentSha256!, record, extra };
+    // From here on the write has landed: it is reported as done whatever
+    // happens to the index, the journal or the bus (each is repaired or logged).
+    const st = await stat(abs).catch(() => null);
+    const record: LiveMemoryRecord = { ...candidate, updatedAt: (st?.mtime ?? this.#now()).toISOString() };
+    const entry: FileEntry = { rel, namespace: input.namespace, id, sig: st ? sigOf(st) : "", sha: record.contentSha256!, record, extra };
     this.#files.set(rel, entry);
     this.#byId.set(id, rel);
     await this.#indexUpsert(record);
@@ -317,6 +359,27 @@ export class FileMemoryStore implements MemoryPort {
     };
   }
 
+  /**
+   * The catalog entry for a live, in-scope id, its file re-checked. An id
+   * not in the catalog yet (a file added or moved by hand, no scan since) is
+   * looked for as <id>.md in the scope's folders. A record being deleted is
+   * never found.
+   */
+  async #find(scope: MemoryScope, id: string): Promise<FileEntry | undefined> {
+    if (typeof id !== "string" || !ID.test(id) || this.#tombstones.has(id)) return undefined;
+    const known = this.#byId.get(id);
+    if (known !== undefined && inNamespaces(parseLayout(known)!.namespace, scope.namespaces)) {
+      await this.#refreshFile(known); // a vanished file is followed to where it moved, or becomes a deletion
+    }
+    if (this.#byId.get(id) === undefined && !this.#tombstones.has(id)) {
+      for (const rel of await this.#locate(id, topmost(scope.namespaces))) await this.#refreshFile(rel);
+    }
+    const rel = this.#byId.get(id);
+    const entry = rel === undefined ? undefined : this.#files.get(rel);
+    if (!entry || this.#tombstones.has(id) || !inNamespaces(entry.namespace, scope.namespaces)) return undefined;
+    return entry;
+  }
+
   // ---- deletion ---------------------------------------------------------
 
   async #requestDeletion(entry: FileEntry, requestedBy: Actor): Promise<Result<DeletedMemoryRecord>> {
@@ -328,24 +391,31 @@ export class FileMemoryStore implements MemoryPort {
     const valid = this.#o.validate.tombstone(tomb);
     if (!valid.ok) return err(valid.error);
     await this.#saveTombstone(valid.value);
+    // From the tombstone on, the record is gone for readers; the files are found again by id.
+    this.#forget(entry.id);
     await this.#journalLine(entry.namespace, "memory.delete-requested", entry.id);
     return ok(await this.#propagate(valid.value));
   }
 
-  /** Carries a deletion to every target still pending; completes it when none is left. */
+  /** Drops every catalog entry for an id (the files on disk are not touched). */
+  #forget(id: string): void {
+    for (const f of [...this.#files.values()]) if (f.id === id) this.#files.delete(f.rel);
+    this.#byId.delete(id);
+  }
+
+  /**
+   * Carries a deletion to every target still pending; completes it when none
+   * is left. A target leaves `pending` only once it has confirmed: the store
+   * when no file and no temp file for the id is found any more, an index when
+   * its remove() answered ok. memory.deleted is published once, on completion.
+   */
   async #propagate(tomb: DeletedMemoryRecord): Promise<DeletedMemoryRecord> {
     const pending = new Set<DeletionTarget>(tomb.deletion.pending);
     const id = tomb.id;
     if (pending.has("store")) {
-      const rel = this.#byId.get(id);
-      try {
-        if (rel !== undefined) await rm(join(this.#o.root, rel), { force: true });
-        if (rel !== undefined) this.#files.delete(rel);
-        this.#byId.delete(id);
-        pending.delete("store");
-      } catch (e) {
-        this.#log(`deletion of ${id}: removing the file failed: ${String(e)}`);
-      }
+      if (await this.#removeStoreCopies(tomb)) pending.delete("store");
+    } else {
+      await this.#sweepTemp(id);
     }
     if (pending.has("index")) {
       let all = true;
@@ -365,12 +435,60 @@ export class FileMemoryStore implements MemoryPort {
         ? { state: "deleted", ...base, completedAt: this.#now().toISOString(), pending: [] }
         : { state: "deleting", ...base, pending: [first, ...rest] };
     const next: DeletedMemoryRecord = { id, namespace: tomb.namespace, deletion };
+    if (deletion.state === "deleting" && sameTargets(tomb.deletion.pending, deletion.pending)) {
+      return tomb; // nothing moved; the tombstone on disk already says so
+    }
     await this.#saveTombstone(next);
     if (deletion.state === "deleted") {
       await this.#journalLine(tomb.namespace, "memory.deleted", id);
+      await this.#publish({ ...this.#envelope(tomb.namespace), type: "memory.deleted", payload: { recordId: id, state: "deleted" } });
     }
-    await this.#publish({ ...this.#envelope(tomb.namespace), type: "memory.deleted", payload: { recordId: id, state: deletion.state } });
     return next;
+  }
+
+  /**
+   * Removes every file for the record in its namespace folder (wherever it
+   * sits, whether the catalog knows it or not) and every temp file for it,
+   * then looks again. True only when nothing is left.
+   */
+  async #removeStoreCopies(tomb: DeletedMemoryRecord): Promise<boolean> {
+    const id = tomb.id;
+    let files: string[];
+    try {
+      files = await this.#locate(id, [tomb.namespace], tomb.namespace);
+    } catch (e) {
+      this.#log(`deletion of ${id}: looking for its files failed: ${errorCode(e)}`);
+      return false;
+    }
+    for (const rel of files) {
+      try {
+        await rm(join(this.#o.root, rel), { force: true });
+        this.#files.delete(rel);
+        this.#problems.delete(rel);
+      } catch (e) {
+        this.#log(`deletion of ${id}: removing ${rel} failed: ${errorCode(e)}`);
+      }
+    }
+    this.#forget(id);
+    const tempsLeft = await this.#sweepTemp(id);
+    const left = await this.#locate(id, [tomb.namespace], tomb.namespace).catch(() => null);
+    return left !== null && left.length === 0 && tempsLeft === 0;
+  }
+
+  /** Removes the temp files for an id; returns how many could not be removed. */
+  async #sweepTemp(id: string): Promise<number> {
+    const dir = join(this.#o.root, ".tmp");
+    const names = await readdir(dir).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? [] : Promise.reject(e))).catch(() => null);
+    if (names === null) return 1;
+    let left = 0;
+    for (const name of names) {
+      if (!name.startsWith(`${id}.`)) continue;
+      await rm(join(dir, name), { force: true }).catch((e: unknown) => {
+        left++;
+        this.#log(`deletion of ${id}: removing a temp file failed: ${errorCode(e)}`);
+      });
+    }
+    return left;
   }
 
   async #saveTombstone(t: DeletedMemoryRecord): Promise<void> {
@@ -384,10 +502,15 @@ export class FileMemoryStore implements MemoryPort {
     for (const name of names.sort()) {
       if (!name.endsWith(".json")) continue;
       const rel = `.tombstones/${name}`;
+      const bytes = await readCapped(join(dir, name), 64 * 1024).catch(() => null);
+      if (bytes === null) {
+        this.#problems.set(rel, { file: rel, problem: "tombstone cannot be read or is too large" });
+        continue;
+      }
       try {
-        const v = this.#o.validate.tombstone(JSON.parse(await readFile(join(dir, name), "utf8")));
+        const v = this.#o.validate.tombstone(JSON.parse(bytes.toString("utf8")));
         if (v.ok) this.#tombstones.set(v.value.id, v.value);
-        else this.#problems.set(rel, { file: rel, problem: `tombstone does not match its schema: ${v.error.message}` });
+        else this.#problems.set(rel, { file: rel, problem: `tombstone does not match its schema at ${issuePaths(v.error)}` });
       } catch {
         this.#problems.set(rel, { file: rel, problem: "tombstone is not valid JSON" });
       }
@@ -408,7 +531,11 @@ export class FileMemoryStore implements MemoryPort {
 
     const seen = new Set<string>();
     for (const dir of dirs) {
-      for (const rel of await walk(this.#o.root, dir)) {
+      const { files, links } = await walk(this.#o.root, dir);
+      for (const rel of links) {
+        if (rel.endsWith(".md")) this.#problems.set(rel, { file: rel, problem: "a symbolic link: Nova never follows links, so it is not served" });
+      }
+      for (const rel of files) {
         report.files++;
         seen.add(rel);
         const layout = parseLayout(rel);
@@ -421,10 +548,9 @@ export class FileMemoryStore implements MemoryPort {
       }
     }
     for (const entry of [...this.#files.values()]) {
-      if (!inArea(entry.namespace) || seen.has(entry.rel)) continue;
-      // Removed on disk by hand (or by a sync peer): that is a deletion.
-      await this.#fileGone(entry);
-      report.removed.push(entry.id);
+      if (!inArea(entry.namespace) || seen.has(entry.rel) || this.#files.get(entry.rel) !== entry) continue;
+      // Gone from its path: moved by hand (followed), or removed by hand or by a sync peer (a deletion).
+      if (await this.#fileGone(entry)) report.removed.push(entry.id);
     }
     for (const f of this.#files.values()) if (f.problem && inArea(f.namespace)) report.problems.push({ file: f.rel, problem: f.problem });
     for (const p of this.#problems.values()) {
@@ -438,21 +564,15 @@ export class FileMemoryStore implements MemoryPort {
     const layout = parseLayout(rel)!;
     const abs = join(this.#o.root, rel);
     const prev = this.#files.get(rel);
-    const st = await stat(abs).catch(() => null);
+    const st = await lstat(abs).catch(() => null);
     if (!st) {
       if (prev) await this.#fileGone(prev);
       return false;
     }
     const sig = sigOf(st);
     if (prev && prev.sig === sig) return false;
-    const bytes = await readFile(abs);
-    const sha = sha256(bytes);
-    if (prev && prev.sha === sha) {
-      prev.sig = sig;
-      return false;
-    }
 
-    const fail = async (problem: string): Promise<false> => {
+    const fail = async (problem: string, sha = ""): Promise<false> => {
       if (prev?.record) await this.#indexRemove(prev.id);
       if (prev?.record && announce) await this.#journalLine(prev.namespace, "memory.unreadable", prev.id, rel);
       this.#files.set(rel, { rel, namespace: layout.namespace, id: layout.id, sig, sha, extra: [], problem });
@@ -462,26 +582,44 @@ export class FileMemoryStore implements MemoryPort {
 
     const tomb = this.#tombstones.get(layout.id);
     if (tomb) {
-      const when = tomb.deletion.state === "deleted" ? `on ${tomb.deletion.completedAt}` : `at ${tomb.deletion.requestedAt}`;
-      // A deleted record's file came back (an old backup, a sync peer): hidden, reported, not resurrected.
-      this.#problems.set(rel, { file: rel, problem: `this memory was deleted ${when}; the file came back (e.g. from an old backup) and stays hidden` });
+      this.#files.delete(rel);
+      const problem =
+        tomb.deletion.state === "deleted"
+          ? // A deleted record's file came back (an old backup, a sync peer): hidden, reported, not resurrected.
+            `this memory was deleted on ${tomb.deletion.completedAt}; the file came back (e.g. from an old backup) and stays hidden`
+          : `this memory is being deleted (requested at ${tomb.deletion.requestedAt}); the file is removed when the deletion finishes`;
+      this.#problems.set(rel, { file: rel, problem });
       return false;
     }
+    if (st.isSymbolicLink()) return fail("a symbolic link: Nova never follows links, so it is not served");
+    if (!st.isFile()) return fail("not a regular file");
+    if (st.size > this.#maxBytes) return fail(`larger than ${sizeName(this.#maxBytes)}, the limit for one memory; not read`);
+    const bytes = await readCapped(abs, this.#maxBytes);
+    if (bytes === null) return fail(`larger than ${sizeName(this.#maxBytes)}, the limit for one memory; not read`);
+    const sha = sha256(bytes);
+    if (prev && prev.sha === sha && !prev.problem) {
+      prev.sig = sig;
+      return false;
+    }
+
     const owner = this.#byId.get(layout.id);
     if (owner !== undefined && owner !== rel && this.#files.get(owner)?.record) {
-      return fail(`id ${layout.id} is already used by ${owner}`);
+      // Two paths, one id: a genuine duplicate only if the other file is still there; otherwise it moved here.
+      if (await lstat(join(this.#o.root, owner)).then(() => true, () => false)) return fail(`id ${layout.id} is already used by ${owner}`, sha);
+      this.#files.delete(owner);
     }
     const parsed = parseMemoryFile(bytes.toString("utf8"));
-    if (!parsed.ok) return fail(parsed.problem);
-    if (parsed.file.id !== layout.id) return fail(`frontmatter id "${parsed.file.id}" does not match the file name "${layout.id}.md"`);
+    if (!parsed.ok) return fail(parsed.problem, sha);
+    if (parsed.file.id !== layout.id) return fail(`the frontmatter id does not match the file name "${layout.id}.md"`, sha);
     const p = parsed.file.provenance as { namespace?: unknown } | null;
     if (p === null || typeof p !== "object" || p.namespace !== layout.namespace) {
-      return fail(`provenance namespace is not "${layout.namespace}", the folder the file is in`);
+      return fail(`provenance namespace is not "${layout.namespace}", the folder the file is in`, sha);
     }
     const record = this.#record(rel, layout.id, layout.namespace, bytes.toString("utf8"), parsed.file, st.mtime);
     record.contentSha256 = sha;
     const valid = this.#o.validate.record(record);
-    if (!valid.ok) return fail(`${valid.error.message}: ${JSON.stringify((valid.error as NovaInvalidInputError).issues ?? [])}`);
+    // Name where the frontmatter is wrong, never what it says.
+    if (!valid.ok) return fail(`the frontmatter does not match the memory record schema at ${issuePaths(valid.error)}`, sha);
 
     this.#files.set(rel, { rel, namespace: layout.namespace, id: layout.id, sig, sha, record, extra: parsed.file.extra });
     this.#byId.set(layout.id, rel);
@@ -493,26 +631,62 @@ export class FileMemoryStore implements MemoryPort {
     return true;
   }
 
-  async #fileGone(entry: FileEntry): Promise<void> {
+  /**
+   * A catalogued file is no longer at its path. If a file for the same id is
+   * anywhere else under the root, the owner moved it: follow it, nothing is
+   * deleted. Otherwise it was removed: a deletion everywhere. Returns true
+   * for a deletion.
+   */
+  async #fileGone(entry: FileEntry): Promise<boolean> {
     this.#files.delete(entry.rel);
     if (this.#byId.get(entry.id) === entry.rel) this.#byId.delete(entry.id);
-    if (!entry.record) return;
+    if (!entry.record) return false;
+    const elsewhere = (await this.#locate(entry.id, [""])).filter((r) => r !== entry.rel);
+    if (elsewhere.length > 0) {
+      for (const rel of elsewhere) {
+        this.#files.delete(rel); // re-read it as the record's file, not as a duplicate
+        await this.#refreshFile(rel);
+      }
+      const now = this.#byId.get(entry.id);
+      if (now === undefined || !this.#files.get(now)?.record) await this.#indexRemove(entry.id);
+      return false;
+    }
     const tomb: DeletedMemoryRecord = {
       id: entry.id,
       namespace: entry.namespace,
       deletion: { state: "deleting", requestedAt: this.#now().toISOString(), requestedBy: REMOVED_ON_DISK, pending: ["index"] },
     };
     const valid = this.#o.validate.tombstone(tomb);
-    if (!valid.ok) return this.#log(`file for ${entry.id} disappeared but its tombstone is invalid: ${valid.error.message}`);
+    if (!valid.ok) {
+      this.#log(`file for ${entry.id} disappeared but its tombstone is invalid: ${valid.error.message}`);
+      return false;
+    }
     await this.#saveTombstone(valid.value);
     await this.#journalLine(entry.namespace, "memory.removed-on-disk", entry.id);
     await this.#propagate(valid.value);
+    return true;
+  }
+
+  /**
+   * Root-relative paths of the regular files named <id>.md in the layout
+   * under the given folders ("" is the whole root), optionally only those in
+   * exactly one namespace. Symbolic links are never returned.
+   */
+  async #locate(id: string, dirs: string[], namespace?: Namespace): Promise<string[]> {
+    const found: string[] = [];
+    for (const dir of dirs) {
+      for (const rel of (await walk(this.#o.root, dir, `${id}.md`)).files) {
+        const layout = parseLayout(rel);
+        if (layout && layout.id === id && (namespace === undefined || layout.namespace === namespace)) found.push(rel);
+      }
+    }
+    return found;
   }
 
   // ---- helpers ----------------------------------------------------------
 
   #live(namespaces: Namespace[]): LiveMemoryRecord[] {
-    return [...this.#files.values()].flatMap((f) => (f.record && inNamespaces(f.namespace, namespaces) ? [f.record] : []));
+    return [...this.#files.values()].flatMap((f) => (f.record && !this.#tombstones.has(f.id) && inNamespaces(f.namespace, namespaces) ? [f.record] : []));
   }
 
   /** One index: its own ranking. Several: reciprocal rank fusion (k = 60), so no index's score scale dominates. */
@@ -535,14 +709,14 @@ export class FileMemoryStore implements MemoryPort {
 
   async #indexUpsert(record: LiveMemoryRecord): Promise<void> {
     for (const [name, index] of Object.entries(this.#o.indexes)) {
-      const r = await index.upsert(record);
+      const r = await index.upsert(record).catch((e: unknown) => err(new NovaUnavailableError(String(e))));
       if (!r.ok) this.#log(`index ${name}: upsert of ${record.id} failed: ${r.error.message}`);
     }
   }
 
   async #indexRemove(id: string): Promise<void> {
     for (const [name, index] of Object.entries(this.#o.indexes)) {
-      const r = await index.remove(id);
+      const r = await index.remove(id).catch((e: unknown) => err(new NovaUnavailableError(String(e))));
       if (!r.ok) this.#log(`index ${name}: remove of ${id} failed: ${r.error.message}`);
     }
   }
@@ -550,11 +724,32 @@ export class FileMemoryStore implements MemoryPort {
   /**
    * One journal line: the event kind and a ref to the memory (its id, and its
    * file path while it has one). Never the memory's content: see ADR 0001.
+   * Called after the change has landed, so it never fails the call: a line
+   * the journal does not take waits, in order, for the next attempt.
    */
   async #journalLine(namespace: Namespace, kind: string, id: string, rel?: string): Promise<void> {
-    const path = rel !== undefined && rel.length <= 256 ? { path: rel } : {};
-    const r = await this.#journal.append({ namespace, role: "system", kind, ref: { kind: "memory", id, ...path } });
-    if (!r.ok) throw r.error;
+    this.#journalBacklog.push({ namespace, kind, id, ...(rel !== undefined && rel.length <= 256 ? { rel } : {}), at: this.#now() });
+    await this.#flushJournal();
+  }
+
+  /** Appends the journal lines still waiting, oldest first; stops at the first that fails. */
+  async #flushJournal(): Promise<void> {
+    while (this.#journalBacklog.length > 0) {
+      const line = this.#journalBacklog[0]!;
+      const r = await this.#journal
+        .append({ namespace: line.namespace, role: "system", kind: line.kind, ref: { kind: "memory", id: line.id, ...(line.rel !== undefined ? { path: line.rel } : {}) }, at: line.at })
+        .catch((e: unknown) => err(new NovaUnavailableError(`journal append failed: ${errorCode(e)}`)));
+      if (r.ok) {
+        this.#journalBacklog.shift();
+      } else if (r.error.code === "invalid-input") {
+        // A line its schema refuses can never be written; keeping it would block every later line.
+        this.#journalBacklog.shift();
+        this.#log(`journal line ${line.kind} for ${line.id} refused by its schema; dropped: ${r.error.message}`);
+      } else {
+        this.#log(`journal: ${r.error.message}; ${this.#journalBacklog.length} lines waiting`);
+        return;
+      }
+    }
   }
 
   /** memory.written carries the id only: no path, title, body or provenance (ADR 0001). */
@@ -573,27 +768,42 @@ export class FileMemoryStore implements MemoryPort {
   }
 
   async #publish(event: MemoryWrittenEvent | MemoryDeletedEvent): Promise<void> {
-    const r = await this.#o.bus.publish(event);
+    const r = await this.#o.bus.publish(event).catch((e: unknown) => err(new NovaUnavailableError(String(e))));
     if (!r.ok) this.#log(`publishing ${event.type} failed: ${r.error.message}`);
   }
 
+  /**
+   * Write to a temp file in .tmp/, fsync, rename over the target. On any
+   * failure the temp file is removed before the error is passed on, so no
+   * content is left behind in .tmp/ (open() empties .tmp/ too, for a crash).
+   */
   async #atomicWrite(target: string, text: string): Promise<void> {
     const tmpDir = join(this.#o.root, ".tmp");
     await mkdir(tmpDir, { recursive: true });
     const tmp = join(tmpDir, `${basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
-    const fh = await open(tmp, "wx", 0o600);
     try {
-      await fh.writeFile(text, "utf8");
-      await fh.sync();
-    } finally {
-      await fh.close();
+      const fh = await open(tmp, "wx", 0o600);
+      try {
+        await fh.writeFile(text, "utf8");
+        await fh.sync();
+      } finally {
+        await fh.close();
+      }
+      await mkdir(dirname(target), { recursive: true });
+      await rename(tmp, target);
+    } catch (e) {
+      await rm(tmp, { force: true }).catch((e2: unknown) => this.#log(`removing a temp file after a failed write failed: ${errorCode(e2)}`));
+      throw e;
     }
-    await mkdir(dirname(target), { recursive: true });
-    await rename(tmp, target);
   }
 
   #locked<T>(fn: () => Promise<Result<T>>): Promise<Result<T>> {
-    const run = this.#lock.then(fn).catch((e: unknown) => err(isNovaError(e) ? e : new NovaUnavailableError(`memory store failed: ${e instanceof Error ? e.message : String(e)}`)));
+    const run = this.#lock
+      .then(async () => {
+        await this.#flushJournal();
+        return fn();
+      })
+      .catch((e: unknown) => err(isNovaError(e) ? e : new NovaUnavailableError(`memory store failed: ${errorCode(e)}`)));
     this.#lock = run;
     return run;
   }
@@ -608,6 +818,42 @@ export class FileMemoryStore implements MemoryPort {
 }
 
 const notFound = (id: string) => new NovaNotFoundError(`no memory with id "${id}"`);
+const sameTargets = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((t) => b.includes(t));
+const sizeName = (bytes: number) => (bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MiB` : `${bytes} bytes`);
+
+/** An error's code and message, for logs. Node's messages name paths (ids), never file content. */
+function errorCode(e: unknown): string {
+  if (e instanceof Error) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code && !e.message.startsWith(code) ? `${code}: ${e.message}` : e.message;
+  }
+  return String(e);
+}
+
+/** Where a schema check failed, as JSON pointers only: never the values or unknown key names. */
+function issuePaths(error: NovaError): string {
+  const issues = (error as NovaInvalidInputError).issues ?? [];
+  const paths = [...new Set(issues.map((i) => i.path || "/"))];
+  return paths.length > 0 ? paths.join(", ") : "/";
+}
+
+/** The file's bytes, or null when it holds more than max bytes. Never follows a symbolic link. */
+async function readCapped(abs: string, max: number): Promise<Buffer | null> {
+  const fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const size = (await fh.stat()).size;
+    const buf = Buffer.alloc(Math.min(size, max) + 1);
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return n > max ? null : buf.subarray(0, n);
+  } finally {
+    await fh.close();
+  }
+}
 
 /** The scope's namespaces, narrowed to one namespace if asked (which must be inside the scope). */
 function narrow(scope: MemoryScope, namespace: Namespace | undefined): Result<Namespace[]> {
@@ -625,15 +871,23 @@ function topmost(namespaces: Namespace[]): string[] {
   return valid.filter((n) => !valid.some((o) => o !== n && n.startsWith(`${o}/`)));
 }
 
-/** Root-relative '/'-paths of every file under <root>/<dir>, skipping dot-folders and dot-files. */
-async function walk(root: string, dir: string): Promise<string[]> {
-  const out: string[] = [];
+/**
+ * Root-relative '/'-paths under <root>/<dir>, skipping dot-folders and
+ * dot-files: regular files (only those named `only`, when given) and
+ * symbolic links, which are reported and never followed.
+ */
+async function walk(root: string, dir: string, only?: string): Promise<{ files: string[]; links: string[] }> {
+  const out = { files: [] as string[], links: [] as string[] };
   const entries = await readdir(join(root, dir), { withFileTypes: true }).catch(() => []);
   for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
     if (e.name.startsWith(".")) continue;
     const rel = dir === "" ? e.name : `${dir}/${e.name}`;
-    if (e.isDirectory()) out.push(...(await walk(root, rel)));
-    else if (e.isFile()) out.push(rel);
+    if (e.isDirectory()) {
+      const sub = await walk(root, rel, only);
+      out.files.push(...sub.files);
+      out.links.push(...sub.links);
+    } else if (e.isSymbolicLink()) out.links.push(rel);
+    else if (e.isFile() && (only === undefined || e.name === only)) out.files.push(rel);
   }
   return out;
 }

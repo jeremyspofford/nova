@@ -165,10 +165,8 @@ describe("memory store on disk", () => {
     failRemove = false;
     const second = await store.delete(PERSONAL, id, OWNER);
     expect(second.ok && second.value.deletion.state).toBe("deleted");
-    expect(bus.events.filter((e) => e.type === "memory.deleted").map((e) => e.payload)).toEqual([
-      { recordId: id, state: "deleting" },
-      { recordId: id, state: "deleted" },
-    ]);
+    // memory.deleted is published once, when every target has confirmed.
+    expect(bus.events.filter((e) => e.type === "memory.deleted").map((e) => e.payload)).toEqual([{ recordId: id, state: "deleted" }]);
     expect(bus.rejected).toEqual([]);
   });
 

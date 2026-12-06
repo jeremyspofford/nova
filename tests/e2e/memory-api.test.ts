@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LiveMemoryRecord } from "@nova/contracts/schemas/memory-record";
 import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
+import { stampProvenance } from "@nova/core/hub/server";
 
 let dataDir: string;
 let hub: Hub | undefined;
@@ -80,6 +81,29 @@ describe("hub memory API", () => {
     expect(forged.status).toBe(400);
     expect((await api("/api/memory?namespace=client")).status).toBe(401);
     expect((await api("/api/memory/search")).status).toBe(400);
+  });
+
+  it("the hub stamps provenance: a caller cannot claim a source, only an observedAt that is not in the future", async () => {
+    await startHub();
+    const claimed = await post({ namespace: "personal", body: "x", source: { kind: "agent-run", ref: "run-123" } });
+    expect(claimed.status).toBe(400);
+    const future = await post({ namespace: "personal", body: "x", observedAt: new Date(Date.now() + 24 * 3600_000).toISOString() });
+    expect(future.status).toBe(400);
+    const bad = await post({ namespace: "personal", body: "x", observedAt: "last tuesday" });
+    expect(bad.status).toBe(400);
+    const ok = await post({ namespace: "personal", body: "An email from last year.", observedAt: "2025-03-01T09:00:00Z" });
+    expect(ok.status).toBe(201);
+    const rec = (await ok.json()) as LiveMemoryRecord;
+    expect(rec.provenance).toMatchObject({ source: { kind: "owner-edit", ref: "hub-api" }, observedAt: "2025-03-01T09:00:00Z", author: { kind: "owner", id: "dev-owner" } });
+  });
+
+  it("the stamped source kind follows who is signed in", () => {
+    const now = new Date("2026-12-06T12:00:00Z");
+    const p = (kind: "owner" | "device" | "service") => stampProvenance({ kind, id: `${kind}-1`, via: "test", namespaces: ["personal"] }, "personal", undefined, now);
+    expect(p("owner").source).toEqual({ kind: "owner-edit", ref: "hub-api" });
+    expect(p("device").source).toEqual({ kind: "capture", ref: "hub-api" });
+    expect(p("service").source).toEqual({ kind: "connector", ref: "hub-api" });
+    expect(p("device")).toMatchObject({ createdAt: "2026-12-06T12:00:00.000Z", namespace: "personal", author: { kind: "device", id: "device-1" } });
   });
 
   it("the console's allowed origin may delete (DELETE is in the CORS preflight answer)", async () => {

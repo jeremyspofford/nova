@@ -23,6 +23,9 @@
 // - id and provenance are required. tags may also be written plain: "tags: hub, hardware".
 // - Other keys (e.g. Obsidian's "aliases") are kept as they are when Nova
 //   rewrites the file.
+//
+// A parse problem names a line number and a reason, never the file's text:
+// problems are logged and returned by scan(), and the file may hold anything.
 
 export interface MemoryFile {
   id: string;
@@ -62,7 +65,8 @@ export function parseMemoryFile(text: string): ParseResult {
     const line = lines[i]!;
     if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
     const m = KEY.exec(line);
-    if (!m) return { ok: false, problem: `frontmatter line ${i + 1} is not "key: value": ${JSON.stringify(line.slice(0, 80))}` };
+    // Never quote the line: a problem report must not carry what the file says.
+    if (!m) return { ok: false, problem: `frontmatter line ${i + 1} is not "key: value"` };
     const key = m[1]!;
     const raw = m[2] ?? "";
     if (!["id", "title", "tags", "provenance"].includes(key)) {

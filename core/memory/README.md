@@ -30,7 +30,28 @@ The Beelink mini PC is the always-on hub.
   detected by content hash). A file Nova cannot parse is reported by
   `POST /api/memory/scan`, is not served, and is never deleted.
 - Removing a file by hand deletes that memory everywhere (indexes, tombstone).
-- `.md` files outside the layout are reported and not served.
+- Moving a file by hand (say to another month folder) is a move: the record follows
+  its id to the new path. Two files with one id are a duplicate: the second is
+  reported and not served. `read`, `write` and `delete` of an id Nova has not seen
+  yet look for `<id>.md` in the caller's folders, so no scan is needed first.
+- `.md` files outside the layout are reported and not served. A symbolic link is
+  reported and never followed.
+- **Size limit:** one memory file is at most 1 MiB (`MAX_MEMORY_FILE_BYTES`,
+  `maxFileBytes` option). A bigger write is refused; a bigger file on disk is
+  reported and never read, so the catalog and every index hold at most that much
+  per record.
+- Problem reports (scan, logs) name the file and a reason (a line number, a schema
+  path), never what the file says.
+
+## Provenance through the hub API
+
+`POST /api/memory` takes `namespace`, `body`, `title`, `tags`, `id` (update) and
+`observedAt`; nothing else. The hub stamps the rest (`stampProvenance` in
+`core/hub/server.ts`): `author` is the signed-in principal, `createdAt` is the hub's
+clock, and `source` follows the principal (`owner-edit` for the owner, `capture` for
+a device, `connector` for a service; ref `hub-api`). `observedAt` (when the fact was
+true in the world) is the author's own claim and must not be in the future.
+In-process writers (chat, agents) set their own provenance through the port.
 
 ## Next to the files
 
@@ -38,7 +59,27 @@ The Beelink mini PC is the always-on hub.
 |---|---|
 | `.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl` | Append-only journal, one `JournalEntry` per line. No content, ever (see below). |
 | `.tombstones/<id>.json` | Deletion tombstones: id, namespace and deletion state only. A file for a tombstoned id that comes back (an old backup) stays hidden and is reported. |
-| `.tmp/` | Temp files for atomic writes (write, fsync, rename). |
+| `.tmp/` | Temp files for atomic writes (write, fsync, rename). A failed write removes its temp file; `open()` empties the folder; a deletion removes any temp file for its id. |
+
+## Deletion is checked, not assumed
+
+`delete()` writes a tombstone (`deleting`, targets `store` and `index`) and from
+that moment the record is not served. The `store` target confirms only after every
+file for the id in its namespace folder is removed, wherever it sits, and no temp
+file for it is left, checked by looking again. If that fails (a read-only folder, a
+crash between the tombstone and the removal), the deletion stays `deleting`, the
+hub's health says so, and the next `delete()` of that id or the next start carries
+it on. `memory.deleted` is published once, when the state is `deleted`. A file that
+comes back *after* a completed deletion (an old backup) stays hidden and is
+reported; Nova does not delete it.
+
+## The journal is history, not truth
+
+A change is reported as failed only if it did not land. If the journal cannot be
+appended to after a write or deletion has landed, the call still succeeds, the line
+waits in memory in order, `health()` reports `degraded`, and every later call
+retries it first. A restart while lines wait loses those lines (the files, which
+are the truth, are unaffected).
 
 ## The journal holds no content
 

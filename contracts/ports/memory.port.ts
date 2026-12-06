@@ -26,8 +26,11 @@
 // Writes
 // - A write is atomic: a reader sees the old file or the new one, never half.
 // - Every write and delete is appended to the journal (#18).
-// - A completed write publishes `memory.written` (record id, path,
-//   provenance; never content) in the record's namespace.
+// - A completed write publishes `memory.written` in the record's namespace,
+//   carrying the record id only (no path, provenance or content).
+// - A write is reported as failed only if it did not land. Once the file is
+//   in place the write succeeds; a journal line that could not be appended
+//   yet is retried and shows in health() as "degraded" until it is.
 //
 // Real deletion
 // - delete() removes the record's file from the store and the record from
@@ -37,8 +40,12 @@
 //   (record id and state only) is published.
 // - A tombstone keeps no content, title, tags, path or provenance
 //   (DeletedMemoryRecord in contracts/schemas/memory-record.schema.json).
-// - After delete() returns a "deleted" tombstone, read() gives
-//   NovaNotFoundError and list()/search() never return the record.
+// - From the moment delete() is called the record is gone for readers:
+//   while it is "deleting" and after it is "deleted", read() gives
+//   NovaNotFoundError and list()/search() never return it.
+// - The store target confirms only when no file for the record is left,
+//   wherever it sits in the record's namespace folder, and no temporary copy
+//   of it is left either.
 // - A "deleting" tombstone is retried: calling delete() again, or the store's
 //   own recovery, carries it on to "deleted". delete() of a deleted record
 //   returns its tombstone again (idempotent).
@@ -48,6 +55,8 @@
 // Hand-edited files
 // - When the owner edits, adds or removes a file directly, the next read(),
 //   list(), search() or scan() reflects the file and updates the indexes.
+//   A file moved by hand (same id, new path) is followed, not deleted; two
+//   files for one id are a problem reported by scan().
 //   A file that cannot be parsed is reported by scan(), never deleted and
 //   never served from stale index content.
 //

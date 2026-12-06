@@ -43,6 +43,18 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
 7. Principal kind "user" cannot write/delete memory (Actor has no "user" kind).
 8. An update replaces provenance with the latest writer's; history is in the journal.
 9. Namespace denial on /api/memory returns 401 (existing permission-denied mapping); 403 may be better.
+10. Hub API provenance (PR #5 review): the hub stamps source by principal kind
+    (owner -> owner-edit, device -> capture, service -> connector; ref hub-api),
+    author and createdAt; the caller may only claim observedAt (not in the future).
+11. Memory file size limit 1 MiB (refused on write, reported and not read on disk).
+
+### PR #5 review fixes (2026-12-06)
+
+Interrupted deletion finishes for real (store target confirmed by looking again),
+temp files never keep content, deleting = not served, memory.deleted only on
+"deleted", hand moves followed, read/write/delete find hand-added ids, symlinks
+reported, problems quote no content, size cap, journal failure after a landed
+write = success + degraded + retried backlog, hub stamps provenance.
 
 ## Done (Phase 0)
 
