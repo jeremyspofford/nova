@@ -81,3 +81,48 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 - Decision items raised 2026-12-05: approval-tier rulebook location, unsigned packages policy, where skill permissions live, deletion tombstone; variant pick for #3.
 - Docker: working since 2026-12-06 (docker 29.6.1, Compose v5.3.0).
 - Go not installed — needed for novad (Phase 1 item 1).
+
+## Phase 1 item 1 — novad + pairing + mesh (branch `phase1/novad`, worktree `.worktrees/p1-1-novad`)
+
+Status: built, all gates green locally, PR open (not merged).
+
+Done:
+- Contracts: `schemas/device` 1.0.0, `schemas/pairing` 1.0.0, `ports/device-registry.port` 1.0.0
+  (pairing, signed device requests, presence, peers); `events/base-events` 2.0.0 with five
+  content-free device events (ADR 0004; #6 also bumps base-events: whichever merges second
+  regenerates and takes 3.0.0). Cross-language vectors: `tests/fixtures/device-identity/vectors.json`.
+- Contract suite `tests/contract/device-registry/` (14 cases + restart case), run against
+  `core/devices/registry.ts` (FileDeviceRegistry: 0600 JSON, code digests only until claimed,
+  5 wrong codes cancel open pairings, replay/skew checks, offline sweep).
+- Hub routes: owner `/api/pairings*`, `/api/devices*`; novad `/api/device/{claim,pairing,heartbeat,unpair}`.
+  Validators in `packages/shared/src/device-validator.ts`, wired by the composition root.
+- `apps/novad` (Go, stdlib only): pair (code from stdin, pins the hub key), run (heartbeat,
+  peer probes, local /health), status, unpair. Mesh: tailscale (`status --json`), loopback-dev, off.
+- e2e `tests/e2e/novad.test.ts`: real hub + two real novad processes: pair -> online -> direct
+  reach -> unpair -> offline; leak checks over logs, events, API answers, process args/output.
+- CI: setup-go + `npm run test:novad`; `npm run ci` runs it.
+- Verified live on this machine: novad read the real Windows Tailscale client from WSL
+  (running, 2 addresses, DNS name) and the hub accepted the report.
+
+Review fixes (2026-12-06, PR #16 review):
+- B1: a 401 no longer unpairs. The hub answers refused device requests with a reason
+  (`unknown-device`, `clock-skew` + hubTime, `predates-restart`, `replay`, `bad-signature`,
+  `malformed`, `unsigned`) and signs every device answer (`Nova-Hub-Signature`, over key id,
+  request nonce, status, body). novad forgets its key only on a correctly signed
+  `unknown-device`; anything else keeps the key, logs the real reason (clock offset), backs off.
+  `novad pair` follows the same rules while waiting.
+- Hub computes health from the checks (worst; none -> unknown; inconsistent report refused;
+  schema: a verdict needs >= 1 check). Presence computed on read. Offline: `lastReport` marked
+  stale, peers get no addresses. Replay floor after restart (start time + persisted
+  `lastAccepted` per key). One pairing per key. Device/pairing ids drawn again on collision.
+  Refusal log lines aggregated per reason per minute.
+- Contract suite feeds the shared vectors through the registry and the harness's identity
+  helpers (core/devices/identity.ts); vectors gain hubAnswer and peerProbe.
+- novad: peers probed only on mesh addresses, and reachable only if they sign a fresh challenge
+  with the key the hub introduced (`Peer.publicKey`). 2xx hub answers must be signed. Default
+  state dir `~/.local/state/nova-novad`; refuses a dir holding `identity.json`. Pairing code not
+  echoed on a TTY. Pairing command keeps the owner's scheme/host.
+- Schemas `device`/`pairing` and the port are new in this PR, so they stay 1.0.0.
+
+Next / owner items: see the PR body (hub TLS vs tailnet encryption, Headscale manifest kind,
+second real machine, WSL port reach).

@@ -1,0 +1,417 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/schemas/device.schema.json",
+  "title": "DeviceRecord",
+  "description": "One paired machine as the hub's device registry keeps it (identity & pairing, docs/spec/13-build-vs-integrate-map-v3.md; novad, #5a). The registry stores the records as a plain JSON file; the hub API returns the same shape. The public key is the device's identity: every request novad makes after pairing is signed with the matching private key, which never leaves the device.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "deviceId",
+    "name",
+    "publicKey",
+    "fingerprint",
+    "pairedAt",
+    "platform",
+    "presence",
+    "health"
+  ],
+  "properties": {
+    "deviceId": {
+      "$ref": "common.schema.json#/$defs/Identifier"
+    },
+    "name": {
+      "$ref": "#/$defs/DeviceName"
+    },
+    "publicKey": {
+      "$ref": "#/$defs/DevicePublicKey"
+    },
+    "fingerprint": {
+      "description": "Fingerprint of publicKey; the one the owner compared when pairing.",
+      "$ref": "#/$defs/KeyFingerprint"
+    },
+    "pairedAt": {
+      "$ref": "common.schema.json#/$defs/Timestamp"
+    },
+    "platform": {
+      "$ref": "#/$defs/Platform"
+    },
+    "presence": {
+      "description": "Computed when read, from lastSeenAt and the offline window: never a cached value.",
+      "$ref": "#/$defs/Presence"
+    },
+    "lastSeenAt": {
+      "description": "When the hub last heard from the device (a signed heartbeat). Absent until the first one.",
+      "$ref": "common.schema.json#/$defs/Timestamp"
+    },
+    "health": {
+      "description": "The hub's honest view of the device's health, computed by the hub (never taken from the device's word): the worst of the checks in the report it last received while the device is online, 'unknown' with no checks, and 'unknown' while it is offline or has not reported yet. A stale 'healthy' is never shown.",
+      "$ref": "common.schema.json#/$defs/HealthStatus"
+    },
+    "lastReport": {
+      "description": "The last report the device sent and when. While the device is offline it is marked stale: what the device said then, not its state now.",
+      "$ref": "#/$defs/LastReport"
+    }
+  },
+  "$defs": {
+    "DeviceName": {
+      "title": "DeviceName",
+      "description": "The name the owner knows the machine by, e.g. 'Dell XPS' or 'work-laptop'. Shown in the console; never put in an event.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._'-]*$"
+    },
+    "DevicePublicKey": {
+      "title": "DevicePublicKey",
+      "description": "An Ed25519 public key: the raw 32 bytes, base64url without padding (43 characters).",
+      "type": "string",
+      "minLength": 43,
+      "maxLength": 43,
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "KeyFingerprint": {
+      "title": "KeyFingerprint",
+      "description": "What a person compares: the first 16 bytes of SHA-256 over the raw public key, lower-case hex in eight groups of four, e.g. '3f2a-91c0-...'.",
+      "type": "string",
+      "minLength": 39,
+      "maxLength": 39,
+      "pattern": "^[0-9a-f]{4}(-[0-9a-f]{4}){7}$"
+    },
+    "Platform": {
+      "title": "Platform",
+      "description": "Operating system and CPU architecture, as Go names them (GOOS / GOARCH), e.g. 'linux' / 'amd64'.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "arch"
+      ],
+      "properties": {
+        "os": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9]+$"
+        },
+        "arch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9]+$"
+        }
+      }
+    },
+    "Presence": {
+      "title": "Presence",
+      "description": "online: the hub heard a signed heartbeat within the offline window. offline: it did not.",
+      "type": "string",
+      "enum": [
+        "online",
+        "offline"
+      ]
+    },
+    "MeshStatus": {
+      "title": "MeshStatus",
+      "description": "What the device's mesh client says about itself (#3: Tailscale, or Headscale as the coordination server). Nova does not build the mesh; novad reads the local client and reports it as it is.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "state",
+        "addresses"
+      ],
+      "properties": {
+        "provider": {
+          "description": "Which mesh client was read: 'tailscale' (the Tailscale client, whether its coordination server is Tailscale's or a Headscale), 'none' (mesh switched off), or a development stand-in that names itself, e.g. 'loopback-dev'.",
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "state": {
+          "description": "running: connected, with addresses. needs-login: installed but not signed in to a coordination server. stopped / starting: as the client says. not-installed: no client found. error: the client could not be read. off: mesh switched off for this device.",
+          "type": "string",
+          "enum": [
+            "running",
+            "needs-login",
+            "stopped",
+            "starting",
+            "not-installed",
+            "error",
+            "off"
+          ]
+        },
+        "addresses": {
+          "description": "The device's mesh addresses (IPv4 / IPv6), empty when not running.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 45,
+            "pattern": "^[0-9A-Fa-f:.]+$"
+          },
+          "maxItems": 8,
+          "uniqueItems": true
+        },
+        "dnsName": {
+          "description": "The device's mesh DNS name, e.g. 'dell.tailnet-1234.ts.net'.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253,
+          "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"
+        }
+      }
+    },
+    "HealthCheckResult": {
+      "title": "HealthCheckResult",
+      "description": "One named check novad ran, e.g. 'mesh' or 'disk'. Status only: no free text.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "status"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "status": {
+          "$ref": "common.schema.json#/$defs/HealthStatus"
+        }
+      }
+    },
+    "DeviceHealthReport": {
+      "title": "DeviceHealthReport",
+      "description": "The device's own health: the worst of its checks (healthy < unknown < degraded < unhealthy). With no checks the status is 'unknown': novad never reports 'healthy' without at least one check that ran. The hub refuses a report whose status is not the worst of its checks.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "checks"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "common.schema.json#/$defs/HealthStatus"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HealthCheckResult"
+          },
+          "maxItems": 16
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Nothing to go on, or the worst check is unknown.",
+          "properties": {
+            "status": {
+              "const": "unknown"
+            }
+          }
+        },
+        {
+          "description": "A verdict: needs at least one check that ran.",
+          "required": [
+            "checks"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "healthy",
+                "degraded",
+                "unhealthy"
+              ]
+            },
+            "checks": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "DeviceReport": {
+      "title": "DeviceReport",
+      "description": "What novad sends with every heartbeat. Machine facts and statuses only: no file names, no user content.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "novadVersion",
+        "platform",
+        "health",
+        "mesh",
+        "uptimeSeconds",
+        "reachablePeers"
+      ],
+      "properties": {
+        "novadVersion": {
+          "$ref": "common.schema.json#/$defs/Semver"
+        },
+        "platform": {
+          "$ref": "#/$defs/Platform"
+        },
+        "health": {
+          "$ref": "#/$defs/DeviceHealthReport"
+        },
+        "mesh": {
+          "$ref": "#/$defs/MeshStatus"
+        },
+        "uptimeSeconds": {
+          "description": "How long this novad process has run.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "listenPort": {
+          "description": "Port of novad's local status endpoint (GET /health), when it listens on one. Peers probe it on the device's mesh addresses.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "reachablePeers": {
+          "description": "Peers this device reached directly over the mesh (their novad answered with their own device id) at its last probe.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Identifier"
+          },
+          "maxItems": 64,
+          "uniqueItems": true
+        }
+      }
+    },
+    "Peer": {
+      "title": "Peer",
+      "description": "Another paired device, as the hub introduces it to a device. While the peer is online: its key (to check that the machine answering a probe is really it) and its mesh status (to reach it directly). An offline peer comes without mesh addresses or port: they may be out of date.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deviceId",
+        "name",
+        "presence",
+        "fingerprint",
+        "publicKey"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/DeviceName"
+        },
+        "presence": {
+          "$ref": "#/$defs/Presence"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/KeyFingerprint"
+        },
+        "mesh": {
+          "description": "The peer's mesh status from its current report. Online peers only.",
+          "$ref": "#/$defs/MeshStatus"
+        },
+        "listenPort": {
+          "description": "Port of the peer's novad status endpoint. Online peers only.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "publicKey": {
+          "description": "The peer's device key: a probe counts only when the answer is signed with it.",
+          "$ref": "#/$defs/DevicePublicKey"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Online: how to reach it.",
+          "properties": {
+            "presence": {
+              "const": "online"
+            }
+          }
+        },
+        {
+          "description": "Offline: no addresses.",
+          "properties": {
+            "presence": {
+              "const": "offline"
+            },
+            "mesh": false,
+            "listenPort": false
+          }
+        }
+      ]
+    },
+    "HeartbeatResponse": {
+      "title": "HeartbeatResponse",
+      "description": "The hub's answer to a heartbeat: when to send the next one, and the other paired devices.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "heartbeatMs",
+        "peers"
+      ],
+      "properties": {
+        "heartbeatMs": {
+          "description": "Send the next heartbeat after this many milliseconds.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 3600000
+        },
+        "peers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Peer"
+          },
+          "maxItems": 256
+        }
+      }
+    },
+    "LastReport": {
+      "title": "LastReport",
+      "description": "The last report the hub received from a device, kept with the time it arrived.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reportedAt",
+        "stale",
+        "report"
+      ],
+      "properties": {
+        "reportedAt": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "stale": {
+          "description": "true while the device is offline: the report is history, not the device's current state.",
+          "type": "boolean"
+        },
+        "report": {
+          "$ref": "#/$defs/DeviceReport"
+        }
+      }
+    },
+    "DeviceAuthRefusal": {
+      "title": "DeviceAuthRefusal",
+      "description": "Why the hub refused a signed device request (the 'refusal' next to 'error' in a 401 answer on /api/device/). Machine-readable, so novad can tell an unpaired machine from a clock that drifted. novad forgets its key only for 'unknown-device', and only when the answer is signed with the hub key it pinned (see contracts/ports/device-registry.port.ts).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "hubTime"
+      ],
+      "properties": {
+        "reason": {
+          "description": "unsigned: no signature header. malformed: a header that does not parse. unknown-device: the hub knows no device (or pairing) with that key id; it was unpaired, or the pairing ended. clock-skew: the request's time is outside the allowed window of the hub's clock (hubTime says what the hub's clock read). predates-restart: the request is stamped before the hub last started, or before the last request the hub accepted from that key before it restarted (a possible replay across a restart). replay: the nonce was used already. bad-signature: the signature does not check out with the key on record.",
+          "type": "string",
+          "enum": [
+            "unsigned",
+            "malformed",
+            "unknown-device",
+            "clock-skew",
+            "predates-restart",
+            "replay",
+            "bad-signature"
+          ]
+        },
+        "hubTime": {
+          "description": "The hub's clock when it refused, so the device can report its offset.",
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        }
+      }
+    }
+  }
+}
