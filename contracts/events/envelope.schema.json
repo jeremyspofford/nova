@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/events/envelope.schema.json",
+  "title": "EventEnvelope",
+  "description": "Every event on the hub's event bus (rule 5: services talk only through port calls or contract events). The type names a family and an event, e.g. 'agent.spawned', 'memory.deleted', 'service.health-changed'.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["specVersion", "id", "type", "time", "namespace", "source", "payload"],
+  "properties": {
+    "specVersion": { "description": "Envelope format version.", "const": 1 },
+    "id": { "description": "Unique per event; consumers de-duplicate on it.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "type": {
+      "description": "'<family>.<event>', lower-case, hyphens inside words.",
+      "type": "string",
+      "pattern": "^[a-z]+(-[a-z]+)*(\\.[a-z]+(-[a-z]+)*)+$"
+    },
+    "time": { "$ref": "../schemas/common.schema.json#/$defs/Timestamp" },
+    "namespace": {
+      "description": "Namespace the event belongs to. Subscribers only receive events from namespaces they may access.",
+      "$ref": "../schemas/common.schema.json#/$defs/Namespace"
+    },
+    "source": {
+      "title": "EventSource",
+      "description": "Who emitted the event.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["core", "service", "adapter", "agent", "device"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "correlationId": { "description": "Groups events of one flow (e.g. one run).", "type": "string", "minLength": 1, "maxLength": 128 },
+    "causationId": { "description": "Id of the event that caused this one.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "payload": { "description": "Event-specific body; its shape is fixed by the event type.", "type": "object" }
+  }
+}

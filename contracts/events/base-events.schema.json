@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/events/base-events.schema.json",
+  "title": "BaseEvent",
+  "description": "The first events the hub needs: service health, background agent lifecycle, memory writes and deletes. Each is an EventEnvelope with a fixed type and payload.",
+  "oneOf": [
+    { "$ref": "#/$defs/ServiceHealthChangedEvent" },
+    { "$ref": "#/$defs/AgentSpawnedEvent" },
+    { "$ref": "#/$defs/AgentFinishedEvent" },
+    { "$ref": "#/$defs/MemoryWrittenEvent" },
+    { "$ref": "#/$defs/MemoryDeletedEvent" }
+  ],
+  "$defs": {
+    "ServiceHealthChangedPayload": {
+      "title": "ServiceHealthChangedPayload",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceId", "previous", "current"],
+      "properties": {
+        "serviceId": { "$ref": "../schemas/common.schema.json#/$defs/Identifier" },
+        "previous": { "$ref": "../schemas/common.schema.json#/$defs/HealthStatus" },
+        "current": { "$ref": "../schemas/common.schema.json#/$defs/ServiceHealth" }
+      }
+    },
+    "AgentSpawnedPayload": {
+      "title": "AgentSpawnedPayload",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "kind", "goal", "approvalTier", "budget"],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["subagent", "worker", "scheduled", "idle"] },
+        "goal": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "parentRunId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "approvalTier": { "$ref": "../schemas/common.schema.json#/$defs/ApprovalTier" },
+        "budget": { "$ref": "../schemas/common.schema.json#/$defs/BudgetEnvelope" },
+        "machine": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "AgentFinishedPayload": {
+      "title": "AgentFinishedPayload",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "status", "spentCents"],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["succeeded", "failed", "cancelled"] },
+        "spentCents": { "type": "integer", "minimum": 0 },
+        "summary": { "description": "Plain-words result, handed off to the session that asked.", "type": "string", "maxLength": 4096 },
+        "error": { "$ref": "../schemas/nova-error.schema.json" }
+      }
+    },
+    "MemoryWrittenPayload": {
+      "title": "MemoryWrittenPayload",
+      "description": "A memory was created or changed. Carries no content; subscribers read it through the memory port.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordId", "path", "provenance"],
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "provenance": { "$ref": "../schemas/common.schema.json#/$defs/Provenance" }
+      }
+    },
+    "MemoryDeletedPayload": {
+      "title": "MemoryDeletedPayload",
+      "description": "A memory deletion was requested or completed. Carries the id only: no content, title or path, so the event log cannot keep what was deleted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordId", "state"],
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "state": { "type": "string", "enum": ["deleting", "deleted"] }
+      }
+    },
+    "ServiceHealthChangedEvent": {
+      "title": "ServiceHealthChangedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "service.health-changed" },
+        "payload": { "$ref": "#/$defs/ServiceHealthChangedPayload" }
+      }
+    },
+    "AgentSpawnedEvent": {
+      "title": "AgentSpawnedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "agent.spawned" },
+        "payload": { "$ref": "#/$defs/AgentSpawnedPayload" }
+      }
+    },
+    "AgentFinishedEvent": {
+      "title": "AgentFinishedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "agent.finished" },
+        "payload": { "$ref": "#/$defs/AgentFinishedPayload" }
+      }
+    },
+    "MemoryWrittenEvent": {
+      "title": "MemoryWrittenEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "memory.written" },
+        "payload": { "$ref": "#/$defs/MemoryWrittenPayload" }
+      }
+    },
+    "MemoryDeletedEvent": {
+      "title": "MemoryDeletedEvent",
+      "allOf": [{ "$ref": "envelope.schema.json" }],
+      "type": "object",
+      "required": ["type", "payload"],
+      "properties": {
+        "type": { "const": "memory.deleted" },
+        "payload": { "$ref": "#/$defs/MemoryDeletedPayload" }
+      }
+    }
+  }
+}

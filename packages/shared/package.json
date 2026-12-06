@@ -1,0 +1,14 @@
+{
+  "name": "@nova/shared",
+  "private": true,
+  "type": "module",
+  "description": "Small utilities that are not contracts. Keep this small.",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@nova/contracts": "*",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1"
+  }
+}

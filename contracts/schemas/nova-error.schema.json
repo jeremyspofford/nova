@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/schemas/nova-error.schema.json",
+  "title": "NovaErrorWire",
+  "description": "The shared error taxonomy on the wire: what every port returns instead of a raw vendor error, in a form any language can read. TypeScript classes for each code live in contracts/errors/.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "message", "retryable"],
+  "properties": {
+    "code": { "$ref": "#/$defs/NovaErrorCode" },
+    "message": { "description": "Plain words. Never contains secrets or raw vendor payloads.", "type": "string", "maxLength": 2048 },
+    "retryable": { "type": "boolean" },
+    "details": {
+      "description": "Code-specific fields (e.g. retryAfterMs for rate-limited). Plain JSON values only; never secrets.",
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "NovaErrorCode": {
+      "title": "NovaErrorCode",
+      "type": "string",
+      "enum": [
+        "timeout",
+        "unavailable",
+        "not-found",
+        "permission-denied",
+        "budget-exceeded",
+        "invalid-input",
+        "conflict",
+        "rate-limited",
+        "upstream-error",
+        "not-supported"
+      ]
+    }
+  }
+}

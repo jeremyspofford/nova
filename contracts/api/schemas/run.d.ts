@@ -1,0 +1,184 @@
+import type { ApprovalTier, BudgetEnvelope, Namespace, Timestamp } from "./common.ts";
+/** queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished. */
+export type RunStatus = "queued" | "running" | "paused" | "parked" | "succeeded" | "failed" | "cancelled";
+/** What started the run; results hand off back here. */
+export interface RunOrigin {
+    kind: "session" | "schedule" | "proactive-loop" | "run";
+    ref: string;
+}
+/** One background agent's unit of work (#19, #48). Four kinds, one machinery. A run carries the approval tier and namespace of whatever spawned it and can never exceed them (enforced by core/agents against the parent, not expressible in this schema). Every run checkpoints so it can resume or migrate. */
+export interface Run {
+    id: string;
+    /** subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop. */
+    kind: "subagent" | "worker" | "scheduled" | "idle";
+    status: RunStatus;
+    /** What the run is doing, in plain words, as shown in the Activity view. */
+    goal: string;
+    /** The coordinator run, for a subagent. */
+    parentRunId?: string;
+    /** What started the run; results hand off back here. */
+    spawnedBy: RunOrigin;
+    /** Inherited from the spawner. */
+    namespace: Namespace;
+    /** Highest tier this run may act at. Inherited from the spawner, never higher. */
+    approvalTier: ApprovalTier;
+    budget: BudgetEnvelope;
+    /** Machine the run executes on. */
+    machine?: string;
+    /** Agent seat (provider/account) the run uses. */
+    seat?: string;
+    /** Opaque reference to the latest checkpoint; absent until the first checkpoint. */
+    checkpointRef?: string;
+    /** The question for the owner while status is 'parked'. */
+    parkedQuestion?: string;
+    createdAt: Timestamp;
+    updatedAt: Timestamp;
+    finishedAt?: Timestamp;
+}
+/** The JSON Schema (draft 2020-12) these types are generated from. */
+export declare const runSchema: {
+    readonly $schema: "https://json-schema.org/draft/2020-12/schema";
+    readonly $id: "https://nova.invalid/contracts/schemas/run.schema.json";
+    readonly title: "Run";
+    readonly description: "One background agent's unit of work (#19, #48). Four kinds, one machinery. A run carries the approval tier and namespace of whatever spawned it and can never exceed them (enforced by core/agents against the parent, not expressible in this schema). Every run checkpoints so it can resume or migrate.";
+    readonly type: "object";
+    readonly additionalProperties: false;
+    readonly required: readonly ["id", "kind", "status", "goal", "namespace", "approvalTier", "budget", "spawnedBy", "createdAt", "updatedAt"];
+    readonly properties: {
+        readonly id: {
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 128;
+            readonly pattern: "^[A-Za-z0-9_-]+$";
+        };
+        readonly kind: {
+            readonly description: "subagent: a delegated piece of a task, reporting to a coordinator. worker: one long job end to end. scheduled: trigger-started, finishes and exits. idle: the always-on improvement loop.";
+            readonly type: "string";
+            readonly enum: readonly ["subagent", "worker", "scheduled", "idle"];
+        };
+        readonly status: {
+            readonly $ref: "#/$defs/RunStatus";
+        };
+        readonly goal: {
+            readonly description: "What the run is doing, in plain words, as shown in the Activity view.";
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 2048;
+        };
+        readonly parentRunId: {
+            readonly description: "The coordinator run, for a subagent.";
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 128;
+        };
+        readonly spawnedBy: {
+            readonly title: "RunOrigin";
+            readonly description: "What started the run; results hand off back here.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["kind", "ref"];
+            readonly properties: {
+                readonly kind: {
+                    readonly type: "string";
+                    readonly enum: readonly ["session", "schedule", "proactive-loop", "run"];
+                };
+                readonly ref: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                    readonly maxLength: 256;
+                };
+            };
+        };
+        readonly namespace: {
+            readonly description: "Inherited from the spawner.";
+            readonly $ref: "common.schema.json#/$defs/Namespace";
+        };
+        readonly approvalTier: {
+            readonly description: "Highest tier this run may act at. Inherited from the spawner, never higher.";
+            readonly $ref: "common.schema.json#/$defs/ApprovalTier";
+        };
+        readonly budget: {
+            readonly $ref: "common.schema.json#/$defs/BudgetEnvelope";
+        };
+        readonly machine: {
+            readonly description: "Machine the run executes on.";
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 128;
+        };
+        readonly seat: {
+            readonly description: "Agent seat (provider/account) the run uses.";
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 128;
+        };
+        readonly checkpointRef: {
+            readonly description: "Opaque reference to the latest checkpoint; absent until the first checkpoint.";
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 1024;
+        };
+        readonly parkedQuestion: {
+            readonly description: "The question for the owner while status is 'parked'.";
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 4096;
+        };
+        readonly createdAt: {
+            readonly $ref: "common.schema.json#/$defs/Timestamp";
+        };
+        readonly updatedAt: {
+            readonly $ref: "common.schema.json#/$defs/Timestamp";
+        };
+        readonly finishedAt: {
+            readonly $ref: "common.schema.json#/$defs/Timestamp";
+        };
+    };
+    readonly allOf: readonly [{
+        readonly if: {
+            readonly properties: {
+                readonly kind: {
+                    readonly const: "subagent";
+                };
+            };
+        };
+        readonly then: {
+            readonly required: readonly ["parentRunId"];
+        };
+    }, {
+        readonly if: {
+            readonly properties: {
+                readonly status: {
+                    readonly const: "parked";
+                };
+            };
+        };
+        readonly then: {
+            readonly required: readonly ["parkedQuestion"];
+        };
+    }, {
+        readonly if: {
+            readonly properties: {
+                readonly status: {
+                    readonly enum: readonly ["succeeded", "failed", "cancelled"];
+                };
+            };
+        };
+        readonly then: {
+            readonly required: readonly ["finishedAt"];
+        };
+        readonly else: {
+            readonly properties: {
+                readonly finishedAt: false;
+            };
+        };
+    }];
+    readonly $defs: {
+        readonly RunStatus: {
+            readonly title: "RunStatus";
+            readonly description: "queued: waiting for a slot. running. paused: preempted by live work or stopped by the owner, resumable. parked: waiting on a question only the owner can answer. succeeded / failed / cancelled: finished.";
+            readonly type: "string";
+            readonly enum: readonly ["queued", "running", "paused", "parked", "succeeded", "failed", "cancelled"];
+        };
+    };
+};

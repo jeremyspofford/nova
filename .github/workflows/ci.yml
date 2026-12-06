@@ -26,6 +26,8 @@ jobs:
         run: npm test
       - name: Import boundaries (rules 1 and 5)
         run: npm run check:boundaries
+      - name: Generated contract types match their schemas
+        run: npm run check:contracts-gen
       - name: Contract drift (rule 4, snapshot)
         run: npm run check:contracts
       - name: Contract semver (rule 4, against base)

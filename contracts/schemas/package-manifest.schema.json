@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/schemas/package-manifest.schema.json",
+  "title": "PackageManifest",
+  "description": "One package shape for everything installable (#47): skills, plugins, MCP servers, connectors, themes and generated site APIs. One installer, one permission model, one update path.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifestVersion", "id", "name", "kind", "version", "description", "permissions", "namespaceScope", "source", "integrity"],
+  "properties": {
+    "manifestVersion": { "description": "Version of this manifest format.", "const": 1 },
+    "id": { "$ref": "common.schema.json#/$defs/Identifier" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "kind": { "type": "string", "enum": ["skill", "plugin", "mcp-server", "connector", "theme", "site-api"] },
+    "version": { "$ref": "common.schema.json#/$defs/Semver" },
+    "description": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "licence": { "description": "SPDX id where one exists.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "permissions": { "$ref": "common.schema.json#/$defs/Permissions" },
+    "namespaceScope": {
+      "description": "Namespaces the package may be enabled in and reach. Empty means none.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/NamespaceAccess" }
+    },
+    "source": { "$ref": "#/$defs/PackageSource" },
+    "integrity": {
+      "title": "PackageIntegrity",
+      "description": "Pin: the digest of the exact package contents that were audited. Install refuses contents that do not match.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "digest"],
+      "properties": {
+        "algorithm": { "const": "sha256" },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "signature": { "$ref": "#/$defs/PackageSignature" }
+  },
+  "$defs": {
+    "PackageSource": {
+      "title": "PackageSource",
+      "description": "Where the package came from and how far that source is trusted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "location", "trust"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["nova-catalogue", "mcp-registry", "agentskills", "apify", "git", "local"]
+        },
+        "location": { "description": "URL, registry id, or local path.", "type": "string", "minLength": 1, "maxLength": 2048 },
+        "trust": { "$ref": "#/$defs/TrustLevel" }
+      }
+    },
+    "TrustLevel": {
+      "title": "TrustLevel",
+      "description": "Trust level of a source, highest first. 'first-party' is Nova's own; 'verified' is signed by a key Nova knows; 'community' is a known source without a known key; 'unverified' is anything else.",
+      "type": "string",
+      "enum": ["first-party", "verified", "community", "unverified"]
+    },
+    "PackageSignature": {
+      "title": "PackageSignature",
+      "description": "Detached signature over the integrity digest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "keyId", "value"],
+      "properties": {
+        "algorithm": { "type": "string", "enum": ["ed25519"] },
+        "keyId": { "description": "Fingerprint of the signing public key.", "type": "string", "minLength": 1, "maxLength": 256 },
+        "value": { "description": "Base64 signature.", "type": "string", "pattern": "^[A-Za-z0-9+/]+={0,2}$" },
+        "signedAt": { "$ref": "common.schema.json#/$defs/Timestamp" }
+      }
+    }
+  }
+}

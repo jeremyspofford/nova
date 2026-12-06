@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nova.invalid/contracts/schemas/journal-entry.schema.json",
+  "title": "JournalEntry",
+  "description": "One line of the journal (#18). Every message is appended to a journal file sharded by device/agent/project/date. Append-only: an entry is never edited or removed in place; a correction is a new entry that names the one it corrects. Hub ingest consolidates journals into central memory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "shard", "seq", "time", "namespace", "sessionId", "role", "content"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "shard": { "$ref": "#/$defs/JournalShard" },
+    "seq": { "description": "Position in the shard, starting at 0, strictly increasing with no gaps.", "type": "integer", "minimum": 0 },
+    "time": { "$ref": "common.schema.json#/$defs/Timestamp" },
+    "namespace": { "$ref": "common.schema.json#/$defs/Namespace" },
+    "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "role": { "type": "string", "enum": ["owner", "agent", "system", "tool"] },
+    "content": { "type": "string" },
+    "runId": { "description": "The run this entry belongs to, if any.", "type": "string", "minLength": 1, "maxLength": 128 },
+    "corrects": { "description": "Id of an earlier entry this one corrects.", "type": "string", "minLength": 1, "maxLength": 128 }
+  },
+  "$defs": {
+    "JournalShard": {
+      "title": "JournalShard",
+      "description": "Shard key: one journal file per device/agent/project/date.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device", "agent", "project", "date"],
+      "properties": {
+        "device": { "$ref": "common.schema.json#/$defs/Identifier" },
+        "agent": { "$ref": "common.schema.json#/$defs/Identifier" },
+        "project": { "$ref": "common.schema.json#/$defs/Identifier" },
+        "date": { "description": "UTC calendar date, YYYY-MM-DD.", "type": "string", "format": "date" }
+      }
+    }
+  }
+}

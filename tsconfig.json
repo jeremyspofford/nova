@@ -1,6 +1,18 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "noEmit": true },
-  "include": ["infra/**/*.ts", "vitest.config.ts"],
-  "exclude": ["infra/ci/test/fixtures/**"]
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "infra/**/*.ts",
+    "contracts/**/*.ts",
+    "packages/**/*.ts",
+    "tests/**/*.ts",
+    "vitest.config.ts"
+  ],
+  "exclude": [
+    "infra/ci/test/fixtures/**",
+    "contracts/api/**",
+    "**/node_modules/**"
+  ]
 }
