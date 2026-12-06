@@ -5,9 +5,11 @@
 //
 // It reads the hub's backup status file (contracts/schemas/backup-status.schema.json,
 // written by the hub after every backup, restore-proof and restore) and shows:
-// whether the hub answers, the last backup, the last restore-proof, the
-// snapshots kept, the next scheduled runs, the last restore, and how to start
-// a restore. Read-only: a restore is started from the hub machine's shell
+// whether the hub answers, a restore in progress or interrupted, the last
+// backup, the last restore-proof (and whether it is overdue), the snapshots
+// not proven yet, the snapshots kept, the next scheduled runs, the folders a
+// restore replaced that are still kept, the last restore, and how to start
+// or recover a restore. Read-only: a restore is started from the hub machine's shell
 // (decision item D5). Ids, times, counts and codes only, the same exposure as
 // novad's /health; no new auth (loopback or the tailnet, like the rest of the
 // port). Plain semantic HTML with the design system's tokens and component
@@ -53,6 +55,29 @@ type Status struct {
 	LastBackup     *BackupRun   `json:"lastBackup,omitempty"`
 	LastProof      *ProofRun    `json:"lastProof,omitempty"`
 	LastRestore    *RestoreRun  `json:"lastRestore,omitempty"`
+	// Since review 1 of #26.
+	ProvenSnapshot    *ProvenSnapshot    `json:"provenSnapshot,omitempty"`
+	UnprovenSnapshots *int               `json:"unprovenSnapshots,omitempty"`
+	ProofStaleAt      *time.Time         `json:"proofStaleAt,omitempty"`
+	ReplacedFolders   []ReplacedFolder   `json:"replacedFolders,omitempty"`
+	RestoreInProgress *RestoreInProgress `json:"restoreInProgress,omitempty"`
+}
+
+type ProvenSnapshot struct {
+	ID       string    `json:"id"`
+	Time     time.Time `json:"time"`
+	ProvenAt time.Time `json:"provenAt"`
+}
+
+type ReplacedFolder struct {
+	Source string    `json:"source"`
+	Since  time.Time `json:"since"`
+}
+
+type RestoreInProgress struct {
+	StartedAt  time.Time `json:"startedAt"`
+	SnapshotID string    `json:"snapshotId,omitempty"`
+	PID        int       `json:"pid"`
 }
 
 type Schedule struct {
@@ -77,6 +102,7 @@ type BackupRun struct {
 	Bytes               *int64    `json:"bytes,omitempty"`
 	ChangedDuringBackup *int      `json:"changedDuringBackup,omitempty"`
 	RemovedSnapshots    *int      `json:"removedSnapshots,omitempty"`
+	Links               *int      `json:"links,omitempty"`
 }
 
 type ProofRun struct {
@@ -98,6 +124,8 @@ type RestoreRun struct {
 	Code            string    `json:"code,omitempty"`
 	HiddenMemories  *int      `json:"hiddenMemories,omitempty"`
 	DroppedMessages *int      `json:"droppedMessages,omitempty"`
+	RemovedDevices  *int      `json:"removedDevices,omitempty"`
+	Unverified      *int      `json:"unverified,omitempty"`
 }
 
 // ErrNoStatus means the status file does not exist.
@@ -166,6 +194,23 @@ func (s *Status) check() error {
 	if r := s.LastRestore; r != nil && (!oneOf(r.Outcome, "ok", "failed") || !okSnap(r.SnapshotID) || !okCode(r.Code)) {
 		return bad
 	}
+	if p := s.ProvenSnapshot; p != nil && !snapRe.MatchString(p.ID) {
+		return bad
+	}
+	if s.UnprovenSnapshots != nil && *s.UnprovenSnapshots < 0 {
+		return bad
+	}
+	if len(s.ReplacedFolders) > 1000 {
+		return bad
+	}
+	for _, f := range s.ReplacedFolders {
+		if !identRe.MatchString(f.Source) {
+			return bad
+		}
+	}
+	if r := s.RestoreInProgress; r != nil && (r.PID < 1 || !okSnap(r.SnapshotID)) {
+		return bad
+	}
 	return nil
 }
 
@@ -184,6 +229,8 @@ type Page struct {
 	StatusFile string
 	Hub        func() Hub
 	Now        func() time.Time
+	// PidAlive tells whether a restore's process still runs (default: a signal-0 probe on this machine).
+	PidAlive func(pid int) bool
 }
 
 func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +254,11 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		st, readErr = ReadStatus(p.StatusFile)
 	}
 	var buf bytes.Buffer
-	if err := Render(&buf, View(st, readErr, p.StatusFile != "", hub, now)); err != nil {
+	alive := pidAlive
+	if p.PidAlive != nil {
+		alive = p.PidAlive
+	}
+	if err := Render(&buf, ViewWith(st, readErr, p.StatusFile != "", hub, now, alive)); err != nil {
 		http.Error(w, "the recovery page could not be drawn", http.StatusInternalServerError)
 		return
 	}
@@ -239,8 +290,13 @@ type PageView struct {
 	ComponentsCSS template.CSS
 }
 
-// View turns the status into plain words.
+// View turns the status into plain words (a restore's process is looked for on this machine).
 func View(st *Status, readErr error, told bool, hub Hub, now time.Time) PageView {
+	return ViewWith(st, readErr, told, hub, now, pidAlive)
+}
+
+// ViewWith is View with the restore process probe handed in.
+func ViewWith(st *Status, readErr error, told bool, hub Hub, now time.Time, alive func(int) bool) PageView {
 	v := PageView{TokensCSS: template.CSS(tokensCSS), ComponentsCSS: template.CSS(componentsCSS)}
 	loc := time.Local
 	if st != nil {
@@ -284,6 +340,17 @@ func View(st *Status, readErr error, told bool, hub Hub, now time.Time) PageView
 		v.Notice = "The hub is not answering. If it does not come back, the steps below put its data back from the last backup."
 		v.NoticeTone = "critical"
 	}
+	// A restore that started and has not finished says so first: nothing else matters until it is done or put back.
+	if st != nil && st.RestoreInProgress != nil {
+		r := st.RestoreInProgress
+		if alive(r.PID) {
+			v.Hub = append(v.Hub, Row{"Restore", "attention", "In progress", "since " + ago(r.StartedAt)})
+			v.Notice, v.NoticeTone = "A restore is running (since "+at(r.StartedAt)+"). The hub starts again once it has finished.", ""
+		} else {
+			v.Hub = append(v.Hub, Row{"Restore", "down", "Interrupted", "started " + ago(r.StartedAt) + "; its process is gone"})
+			v.Notice, v.NoticeTone = "A restore was interrupted (started "+at(r.StartedAt)+"). The hub does not start until what it moved is put back: on the hub machine, run npm run hub:restore -- --config <your hub config> --recover", "critical"
+		}
+	}
 	return v
 }
 
@@ -317,10 +384,25 @@ func backupRows(st *Status, now time.Time, at, ago func(time.Time) string) ([]Ro
 			}
 		}
 		rows = append(rows, Row{"Last backup", status, ago(b.FinishedAt), detail})
+		if b.Links != nil && *b.Links > 0 {
+			rows = append(rows, Row{"Links", "attention", plural(*b.Links, "symbolic link", "symbolic links") + " in the backed-up folders", "a restore refuses a backup that holds one: replace each with the file it points at"})
+			if notice == "" {
+				notice, tone = "The backed-up folders hold "+plural(*b.Links, "symbolic link", "symbolic links")+"; a restore refuses a backup that holds one.", "critical"
+			}
+		}
 	}
 	switch p := st.LastProof; {
 	case p == nil:
 		rows = append(rows, Row{"Restore-proof", "off", "Not run yet", "a test restore of the newest backup, checked file by file"})
+	case p.Outcome == "passed" && st.ProofStaleAt != nil && now.After(*st.ProofStaleAt):
+		since := "the first backup"
+		if st.ProvenSnapshot != nil {
+			since = ago(st.ProvenSnapshot.ProvenAt)
+		}
+		rows = append(rows, Row{"Restore-proof", "attention", "Overdue: no restore-proof has passed since " + since, "it should run every night; two missed nights make it overdue"})
+		if notice == "" {
+			notice, tone = "The restore-proof is overdue: for two days nothing has shown that the newest backup restores.", "critical"
+		}
 	case p.Outcome == "passed":
 		n := 0
 		if p.CheckedFiles != nil {
@@ -344,6 +426,12 @@ func backupRows(st *Status, now time.Time, at, ago func(time.Time) string) ([]Ro
 			notice, tone = "The last restore-proof failed: the newest backup did not restore cleanly. An older one may.", "critical"
 		}
 	}
+	if p := st.LastProof; p == nil && st.ProofStaleAt != nil && now.After(*st.ProofStaleAt) && notice == "" {
+		notice, tone = "No restore-proof has passed since the first backup, two days ago or more.", "critical"
+	}
+	if u := st.UnprovenSnapshots; u != nil && *u > 0 && st.ProvenSnapshot != nil {
+		rows = append(rows, Row{"Not proven", "off", plural(*u, "newer backup", "newer backups") + " not proven yet", "the next restore-proof checks the newest"})
+	}
 	kept := plural(st.Snapshots, "backup", "backups")
 	keptDetail := ""
 	if st.LatestSnapshot != nil {
@@ -364,17 +452,38 @@ func backupRows(st *Status, now time.Time, at, ago func(time.Time) string) ([]Ro
 		next = "nightly at " + st.Schedule.BackupAt + ", restore-proof at " + st.Schedule.ProofAt
 	}
 	rows = append(rows, Row{"Next", "off", next, st.Schedule.TimeZone})
+	if f := st.ReplacedFolders; len(f) > 0 {
+		oldest := f[0].Since
+		for _, x := range f {
+			if x.Since.Before(oldest) {
+				oldest = x.Since
+			}
+		}
+		rows = append(rows, Row{"Replaced", "attention", plural(len(f), "folder", "folders") + " replaced by a restore are kept",
+			"oldest since " + ago(oldest) + "; deleting a memory or a message does not reach them. Once you are sure, remove them: npm run hub:restore -- --config <your hub config> --remove-replaced"})
+	}
 	if r := st.LastRestore; r != nil {
-		if r.Outcome == "ok" {
+		switch {
+		case r.Outcome == "ok":
 			parts := []string{}
 			if r.HiddenMemories != nil && *r.HiddenMemories > 0 {
-				parts = append(parts, plural(*r.HiddenMemories, "memory deleted since stays", "memories deleted since stay")+" hidden")
+				parts = append(parts, plural(*r.HiddenMemories, "memory deleted since stays", "memories deleted since stay")+" deleted")
 			}
 			if r.DroppedMessages != nil && *r.DroppedMessages > 0 {
 				parts = append(parts, plural(*r.DroppedMessages, "message deleted since was", "messages deleted since were")+" left out")
 			}
+			if r.RemovedDevices != nil && *r.RemovedDevices > 0 {
+				parts = append(parts, plural(*r.RemovedDevices, "machine unpaired since stays", "machines unpaired since stay")+" unpaired")
+			}
+			if r.Unverified != nil && *r.Unverified > 0 {
+				parts = append(parts, plural(*r.Unverified, "file", "files")+" restored unchecked (--accept-unverified)")
+			} else if r.Code == "unverified-manifest" {
+				parts = append(parts, "restored unchecked: that backup carried no list of its files (--accept-unverified)")
+			}
 			rows = append(rows, Row{"Last restore", "live", "Done " + ago(r.At), strings.Join(parts, "; ")})
-		} else {
+		case r.Code == "interrupted":
+			rows = append(rows, Row{"Last restore", "attention", "Interrupted, then put back as it was", ago(r.At)})
+		default:
 			rows = append(rows, Row{"Last restore", "down", "Failed " + ago(r.At), "reason: " + r.Code + "; nothing was changed"})
 		}
 	}
@@ -483,7 +592,8 @@ var page = template.Must(template.New("recovery").Parse(`<!doctype html>
           For an older one, add <code>--snapshot &lt;id&gt;</code>.</li>
         <li>Start the hub again. Your machines reconnect by themselves.</li>
       </ol>
-      <p class="recovery-note">Anything you deleted after a backup stays deleted. The data a restore replaces is kept beside it, named <code>&lt;folder&gt;.replaced-&lt;time&gt;</code>.</p>
+      <p class="recovery-note">Anything you deleted after a backup stays deleted. Machines you unpaired stay unpaired. The data a restore replaces is kept beside it, named <code>&lt;folder&gt;.replaced-&lt;time&gt;</code>; deleting does not reach it, so remove it once you are sure: <code>--remove-replaced</code>.</p>
+      <p class="recovery-note">If a restore was interrupted, the hub does not start until it is put back: <code>--recover</code>. On a new machine whose backup state folder is gone, the newest backup cannot be fully checked; <code>--accept-unverified</code> restores it anyway.</p>
     </section>
     {{if .UpdatedText}}<p class="recovery-updated">{{.UpdatedText}} This page refreshes every minute.</p>{{end}}
   </div>

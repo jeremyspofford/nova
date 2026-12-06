@@ -28,13 +28,19 @@ func TestWritePages(t *testing.T) {
 	}
 	failedProof := strings.Replace(goodStatus, `"outcome": "passed"`, `"outcome": "failed", "code": "mismatch"`, 1)
 	failedProof = strings.Replace(failedProof, `"mismatched": 0, "missing": 0`, `"mismatched": 2, "missing": 1`, 1)
-	restored := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "droppedMessages": 0 }, "lastProof"`, 1)
+	restored := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "droppedMessages": 0, "removedDevices": 1 }, "lastProof"`, 1)
+	inProgress := strings.Replace(goodStatus, `"snapshots": 14,`, `"snapshots": 14, "restoreInProgress": { "startedAt": "2026-12-06T12:55:00Z", "snapshotId": "3f9a1c0e5b7d2a4f", "pid": 4242 },`, 1)
+	alive := func(int) bool { return true }
+	dead := func(int) bool { return false }
 	pages := map[string]PageView{
-		"hub-up":       View(status(goodStatus), nil, true, Hub{State: "answering", LastTry: at.Add(-9 * time.Second)}, at),
-		"hub-down":     View(status(goodStatus), nil, true, Hub{State: "not-answering", LastTry: at.Add(-40 * time.Second)}, at),
-		"proof-failed": View(status(failedProof), nil, true, Hub{State: "answering", LastTry: at.Add(-9 * time.Second)}, at),
-		"restored":     View(status(restored), nil, true, Hub{State: "not-tried"}, at),
-		"no-status":    View(nil, ErrNoStatus, true, Hub{State: "not-checked"}, at),
+		"proof-overdue":       ViewWith(status(strings.Replace(reviewStatus, `, "links": 1`, "", 1)), nil, true, Hub{State: "answering", LastTry: at.Add(-9 * time.Second)}, at, dead),
+		"restore-running":     ViewWith(status(inProgress), nil, true, Hub{State: "not-answering", LastTry: at.Add(-20 * time.Second)}, at, alive),
+		"restore-interrupted": ViewWith(status(inProgress), nil, true, Hub{State: "not-answering", LastTry: at.Add(-20 * time.Second)}, at, dead),
+		"hub-up":              View(status(goodStatus), nil, true, Hub{State: "answering", LastTry: at.Add(-9 * time.Second)}, at),
+		"hub-down":            View(status(goodStatus), nil, true, Hub{State: "not-answering", LastTry: at.Add(-40 * time.Second)}, at),
+		"proof-failed":        View(status(failedProof), nil, true, Hub{State: "answering", LastTry: at.Add(-9 * time.Second)}, at),
+		"restored":            View(status(restored), nil, true, Hub{State: "not-tried"}, at),
+		"no-status":           View(nil, ErrNoStatus, true, Hub{State: "not-checked"}, at),
 	}
 	for name, v := range pages {
 		var b bytes.Buffer

@@ -55,6 +55,7 @@ Design + decision items D1-D5: `docs/plans/phase1-backup-restore.md`.
 - PR 2 brought up to date with review 1 (merge of origin/phase1/backup-restore): the
   recovery page reads the new status fields (proof overdue, unproven snapshots, replaced
   folders, a restore in progress or interrupted, links) and shows --recover.
+  Screenshots: 8 states (new: proof-overdue, restore-running, restore-interrupted).
 
 ### Next
 

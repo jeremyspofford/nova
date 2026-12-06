@@ -140,3 +140,65 @@ func TestOnlyGetRecovery(t *testing.T) {
 		}
 	}
 }
+
+// Review 1 of #26 added fields to the status: the page reads and says them.
+const reviewStatus = `{
+  "updatedAt": "2026-12-06T08:31:00Z",
+  "engine": "ready",
+  "schedule": { "backupAt": "03:00", "proofAt": "03:30", "timeZone": "America/New_York" },
+  "snapshots": 14,
+  "latestSnapshot": { "id": "3f9a1c0e5b7d2a4f", "time": "2026-12-06T08:00:04Z" },
+  "lastBackup": { "startedAt": "2026-12-06T08:00:00Z", "finishedAt": "2026-12-06T08:00:09Z", "outcome": "ok", "trigger": "scheduled",
+                  "snapshotId": "3f9a1c0e5b7d2a4f", "files": 412, "bytes": 2202010, "links": 1 },
+  "lastProof": { "startedAt": "2026-12-03T08:30:00Z", "finishedAt": "2026-12-03T08:30:05Z", "outcome": "passed", "snapshotId": "0a0a0a0a", "checkedFiles": 400 },
+  "provenSnapshot": { "id": "0a0a0a0a", "time": "2026-12-03T08:00:04Z", "provenAt": "2026-12-03T08:30:05Z" },
+  "unprovenSnapshots": 3,
+  "proofStaleAt": "2026-12-05T08:30:05Z",
+  "replacedFolders": [ { "source": "memory", "since": "2026-12-01T10:00:00Z" }, { "source": "chat", "since": "2026-12-01T10:00:00Z" } ]
+}`
+
+func TestNewStatusFieldsAreSaid(t *testing.T) {
+	_, body := get(t, &Page{StatusFile: write(t, reviewStatus), Now: now})
+	for _, want := range []string{
+		"Overdue: no restore-proof has passed since Thu 3 Dec, 03:30 (3 days ago)",
+		"3 newer backups not proven yet",
+		"2 folders replaced by a restore are kept",
+		"oldest since Tue 1 Dec, 05:00 (5 days ago)",
+		"deleting a memory or a message does not reach them",
+		"npm run hub:restore -- --config &lt;your hub config&gt; --remove-replaced",
+		"1 symbolic link in the backed-up folders",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if !strings.Contains(body, `data-tone="critical"`) {
+		t.Error("an overdue proof is not a notice")
+	}
+}
+
+func TestRestoreInProgressOrInterrupted(t *testing.T) {
+	inProgress := strings.Replace(goodStatus, `"snapshots": 14,`, `"snapshots": 14, "restoreInProgress": { "startedAt": "2026-12-06T12:55:00Z", "snapshotId": "3f9a1c0e5b7d2a4f", "pid": 4242 },`, 1)
+	_, body := get(t, &Page{StatusFile: write(t, inProgress), Now: now, PidAlive: func(pid int) bool { return pid == 4242 }})
+	if !strings.Contains(body, "A restore is running (since Sun 6 Dec, 07:55)") || !strings.Contains(body, "In progress") {
+		t.Error("a running restore is not said")
+	}
+	_, body = get(t, &Page{StatusFile: write(t, inProgress), Now: now, PidAlive: func(int) bool { return false }})
+	for _, want := range []string{"A restore was interrupted", "The hub does not start until", "npm run hub:restore -- --config &lt;your hub config&gt; --recover", "Interrupted"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("an interrupted restore: page lacks %q", want)
+		}
+	}
+	rolledBack := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "failed", "code": "interrupted", "snapshotId": "3f9a1c0e5b7d2a4f" }, "lastProof"`, 1)
+	_, body = get(t, &Page{StatusFile: write(t, rolledBack), Now: now})
+	if !strings.Contains(body, "Interrupted, then put back as it was") {
+		t.Error("a recovered restore is not said")
+	}
+	done := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "code": "unverified-files", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "droppedMessages": 2, "removedDevices": 1, "unverified": 3 }, "lastProof"`, 1)
+	_, body = get(t, &Page{StatusFile: write(t, done), Now: now})
+	for _, want := range []string{"1 memory deleted since stays deleted", "2 messages deleted since were left out", "1 machine unpaired since stays unpaired", "3 files restored unchecked (--accept-unverified)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a done restore: page lacks %q", want)
+		}
+	}
+}
