@@ -12,6 +12,10 @@
 //   request auth     -> DenyAllRequestAuth, or DevTokenRequestAuth with --dev-auth
 //                       (a random token per start, in <dataDir>/dev-auth-token, 0600)
 //                       (Authentik, #27, will be wired here behind the same port)
+//   agent runtime    -> core/agents (AgentRuntime), data in <dataDir>/agents, with the
+//                       workers and workspace provider given to buildHub (none yet in
+//                       production: LLM seat workers and a worktree provider arrive as
+//                       adapters; agents-demo.dev.ts registers the demo count-files-worker.dev.ts)
 //   memory           -> core/memory FileMemoryStore on config.memory.root, with the
 //                       grep index (vector and Graphiti indexes join the indexes map)
 
@@ -19,13 +23,17 @@ import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
+import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
+import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
 import { DenyAllRequestAuth, DevTokenRequestAuth, isLoopback } from "../auth.ts";
 import { InProcessEventBus } from "../event-bus.ts";
 import { FileDeviceRegistry } from "../../devices/registry.ts";
 import { deviceValidators } from "@nova/shared/device-validator";
 import { validateEvent } from "@nova/shared/event-validator";
+import { validateRun } from "@nova/shared/run-validator";
+import { AgentRuntime } from "../../agents/runtime.ts";
 import { createHubServer } from "../server.ts";
 import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
@@ -37,6 +45,10 @@ export interface BuildOptions {
   devAuth?: boolean;
   version?: string;
   log?: (line: string) => void;
+  /** Background-agent workers to register. */
+  workers?: AgentWorker[];
+  /** Isolation for workers that require a workspace; without one they are refused. */
+  workspaces?: WorkspaceProviderPort;
   /**
    * Called once with the dev sign-in token and the file it was written to,
    * so the caller can show it to the person who started the hub. The token
@@ -57,6 +69,7 @@ export interface Hub {
   readonly bus: InProcessEventBus;
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
+  readonly agents: AgentRuntime;
   readonly memory: FileMemoryStore;
   readonly devices: FileDeviceRegistry;
   /** The dev sign-in token, when --dev-auth is on. */
@@ -102,6 +115,23 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log: (l) => log(`service-manager: ${l}`),
   });
 
+  const agents = await AgentRuntime.open({
+    dataDir: join(config.dataDir, "agents"),
+    bus,
+    workers: options.workers ?? [],
+    machines: config.agents.machines,
+    seats: config.agents.seats,
+    providerLimits: config.agents.providerLimits,
+    pacing: {
+      dailyBackgroundCents: config.agents.dailyBackgroundBudgetCents,
+      overCap: config.agents.overCap,
+      ...(config.agents.timeZone ? { timeZone: config.agents.timeZone } : {}),
+    },
+    ...(options.workspaces ? { workspaces: options.workspaces } : {}),
+    validateRun,
+    log: (l) => log(`agents: ${l}`),
+  });
+
   const devices = await FileDeviceRegistry.open({
     dataDir: config.dataDir,
     bus,
@@ -130,9 +160,10 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     services: manager,
     auth,
     bus,
+    agents,
     memory,
     devices,
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, devices },
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, memory, agents, devices },
     version: options.version ?? "0.0.0",
     publicHosts: config.listen.publicHosts,
     allowedOrigins: config.allowedOrigins,
@@ -144,6 +175,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     bus,
     manager,
     runtime,
+    agents,
     memory,
     devices,
     ...(devToken !== undefined ? { devToken } : {}),
@@ -163,6 +195,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
+      await agents.close();
       // Changes in progress finish (an update's health gate is cut short) before
       // the runtime stops everything, so no process starts after close().
       devices.close();

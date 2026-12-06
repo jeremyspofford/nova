@@ -23,6 +23,10 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `POST /api/services/:id/update` | stage, health-check, promote or roll back; body: the new manifest |
 | `POST /api/services/:id/rollback` | one-click rollback to the previous version |
 | `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
+| `GET /api/agents?status=running,queued` | background agent runs in the caller's namespaces: `RunView[]` (run, worker, what it is doing, elapsed ms, spend) |
+| `GET /api/agents/:id` | one run (404 when outside the caller's namespaces) |
+| `POST /api/agents/:id/pause` / `resume` / `stop` | owner pause (subagents too) / undo it / cancel (subagents too); the owner only (403 for any other principal) |
+| `POST /api/agents/:id/answer` | answer a parked run; body `{ "answer": "..." }`; the owner only (403 for any other principal) |
 | `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
 | `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
 | `GET /api/pairings/:id` | owner: one pairing, with the claimed key's fingerprint to compare |
@@ -31,6 +35,13 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `GET /api/devices` | owner: every paired device (`DeviceRecord`): presence computed when read, health computed by the hub from the report's checks, and the last report (marked `stale` while offline) |
 | `GET /api/devices/:id` | owner |
 | `POST /api/devices/:id/unpair` | owner: the device's key is refused from now on |
+
+Spawning is not an API route yet: sessions, the scheduler and the proactive
+loop spawn in code through `AgentRuntimePort`. See `core/agents/README.md`.
+
+```sh
+npm run hub:agents-demo -- --spawn 3   # DEV ONLY: hub + a demo "count-files" worker, 3 runs
+```
 
 ### Device routes (novad)
 

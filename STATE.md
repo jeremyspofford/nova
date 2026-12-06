@@ -4,9 +4,191 @@ Updated: 2026-12-06
 
 ## Current milestone
 
+Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime`
+(PR #6, now on main: #4 merged), worktree `.worktrees/p1-4-agents`.
+origin/main (through #18: novad + device events, base-events 2.0.0) merged in
+2026-12-06; the agent events then land as base-events 3.0.0. origin/main at
+487ebce (#5 memory files) merged in 2026-12-06 too: memory and agents sit side
+by side in the hub (routes, config, components, /health).
+
+### Phase 1 item 4: NOT done yet: runtime + API done, Activity view pending
+
+Item 4 is done only when the console's Activity view lands (spec 15). What
+is done on this branch: the runtime and its hub API. Pending: the Activity
+view in the console (PR #8 line), which reads `GET /api/agents`.
+
+- Contracts: `ports/agent-runtime.port` 1.0.0, `ports/agent-worker.port` 1.0.0,
+  `ports/workspace-provider.port` 1.0.0, `schemas/run` 1.0.0 -> 2.0.0
+  (optional `progress`, `pauseReason`; each status carries exactly its own
+  fields; spawner, machine and seat are identifiers; ADR 0003). The agent events (`agent.status-changed`,
+  `agent.parked`, `agent.handoff`) are core events in the `BaseEvent` union
+  (`events/base-events` -> 3.0.0, ADR 0002; main's 2.0.0 is the device
+  events of ADR 0004, so this branch's further breaking change takes 3.0.0), so the bus knows their
+  schemas and fails closed on anything else (ADR 0001). The separate
+  `events/agent-events` module is gone.
+- `core/agents/`: runtime (spawn/list/pause/resume/stop/answer, handoff,
+  limits per machine/seat/provider, budget envelopes, $10/day pacing,
+  preemption leases, workspace isolation hook, inherited authority, parking,
+  file checkpoints + restart resume, seat usage-limit migration).
+- `packages/shared/src/run-validator.ts`. A subagent's `agent.spawned` carries
+  its `parentRunId`; a run's question exists only while it is parked.
+- Hub: composition root builds the runtime (`agents` config section);
+  `GET /api/agents`, `GET /api/agents/:id`, `POST .../pause|resume|stop|answer`.
+  Dev demo: `npm run hub:agents-demo -- --spawn 3`.
+- PR #6 review fixes (2026-12-06): spend from an abandoned worker call is
+  always charged (drained for its spend only, `abortDrainMs`); limits apply
+  between steps (the crossing step is kept); coordinators get an outcome only
+  with a slot; handoffs at least once (owed marker in the run record, handed
+  to the next subscriber, also after a crash); spend written once in the run
+  record (pacing rebuilt from records, `pacing.json` gone; subagent share
+  replayed at open); retention (`retainFinishedMs`, default 30 days);
+  children indexed; no owner text in logs; `?status=` validated.
+- PR #6 second review fixes (2026-12-06): every awaitSubagent outcome is
+  resolved by the pump with a slot held (also a finished subagent's, in a
+  race); config drift (removed machine/seat) never stops open(), the run
+  waits with `RunView.waiting.code`; a checkpoint commits with the run record
+  write (`checkpoints/<id>.<seq>.json`, uncommitted ones dropped at open);
+  `SubagentRequest.key` makes spawns idempotent per coordinator; handoff
+  retries on the live subscription (`handoffRetry`); interactive leases expire
+  (`interactiveLeaseMs`, `renew()`) and refuse unknown ids; runtime failures
+  (workspace acquire throwing, a write failing) go to health, never unhandled;
+  an unreadable checkpoint parks the run; pruned coordinators leave the child
+  index; the demo logs no run text.
+- PR #6 third review fixes (2026-12-06): a failed disk write never strands a
+  run: state changes are written before the worker is touched (a failed one
+  changes nothing), every port method returns `unavailable` instead of
+  throwing (HTTP 503), a step that could not be recorded abandons its call
+  and queues the run from its last committed checkpoint, the pump rewrites
+  unwritten records and redoes cut-short stops/pauses/preemptions, and
+  health stays degraded (with the code) until all of that went through and
+  the disk takes a probe write. An abandoned call keeps its slot (a hold)
+  until it has drained (at most `abortDrainMs`). Handoffs are marked taken
+  by sequence number. A coordinator's step without a slot waits for the
+  slot. `maxDurationSeconds` counts running time only (`runningMs`). A
+  runtime write error is never recorded as the worker failing.
+- PR #6 fourth review fixes (2026-12-06): one run never has two calls of
+  worker.run() at work: a run holds its abandoned call (`Live.previous`)
+  until the worker's call has really ended, also past `abortDrainMs` (the
+  machine/seat slot is still freed at `abortDrainMs`; documented in the
+  port); pause+resume, preempt+end and a failed-write re-queue all wait. A
+  worker's raw exception is recorded by class only (no message reaches
+  `GET /api/agents/:id`). `POST /api/agents/:id/pause|resume|stop|answer`
+  are owner-only (403 otherwise); reading stays namespace-scoped. A slotless
+  coordinator's spend counts toward its envelope and the daily cap when it
+  is reported. `writeJsonAtomic` fsyncs the directory after the rename.
+  `#blocker` no longer mutates the run; the seat/machine are written with
+  the start.
+- PR #6 fifth review fixes (2026-12-06): a coordinator holds no slot while
+  any awaitSubagent is pending (Promise.all fan-out no longer deadlocks on
+  one slot, one shared seat, or after a restart mid-fan-out); outcomes that
+  leave other waits pending are handed over slotless, the last one and any
+  slotless step only with a slot back. A finished run's workspace is
+  released once its last call has ended (`workspaceReleased` in the record;
+  failures degrade health and are retried, also after a crash; retention
+  waits for it). Every run record is validated before it is written
+  (`RunFiles` takes `validateRun`); one that fails is a runtime bug: the run
+  fails with invalid-input, the disk is not blamed. `progress` is clamped to
+  1024 (an empty note with a long goal). A non-JSON checkpoint state fails
+  the run with invalid-input. `#storageFault` always drains the call. Late
+  spend after `close()` returned is not written (logged `after-close`). The
+  demo worker's summary has no path. Port docs (comments only):
+  awaitSubagent slot rule, runtime releases workspaces, release() keeps
+  changes nobody took.
+- PR #6 sixth review fixes (2026-12-06): `close()` waits, at most
+  `abortDrainMs` in all, for every call in flight (`#inflight`) and every
+  drain, so a mid-step run's final spend is written; later spend is dropped
+  (`after-close`). `RunFiles.seal()` after close: no write of any kind.
+  A lease returned after close is not written; released only if the run had
+  finished. Worker and workspace-provider errors keep code + fixed summary +
+  fixed-set/numeric details only (`foreignError`). Workspace `purpose` is
+  `agent run <id>`. A run holding a workspace is pinned to its machine.
+  Contract check `checkReleaseKeepsChanges` + broken provider.
+- PR #6 seventh review fixes (2026-12-06): workers make their seat/machine
+  calls themselves (ctx has no seat client), so option (b): new
+  `WorkContext.resumeWork()` (agent-worker port, still 1.0.0, snapshot
+  regenerated) resolves once the run holds its slot again, also while waits
+  are pending; the slot is kept to the next step / awaitSubagent on a
+  pending child, then given up while waits are pending. Spend reported
+  slotless without resuming is charged, then fails the run (invalid-input,
+  `/spentCents`). Resumed + stopped/paused/preempted keeps the slot as a
+  hold. Contract check `checkRaceThenWork` + broken runtime (resumeWork that
+  does not wait). Workspace release: at least once (ports + README say so);
+  `close()` waits for a release in flight and records it. `doing` follows
+  the slot state. `foreignError` checks each kept detail against
+  ERROR_DETAIL_RULES and removes fromWire's defaults.
+- PR #6 eighth review fixes (2026-12-06): main (487ebce, #5 memory) merged in
+  first. Blocking: after Promise.race + resumeWork(), `await` on the ORIGINAL
+  pending promise held the only slot forever (also Promise.all after the
+  race, shared seat, across a restart). `resumeWork()` is gone; the slot is
+  scoped: `WorkContext.withSlot(fn)` runs fn holding the slot and gives it
+  back when fn settles; while waits are pending the run holds a slot ONLY
+  inside callbacks (Live.slotHolders), so no await order outside one can
+  hold it. Spend from a slotless step is legitimate when a withSlot()
+  callback ran since the previous step (finding 3); none since = still
+  invalid-input. Stall detection: a running coordinator holding its slot
+  with waits pending while its own subagents are queued on that slot for
+  `stallAfterMs` (default 10 min) -> health degraded "coordinator-stall", a
+  log line, `doing` "stalled: ...". `doing` also says "waiting for a free
+  slot" when the last outcome is ready but the slot is taken, and "waiting
+  for N subagent(s) before its next step" when a yielded step waits.
+  Known limit (finding 4, documented in the worker port): free work done
+  outside withSlot() while waits are pending is invisible to the runtime.
+  Contract: `checkRaceThenWait` (one-slot P3, Promise.all after race, shared
+  seat, restart mid-pattern) + 3 broken runtimes (withSlot that does not
+  wait, slot kept after the callback, outcome lost across a restart); the
+  worker suite's withSlot stub records calls (callbacks still running at
+  the end, calls after abort) + 2 broken workers. `tests/agents/review8.test.ts`
+  ports the reviewer's probes and fuzz (FUZZ_SEEDS, default 6; 60 run locally).
+- PR #6 ninth review fixes (2026-12-06): (1, blocking) spend is earned when
+  the run held its slot at ANY time since its previous step (`slotWorked`
+  set wherever an active run gives its slot up: awaitSubagent,
+  releaseIdleSlot; reset when the worker is pulled, at #start and
+  #deactivate): A1 (plan, spawn, race, checkpoint with the spend) and A2
+  (spawn, awaitSubagent not awaited, spend) succeed. Consequence: every call
+  resumes holding its slot, so the invalid-input path is a backstop; paid
+  work outside withSlot after a race is charged, not failed (known limit in
+  the worker port; review7/review8 tests updated). (2, blocking)
+  coordinator-stall only when awaitSubagent() is CALLED inside a withSlot()
+  callback (AsyncLocalStorage scope) on a subagent queued for a slot the
+  run holds; a long withSlot() call is plain work (`doing` "working; N
+  subagent(s) wait for a slot"). (4) a run's withSlot() callbacks run one at
+  a time (FIFO, slot handed straight to the next); nested calls run at once
+  on the same slot. (5) a queued run keeps every slot reason over all its
+  eligible seats (`Live.blockedBy`); the stall check matches any.
+  Contract: `checkSpendBeforeWait` (A1/A2) + broken runtime (the eighth
+  review's rule). `tests/agents/review9.test.ts` (10).
+- Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
+  `durability.test.ts` (9), `recovery.test.ts` (16), `disk.test.ts` (10,
+  third review: read-only runs/ repros, port Results, live work and budget
+  stops under a failing disk, slot holds, handoff seq, slotless steps,
+  running time), `review4.test.ts` (9, fourth review), `review5.test.ts` (11,
+  fifth review), `review6.test.ts` (18, sixth review), `review7.test.ts` (11, seventh
+  review), `review8.test.ts` (8 + 6 fuzz seeds, eighth review), `review9.test.ts` (10, ninth review), `run-files.test.ts`
+  (4, directory fsync), `crash.test.ts` (2:
+  a crash after every write, spend exact, no duplicate subagent), API e2e,
+  `tests/contract/agent-runtime/` (runtime port suite, 16 incl. "no run
+  running without a worker, also when writes fail", "one run never has
+  two calls of run() at work", "Promise.all fan-out never deadlocks" and
+  "workspaces released once the last call ended", "Promise.race then
+  work inside withSlot" and "race, work, wait again never deadlocks", + 11 broken runtimes), `tests/contract/agent-worker/` (worker port suite on
+  count-files, counter, paidCalls, fakeSeatWorker + broken workers),
+  workspace-provider contract suite (+ 4 bad providers). SIGKILL harness
+  (reviewer's, keys added): 80/80 trials exact spend, no duplicate. Live demo done (list, pause, stop, restart resumes from
+  checkpoint 3 of 6 and finishes; owner pause survives restart).
+
+### Phase 1 item 4: next
+
+- Console Activity view (closes item 4). LLM seat workers (Track B adapters
+  behind `agent-worker.port`, each runs `tests/contract/agent-worker/`), a git
+  worktree `WorkspaceProvider` adapter, spawn from sessions/scheduler.
+- Owner questions from this milestone: see "Blockers / owner items" (4-11).
+
+## Previous milestone
+
 Phase 1 item 2 (part) — memory as files + journal + retrieval (grep; vector comes
-with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
-(PR #5, base `main`; #4 is merged), worktree `.worktrees/p1-2-memory`.
+with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`,
+PR #5 MERGED to main as 487ebce (2026-12-06), merged into this branch the same
+day. Its record (done, owner questions, review fixes) follows "Merged to main".
 
 ## Merged to main
 
@@ -14,8 +196,13 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
 - #2 phase0/contracts-scaffolding — merge commit ed5d79e. Includes ADR 0001
   "Unknown event types fail closed" (`contracts/events/known.ts`), closed
   per-code error details, content-free event payloads.
+- #3 phase0/design-system — 7e0b651. #13 docs/pwa-interim — ec3a76d.
+- #4 phase0/hub-skeleton — 4a21837.
+- #16 phase1/novad — 3ff6a54 (device pairing, device events, ADR 0004,
+  base-events 2.0.0). #18 fix/novad-e2e-health-event — b3b657b.
+- #5 phase1/memory-files — 487ebce (memory files, journal, grep retrieval).
 
-### Done in this milestone
+### #5 memory files: done
 
 - Contracts: `ports/memory.port` 1.0.0, `ports/memory-index.port` 1.0.0 (+ snapshots).
 - Suites: `tests/contract/memory/`, `tests/contract/memory-index/` (rebuild equivalence,
@@ -27,7 +214,7 @@ with the embedding seam; Syncthing sync later). Branch `phase1/memory-files`
 - Hub: `/api/memory` routes, `memory` config (root, device), memory in `/health`.
 - Live demo done (write, search, hand edit, delete, journal).
 
-### Owner questions from this milestone (conservative reading in code)
+### #5 owner questions (conservative reading in code)
 
 1. Journal vs real deletion: RULED 2026-12-06 ("Journal holds no text"), ADR 0001.
    Journal lines carry `kind` + `ref`, never content; content lives in its own
@@ -197,8 +384,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #3 phase0/design-system -> main. Graphite; Codex findings fixed + replied.
 - #4 phase0/hub-skeleton -> main. Hub, Service Manager, process runtime. Authentik/Uptime Kuma handed to Track B. main (ed5d79e) merged in.
-- #5 phase1/memory-files -> main. Memory as files, journal, grep retrieval. Review 7 (2 blockers + 3) fixed and pushed; awaiting re-review.
-- #6 phase1/agent-runtime (on #4). Background agent runtime.
+- #6 phase1/agent-runtime -> main. Background agent runtime. main (487ebce, through #5) merged in 2026-12-06; review 8 fixed (scoped withSlot slot, stall detection) and pushed; awaiting re-review.
+- #5 phase1/memory-files: MERGED (487ebce).
 - #7 phase1/chat-core (on #5). LLM provider port, seat picker, chat sessions.
 - #8 phase1/console (on #7, merges #3). Console chat UI.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
@@ -225,6 +412,26 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 - Decision items raised 2026-12-05: approval-tier rulebook location, unsigned packages policy, where skill permissions live, deletion tombstone; variant pick for #3.
 - Docker: working since 2026-12-06 (docker 29.6.1, Compose v5.3.0).
 - Go not installed — needed for novad (Phase 1 item 1).
+  4. Agent runs carry ONE namespace (schemas/run); "inherits namespaces" read as: the run's
+     namespace equals or lies below one of the spawner's.
+  5. Daily pacing past the cap: default "defer" (new runs wait; running runs pause until the
+     next day); "refuse" is configurable. Day = calendar day in a configured time zone.
+  6. A subagent's budget is reserved out of its coordinator's remaining envelope; its spend
+     is charged to the coordinator when it finishes.
+  7. A coordinator finishing (any outcome) cancels its unfinished subagents; owner pause/stop
+     cascade to subagents.
+  8. Seat usage limit with no other eligible seat: parks with a question (per the brief);
+     auto-resume after the seat's retry time could replace the question.
+  9. Workspace leases ARE released when a run finishes and its last call has ended (changed
+     in the fifth PR #6 review; retention waits for the release). The workspace port says
+     release() keeps changes nobody took, so the Runs engine #19 accept/reject still decides
+     what happens to them. A run holding a workspace stays on its machine until it is
+     released (sixth review). Default max concurrent per machine = 4.
+  12. Handoffs are at-least-once (a handler may see one twice; dedupe by runId + kind). A result
+     whose own spend crosses the run's envelope or the daily cap is kept (succeeds); the limit
+     applies from the next step.
+  10. maxDurationSeconds counts running time only (not queued, paused, parked, or hub down); changed in the third PR #6 review.
+  11. No limit on concurrent idle-loop runs (spec says "the" idle loop; not enforced).
 
 ## Phase 1 item 1 — novad + pairing + mesh (branch `phase1/novad`, worktree `.worktrees/p1-1-novad`)
 
@@ -234,7 +441,7 @@ Done:
 - Contracts: `schemas/device` 1.0.0, `schemas/pairing` 1.0.0, `ports/device-registry.port` 1.0.0
   (pairing, signed device requests, presence, peers); `events/base-events` 2.0.0 with five
   content-free device events (ADR 0004; #6 also bumps base-events: whichever merges second
-  regenerates and takes 3.0.0). Cross-language vectors: `tests/fixtures/device-identity/vectors.json`.
+  regenerates and takes 3.0.0; done: #6 merged main in 2026-12-06 and took 3.0.0). Cross-language vectors: `tests/fixtures/device-identity/vectors.json`.
 - Contract suite `tests/contract/device-registry/` (14 cases + restart case), run against
   `core/devices/registry.ts` (FileDeviceRegistry: 0600 JSON, code digests only until claimed,
   5 wrong codes cancel open pairings, replay/skew checks, offline sweep).

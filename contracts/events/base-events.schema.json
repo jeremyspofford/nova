@@ -2,13 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nova.invalid/contracts/events/base-events.schema.json",
   "title": "BaseEvent",
-  "description": "The first events the hub needs: service health status, background agent lifecycle, memory writes and deletes, device pairing and presence. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
+  "description": "The core events: service health status, background agent lifecycle (spawned, status changes, parked on a question, handoff, finished), memory writes and deletes, device pairing and presence. Each is an EventEnvelope with a fixed type and a closed payload. Payloads carry identifiers, never the owner's text (ADR 0001): agent events point at the run record, memory events at the memory, and deleting the run or memory deletes the text.",
   "oneOf": [
     { "$ref": "#/$defs/ServiceHealthChangedEvent" },
     { "$ref": "#/$defs/AgentSpawnedEvent" },
     { "$ref": "#/$defs/AgentFinishedEvent" },
     { "$ref": "#/$defs/MemoryWrittenEvent" },
     { "$ref": "#/$defs/MemoryDeletedEvent" },
+    { "$ref": "#/$defs/AgentStatusChangedEvent" },
+    { "$ref": "#/$defs/AgentParkedEvent" },
+    { "$ref": "#/$defs/AgentHandoffEvent" },
     { "$ref": "#/$defs/DevicePairingClaimedEvent" },
     { "$ref": "#/$defs/DevicePairedEvent" },
     { "$ref": "#/$defs/DeviceUnpairedEvent" },
@@ -206,6 +209,219 @@
       "properties": {
         "type": { "const": "memory.deleted" },
         "payload": { "$ref": "#/$defs/MemoryDeletedPayload" }
+      }
+    },
+    "AgentStatusChangedPayload": {
+      "title": "AgentStatusChangedPayload",
+      "description": "A run moved between states (started, paused, preempted, paced, resumed, migrated to another seat). Finishing is agent.finished. No plain-words reason: the runtime logs it, and the Activity view reads what the run is doing from the run.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId",
+        "previous",
+        "current"
+      ],
+      "properties": {
+        "runId": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
+        },
+        "previous": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunStatus"
+        },
+        "current": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunStatus"
+        },
+        "pauseReason": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "preempted",
+            "paced"
+          ]
+        },
+        "machine": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "Machine id the run is on."
+        },
+        "seat": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "Seat id the run uses."
+        }
+      }
+    },
+    "AgentParkedPayload": {
+      "title": "AgentParkedPayload",
+      "description": "A run needs an answer only the owner can give. It waits (parked) until answered; it never guesses. The question is in the run record (parkedQuestion), not here.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId",
+        "spawnedBy"
+      ],
+      "properties": {
+        "runId": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
+        },
+        "spawnedBy": {
+          "$ref": "../schemas/run.schema.json#/properties/spawnedBy"
+        }
+      }
+    },
+    "AgentHandoffPayload": {
+      "title": "AgentHandoffPayload",
+      "description": "Delivered to whatever spawned the run (spawn and forget: no polling). 'finished' carries the outcome by status, spend and, for a failed run, the error code; 'parked' says the run waits for the owner. The summary, the question and the full error are read from the run record through runId.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runId",
+        "to",
+        "kind"
+      ],
+      "properties": {
+        "runId": {
+          "$ref": "../schemas/run.schema.json#/$defs/RunId"
+        },
+        "to": {
+          "$ref": "../schemas/run.schema.json#/properties/spawnedBy"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "finished",
+            "parked"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "spentCents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "$ref": "#/$defs/AgentFinishedPayload/properties/error"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A failed run hands off its error code.",
+          "properties": {
+            "kind": {
+              "const": "finished"
+            },
+            "status": {
+              "const": "failed"
+            }
+          },
+          "required": [
+            "status",
+            "spentCents",
+            "error"
+          ]
+        },
+        {
+          "description": "A run that did not fail has no error.",
+          "properties": {
+            "kind": {
+              "const": "finished"
+            },
+            "status": {
+              "enum": [
+                "succeeded",
+                "cancelled"
+              ]
+            },
+            "error": false
+          },
+          "required": [
+            "status",
+            "spentCents"
+          ]
+        },
+        {
+          "description": "A parked run: no outcome yet.",
+          "properties": {
+            "kind": {
+              "const": "parked"
+            },
+            "status": false,
+            "error": false
+          }
+        }
+      ]
+    },
+    "AgentStatusChangedEvent": {
+      "title": "AgentStatusChangedEvent",
+      "allOf": [
+        {
+          "$ref": "envelope.schema.json"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "type": {
+          "const": "agent.status-changed"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentStatusChangedPayload"
+        }
+      }
+    },
+    "AgentParkedEvent": {
+      "title": "AgentParkedEvent",
+      "allOf": [
+        {
+          "$ref": "envelope.schema.json"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "type": {
+          "const": "agent.parked"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentParkedPayload"
+        }
+      }
+    },
+    "AgentHandoffEvent": {
+      "title": "AgentHandoffEvent",
+      "allOf": [
+        {
+          "$ref": "envelope.schema.json"
+        }
+      ],
+      "type": "object",
+      "required": [
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "type": {
+          "const": "agent.handoff"
+        },
+        "payload": {
+          "$ref": "#/$defs/AgentHandoffPayload"
+        }
       }
     },
     "DevicePairingClaimedEvent": {
