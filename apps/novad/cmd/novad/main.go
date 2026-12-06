@@ -159,7 +159,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				fmt.Fprintf(stderr, "novad run: %v\n", err)
 				return exitFailed
 			}
-			a.Seats = &seats.Runner{Config: cfg, Host: seats.ProcessHost{}, Log: logf}
+			// The CLI's version check and sign-in probe run in a folder of novad's
+			// own (0700), never in a shared one such as /tmp.
+			probeDir, err := filepath.Abs(filepath.Join(*stateDir, "cli-probe"))
+			if err != nil {
+				fmt.Fprintf(stderr, "novad run: %v\n", err)
+				return exitFailed
+			}
+			a.Seats = &seats.Runner{Config: cfg, Host: seats.ProcessHost{}, Log: logf, ProbeDir: probeDir}
 		}
 		logf("running as %s (%s), hub %s", st.DeviceID, st.Name, st.HubURL)
 		err = a.Run(ctx)

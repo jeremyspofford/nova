@@ -170,11 +170,7 @@ func (a *Agent) seatPoll(ctx context.Context) {
 				return
 			}
 			failures++
-			wait := backoff(failures)
-			var he *hubclient.HubError
-			if errors.As(err, &he) && he.Status == 404 {
-				wait = time.Minute // a hub without seat driving
-			}
+			wait := pollRetryWait(err, failures)
 			if failures == 1 || failures%10 == 0 {
 				a.Log("seats: poll failed: %v (retrying in %s)", err, wait)
 			}
@@ -189,6 +185,18 @@ func (a *Agent) seatPoll(ctx context.Context) {
 			a.Seats.Handle(ctx, c)
 		}
 	}
+}
+
+// pollRetryWait is how long to wait after a failed poll. A 404 signed by the
+// paired hub is a hub without seat driving: a minute. Anything else,
+// including an unsigned 404 (anyone on the path can forge one), backs off as
+// a transient failure.
+func pollRetryWait(err error, failures int) time.Duration {
+	var he *hubclient.HubError
+	if errors.As(err, &he) && he.Signed && he.Status == 404 {
+		return time.Minute
+	}
+	return backoff(failures)
 }
 
 // validCommands is the hub's commands that fit SeatCommand (at most 64);
@@ -217,11 +225,14 @@ func (a *Agent) postEvents(ctx context.Context, req seats.EventsRequest, res *se
 	return a.Hub.SeatEvents(ctx, a.Key, a.State.DeviceID, req, res)
 }
 
-// refused: the hub refused the batch itself (a 4xx that is not about
-// authentication or rate): sending it again cannot help.
+// refused: the paired hub refused the batch itself (a 4xx, signed with the
+// pinned hub key, that is not about authentication or rate): sending it again
+// cannot help. An unsigned refusal may not come from the hub (over plain HTTP
+// anyone on the path can forge one), so it never ends a turn: the batch is
+// sent again with back-off, like any transient failure.
 func refused(err error) (*hubclient.HubError, bool) {
 	var he *hubclient.HubError
-	if errors.As(err, &he) && he.Status >= 400 && he.Status < 500 && he.Status != 401 && he.Status != 429 {
+	if errors.As(err, &he) && he.Signed && he.Status >= 400 && he.Status < 500 && he.Status != 401 && he.Status != 429 {
 		return he, true
 	}
 	return nil, false
