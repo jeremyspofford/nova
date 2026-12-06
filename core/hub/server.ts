@@ -9,15 +9,24 @@
 //   POST /api/services/:id/rollback    one-click rollback to the previous version
 //   GET  /api/events[?types=a.b,c.*]   server-sent events from the event bus,
 //                                      limited to the caller's namespaces
+//   GET  /api/agents[?status=a,b]      background agent runs (RunView[]) in the caller's namespaces
+//   GET  /api/agents/:id               one run
+//   POST /api/agents/:id/pause         owner pause (subagents too)
+//   POST /api/agents/:id/resume        undo an owner pause
+//   POST /api/agents/:id/stop          cancel (subagents too)
+//   POST /api/agents/:id/answer        answer a parked run; body { "answer": "..." }
 //
 // Errors are the shared taxonomy's wire form: { "error": { code, message, retryable, details? } }.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { NovaInvalidInputError, type NovaError } from "@nova/contracts/errors/errors";
+import { NovaInvalidInputError, NovaNotFoundError, type NovaError } from "@nova/contracts/errors/errors";
+import type { AgentRuntimePort } from "@nova/contracts/ports/agent-runtime.port";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
 import type { HealthStatus, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { RunStatus } from "@nova/contracts/schemas/run";
+import { namespaceMatches } from "./event-bus.ts";
 
 export interface HealthReporter {
   health(): Promise<ServiceHealth>;
@@ -25,6 +34,8 @@ export interface HealthReporter {
 
 export interface HubServerOptions {
   services: ServiceManagerPort;
+  /** Background agents; absent means the /api/agents routes answer 404. */
+  agents?: AgentRuntimePort;
   auth: RequestAuthPort;
   bus: EventBusPort;
   /** Hub parts reported under "components" in /health (runtime, bus, service manager, auth, ...). */
@@ -86,7 +97,7 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
     if (size > limit) throw new HttpError(413, new NovaInvalidInputError(`request body is larger than ${limit} bytes`));
     chunks.push(chunk as Buffer);
   }
-  if (size === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected a JSON manifest"));
+  if (size === 0) throw new HttpError(400, new NovaInvalidInputError("request body is empty; expected JSON"));
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
@@ -148,6 +159,39 @@ export function createHubServer(options: HubServerOptions): Server {
     });
   }
 
+  async function agentsRoute(
+    req: IncomingMessage, res: ServerResponse, url: URL, method: string, parts: string[], principal: Principal, agents: AgentRuntimePort,
+  ): Promise<void> {
+    const id = parts[2];
+    const action = parts[3];
+    if (parts.length === 2 && method === "GET") {
+      const statusParam = url.searchParams.get("status");
+      const statuses = statusParam ? (statusParam.split(",").map((s) => s.trim()).filter(Boolean) as RunStatus[]) : undefined;
+      const r = await agents.list({ namespaces: principal.namespaces, ...(statuses ? { statuses } : {}) });
+      return r.ok ? send(res, 200, { agents: r.value }) : sendError(res, r.error);
+    }
+    if (id === undefined) return send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
+    // A run outside the caller's namespaces does not exist, as far as the caller can tell.
+    const found = await agents.get(id);
+    if (!found.ok || !namespaceMatches(found.value.run.namespace, principal.namespaces)) {
+      return sendError(res, found.ok ? new NovaNotFoundError(`no run "${id}"`) : found.error);
+    }
+    if (parts.length === 3 && method === "GET") return send(res, 200, found.value);
+    if (parts.length === 4 && method === "POST" && (action === "pause" || action === "resume" || action === "stop")) {
+      const r = await agents[action](id);
+      if (r.ok && r.value.status !== found.value.run.status) log(`${principal.id} ${action === "stop" ? "stopped" : `${action}d`} run ${id}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    if (parts.length === 4 && method === "POST" && action === "answer") {
+      const body = (await readJson(req, maxBody)) as { answer?: unknown };
+      if (typeof body?.answer !== "string") return sendError(res, new NovaInvalidInputError('body must be { "answer": "..." }'));
+      const r = await agents.answer(id, body.answer);
+      if (r.ok) log(`${principal.id} answered run ${id}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
+    send(res, 404, { error: { code: "not-found", message: `no route for ${method} ${url.pathname}`, retryable: false } });
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://hub.invalid");
     const method = req.method ?? "GET";
@@ -166,6 +210,7 @@ export function createHubServer(options: HubServerOptions): Server {
 
     if (url.pathname === "/health" && method === "GET") return health(res);
     if (parts[0] === "api" && parts[1] === "events" && parts.length === 2 && method === "GET") return events(req, res, url, principal);
+    if (parts[0] === "api" && parts[1] === "agents" && options.agents) return agentsRoute(req, res, url, method, parts, principal, options.agents);
     if (parts[0] === "api" && parts[1] === "services") {
       const id = parts[2];
       const action = parts[3];

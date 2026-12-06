@@ -4,9 +4,41 @@ Updated: 2026-12-05
 
 ## Current milestone
 
+Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime`
+(stacked on `phase0/hub-skeleton`), worktree `.worktrees/p1-4-agents`. Built by
+a subagent; committed, not pushed, no PR yet.
+
+### Phase 1 item 4: done
+
+- Contracts: `ports/agent-runtime.port` 1.0.0, `ports/agent-worker.port` 1.0.0,
+  `ports/workspace-provider.port` 1.0.0, `events/agent-events` 1.0.0
+  (`agent.status-changed`, `agent.parked`, `agent.handoff`), `schemas/run`
+  1.0.0 -> 1.1.0 (optional `progress`, `pauseReason`). Semver check vs
+  `phase0/hub-skeleton`: ok (all additive).
+- `core/agents/`: runtime (spawn/list/pause/resume/stop/answer, handoff,
+  limits per machine/seat/provider, budget envelopes, $10/day pacing,
+  preemption leases, workspace isolation hook, inherited authority, parking,
+  file checkpoints + restart resume, seat usage-limit migration).
+- `packages/shared/src/run-validator.ts`; event validator knows agent events.
+- Hub: composition root builds the runtime (`agents` config section);
+  `GET /api/agents`, `GET /api/agents/:id`, `POST .../pause|resume|stop|answer`.
+  Dev demo: `npm run hub:agents-demo -- --spawn 3`.
+- Tests: `tests/agents/runtime.test.ts` (27), API e2e, workspace-provider
+  contract suite. Live demo done (list, pause, stop, restart resumes from
+  checkpoint 3 of 6 and finishes; owner pause survives restart).
+
+### Phase 1 item 4: next
+
+- LLM seat workers (Track B adapters behind `agent-worker.port`), a git
+  worktree `WorkspaceProvider` adapter, spawn from sessions/scheduler, console
+  Activity view.
+- Owner questions from this milestone: see "Blockers / owner items" (4-11).
+
+## Previous milestone
+
 Phase 0 item 3 (part) — hub skeleton + Service Manager core.
 Branch `phase0/hub-skeleton` (based on `phase0/contracts-scaffolding`),
-worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
+worktree `.worktrees/p0-3-hub`.
 
 ## Done
 
@@ -54,3 +86,17 @@ worktree `.worktrees/p0-3-hub`. Built by a subagent; not pushed, no PR yet.
 - `main` has no contracts yet; this branch stacks on `phase0/contracts-scaffolding`.
 - Decision items raised 2026-12-05: approval-tier rulebook location, unsigned packages policy, where skill permissions live, deletion tombstone.
 - Go not installed — needed for novad (Phase 1 item 1).
+  4. Agent runs carry ONE namespace (schemas/run); "inherits namespaces" read as: the run's
+     namespace equals or lies below one of the spawner's.
+  5. Daily pacing past the cap: default "defer" (new runs wait; running runs pause until the
+     next day); "refuse" is configurable. Day = calendar day in a configured time zone.
+  6. A subagent's budget is reserved out of its coordinator's remaining envelope; its spend
+     is charged to the coordinator when it finishes.
+  7. A coordinator finishing (any outcome) cancels its unfinished subagents; owner pause/stop
+     cascade to subagents.
+  8. Seat usage limit with no other eligible seat: parks with a question (per the brief);
+     auto-resume after the seat's retry time could replace the question.
+  9. Workspace leases are NOT released when a run finishes (the Runs engine #19 accept/reject
+     step should decide); default max concurrent per machine = 4.
+  10. Wall-clock cap (maxDurationSeconds) counts from run creation, including paused/parked time.
+  11. No limit on concurrent idle-loop runs (spec says "the" idle loop; not enforced).

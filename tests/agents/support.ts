@@ -1,0 +1,171 @@
+// Test support for the background-agent runtime: a controllable clock,
+// workers driven step by step from the test, a workspace provider fake, and
+// a real in-process event bus (with real event validation) whose agent
+// events are collected.
+
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { NovaUnavailableError, type JsonValue } from "@nova/contracts/errors/errors";
+import { err, ok, type Result } from "@nova/contracts/errors/result";
+import type { EventEnvelope } from "@nova/contracts/events/envelope";
+import type { AgentWorker, WorkContext, WorkStep, WorkerRequirements } from "@nova/contracts/ports/agent-worker.port";
+import type { WorkspaceLease, WorkspaceProviderPort, WorkspaceRequest } from "@nova/contracts/ports/workspace-provider.port";
+import type { ServiceHealth } from "@nova/contracts/schemas/common";
+import { AgentRuntime, type AgentRuntimeOptions } from "@nova/core/agents/runtime";
+import type { Clock } from "@nova/core/agents/clock";
+import { InProcessEventBus } from "@nova/core/hub/event-bus";
+import { validateEvent } from "@nova/shared/event-validator";
+import { validateRun } from "@nova/shared/run-validator";
+
+export class FakeClock implements Clock {
+  t: number;
+  #timers = new Map<number, { at: number; fn: () => void }>();
+  #next = 1;
+  constructor(start = Date.parse("2026-12-05T15:00:00Z")) {
+    this.t = start;
+  }
+  now(): number {
+    return this.t;
+  }
+  setTimer(fn: () => void, ms: number): unknown {
+    const id = this.#next++;
+    this.#timers.set(id, { at: this.t + ms, fn });
+    return id;
+  }
+  clearTimer(handle: unknown): void {
+    this.#timers.delete(handle as number);
+  }
+  /** Moves time forward, firing due timers in order. */
+  advance(ms: number): void {
+    const end = this.t + ms;
+    for (;;) {
+      const due = [...this.#timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      this.#timers.delete(due[0]);
+      this.t = Math.max(this.t, due[1].at);
+      due[1].fn();
+    }
+    this.t = end;
+  }
+}
+
+/** Lets a test hand out "go" tokens one at a time; workers wait for one per step. */
+export class Pacer {
+  #tokens = 0;
+  #waiting: Array<{ resolve: () => void; reject: (e: unknown) => void }> = [];
+  release(n = 1): void {
+    this.#tokens += n;
+    while (this.#tokens > 0 && this.#waiting.length > 0) {
+      this.#tokens--;
+      this.#waiting.shift()!.resolve();
+    }
+  }
+  next(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(new Error("aborted"));
+    if (this.#tokens > 0) {
+      this.#tokens--;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const w = { resolve, reject };
+      this.#waiting.push(w);
+      signal.addEventListener("abort", () => {
+        this.#waiting = this.#waiting.filter((x) => x !== w);
+        reject(new Error("aborted"));
+      }, { once: true });
+    });
+  }
+  get waiting(): number {
+    return this.#waiting.length;
+  }
+}
+
+const healthy = async (): Promise<ServiceHealth> => ({ status: "healthy", checkedAt: new Date().toISOString() });
+
+export function worker(id: string, run: (ctx: WorkContext) => AsyncIterable<WorkStep>, requires?: WorkerRequirements): AgentWorker {
+  return { id, run, health: healthy, ...(requires ? { requires } : {}) };
+}
+
+/**
+ * Counts from its checkpoint to input.total, one pacer token per step,
+ * checkpointing { done } and spending input.centsPerStep (default 1) each step.
+ * Records where every call of run() started, so a test can see a resume.
+ */
+export function counter(id: string, pacer: Pacer, requires?: WorkerRequirements) {
+  const starts: Array<{ runId: string; from: number; seat?: string }> = [];
+  const w = worker(id, async function* (ctx) {
+    const input = (ctx.input ?? {}) as { total?: number; centsPerStep?: number };
+    const total = input.total ?? 3;
+    let done = ((ctx.checkpoint ?? { done: 0 }) as { done: number }).done;
+    starts.push({ runId: ctx.run.id, from: done, ...(ctx.seat ? { seat: ctx.seat.id } : {}) });
+    while (done < total) {
+      await pacer.next(ctx.signal);
+      done++;
+      yield { type: "checkpoint", state: { done }, note: `counted ${done} of ${total}`, spentCents: input.centsPerStep ?? 1 };
+    }
+    yield { type: "result", summary: `counted to ${total}`, output: { done } as JsonValue };
+  }, requires);
+  return { worker: w, starts };
+}
+
+export class FakeWorkspaces implements WorkspaceProviderPort {
+  leases = new Map<string, WorkspaceLease>();
+  released: string[] = [];
+  down = false;
+  async acquire(r: WorkspaceRequest): Promise<Result<WorkspaceLease>> {
+    if (this.down) return err(new NovaUnavailableError("workspace host is down"));
+    let lease = this.leases.get(r.runId);
+    if (!lease) {
+      lease = { ref: `ws-${r.runId}`, path: `/tmp/fake-worktrees/${r.runId}` };
+      this.leases.set(r.runId, lease);
+    }
+    return ok({ ...lease });
+  }
+  async release(ref: string): Promise<Result<void>> {
+    this.released.push(ref);
+    for (const [k, v] of this.leases) if (v.ref === ref) this.leases.delete(k);
+    return ok(undefined);
+  }
+  health = healthy;
+}
+
+export interface Harness {
+  dir: string;
+  clock: FakeClock;
+  bus: InProcessEventBus;
+  events: EventEnvelope[];
+  log: string[];
+  open(extra?: Partial<AgentRuntimeOptions>): Promise<AgentRuntime>;
+}
+
+export const SESSION = { kind: "session", ref: "chat-42" } as const;
+export const OWNER = { approvalTier: 2, namespaces: ["personal"] } as const;
+
+export function harness(base: Partial<AgentRuntimeOptions> = {}): Harness {
+  const dir = mkdtempSync(join(tmpdir(), "nova-agents-"));
+  const clock = new FakeClock();
+  const bus = new InProcessEventBus({ validate: validateEvent, onHandlerError: (i) => console.error(`handler failed: ${String(i.error)}`) });
+  const events: EventEnvelope[] = [];
+  bus.subscribe({ namespaces: ["personal", "client", "system"], types: ["agent.*"] }, (e) => {
+    events.push(e);
+  });
+  const log: string[] = [];
+  return {
+    dir, clock, bus, events, log,
+    open: (extra = {}) =>
+      AgentRuntime.open({
+        dataDir: dir, bus, workers: [], machines: [{ id: "hub", maxConcurrent: 4 }], clock, validateRun,
+        log: (l) => log.push(l), ...base, ...extra,
+      }),
+  };
+}
+
+/** Lets promise chains and event delivery settle. */
+export async function settle(rounds = 20): Promise<void> {
+  for (let i = 0; i < rounds; i++) await new Promise((r) => setImmediate(r));
+}
+
+export function spawnReq(workerId: string, extra: Record<string, unknown> = {}) {
+  return { kind: "worker" as const, worker: workerId, goal: `test ${workerId}`, spawnedBy: SESSION, authority: { ...OWNER, namespaces: [...OWNER.namespaces] }, budget: { limitCents: 100 }, ...extra };
+}

@@ -9,15 +9,23 @@
 //   service manager  -> services/service-manager (ServiceManager, in-process)
 //   request auth     -> DenyAllRequestAuth, or DevLoopbackRequestAuth with --dev-auth
 //                       (Authentik, #27, will be wired here behind the same port)
+//   agent runtime    -> core/agents (AgentRuntime), data in <dataDir>/agents, with the
+//                       workers and workspace provider given to buildHub (none yet in
+//                       production: LLM seat workers and a worktree provider arrive as
+//                       adapters; tools/dev/agents-demo.ts registers a demo worker)
 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
+import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
+import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
 import { DenyAllRequestAuth, DevLoopbackRequestAuth, isLoopback } from "../auth.ts";
 import { InProcessEventBus } from "../event-bus.ts";
 import { validateEvent } from "@nova/shared/event-validator";
+import { validateRun } from "@nova/shared/run-validator";
+import { AgentRuntime } from "../../agents/runtime.ts";
 import { createHubServer } from "../server.ts";
 import type { HubConfig } from "./config.ts";
 
@@ -26,6 +34,10 @@ export interface BuildOptions {
   devAuth?: boolean;
   version?: string;
   log?: (line: string) => void;
+  /** Background-agent workers to register. */
+  workers?: AgentWorker[];
+  /** Isolation for workers that require a workspace; without one they are refused. */
+  workspaces?: WorkspaceProviderPort;
 }
 
 export interface Hub {
@@ -37,6 +49,7 @@ export interface Hub {
   readonly bus: InProcessEventBus;
   readonly manager: ServiceManager;
   readonly runtime: ProcessRuntime;
+  readonly agents: AgentRuntime;
 }
 
 export async function buildHub(config: HubConfig, options: BuildOptions = {}): Promise<Hub> {
@@ -70,6 +83,23 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     log: (l) => log(`service-manager: ${l}`),
   });
 
+  const agents = await AgentRuntime.open({
+    dataDir: join(config.dataDir, "agents"),
+    bus,
+    workers: options.workers ?? [],
+    machines: config.agents.machines,
+    seats: config.agents.seats,
+    providerLimits: config.agents.providerLimits,
+    pacing: {
+      dailyBackgroundCents: config.agents.dailyBackgroundBudgetCents,
+      overCap: config.agents.overCap,
+      ...(config.agents.timeZone ? { timeZone: config.agents.timeZone } : {}),
+    },
+    ...(options.workspaces ? { workspaces: options.workspaces } : {}),
+    validateRun,
+    log: (l) => log(`agents: ${l}`),
+  });
+
   // Every health change goes to the hub log as well.
   bus.subscribe({ namespaces: [config.eventNamespace], types: ["service.*"] }, (e) => {
     log(`event: ${e.type} ${JSON.stringify(e.payload)}`);
@@ -79,7 +109,8 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     services: manager,
     auth,
     bus,
-    components: { "service-manager": manager, runtime, "event-bus": bus, auth },
+    agents,
+    components: { "service-manager": manager, runtime, "event-bus": bus, auth, agents },
     version: options.version ?? "0.0.0",
     log: (l) => log(`hub: ${l}`),
   });
@@ -89,6 +120,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     bus,
     manager,
     runtime,
+    agents,
     listen: () =>
       new Promise((resolve, reject) => {
         server.once("error", reject);
@@ -105,6 +137,7 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
+      await agents.close();
       manager.close();
       await runtime.close();
     },

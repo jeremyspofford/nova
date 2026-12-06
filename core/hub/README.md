@@ -23,6 +23,17 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `POST /api/services/:id/update` | stage, health-check, promote or roll back; body: the new manifest |
 | `POST /api/services/:id/rollback` | one-click rollback to the previous version |
 | `GET /api/events?types=service.*` | server-sent events, only from namespaces the caller may access |
+| `GET /api/agents?status=running,queued` | background agent runs in the caller's namespaces: `RunView[]` (run, worker, what it is doing, elapsed ms, spend) |
+| `GET /api/agents/:id` | one run (404 when outside the caller's namespaces) |
+| `POST /api/agents/:id/pause` / `resume` / `stop` | owner pause (subagents too) / undo it / cancel (subagents too) |
+| `POST /api/agents/:id/answer` | answer a parked run; body `{ "answer": "..." }` |
+
+Spawning is not an API route yet: sessions, the scheduler and the proactive
+loop spawn in code through `AgentRuntimePort`. See `core/agents/README.md`.
+
+```sh
+npm run hub:agents-demo -- --spawn 3   # DEV ONLY: hub + a demo "count-files" worker, 3 runs
+```
 
 Errors: `{ "error": { code, message, retryable, details? } }` (the shared taxonomy, `contracts/errors/`).
 
