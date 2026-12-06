@@ -13,7 +13,7 @@
 //   agent runtime    -> core/agents (AgentRuntime), data in <dataDir>/agents, with the
 //                       workers and workspace provider given to buildHub (none yet in
 //                       production: LLM seat workers and a worktree provider arrive as
-//                       adapters; tools/dev/agents-demo.ts registers a demo worker)
+//                       adapters; agents-demo.dev.ts registers the demo count-files-worker.dev.ts)
 
 import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";

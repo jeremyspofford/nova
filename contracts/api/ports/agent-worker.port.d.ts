@@ -54,8 +54,12 @@ export interface WorkContext {
     spawnSubagent(request: SubagentRequest): Promise<Result<Run>>;
     /**
      * Waits for a subagent of this run to finish and returns its outcome. While
-     * waiting, this run holds no machine or seat slot. NovaNotFoundError for a
-     * run that is not this run's subagent.
+     * waiting, this run holds no machine or seat slot; an outcome is delivered
+     * only once the run has its slot back, so a run racing several waits (e.g.
+     * Promise.race) never works without one. Waiting again for a subagent
+     * already being waited for returns the same outcome and gives up the slot
+     * again while it waits. NovaNotFoundError for a run that is not this run's
+     * subagent.
      */
     awaitSubagent(runId: string): Promise<Result<RunOutcome>>;
 }

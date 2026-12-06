@@ -3,14 +3,18 @@
 //   <dir>/runs/<runId>.json         the run record: the Run contract object plus
 //                                   what the runtime needs to resume it
 //   <dir>/checkpoints/<runId>.json  the worker's last checkpoint
-//   <dir>/pacing.json               today's background spend
+//
+// A run's spend lives only in its run record (with what it spent today, for
+// the daily pacing count, and what each finished subagent added to a
+// coordinator), so one atomic write records it; everything else about spend
+// is rebuilt from the records.
 //
 // Every write is atomic (temp file + rename), so a crash mid-write leaves the
 // previous version intact. A runtime opened over the same directory rebuilds
 // everything from these files.
 
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JsonValue } from "@nova/contracts/errors/errors";
 import type { Result } from "@nova/contracts/errors/result";
@@ -30,6 +34,19 @@ export interface RunRecordFile {
   workspace?: WorkspaceLease;
   /** The worker's structured output, for a run that succeeded with one. Its summary and any error live on the run itself. */
   output?: JsonValue;
+  /** What this run itself spent on the pacing day `day` (not its subagents' share). */
+  spendDay?: { day: string; cents: number };
+  /**
+   * A coordinator's share of each finished subagent's spend, already included
+   * in run.budget.spentCents. Replayed from the subagents' records at open,
+   * so a crash between the two writes neither loses nor doubles it.
+   */
+  childSpend?: Record<string, number>;
+  /**
+   * The latest handoff (a "parked" or "finished" agent.handoff) and whether
+   * an onHandoff handler has taken it. One not taken is handed over again.
+   */
+  handoff?: { seq: number; kind: "parked" | "finished"; taken: boolean };
 }
 
 export interface CheckpointFile {
@@ -78,8 +95,9 @@ export class RunFiles {
       let parsed: RunRecordFile;
       try {
         parsed = readJson(join(this.#runs, name)) as RunRecordFile;
-      } catch (e) {
-        unreadable.set(id, `not valid JSON (${e instanceof Error ? e.message.slice(0, 200) : "parse error"})`);
+      } catch {
+        // Not the parser's message: it quotes the file, which may hold owner text.
+        unreadable.set(id, "not valid JSON");
         continue;
       }
       if (parsed?.format !== 1 || typeof parsed.worker !== "string" || !Array.isArray(parsed.answers) || typeof parsed.run !== "object") {
@@ -89,12 +107,12 @@ export class RunFiles {
       if (validateRun) {
         const v = validateRun(parsed.run);
         if (!v.ok) {
-          unreadable.set(id, v.error.message);
+          unreadable.set(id, `not a valid run (${v.error.code})`);
           continue;
         }
       }
       if (parsed.run.id !== id) {
-        unreadable.set(id, `file name does not match run id "${parsed.run.id}"`);
+        unreadable.set(id, "file name does not match the run id inside");
         continue;
       }
       records.push(parsed);
@@ -110,6 +128,12 @@ export class RunFiles {
   saveCheckpoint(runId: string, checkpoint: CheckpointFile): string {
     writeJsonAtomic(join(this.#checkpoints, `${this.#check(runId)}.json`), checkpoint);
     return `checkpoints/${runId}.json#${checkpoint.seq}`;
+  }
+
+  /** Deletes a run's record and checkpoint (retention). Missing files are fine. */
+  remove(runId: string): void {
+    rmSync(join(this.#checkpoints, `${this.#check(runId)}.json`), { force: true });
+    rmSync(join(this.#runs, `${this.#check(runId)}.json`), { force: true });
   }
 
   loadCheckpoint(runId: string): CheckpointFile | undefined {

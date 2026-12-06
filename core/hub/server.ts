@@ -45,6 +45,11 @@ import type { RunStatus } from "@nova/contracts/schemas/run";
 import { namespaceMatches } from "./event-bus.ts";
 import type { ServiceRecord } from "@nova/contracts/schemas/service-record";
 
+/** Every run status (schemas/run RunStatus); the satisfies check keeps the list in step with the type. */
+const RUN_STATUSES: ReadonlySet<string> = new Set(
+  ["queued", "running", "paused", "parked", "succeeded", "failed", "cancelled"] as const satisfies readonly RunStatus[],
+);
+
 export interface HealthReporter {
   health(): Promise<ServiceHealth>;
 }
@@ -244,7 +249,12 @@ export function createHubServer(options: HubServerOptions): Server {
     const action = parts[3];
     if (parts.length === 2 && method === "GET") {
       const statusParam = url.searchParams.get("status");
-      const statuses = statusParam ? (statusParam.split(",").map((s) => s.trim()).filter(Boolean) as RunStatus[]) : undefined;
+      const asked = statusParam ? statusParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const unknown = asked?.findIndex((s) => !RUN_STATUSES.has(s)) ?? -1;
+      if (unknown >= 0) {
+        return sendError(res, new NovaInvalidInputError(`status must be one of ${[...RUN_STATUSES].join(", ")}`, [{ path: `/status/${unknown}`, message: "unknown status" }]));
+      }
+      const statuses = asked as RunStatus[] | undefined;
       const r = await agents.list({ namespaces: principal.namespaces, ...(statuses ? { statuses } : {}) });
       return r.ok ? send(res, 200, { agents: r.value }) : sendError(res, r.error);
     }

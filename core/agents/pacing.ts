@@ -1,11 +1,14 @@
 // Background pacing (spec 13, "Approval tiers + budget caps": background work
 // paced, $10/day; interactive work never paced). Counts the day's background
-// spend in a plain file. The day is the calendar day in the configured time
-// zone; a new day starts the count at zero.
+// spend. The day is the calendar day in the configured time zone; a new day
+// starts the count at zero.
+//
+// The count is not a file of its own: every run record carries what that run
+// spent today (RunRecordFile.spendDay, written in the same atomic write as
+// the run's spend), and the runtime rebuilds the count from the run records
+// when it opens. So a crash can never leave the count and the runs apart.
 
-import { join } from "node:path";
 import type { Clock } from "./clock.ts";
-import { readJson, writeJsonAtomic } from "./run-files.ts";
 
 export interface PacingOptions {
   /** Daily background budget in US cents. Default 1000 ($10/day). */
@@ -21,31 +24,25 @@ export const DEFAULT_DAILY_BACKGROUND_CENTS = 1000;
 export class PacingLedger {
   readonly capCents: number;
   readonly overCapMode: "defer" | "refuse";
-  readonly #file: string;
   readonly #clock: Clock;
   readonly #format: Intl.DateTimeFormat;
   #day: string;
   #spent: number;
 
-  constructor(dir: string, clock: Clock, options: PacingOptions = {}) {
+  /** spentToday: what the run records say was spent today (rebuilt at open). */
+  constructor(clock: Clock, options: PacingOptions = {}, spentToday = 0) {
     this.capCents = options.dailyBackgroundCents ?? DEFAULT_DAILY_BACKGROUND_CENTS;
     this.overCapMode = options.overCap ?? "defer";
-    this.#file = join(dir, "pacing.json");
     this.#clock = clock;
     this.#format = new Intl.DateTimeFormat("en-CA", {
       year: "numeric", month: "2-digit", day: "2-digit",
       ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     });
     this.#day = this.today();
-    this.#spent = 0;
-    try {
-      const saved = readJson(this.#file) as { day?: unknown; spentCents?: unknown };
-      if (saved.day === this.#day && typeof saved.spentCents === "number") this.#spent = saved.spentCents;
-    } catch {
-      // no ledger yet
-    }
+    this.#spent = spentToday;
   }
 
+  /** The pacing day, YYYY-MM-DD in the configured time zone. */
   today(): string {
     return this.#format.format(new Date(this.#clock.now()));
   }
@@ -63,11 +60,11 @@ export class PacingLedger {
     return this.#spent;
   }
 
+  /** Counts spend the caller has already written to its run record. */
   add(cents: number): void {
     if (cents <= 0) return;
     this.#roll();
     this.#spent += cents;
-    writeJsonAtomic(this.#file, { day: this.#day, spentCents: this.#spent });
   }
 
   overCap(): boolean {

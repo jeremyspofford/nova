@@ -420,6 +420,14 @@ describe("hub API: background agents", () => {
     expect((await api("/api/agents?status=cancelled").then((r) => r.json()) as { agents: unknown[] }).agents).toHaveLength(1);
   });
 
+  it("refuses an unknown status filter with invalid-input", async () => {
+    await startWithAgents();
+    const bad = await api("/api/agents?status=running,bogus");
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: { code: string } }).error.code).toBe("invalid-input");
+    expect((await api("/api/agents?status=running,queued")).status).toBe(200);
+  });
+
   it("shows only runs in the caller's namespaces", async () => {
     await startWithAgents(["system"]);
     const r = await spawn("personal");

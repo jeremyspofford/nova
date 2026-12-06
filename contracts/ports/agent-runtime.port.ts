@@ -5,7 +5,12 @@
 // Guarantees the runtime keeps:
 // - Spawn and forget. spawn() returns as soon as the run is recorded; the
 //   result arrives later as an `agent.handoff` event addressed to the
-//   spawner (onHandoff), never by polling.
+//   spawner (onHandoff), never by polling. At least once: a handoff no
+//   onHandoff handler has taken yet (none subscribed, the handler threw, or
+//   the hub stopped before delivery) is handed to the next handler that
+//   subscribes for that spawner, also after a restart and for runs that
+//   finished while the runtime was opening. A handler may see a handoff
+//   twice and dedupes by runId and kind.
 // - Four kinds, one machinery: subagent, worker, scheduled, idle.
 // - Nesting is capped. Only a run that is not itself a subagent may spawn,
 //   and what it spawns is a subagent. A subagent spawning anything, or a run
@@ -18,10 +23,15 @@
 //   left (NovaBudgetExceededError otherwise); its spend is charged to the
 //   parent when it finishes.
 // - Hard limits. At most N runs at once per machine, per seat and per
-//   provider (configured); more wait, queued. A run's spend past its budget
-//   envelope stops it with NovaBudgetExceededError. Background work is paced:
-//   once the day's background spend reaches the daily cap, new runs wait (or
-//   are refused, by configuration) and running runs pause until the next day.
+//   provider (configured); more wait, queued. A coordinator waiting on its
+//   subagents holds no slot and takes one back before it continues. A run's
+//   spend past its budget envelope stops it with NovaBudgetExceededError.
+//   Background work is paced: once the day's background spend reaches the
+//   daily cap, new runs wait (or are refused, by configuration) and running
+//   runs pause until the next day. Limits apply between steps: the step that
+//   crosses one is kept (its checkpoint saved, its result delivered). Every
+//   cent a worker reports is charged, also spend it reports after its run was
+//   paused, preempted, paced, moved or stopped.
 // - Interactive work always wins and is never paced: beginInteractive() never
 //   fails for budget or limits, and background runs on that machine or seat
 //   pause (preempted) until the lease ends, then resume from their checkpoint.
@@ -31,6 +41,8 @@
 //   seat, or parks it with a question when there is none.
 // - Visible and killable. list() returns every run with what it is doing, how
 //   long it has existed and what it has spent; pause/resume/stop act on any run.
+//   A finished run is kept for a configured retention window, then deleted
+//   with its files.
 
 import type { JsonValue, NovaErrorWire } from "../errors/errors.ts";
 import type { AgentHandoffPayload } from "../events/base-events.ts";

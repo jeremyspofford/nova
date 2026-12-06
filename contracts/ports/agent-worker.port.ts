@@ -10,19 +10,38 @@
 // - run(ctx) is called with the run, its input, and the LAST CHECKPOINT the
 //   worker saved (undefined on a fresh start). It returns an async iterable
 //   of steps. The runtime pulls one step at a time.
-// - The runtime may stop pulling at any step boundary (owner pause, live work
-//   preempting the machine or seat, daily pacing, stop, budget exceeded,
+// - The runtime may abandon a call of run() at any time (owner pause, live
+//   work preempting the machine or seat, daily pacing, stop, budget exceeded,
 //   hub shutdown) and aborts ctx.signal. A worker must stop promptly when the
-//   signal aborts; anything after its last checkpoint is lost and redone.
+//   signal aborts: finish or abort what it has in flight, and END its
+//   iterable. Whatever it still yields after the abort is used ONLY for its
+//   spend: the step that was in flight, plus at most one more pull, in which
+//   the worker should yield one final { type: "spend" } step for anything its
+//   in-flight call cost that it has not reported yet. The runtime waits for
+//   that a bounded time (a few seconds), then ends the iterable (return()).
+//   Spend reported this way is always charged to the run and the day; every
+//   other effect of those steps (checkpoint, result, park, fail) is ignored,
+//   and anything after the last checkpoint is redone on resume.
 // - Resuming (after a pause, an answer, a seat migration or a hub restart)
 //   calls run(ctx) again with the last checkpoint. So a worker checkpoints
 //   whatever it would hate to redo, and its checkpoint is plain JSON.
 // - Spend is reported by the worker on any step (spentCents, an increment in
-//   integer US cents) and enforced by the runtime: a run whose spend goes past
-//   its budget envelope is stopped with NovaBudgetExceededError.
+//   whole US cents, >= 0) and enforced by the runtime between steps: the step
+//   that carries it is applied first (a checkpoint saved, a result delivered),
+//   then a run whose spend went past its budget envelope is stopped with
+//   NovaBudgetExceededError and, when the day's background budget is used up,
+//   running runs pause. Spend that is not a whole number of cents >= 0 fails
+//   the run.
 // - A seat usage limit is reported by yielding a "fail" step (or throwing)
-//   with NovaRateLimitedError; the runtime moves the run to another eligible
-//   seat and resumes it from its checkpoint there, or parks it when none is.
+//   with NovaRateLimitedError carrying retryAfterMs (how long the seat rests,
+//   when the provider says; the runtime uses a default otherwise); the
+//   runtime moves the run to another eligible seat and resumes it from its
+//   checkpoint there, or parks it when none is.
+// - Step text (progress notes, the park question, the result summary, error
+//   messages) is the owner's content: the runtime keeps it in the run record
+//   and never puts it in events or logs, so a worker must not rely on any of
+//   it reaching an event subscriber.
+// - Contract suite: tests/contract/agent-worker/ (every worker runs it).
 // - A question only the owner can answer: yield "park". The runtime parks the
 //   run, asks, and resumes it with the answer in ctx.answers. Checkpoint first.
 // - The iterable must end with exactly one "result" (success) or "fail"
@@ -86,8 +105,12 @@ export interface WorkContext {
   spawnSubagent(request: SubagentRequest): Promise<Result<Run>>;
   /**
    * Waits for a subagent of this run to finish and returns its outcome. While
-   * waiting, this run holds no machine or seat slot. NovaNotFoundError for a
-   * run that is not this run's subagent.
+   * waiting, this run holds no machine or seat slot; an outcome is delivered
+   * only once the run has its slot back, so a run racing several waits (e.g.
+   * Promise.race) never works without one. Waiting again for a subagent
+   * already being waited for returns the same outcome and gives up the slot
+   * again while it waits. NovaNotFoundError for a run that is not this run's
+   * subagent.
    */
   awaitSubagent(runId: string): Promise<Result<RunOutcome>>;
 }

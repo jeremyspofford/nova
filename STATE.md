@@ -7,7 +7,11 @@ Updated: 2026-12-06
 Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime`
 (PR #6, stacked on `phase0/hub-skeleton` / PR #4), worktree `.worktrees/p1-4-agents`.
 
-### Phase 1 item 4: done
+### Phase 1 item 4: NOT done yet: runtime + API done, Activity view pending
+
+Item 4 is done only when the console's Activity view lands (spec 15). What
+is done on this branch: the runtime and its hub API. Pending: the Activity
+view in the console (PR #8 line), which reads `GET /api/agents`.
 
 - Contracts: `ports/agent-runtime.port` 1.0.0, `ports/agent-worker.port` 1.0.0,
   `ports/workspace-provider.port` 1.0.0, `schemas/run` 1.0.0 -> 2.0.0
@@ -26,15 +30,25 @@ Phase 1 item 4 — background agent runtime (core). Branch `phase1/agent-runtime
 - Hub: composition root builds the runtime (`agents` config section);
   `GET /api/agents`, `GET /api/agents/:id`, `POST .../pause|resume|stop|answer`.
   Dev demo: `npm run hub:agents-demo -- --spawn 3`.
-- Tests: `tests/agents/runtime.test.ts` (27), API e2e, workspace-provider
-  contract suite. Live demo done (list, pause, stop, restart resumes from
+- PR #6 review fixes (2026-12-06): spend from an abandoned worker call is
+  always charged (drained for its spend only, `abortDrainMs`); limits apply
+  between steps (the crossing step is kept); coordinators get an outcome only
+  with a slot; handoffs at least once (owed marker in the run record, handed
+  to the next subscriber, also after a crash); spend written once in the run
+  record (pacing rebuilt from records, `pacing.json` gone; subagent share
+  replayed at open); retention (`retainFinishedMs`, default 30 days);
+  children indexed; no owner text in logs; `?status=` validated.
+- Tests: `tests/agents/runtime.test.ts` (28), `limits.test.ts` (12),
+  `durability.test.ts` (9), API e2e, `tests/contract/agent-worker/` (worker
+  port suite on count-files, counter, paidCalls, fakeSeatWorker + broken
+  workers), workspace-provider contract suite. Live demo done (list, pause, stop, restart resumes from
   checkpoint 3 of 6 and finishes; owner pause survives restart).
 
 ### Phase 1 item 4: next
 
-- LLM seat workers (Track B adapters behind `agent-worker.port`), a git
-  worktree `WorkspaceProvider` adapter, spawn from sessions/scheduler, console
-  Activity view.
+- Console Activity view (closes item 4). LLM seat workers (Track B adapters
+  behind `agent-worker.port`, each runs `tests/contract/agent-worker/`), a git
+  worktree `WorkspaceProvider` adapter, spawn from sessions/scheduler.
 - Owner questions from this milestone: see "Blockers / owner items" (4-11).
 
 ## Previous milestone
@@ -128,5 +142,10 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
      auto-resume after the seat's retry time could replace the question.
   9. Workspace leases are NOT released when a run finishes (the Runs engine #19 accept/reject
      step should decide); default max concurrent per machine = 4.
+     Retention (default 30 days after a run finishes) deletes the run file, lease ref included;
+     the Runs engine must release or keep the workspace before then.
+  12. Handoffs are at-least-once (a handler may see one twice; dedupe by runId + kind). A result
+     whose own spend crosses the run's envelope or the daily cap is kept (succeeds); the limit
+     applies from the next step.
   10. Wall-clock cap (maxDurationSeconds) counts from run creation, including paused/parked time.
   11. No limit on concurrent idle-loop runs (spec says "the" idle loop; not enforced).

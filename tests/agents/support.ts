@@ -6,7 +6,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NovaUnavailableError, type JsonValue } from "@nova/contracts/errors/errors";
+import { NovaRateLimitedError, NovaUnavailableError, type JsonValue } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BaseEvent } from "@nova/contracts/events/base-events";
 import type { AgentWorker, WorkContext, WorkStep, WorkerRequirements } from "@nova/contracts/ports/agent-worker.port";
@@ -188,4 +188,84 @@ export async function settle(rounds = 20): Promise<void> {
 
 export function spawnReq(workerId: string, extra: Record<string, unknown> = {}) {
   return { kind: "worker" as const, worker: workerId, goal: `test ${workerId}`, spawnedBy: SESSION, authority: { ...OWNER, namespaces: [...OWNER.namespaces] }, budget: { limitCents: 100 }, ...extra };
+}
+
+/**
+ * A worker whose every step is one paid call (e.g. a model request) that does
+ * not stop when the signal aborts, the way an HTTP request already sent keeps
+ * going. Each call costs input.centsPerCall (default 30) and finishes when the
+ * test calls finishCall(). Between calls the worker keeps the abort contract:
+ * once its signal is aborted it starts no new call and ends. With input.calls
+ * it ends with a result after that many calls; without, it calls until stopped.
+ */
+export function paidCalls(id: string, requires?: WorkerRequirements) {
+  const pending: Array<() => void> = [];
+  const state = { started: 0, finished: 0 };
+  const w = worker(id, async function* (ctx) {
+    const input = (ctx.input ?? {}) as { centsPerCall?: number; calls?: number };
+    const cents = input.centsPerCall ?? 30;
+    let made = 0;
+    while (!ctx.signal.aborted) {
+      if (input.calls !== undefined && made >= input.calls) {
+        yield { type: "result", summary: `made ${made} paid calls` };
+        return;
+      }
+      state.started++;
+      await new Promise<void>((resolve) => pending.push(resolve));
+      state.finished++;
+      made++;
+      yield { type: "spend", spentCents: cents };
+    }
+  }, requires);
+  return {
+    worker: w,
+    state,
+    /** Calls in flight right now. */
+    get inFlight() {
+      return pending.length;
+    },
+    /** Finishes the oldest call in flight; false when none is. */
+    finishCall(): boolean {
+      const r = pending.shift();
+      r?.();
+      return r !== undefined;
+    },
+  };
+}
+
+/**
+ * A stand-in for an LLM seat worker: needs a seat, and each step is a model
+ * call that takes input.callMs (default 5) and costs input.centsPerCall
+ * (default 3). Aborted mid-call it cancels the call and reports what the
+ * part-done call cost (1 cent) as its final spend step, as the worker port
+ * asks. With input.usageLimit it hits its seat's usage limit on the first
+ * call, the way a provider says "come back in a minute".
+ */
+export function fakeSeatWorker(id = "fake-seat"): AgentWorker {
+  return worker(id, async function* (ctx) {
+    const input = (ctx.input ?? {}) as { calls?: number; callMs?: number; centsPerCall?: number; usageLimit?: boolean };
+    let done = ((ctx.checkpoint ?? { done: 0 }) as { done: number }).done;
+    const calls = input.calls ?? 2;
+    while (done < calls) {
+      if (input.usageLimit) {
+        yield { type: "fail", error: new NovaRateLimitedError(`seat ${ctx.seat?.id} is at its usage limit`, 60_000) };
+        return;
+      }
+      const finished = await new Promise<boolean>((resolve) => {
+        if (ctx.signal.aborted) return resolve(false);
+        const t = setTimeout(() => resolve(true), input.callMs ?? 5);
+        ctx.signal.addEventListener("abort", () => {
+          clearTimeout(t);
+          resolve(false);
+        }, { once: true });
+      });
+      if (!finished) {
+        yield { type: "spend", spentCents: 1 };
+        return;
+      }
+      done++;
+      yield { type: "checkpoint", state: { done }, note: `call ${done} of ${calls} on ${ctx.seat?.id}`, spentCents: input.centsPerCall ?? 3 };
+    }
+    yield { type: "result", summary: `answered in ${calls} calls on ${ctx.seat?.id}` };
+  }, { seat: {} });
 }
