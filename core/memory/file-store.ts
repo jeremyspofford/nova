@@ -294,7 +294,7 @@ export class FileMemoryStore implements MemoryPort {
     this.#files.set(rel, entry);
     this.#byId.set(id, rel);
     await this.#indexUpsert(record);
-    await this.#journalLine(record.namespace, `memory.written ${id} ${rel}`);
+    await this.#journalLine(record.namespace, "memory.written", id, rel);
     await this.#publishWritten(record);
     return ok(record);
   }
@@ -322,7 +322,7 @@ export class FileMemoryStore implements MemoryPort {
     const valid = this.#o.validate.tombstone(tomb);
     if (!valid.ok) return err(valid.error);
     await this.#saveTombstone(valid.value);
-    await this.#journalLine(entry.namespace, `memory.delete-requested ${entry.id}`);
+    await this.#journalLine(entry.namespace, "memory.delete-requested", entry.id);
     return ok(await this.#propagate(valid.value));
   }
 
@@ -360,7 +360,7 @@ export class FileMemoryStore implements MemoryPort {
     const next: DeletedMemoryRecord = { id, namespace: tomb.namespace, deletion };
     await this.#saveTombstone(next);
     if (deletion.state === "deleted") {
-      await this.#journalLine(tomb.namespace, `memory.deleted ${id}`);
+      await this.#journalLine(tomb.namespace, "memory.deleted", id);
       await this.#publish("memory.deleted", tomb.namespace, { recordId: id, state: "deleted" });
     } else {
       await this.#publish("memory.deleted", tomb.namespace, { recordId: id, state: "deleting" });
@@ -449,7 +449,7 @@ export class FileMemoryStore implements MemoryPort {
 
     const fail = async (problem: string): Promise<false> => {
       if (prev?.record) await this.#indexRemove(prev.id);
-      if (prev?.record && announce) await this.#journalLine(prev.namespace, `memory.unreadable ${prev.id} ${rel}`);
+      if (prev?.record && announce) await this.#journalLine(prev.namespace, "memory.unreadable", prev.id, rel);
       this.#files.set(rel, { rel, namespace: layout.namespace, id: layout.id, sig, sha, extra: [], problem });
       if (!this.#byId.has(layout.id)) this.#byId.set(layout.id, rel);
       return false;
@@ -482,7 +482,7 @@ export class FileMemoryStore implements MemoryPort {
     this.#byId.set(layout.id, rel);
     if (announce) {
       await this.#indexUpsert(record);
-      await this.#journalLine(record.namespace, `memory.changed-on-disk ${record.id} ${rel}`);
+      await this.#journalLine(record.namespace, "memory.changed-on-disk", record.id, rel);
       await this.#publishWritten(record);
     }
     return true;
@@ -496,7 +496,7 @@ export class FileMemoryStore implements MemoryPort {
     const valid = this.#o.validate.tombstone(tomb);
     if (!valid.ok) return this.#log(`file for ${entry.id} disappeared but its tombstone is invalid: ${valid.error.message}`);
     await this.#saveTombstone(valid.value);
-    await this.#journalLine(entry.namespace, `memory.delete-requested ${entry.id} (file removed on disk)`);
+    await this.#journalLine(entry.namespace, "memory.removed-on-disk", entry.id);
     await this.#propagate(valid.value);
   }
 
@@ -538,8 +538,13 @@ export class FileMemoryStore implements MemoryPort {
     }
   }
 
-  async #journalLine(namespace: Namespace, content: string): Promise<void> {
-    const r = await this.#journal.append({ namespace, role: "system", content });
+  /**
+   * One journal line: the event kind and a ref to the memory (its id, and its
+   * file path while it has one). Never the memory's content: see ADR 0001.
+   */
+  async #journalLine(namespace: Namespace, kind: string, id: string, rel?: string): Promise<void> {
+    const path = rel !== undefined && rel.length <= 256 ? { path: rel } : {};
+    const r = await this.#journal.append({ namespace, role: "system", kind, ref: { kind: "memory", id, ...path } });
     if (!r.ok) throw r.error;
   }
 

@@ -7,6 +7,12 @@
 // checked by the validator the composition root injects before it is
 // written. Lines are only ever appended: no journal file is rewritten,
 // truncated or deleted here. seq starts at 0 per shard and has no gaps.
+//
+// The journal holds no content, ever (docs/adr/0001-journal-holds-no-content.md).
+// A line says *that* something happened (an event kind) and points through
+// `ref` at the file where the content lives; deleting that file deletes the
+// content, and the journal keeps only ids. There is no text field to fill:
+// the schema refuses one, and the validator runs before every append.
 
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
@@ -28,7 +34,7 @@ export interface JournalOptions {
   now?: () => Date;
 }
 
-export type JournalAppend = Pick<JournalEntry, "namespace" | "role" | "content"> & Partial<Pick<JournalEntry, "runId" | "corrects">>;
+export type JournalAppend = Pick<JournalEntry, "namespace" | "role" | "kind"> & Partial<Pick<JournalEntry, "ref" | "runId" | "corrects">>;
 
 export class Journal {
   readonly #o: JournalOptions;
@@ -70,7 +76,8 @@ export class Journal {
       namespace: input.namespace,
       sessionId: this.#o.sessionId,
       role: input.role,
-      content: input.content,
+      kind: input.kind,
+      ...(input.ref !== undefined ? { ref: input.ref } : {}),
       ...(input.runId !== undefined ? { runId: input.runId } : {}),
       ...(input.corrects !== undefined ? { corrects: input.corrects } : {}),
     };

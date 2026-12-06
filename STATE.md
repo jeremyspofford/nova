@@ -23,9 +23,9 @@ subagent; committed, not pushed, no PR.
 
 ### Owner questions from this milestone (conservative reading in code)
 
-1. Journal vs real deletion: memory journal lines carry id + path only, no content.
-   Future conversation journal lines WILL carry content that may later be deleted;
-   append-only and "gone from the store" conflict there. Needs a ruling.
+1. Journal vs real deletion: RULED 2026-12-06 ("Journal holds no text"), ADR 0001.
+   Journal lines carry `kind` + `ref`, never content; content lives in its own
+   deletable file. Schema changed on `phase0/contracts-scaffolding`, merged up.
 2. Journal shards are device/agent/project/date, not namespace; one file mixes
    namespaces (each line carries its namespace). Readers must filter.
 3. A `.md` file outside `<namespace>/<yyyy>/<mm>/<id>.md` (e.g. an Obsidian note) is

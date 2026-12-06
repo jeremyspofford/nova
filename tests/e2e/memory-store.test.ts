@@ -88,7 +88,15 @@ describe("memory store on disk", () => {
     expect(after.startsWith(before)).toBe(true); // nothing rewritten, only appended
 
     const lines = journalLines();
-    expect(lines.map((l) => l.content.split(" ")[0])).toEqual(["memory.written", "memory.written", "memory.delete-requested", "memory.deleted"]);
+    expect(lines.map((l) => l.kind)).toEqual(["memory.written", "memory.written", "memory.delete-requested", "memory.deleted"]);
+    const bId = b.ok ? b.value.id : "";
+    expect(lines.map((l) => l.ref)).toEqual([
+      { kind: "memory", id: a.ok ? a.value.id : "", path: `personal/${a.ok ? a.value.path : ""}` },
+      { kind: "memory", id: bId, path: `personal/${b.ok ? b.value.path : ""}` },
+      { kind: "memory", id: bId },
+      { kind: "memory", id: bId },
+    ]);
+    for (const l of lines) expect(Object.keys(l)).not.toContain("content");
     expect(lines.map((l) => l.seq)).toEqual([0, 1, 2, 3]);
     for (const l of lines) expect(validateJournalEntry(l).ok).toBe(true);
     expect(JSON.stringify(lines)).not.toMatch(/Dell XPS|always-on/);
@@ -120,6 +128,19 @@ describe("memory store on disk", () => {
     const s = await fresh.search({ text: "Beelink", namespaces: ["personal"] });
     expect(s.ok && s.value).toEqual([]);
     expect((await reopened.read(PERSONAL, rec.id)).ok).toBe(false);
+  });
+
+  it("ADR 0001: a deleted secret survives nowhere under the memory root, journal and tombstones included", async () => {
+    const { store } = await openStore();
+    const r = await store.write(PERSONAL, { namespace: "personal", title: "Bank PIN 4921", tags: ["pin-4921"], body: "Typed by mistake: bank PIN 4921.", provenance: provenance("personal") });
+    expect(r.ok).toBe(true);
+    await store.delete(PERSONAL, r.ok ? r.value.id : "", OWNER);
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+    const files = walk(root);
+    expect(files.some((f) => f.includes(".journal"))).toBe(true);
+    expect(files.some((f) => f.includes(".tombstones"))).toBe(true);
+    for (const f of files) expect(readFileSync(f, "utf8"), f).not.toContain("4921");
   });
 
   it("a deletion an index has not confirmed stays 'deleting' and finishes on retry", async () => {
@@ -161,7 +182,7 @@ describe("memory store on disk", () => {
     const read = await store.read(PERSONAL, rec.id);
     expect(read.ok && read.value.body).toContain("under the desk");
     expect(read.ok && read.value.contentSha256).not.toBe(rec.contentSha256);
-    expect(journalLines().at(-1)?.content).toBe(`memory.changed-on-disk ${rec.id} personal/${rec.path}`);
+    expect(journalLines().at(-1)).toMatchObject({ kind: "memory.changed-on-disk", ref: { kind: "memory", id: rec.id, path: `personal/${rec.path}` } });
     expect(bus.events.filter((e) => e.type === "memory.written")).toHaveLength(2);
 
     // Touching the file without changing it is not an edit.
