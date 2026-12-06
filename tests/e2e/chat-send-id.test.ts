@@ -421,3 +421,142 @@ describe("the id on the wire", () => {
     await reader.cancel();
   });
 });
+
+// ---- PR #8 review 5 ----
+
+const OTHER_ID = "send-fedcba9876543210";
+/** A seat that takes one turn at a time, as a driven one does. */
+class OneAtATime extends SteppedProvider {
+  busy = 0;
+  override async stream(req: { signal?: AbortSignal }) {
+    if (this.busy > 0) return { ok: false as const, error: new NovaUnavailableError("This seat is busy with another turn.") };
+    this.busy++;
+    const r = await super.stream(req);
+    if (!r.ok) return r;
+    const self = this;
+    return ok(
+      (async function* () {
+        try {
+          yield* r.value;
+        } finally {
+          self.busy--;
+        }
+      })(),
+    );
+  }
+}
+
+describe("a new Send in a session ends that session's own abandoned reply (N4)", () => {
+  async function abandoned(p: SteppedProvider) {
+    const { chat, store } = await setup(p, 60_000);
+    const s = await newSession(chat);
+    const gone = new AbortController();
+    const first = collect(await post(chat, s.id, { signal: gone.signal }));
+    await waitFor("the turn to start", () => p.turns === 1, 5000, 5);
+    return { chat, store, s, gone, first };
+  }
+  it("the owner reloaded and sent again: answered, not 'busy'", async () => {
+    const p = new OneAtATime();
+    const { chat, store, s, gone, first } = await abandoned(p);
+    gone.abort();
+    await first;
+    const second = collect(await post(chat, s.id, { text: "again", sendId: OTHER_ID }));
+    await waitFor("the second turn", () => p.turns === 2, 5000, 5);
+    p.finish();
+    expect((await second).at(-1)).toMatchObject({ type: "reply" });
+    expect(p.aborted).toBe(1);
+    expect(await texts(store, s)).toEqual([TEXT, "again", "Done (2)"]);
+    // A late repeat of the first hears what happened to it.
+    expect((await collect(await post(chat, s.id))).at(-1)).toMatchObject({ type: "error", error: { message: expect.stringContaining("newer message") } });
+  });
+  it("a reply somebody still listens to is left alone", async () => {
+    const p = new OneAtATime();
+    const { chat, s, first } = await abandoned(p);
+    expect((await collect(await post(chat, s.id, { text: "again", sendId: OTHER_ID }))).at(-1)).toMatchObject({ type: "error", error: { message: "This seat is busy with another turn." } });
+    p.finish();
+    expect((await first).at(-1)).toMatchObject({ type: "reply" });
+  });
+  it("so is one that has just started, one in another session, and another principal's", async () => {
+    const p = new OneAtATime();
+    const { chat, s, gone, first } = await abandoned(p);
+    gone.abort();
+    await first;
+    const other = await newSession(chat);
+    await collect(await post(chat, other.id, { text: "elsewhere", sendId: OTHER_ID }));
+    await collect(await post(chat, s.id, { text: "a device", author: DEVICE, sendId: OTHER_ID }));
+    expect(p.aborted).toBe(0);
+    const both = await setup(new SteppedProvider(true));
+    const t = await newSession(both.chat);
+    const [a, b] = await Promise.all([post(both.chat, t.id).then(collect), post(both.chat, t.id, { text: "two", sendId: OTHER_ID }).then(collect)]);
+    expect([a.at(-1)?.type, b.at(-1)?.type]).toEqual(["reply", "reply"]);
+  });
+  it("a message that is refused ends nothing", async () => {
+    const p = new OneAtATime();
+    const { chat, s, gone, first } = await abandoned(p);
+    gone.abort();
+    await first;
+    expect((await chat.post(SCOPE, OWNER, s.id, "   ", undefined, OTHER_ID)).ok).toBe(false);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(p.aborted).toBe(0);
+  });
+});
+
+describe("the list says what became of each message's reply (B1, B4)", () => {
+  const states = async (chat: ChatService, store: ChatStore, id: string, reader: Actor = OWNER) => {
+    const session = store.getSession(SCOPE, id);
+    if (!session.ok) throw session.error;
+    const running = chat.sendsRunning();
+    const l = await store.listMessages(session.value);
+    if (!l.ok) throw l.error;
+    return [...chat.replyStates(l.value, running, reader).values()];
+  };
+  it("running, then nothing to say once it is stored", async () => {
+    const p = new SteppedProvider();
+    const { chat, store } = await setup(p);
+    const s = await newSession(chat);
+    const first = collect(await post(chat, s.id));
+    await waitFor("the turn to start", () => p.turns === 1, 5000, 5);
+    expect(await states(chat, store, s.id)).toEqual([{ state: "running" }]);
+    p.finish();
+    await first;
+    expect(await states(chat, store, s.id)).toEqual([]);
+  });
+  it("stopped because nobody listened: none, and why", async () => {
+    const p = new SteppedProvider();
+    const { chat, store } = await setup(p, 20);
+    const s = await newSession(chat);
+    const gone = new AbortController();
+    const first = collect(await post(chat, s.id, { signal: gone.signal }));
+    await waitFor("the turn to start", () => p.turns === 1, 5000, 5);
+    gone.abort();
+    await first;
+    await waitFor("the turn to stop", () => chat.sendsRunning().size === 0, 5000, 5);
+    expect(await states(chat, store, s.id)).toMatchObject([{ state: "none", error: { message: expect.stringContaining("connection") } }]);
+  });
+  it("after a restart: none, without a reason; a reason only for who sent it, or the owner", async () => {
+    const p = new SteppedProvider();
+    p.failWith = new NovaUnavailableError("This seat is busy with another turn.");
+    const { chat, store } = await setup(p);
+    const s = await newSession(chat);
+    await collect(await post(chat, s.id));
+    expect(await states(chat, store, s.id)).toMatchObject([{ state: "none", error: { message: "This seat is busy with another turn." } }]);
+    expect(await states(chat, store, s.id, DEVICE)).toEqual([{ state: "none" }]);
+    const after = await setup();
+    expect(await states(after.chat, after.store, s.id)).toEqual([{ state: "none" }]);
+  });
+});
+
+describe("one Start, one session", () => {
+  it("a repeat with the same startId gets the session it started; another id, another session", async () => {
+    const { chat, store } = await setup();
+    const input = { namespace: "personal", project: "general", startId: ID };
+    const [a, b] = await Promise.all([chat.createSession(SCOPE, OWNER, input), chat.createSession(SCOPE, OWNER, input)]);
+    if (!a.ok || !b.ok) throw new Error("refused");
+    expect(b.value.session.id).toBe(a.value.session.id);
+    expect(store.listSessions(SCOPE)).toHaveLength(1);
+    expect((await chat.createSession(SCOPE, OWNER, { ...input, project: "nova" })).ok).toBe(false);
+    await chat.createSession(SCOPE, OWNER, { ...input, startId: OTHER_ID });
+    await chat.createSession(SCOPE, DEVICE, input);
+    expect(store.listSessions(SCOPE)).toHaveLength(3);
+  });
+});

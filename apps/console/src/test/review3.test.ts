@@ -280,7 +280,7 @@ describe("B2: a reply the hub stored is shown; 'no reply' only when the hub's li
     await pressSend();
     expect(page()).toContain("no reply stored yet");
     expect(page()).not.toContain("no reply was stored");
-    expect(page()).toContain("Stopped part-way");
+    expect(page()).toContain("Cut off here");
   });
 
   it("a cut after owner-message, the hub can't be asked: says it couldn't tell whether a reply came; settles once the hub is back", async () => {

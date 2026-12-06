@@ -370,13 +370,15 @@ func (r *Runner) Handle(ctx context.Context, c Command) {
 	}
 }
 
-// Stop stops a running turn (SIGINT, then SIGKILL after StopGrace).
+// Stop stops a running turn (SIGINT, then SIGKILL after StopGrace). Its end is
+// sent here, so a start-turn that comes right after finds the seat free.
 func (r *Runner) Stop(turnID string) {
 	r.mu.Lock()
 	t := r.turns[turnID]
 	r.mu.Unlock()
 	if t != nil {
 		r.Log("seats: stopping turn %s on %s", t.id, t.seatID)
+		r.emit(t, Event{Type: "failed", Code: CodeStopped})
 		t.once.Do(func() { close(t.stop) })
 	}
 }

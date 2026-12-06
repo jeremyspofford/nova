@@ -27,6 +27,8 @@ export interface MessageProps {
    * instead of re-reading it piece by piece.
    */
   busy?: boolean;
+  /** An owner's message sent from another tab or device: its arrival does not scroll the reader, as one sent here does. */
+  elsewhere?: boolean;
 }
 
 /**
@@ -93,10 +95,10 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
   );
 }
 
-export function Message({ from, time, dateTime, children, panel, note, onDelete, busy = false }: MessageProps) {
+export function Message({ from, time, dateTime, children, panel, note, onDelete, busy = false, elsewhere = false }: MessageProps) {
   const bodyId = useId();
   return (
-    <article className="nova-message" data-from={from} tabIndex={-1} aria-busy={busy || undefined}>
+    <article className="nova-message" data-from={from} data-elsewhere={elsewhere || undefined} tabIndex={-1} aria-busy={busy || undefined}>
       <div id={bodyId} className="nova-message-body">
         {children}
       </div>
@@ -152,7 +154,8 @@ const SLIVER_LIMIT = 64;
  *
  * Sending brings the reader back: when a new message from the owner appears
  * (they just sent it), the list goes to its newest message and follows
- * again, wherever the reader had scrolled. Scrolled up while something new
+ * again, wherever the reader had scrolled (not for one sent from elsewhere:
+ * Message's `elsewhere`). Scrolled up while something new
  * arrives (a reply, a notice), the list stays put and a calm "Jump to
  * latest" button sits at its foot; it is a real button (Tab reaches it,
  * Enter presses it) and goes away at the bottom.
@@ -221,7 +224,7 @@ export function MessageList({ children, notices }: { children: ReactNode; notice
     for (const m of el.querySelectorAll('.nova-message[data-from="owner"]')) {
       if (seen.has(m)) continue;
       seen.add(m);
-      sent = !first;
+      sent ||= !first && !m.hasAttribute("data-elsewhere");
     }
     if (sent) toBottom();
     else grew();

@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (console, review 4 fixed)
+Updated: 2026-12-06 (console, review 5 fixed)
 
 ## Current milestone
 
@@ -35,6 +35,23 @@ named dell offers it") show on Start a session and the seat page.
 
 Main 25578e8 (#23 seat-driving hardening) merged in (8a5d30c; STATE.md conflict
 only, both sides kept).
+
+Review 5 (2026-12-06), all findings fixed. The rule now: the hub is the truth,
+every screen asks again at every refresh the hub answers, and what is kept
+here ends with the hub's answer (apps/console/README.md, "The hub is the truth").
+- Hub: the message list says of each unanswered owner message whether a reply
+  is running or none is coming, and why (`reply`; B1, B4); `POST /api/sessions`
+  takes `startId` (one Start, one session); a new Send ends the same author's
+  reply in that session that nobody is listening to any more (N4). Additive,
+  no contract module changed. novad says a turn it stopped has ended at once,
+  so the next one isn't refused as busy.
+- Console: a failed reply stays with its own message (B1); a delete or a Start
+  whose answer was lost is asked about (B2); picks are re-asked (B3); a reply
+  no stream here brings is polled for (B4); N1, N2, N3, N5-N8.
+- The fake CLI can be slow: `[[think:<ms>]]`, `[[slow:<ms>]]`.
+- Tests: `apps/console/src/test/review5.test.ts`, `tests/e2e/chat-send-id.test.ts`,
+  `apps/novad/internal/seats/review5_test.go`,
+  `packages/design-system/src/test/review5-dom.test.ts`.
 
 Review 4 (2026-12-06), all findings fixed (N6 left: flaky test outside the diff):
 - Hub (PR #8 now changes it): `POST /api/sessions/:id/messages` takes an
@@ -128,7 +145,7 @@ Review 1 (2026-12-06), all findings fixed:
 
 ### Next
 
-- Review 4 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
+- Review 5 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
 - Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
 - Streaming text measured live once a provider adapter exists (none yet).
 

@@ -8,7 +8,7 @@ export type { BackLinkProps } from "./components/BackLink.tsx";
 export { Button } from "./components/Button.tsx";
 export type { ButtonProps, ButtonVariant } from "./components/Button.tsx";
 export { Composer } from "./components/Composer.tsx";
-export { afterAccepted, clearNotSent, settleSend, trySend } from "./components/Composer.tsx";
+export { afterAccepted, clearDrafts, clearNotSent, settleSend, trySend, unsentDrafts } from "./components/Composer.tsx";
 export { Choices } from "./components/Choices.tsx";
 export type { ChoiceOption, ChoicesProps } from "./components/Choices.tsx";
 export type { ComposerProps, SendHandler, SendOutcome, SendResult } from "./components/Composer.tsx";

@@ -10,6 +10,8 @@
 //   holds "[[usage-limit]]", reports a plan usage limit (rate_limit_event
 //   rejected, resetsAt $FAKE_CLAUDE_RESETS_AT) and an error result, as Claude
 //   Code does.
+// - "[[think:<ms>]]" in the message: nothing for that long, then the reply.
+//   "[[slow:<ms>]]": the reply's pieces are spread over that long.
 // - Otherwise streams "Fake Claude (<name>) heard: <the new message>" in
 //   pieces, then a success result with usage.
 
@@ -51,9 +53,11 @@ if (name === "limited" && message.includes("[[usage-limit]]")) {
 
 const reply = `Fake Claude (${name}) heard: ${message}`;
 const pieces = reply.match(/.{1,12}/gs) ?? [];
+const ms = (word) => Number(new RegExp(`\\[\\[${word}:(\\d+)\\]\\]`).exec(message)?.[1] ?? 0);
+await sleep(ms("think"));
 for (const text of pieces) {
   out({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
-  await sleep(5);
+  await sleep(Math.max(5, ms("slow") / pieces.length));
 }
 out({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { content: [{ type: "text", text: reply }] } });
 out({ type: "result", subtype: "success", is_error: false, result: reply, session_id: session, usage: { input_tokens: prompt.length, output_tokens: reply.length }, total_cost_usd: 0, modelUsage: { "claude-fake-1": {} } });

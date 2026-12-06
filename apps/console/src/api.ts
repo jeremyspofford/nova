@@ -110,7 +110,8 @@ export interface HubClient {
   /** The sessions this device may see, and how many session files the hub could not read. */
   sessions(): Promise<SessionsList>;
   session(id: string): Promise<Session>;
-  createSession(input: { namespace: string; project: string; seat?: string }): Promise<{ session: Session; pick: Pick }>;
+  /** `startId` names this Start (as `sendId` a Send): the hub starts it once, however often it is posted. */
+  createSession(input: { namespace: string; project: string; seat?: string; startId?: string }): Promise<{ session: Session; pick: Pick }>;
   messages(sessionId: string): Promise<ChatMessage[]>;
   /**
    * Sends the owner's message. Resolves once the hub has accepted it (status
@@ -153,6 +154,8 @@ export async function problemFromResponse(res: Response): Promise<HubProblem> {
   return { kind: "error", status: res.status, error: wire ?? { code: "upstream-error", message: `The hub answered ${res.status} without saying why.`, retryable: false } };
 }
 
+const NOT_JSON: WireError = { code: "upstream-error", message: "The hub's answer was not JSON.", retryable: true };
+
 /** Connection errors that happen before a request is written: the hub never saw it. */
 const NOT_REACHED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"]);
 function refusedBeforeSending(e: unknown): boolean {
@@ -163,7 +166,8 @@ function refusedBeforeSending(e: unknown): boolean {
 
 export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}): HubClient {
   const base = options.base ?? "";
-  async function call(path: string, init?: RequestInit, token = options.token?.() ?? null): Promise<Response> {
+  async function call(path: string, init?: RequestInit, given?: string, alsoOk?: number): Promise<Response> {
+    const token = given ?? options.token?.() ?? null;
     let res: Response;
     try {
       res = await fetchImpl(base + path, {
@@ -179,8 +183,24 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
       if (e instanceof DOMException && e.name === "AbortError") throw e;
       throw new HubRequestError(refusedBeforeSending(e) ? { kind: "offline", notReached: true } : { kind: "offline" });
     }
-    if (!res.ok) throw new HubRequestError(await problemFromResponse(res));
+    if (!res.ok && res.status !== alsoOk) {
+      const p = await problemFromResponse(res);
+      // Signed in again meanwhile: a refusal of the token before says nothing about the one now.
+      const now = options.token?.() ?? null;
+      if (p.kind === "signed-out" && given === undefined && now !== null && now !== token) throw new HubRequestError({ kind: "offline" });
+      throw new HubRequestError(p);
+    }
     return res;
+  }
+  /** The hub answers 503 with its health when it is unhealthy: it is up, and says so. Any other 503 is a problem. */
+  async function health(token?: string): Promise<Health> {
+    return bounded(answerMs, async (signal) => {
+      const res = await call("/health", { signal }, token, 503);
+      const body = await readBody(res.clone());
+      if (isRecord(body) && typeof body["status"] === "string") return body as unknown as Health;
+      if (!res.ok) throw new HubRequestError(await problemFromResponse(res));
+      throw new HubRequestError({ kind: "error", status: res.status, error: NOT_JSON });
+    });
   }
   const answerMs = options.answerMs ?? 20_000;
   /** call, its answer read by `read`; given up after answerMs unless the caller has its own signal. */
@@ -190,15 +210,15 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
   }
   async function json<T>(path: string, init?: RequestInit): Promise<T> {
     const { res, body } = await answered(path, init, async (res) => ({ res, body: await readBody(res) }));
-    if (body === undefined) throw new HubRequestError({ kind: "error", status: res.status, error: { code: "upstream-error", message: "The hub's answer was not JSON.", retryable: true } });
+    if (body === undefined) throw new HubRequestError({ kind: "error", status: res.status, error: NOT_JSON });
     return body as T;
   }
   const enc = encodeURIComponent;
 
   return {
-    health: () => json<Health>("/health"),
+    health: () => health(),
     async checkToken(token) {
-      await answered("/health", undefined, async () => {}, token);
+      await health(token);
     },
     seats: (q) => json<SeatsResponse>(q ? `/api/seats?task=chat&namespace=${enc(q.namespace)}${q.seat ? `&seat=${enc(q.seat)}` : ""}` : "/api/seats"),
     async sessions() {
@@ -242,6 +262,13 @@ export const REPLY_NONE_YET: WireError = {
   message: "The connection to the hub closed before the reply finished. Your message is saved, with no reply stored yet; Nova checks again when the hub is back.",
   retryable: true,
   details: { reply: "none-yet" },
+};
+
+/** After a cut, the hub says no reply is being written and none is stored, and does not know why (it restarted, most often). */
+export const REPLY_NEVER: WireError = {
+  code: "unavailable",
+  message: "The connection to the hub closed before the reply finished, and the hub is no longer working on it. Your message is saved, without a reply.",
+  retryable: true,
 };
 
 /** After a cut the hub could not be asked: whether a reply was stored is not known. */

@@ -15,7 +15,7 @@
 // always merged into it, never put in its place, so looking away and back, a
 // slow answer or a second message can't lose either.
 
-import { REPLY_NONE_YET } from "./api.ts";
+import { REPLY_NEVER, REPLY_NONE_YET } from "./api.ts";
 import { replyTo } from "./send.ts";
 import type { ChatMessage, ChatStreamEvent, SeatMove, WireError } from "./wire.ts";
 
@@ -31,6 +31,19 @@ export interface Conversation {
   working: boolean;
   /** Seat moves during the last message's reply, in order. */
   moves: SeatMove[];
+  /** What is known about an owner message's reply beside the stored messages, by the message's id: shown with that message, wherever it is. */
+  asides?: ReadonlyMap<string, Aside>;
+  /** The owner messages sent from here; the others came from another tab or device. */
+  sentHere?: ReadonlySet<string>;
+}
+
+export interface Aside {
+  /** running: the hub is writing the reply, and this console doesn't hear it. none: no reply, and nothing is known of why. */
+  state: "running" | "failed" | "none";
+  /** failed: why. */
+  error?: WireError;
+  /** The part of it that streamed in here. */
+  partial: { text: string; at: string } | null;
 }
 
 export const emptyConversation = (messages: ChatMessage[] = []): Conversation => ({ messages, streaming: null, partial: null, failure: null, working: false, moves: [] });
@@ -77,7 +90,7 @@ interface Turn {
 export interface SessionState {
   /** Oldest first. */
   readonly messages: readonly ChatMessage[];
-  /** Oldest first. The last one, and older ones not over yet. */
+  /** Oldest first: the messages sent from here whose reply is not stored. */
   readonly turns: readonly Turn[];
   /** Messages deleted here: a list fetched before that must not bring them back. */
   readonly removed: ReadonlySet<string>;
@@ -88,14 +101,35 @@ export const emptySession: SessionState = { messages: [], turns: [], removed: ne
 /** Whether a reply was stored is still open: the connection was cut. */
 const replyOpen = (c: Conversation) => c.failure?.error.details?.["reply"] !== undefined;
 
-/** Whether the hub should be asked again for this session's messages. */
-export const repliesOpen = (s: SessionState): boolean => s.turns.some((t) => replyOpen(t.conv));
+/** Whether the hub should be asked again soon: a reply may be stored any moment, and no stream here will say so. */
+export function repliesOpen(s: SessionState): boolean {
+  const answered = answeredIn(s.messages);
+  const turns = new Map(s.turns.map((t) => [t.ownerId, t.conv]));
+  return s.messages.some((m) => {
+    if (m.role !== "owner" || answered.has(m.id)) return false;
+    const t = turns.get(m.id);
+    if (t?.working) return false;
+    return m.reply ? m.reply.state === "running" : t !== undefined && replyOpen(t);
+  });
+}
+
+/** The owner messages with a stored reply (replyTo, for all at once). */
+function answeredIn(messages: readonly ChatMessage[]): Set<string> {
+  const out = new Set<string>();
+  let last: string | null = null;
+  for (const m of messages) {
+    if (m.role === "owner") last = m.id;
+    else if (m.inReplyTo !== undefined) out.add(m.inReplyTo);
+    else if (last !== null) out.add(last);
+  }
+  return out;
+}
 
 /** An event of the turn `key` (its Send's id). */
 export function turnEvent(s: SessionState, key: string, e: ChatStreamEvent): SessionState {
   const messages = (e.type === "owner-message" || e.type === "reply") && !s.removed.has(e.message.id) ? withMessage(s.messages, e.message) : s.messages;
   if (e.type === "owner-message") {
-    const others = s.turns.filter((t) => t.key !== key && (t.conv.working || replyOpen(t.conv)));
+    const others = s.turns.filter((t) => t.key !== key);
     return { ...s, messages, turns: [...others, { key, ownerId: e.message.id, conv: applyChatEvent(emptyConversation(), e) }] };
   }
   return {
@@ -135,16 +169,45 @@ export function removeFrom(s: SessionState, id: string): SessionState {
   return { messages: s.messages.filter((m) => m.id !== id), turns: s.turns.filter((t) => t.conv.working || t.ownerId !== id), removed: new Set([...s.removed, id]) };
 }
 
-/** What the session shows: the newest turn's state, and an older turn's where the newest has none. */
+/**
+ * What the session shows. A reply streaming in here is known best here; about
+ * every other message without a stored reply the hub's word is taken (`reply`
+ * in its list), and only until it has given it, what this console last saw.
+ * A failure stays with its own message; only the newest message's is also the
+ * conversation's.
+ */
 export function conversationOf(s: SessionState): Conversation {
-  const newest = [...s.turns].reverse().map((t) => t.conv);
-  const first = <T>(of: (c: Conversation) => T | null): T | null => newest.map(of).find((v) => v !== null) ?? null;
+  const turns = new Map(s.turns.map((t) => [t.ownerId, t.conv]));
+  const answered = answeredIn(s.messages);
+  const newest = lastOwnerId(s.messages);
+  const asides = new Map<string, Aside>();
+  let working = s.turns.some((t) => t.conv.working);
+  let failure: Conversation["failure"] = null;
+  for (const m of s.messages) {
+    const t = turns.get(m.id);
+    if (m.role !== "owner" || answered.has(m.id) || t?.working) continue;
+    const partial = t?.partial ?? null;
+    if (m.reply?.state === "running") {
+      working = true;
+      asides.set(m.id, { state: "running", partial });
+      continue;
+    }
+    const seen = t?.failure?.error;
+    const error = !m.reply ? seen : (m.reply.error ?? (t && replyOpen(t) ? REPLY_NEVER : seen));
+    if (error) {
+      asides.set(m.id, { state: "failed", error, partial });
+      if (m.id === newest) failure = { error, ownerMessageId: m.id };
+    } else if (m.reply) asides.set(m.id, { state: "none", partial });
+  }
+  const streams = s.turns.map((t) => t.conv.streaming).filter((x) => x !== null);
   return {
     messages: [...s.messages],
-    streaming: first((c) => c.streaming),
-    partial: first((c) => c.partial),
-    failure: first((c) => c.failure),
-    working: newest.some((c) => c.working),
-    moves: newest[0]?.moves ?? [],
+    streaming: streams.at(-1) ?? null,
+    partial: null,
+    failure,
+    working,
+    moves: newest !== null ? (turns.get(newest)?.moves ?? []) : [],
+    asides,
+    sentHere: new Set(turns.keys()),
   };
 }

@@ -62,6 +62,8 @@ export interface ChatMessage {
   sendId?: string;
   /** For a reply: the message it answers. */
   inReplyTo?: string;
+  /** For an owner message with no stored reply, in the hub's list: whether one is being written now, or none is coming (and why, while the hub remembers). */
+  reply?: { state: "running" } | { state: "none"; error?: WireError };
 }
 
 export type Availability =
@@ -107,7 +109,7 @@ export interface SeatsResponse {
 }
 
 export interface Health {
-  status: "healthy" | "degraded" | "unhealthy";
+  status: "healthy" | "degraded" | "unhealthy" | "unknown";
   version: string;
 }
 

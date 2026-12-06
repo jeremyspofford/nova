@@ -115,7 +115,7 @@ describe("Chat states", () => {
     expect(notSentReason({ kind: "error", status: 400, error: { code: "invalid-input", message: "text is required", retryable: false } })).toBe("text is required. Your text is still here.");
   });
   it("a delete that did not happen is a notice", () => {
-    expect(text(render(ChatView, { ...base, conversation: emptyConversation([ownerMessage]), actionProblem: { action: "delete", problem: { kind: "offline" } } }))).toContain("Not deleted: the hub is not answering.");
+    expect(text(render(ChatView, { ...base, conversation: emptyConversation([ownerMessage]), actionProblem: { action: "delete", messageId: "m-1", problem: { kind: "offline" } } }))).toContain("Not deleted: the connection to the hub broke first.");
   });
   it("opening fails while signed out", () => {
     expect(text(render(ChatView, { ...base, loadProblem: { kind: "signed-out", message: "Sign-in required." } }))).toContain("The hub didn't let this device in");

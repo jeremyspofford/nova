@@ -479,3 +479,24 @@ new-session-offline. New: chat-earlier-saved, a Send edited while the first
 was unconfirmed. Hub, novad, fake Claude Code CLI and the stored message are
 real; a proxy in front of the hub reset the connection after the hub stored
 it.
+
+## Review 5 (re-run and new scenes)
+
+All gates re-run on the production build, in headed Chromium 1255 under Xvfb,
+on a real dev hub whose paired novad had been stopped: 229 ok, 0 failed; CLS 0
+and INP at most 24 ms.
+
+Regenerated on one hub (a paired novad and the fake Claude Code CLI; the novad
+stopped for the scenes without a seat) behind a fault-injecting proxy: every
+chat scene with unanswered messages, which now say so ("Saved · no reply"):
+chat-not-connected, chat-no-seat, delete-confirm, hub-offline-chat,
+hub-offline-send, chat-not-sent-refused, chat-unconfirmed,
+chat-unconfirmed-settled; and chat-delete-refused. New (hub, novad and stored
+messages real; the proxy drops the connection):
+- chat-reply-cut: the connection cut mid-reply, the hub's grace over, then a
+  newer message answered. The part that came stays under its own message.
+- chat-replying-elsewhere: the tab reloaded while the hub writes the reply.
+- chat-delete-unsure: the delete's answer lost and the messages not to be had.
+- new-session-lost-unsure, new-session-lost-started: Start's answer lost, the
+  hub gone; or there, with the session in its list.
+- sign-out-unsent: signing out with a draft in the tab.

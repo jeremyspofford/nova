@@ -25,9 +25,10 @@ import {
   StatePanel,
 } from "@nova/design-system";
 import type { ChoiceOption, Fact, OrbState, SendHandler, SessionGroupData } from "@nova/design-system";
+import { Fragment } from "react";
 import type { ReactNode } from "react";
 import type { HubProblem } from "./api.ts";
-import type { Conversation } from "./conversation.ts";
+import type { Aside, Conversation } from "./conversation.ts";
 import { clock, HIDDEN_SEAT_WORDS, KIND_WORDS, seatLabelOf, seatState, sessionSeatState } from "./view.ts";
 import type { Pick, Seat, SeatMove, Session, WireError } from "./wire.ts";
 
@@ -87,6 +88,8 @@ export interface SessionsViewProps {
   onRetry: () => void;
   /** Forgets the sign-in token on this device. */
   onSignOut?: () => void;
+  /** Signing out would delete unsent text: says so, and asks. */
+  signOutAsk?: { onSignOut: () => void; onStay: () => void } | null;
   /** Session files the hub could not read, so they are not in the list; ids only for the owner. */
   unreadable?: { count: number; ids: readonly string[] };
   /** No seat the hub shows this device has a model connected: a session cannot start. */
@@ -100,7 +103,7 @@ export function unreadableWords(u: { count: number; ids: readonly string[] }): s
   return `${u.count} session${one ? "" : "s"} couldn't be read, so ${one ? "it isn't" : "they aren't"} listed${ids}. The hub's log says why.`;
 }
 
-export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew, onRetry, onSignOut, unreadable, noSeatConnected = false }: SessionsViewProps) {
+export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew, onRetry, onSignOut, signOutAsk, unreadable, noSeatConnected = false }: SessionsViewProps) {
   const count = groups.reduce((n, g) => n + g.sessions.length, 0);
   const offline = problem?.kind === "offline";
   const meta = loading
@@ -113,17 +116,32 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
           ? undefined
           : `${count} session${count === 1 ? "" : "s"} on ${groups.length} machine${groups.length === 1 ? "" : "s"}`;
   const header = (
-    <Header
-      mark={<Orb state={offline ? "offline" : "idle"} />}
-      title="Sessions"
-      meta={meta}
-      actions={
-        <>
-          {problem && !hasData ? null : <Button variant="quiet" icon={SquarePen} label="New session" onClick={onNew} />}
-          {onSignOut ? <Button variant="quiet" icon={LogOut} label="Sign out of the hub" onClick={onSignOut} /> : null}
-        </>
-      }
-    />
+    <>
+      <Header
+        mark={<Orb state={offline ? "offline" : "idle"} />}
+        title="Sessions"
+        meta={meta}
+        actions={
+          <>
+            {problem && !hasData ? null : <Button variant="quiet" icon={SquarePen} label="New session" onClick={onNew} />}
+            {onSignOut ? <Button variant="quiet" icon={LogOut} label="Sign out of the hub" onClick={onSignOut} /> : null}
+          </>
+        }
+      />
+      {signOutAsk ? (
+        <Notice
+          icon={LogOut}
+          action={
+            <>
+              <Button onClick={signOutAsk.onSignOut}>Sign out and delete it</Button>
+              <Button onClick={signOutAsk.onStay}>Stay signed in</Button>
+            </>
+          }
+        >
+          You have unsent text in this tab. Signing out deletes it.
+        </Notice>
+      ) : null}
+    </>
   );
   if (loading) {
     return (
@@ -212,11 +230,15 @@ export interface ChatViewProps {
 
 export interface ActionProblem {
   action: "delete";
+  messageId: string;
   problem: HubProblem;
+  /** The hub's answer was lost and it can't be asked: the message may be gone. */
+  unsure?: boolean;
 }
 
-export function actionProblemWords({ problem: p }: ActionProblem): string {
-  if (p.kind === "offline") return "Not deleted: the hub is not answering.";
+export function actionProblemWords({ problem: p, unsure }: ActionProblem): string {
+  if (unsure) return "The hub isn't answering, so it isn't known whether the message was deleted. Nova checks when the hub is back.";
+  if (p.kind === "offline") return "Not deleted: the connection to the hub broke first. The message is still saved.";
   if (p.kind === "signed-out") return `Not deleted: the hub didn't let this device in. ${sentence(p.message)}`;
   return `Not deleted: ${p.error.message}`;
 }
@@ -250,6 +272,12 @@ export function failureNote(e: WireError): string {
   if (reply === "none-yet") return "Saved · no reply yet";
   if (reply === "unknown") return "Saved · reply not known yet";
   return "Saved · nothing answered";
+}
+
+/** The note on an owner's message without a stored reply. Offline, what the hub was doing is not known any more. */
+export function asideNote(a: Aside, offline: boolean): string {
+  if (a.state === "running") return offline ? "Saved · reply not known yet" : "Saved · replying";
+  return a.error ? failureNote(a.error) : "Saved · no reply";
 }
 
 /** A move to another seat, in words. The hub's reason names both seats; a hidden move names none. */
@@ -377,18 +405,29 @@ export function ChatView(p: ChatViewProps) {
       {header}
       {hasContent ? (
         <MessageList key={s.id} notices={notices}>
-          {c.messages.map((m) => (
-            <Message
-              key={m.id}
-              from={m.role === "owner" ? "owner" : "nova"}
-              time={clock(m.createdAt, now)}
-              dateTime={m.createdAt}
-              {...(m.id === failedId && c.failure ? { note: failureNote(c.failure.error) } : {})}
-              onDelete={() => p.onDelete(m.id)}
-            >
-              <Paragraphs text={m.text} />
-            </Message>
-          ))}
+          {c.messages.map((m) => {
+            const aside = c.asides?.get(m.id);
+            const note = aside ? asideNote(aside, p.hubOffline) : m.id === failedId && c.failure ? failureNote(c.failure.error) : undefined;
+            return (
+              <Fragment key={m.id}>
+                <Message
+                  from={m.role === "owner" ? "owner" : "nova"}
+                  time={clock(m.createdAt, now)}
+                  dateTime={m.createdAt}
+                  {...(note !== undefined ? { note } : {})}
+                  elsewhere={m.role === "owner" && c.sentHere !== undefined && !c.sentHere.has(m.id)}
+                  onDelete={() => p.onDelete(m.id)}
+                >
+                  <Paragraphs text={m.text} />
+                </Message>
+                {aside?.partial ? (
+                  <Message from="nova" time={clock(aside.partial.at, now)} dateTime={aside.partial.at} note={partialNote(aside)}>
+                    <Paragraphs text={aside.partial.text} />
+                  </Message>
+                ) : null}
+              </Fragment>
+            );
+          })}
           {c.streaming ? (
             <Message from="nova" time={clock(now.toISOString(), now)} note="Replying" busy>
               <Paragraphs text={c.streaming} />
@@ -406,6 +445,12 @@ export function ChatView(p: ChatViewProps) {
       <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={draftKeyOf(s.id)} />
     </>
   );
+}
+
+/** The note under the part of a reply that streamed in here before its connection broke, or it failed. */
+function partialNote(a: Aside): string {
+  if (a.state === "running") return "Cut off here · the hub is still replying";
+  return a.error?.details?.["reply"] !== undefined ? "Cut off here" : "Stopped part-way · not saved";
 }
 
 /**
@@ -434,6 +479,8 @@ export interface SeatViewProps {
   pickNow: Pick | null;
   seats: readonly Seat[];
   pickProblem: HubProblem | null;
+  /** The session is still being looked for. */
+  loading?: boolean;
   onBack: () => void;
   onRetry: () => void;
   now?: Date;
@@ -451,14 +498,14 @@ export function seatFacts(seat: Seat, now: Date): Fact[] {
   ];
 }
 
-export function SeatView({ session, seat, pickNow, seats, pickProblem, onBack, onRetry, now = new Date() }: SeatViewProps) {
+export function SeatView({ session, seat, pickNow, seats, pickProblem, loading = false, onBack, onRetry, now = new Date() }: SeatViewProps) {
   const label = session ? seatLabelOf(session, seat) : "Seat";
   const header = <Header back={<BackLink href={session ? `#session/${session.id}` : "#sessions"} label="Back to the session" onClick={onBack} />} backOnDesktop mark={<Orb />} title={label} meta={session ? `The seat for ${session.project} · ${session.namespace}` : undefined} />;
   if (!session) {
     return (
       <>
         {header}
-        <ProblemPanel problem={pickProblem ?? { kind: "error", status: 404, error: { code: "not-found", message: "This session was not found.", retryable: false } }} what="this session" onRetry={onRetry} />
+        {loading ? <StatePanel kind="loading" title="Opening this session" body="Asking the hub for its seat." /> : <ProblemPanel problem={pickProblem ?? { kind: "error", status: 404, error: { code: "not-found", message: "This session was not found.", retryable: false } }} what="this session" onRetry={onRetry} />}
       </>
     );
   }
@@ -527,6 +574,8 @@ export interface NewSessionViewProps {
   seatPick: Pick | null;
   /** Why the picker or the create call failed. */
   problem: HubProblem | null;
+  /** The hub's answer to Start was lost: not known yet, not started, or started after all (with the way there). */
+  lost?: { state: "unsure" | "not-started" } | { state: "started"; onOpen: () => void } | null;
   submitting: boolean;
   /** No seat the hub shows this device has a model connected. */
   noSeatConnected?: boolean;
@@ -608,6 +657,19 @@ export function NewSessionView(p: NewSessionViewProps) {
     p.noSeatConnected && !offline && !unavailable ? (
       <Notice key="no-seat" icon={Unplug}>
         No model is connected to the hub yet, so a session can't start. What you type here stays; the hub's reason is under Seat.
+      </Notice>
+    ) : null,
+    p.lost?.state === "unsure" ? (
+      <Notice key="lost" icon={CircleHelp} reveal>
+        The hub didn't answer, so it isn't known whether the session was started. Nova checks when the hub is back.
+      </Notice>
+    ) : p.lost?.state === "not-started" ? (
+      <Notice key="lost" tone="critical" icon={CircleAlert} reveal>
+        Not started: the connection to the hub broke first. Your namespace and project are kept.
+      </Notice>
+    ) : p.lost?.state === "started" ? (
+      <Notice key="lost" icon={Info} reveal action={<Button onClick={p.lost.onOpen}>Open it</Button>}>
+        The session was started; only the hub's answer was lost.
       </Notice>
     ) : null,
     p.problem?.kind === "error" && unavailable ? (
