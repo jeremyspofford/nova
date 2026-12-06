@@ -13,7 +13,7 @@ import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { HubRequestError } from "../api.ts";
+import { HubRequestError, NO_CONFIRMATION } from "../api.ts";
 import type { HubClient, HubProblem } from "../api.ts";
 import { applyChatEvent, emptyConversation } from "../conversation.ts";
 import { ChatView } from "../screens.tsx";
@@ -36,10 +36,13 @@ afterEach(() => {
   host.remove();
 });
 
-type Reply = { refuse: HubProblem } | { events: ChatStreamEvent[]; cutBeforeEnd?: boolean };
+/** cutBeforeEnd: the stream breaks (offline), or ends with this problem (an empty 200: NO_CONFIRMATION). */
+type Reply = { refuse: HubProblem } | { events: ChatStreamEvent[]; cutBeforeEnd?: true | HubProblem };
 /** What GET messages answers after a cut: the list, or a refusal (the hub went down). */
 type AfterCut = ChatMessage[] | HubProblem;
 
+/** How many times the fake hub was asked for the messages (the saved-message check). */
+let asked = 0;
 function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
   const notUsed = () => Promise.reject(new Error("not used"));
   return {
@@ -50,6 +53,7 @@ function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
     session: notUsed,
     createSession: notUsed,
     async messages() {
+      asked++;
       if (!Array.isArray(afterCut)) throw new HubRequestError(afterCut);
       return afterCut;
     },
@@ -58,7 +62,7 @@ function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
       if ("refuse" in reply) throw new HubRequestError(reply.refuse);
       return (async function* () {
         for (const e of reply.events) yield e;
-        if (reply.cutBeforeEnd) throw new HubRequestError({ kind: "offline" });
+        if (reply.cutBeforeEnd) throw new HubRequestError(reply.cutBeforeEnd === true ? { kind: "offline" } : reply.cutBeforeEnd);
       })();
     },
   };
@@ -91,6 +95,7 @@ const TEXT = "What changed on the hub today?";
 const earlier: ChatMessage = { ...ownerMessage, id: "m-earlier", text: TEXT, createdAt: "2026-12-06T05:10:00.000Z" };
 async function sendThrough(reply: Reply, afterCut: AfterCut = []) {
   seq++;
+  asked = 0;
   act(() => root.render(createElement(Harness, { client: fakeClient(reply, afterCut) })));
   const field = host.querySelector("textarea")!;
   act(() => {
@@ -114,9 +119,9 @@ describe("refused before the hub stored it: the text stays in the field", () => 
     ["403 outside the namespaces", hubError(403, "permission-denied", 'namespace "client/acme" is outside what you may reach'), "outside what you may reach"],
     ["429 rate-limited", hubError(429, "rate-limited", "Too many messages; try again in a minute."), "try again in a minute"],
     ["401 signed out", { refuse: { kind: "signed-out", message: "Sign-in required." } }, "Sign in again"],
-    ["the hub is down", { refuse: { kind: "offline" } }, "the hub is not answering"],
+    ["the hub is down (asked, nothing stored)", { refuse: { kind: "offline" } }, "isn't among the saved messages"],
     ["an error before the message was stored", { events: [fail("unavailable", NO_SEAT)] }, "No model seat is connected yet"],
-    ["the stream cut before the message was stored", { events: [], cutBeforeEnd: true }, "the hub is not answering"],
+    ["the stream cut before the message was stored", { events: [], cutBeforeEnd: true }, "isn't among the saved messages"],
   ];
   for (const [name, reply, words] of cases) {
     it(name, async () => {
@@ -184,4 +189,63 @@ describe("a 401 refusal is marked, so signing in again can take the line away (r
     const r = await sendMessage(fakeClient({ refuse: { kind: "signed-out", message: "Sign-in required." } }), "s-1", TEXT, { onEvent: () => {}, onLive: () => {}, onProblem: () => {}, afterSend: () => {} });
     expect(r).toMatchObject({ cause: "signed-out" });
   });
+});
+
+describe("a failure after the request may have reached the hub: asked before saying Not sent (review 2, B1)", () => {
+  const storedNow: ChatMessage = { ...ownerMessage, id: "m-new", text: TEXT, createdAt: "2026-12-06T05:29:00.000Z" };
+  const maybeReached: [string, Reply][] = [
+    ["a connection reset after the request went out", { refuse: { kind: "offline" } }],
+    ["a 502 from a proxy (no hub words)", { refuse: { kind: "offline" } }],
+    ["a 504 from a proxy with its own body", hubError(504, "upstream-error", "The hub answered 504 without saying why.")],
+    ["a 500 from the hub", hubError(500, "internal", "Something failed inside the hub.")],
+    ["a 503 from the hub", hubError(503, "unavailable", "a message in this session could not be read (EACCES)")],
+    ["a 200 with no reply stream", hubError(200, "upstream-error", "The hub accepted the message but sent no reply stream.")],
+    ["an empty 200 stream", { events: [], cutBeforeEnd: NO_CONFIRMATION }],
+  ];
+  for (const [name, reply] of maybeReached) {
+    describe(name, () => {
+      it("stored: shown as the saved message; the field is empty; never 'Not sent'", async () => {
+        const r = await sendThrough(reply, [earlier, storedNow]);
+        expect(asked).toBe(1);
+        expect(r.feedback).toBeNull();
+        expect(r.field).toBe("");
+        expect(r.page).toContain("Saved · nothing answered");
+      });
+      it("not stored: Not sent, the text kept", async () => {
+        const r = await sendThrough(reply, [earlier]);
+        expect(asked).toBe(1);
+        expect(r.field).toBe(TEXT);
+        expect(r.feedback).toContain("Not sent");
+      });
+      it("the hub can't be asked: 'may have been saved, check before sending again', never 'Not sent', the text kept", async () => {
+        const r = await sendThrough(reply, { kind: "offline" });
+        expect(r.field).toBe(TEXT);
+        expect(r.feedback).not.toContain("Not sent");
+        expect(r.feedback).toContain("may have been saved");
+        expect(r.feedback).toMatch(/before sending it again/);
+      });
+    });
+  }
+  it("an empty 200 is not called 'the hub is not answering' (it answered)", async () => {
+    const r = await sendThrough({ events: [], cutBeforeEnd: NO_CONFIRMATION }, [earlier]);
+    expect(r.feedback).not.toContain("not answering");
+    expect(r.feedback).toContain("didn't confirm");
+  });
+
+  const refusals: [string, Reply][] = [
+    ["400 bad input", hubError(400, "invalid-input", "text must be a string")],
+    ["401 signed out", { refuse: { kind: "signed-out", message: "Sign-in required." } }],
+    ["403 outside the namespaces", hubError(403, "permission-denied", "outside what you may reach")],
+    ["409 location changed", hubError(409, "conflict", LOCATION_CHANGED)],
+    ["415 wrong content type", hubError(415, "invalid-input", "the body must be JSON")],
+    ["the connection refused before the request was sent", { refuse: { kind: "offline", notReached: true } }],
+  ];
+  for (const [name, reply] of refusals) {
+    it(`${name}: proven not stored, Not sent without asking`, async () => {
+      const r = await sendThrough(reply, [earlier, storedNow]);
+      expect(asked).toBe(0);
+      expect(r.field).toBe(TEXT);
+      expect(r.feedback).toContain("Not sent");
+    });
+  }
 });

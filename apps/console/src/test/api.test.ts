@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHubClient, HubRequestError } from "../api.ts";
+import { createHubClient, HubRequestError, NO_CONFIRMATION } from "../api.ts";
 import type { Fetch } from "../api.ts";
 import type { ChatStreamEvent } from "../wire.ts";
 import { body, hiddenSession, LOCATION_CHANGED, MOVED, NO_SEAT, ownerMessage, session, sse } from "./fixtures.ts";
@@ -190,5 +190,22 @@ describe("HubClient.send: the reply stream", () => {
     const f = fake(() => stream([], { failAtEnd: true }));
     const events = await createHubClient(f.fetch).send("s-1", "hi");
     expect(await problem(collect(events))).toEqual({ kind: "offline" });
+  });
+  it("an empty 200 (no event at all) is not 'offline': the hub answered without confirming it saved the message (review 2, B1)", async () => {
+    const f = fake(() => stream([]));
+    const events = await createHubClient(f.fetch).send("s-1", "hi");
+    expect(await problem(collect(events))).toEqual(NO_CONFIRMATION);
+  });
+  it("a 200 without a body is the same: answered, not confirmed", async () => {
+    const f = fake(() => new Response(null, { status: 200 }));
+    expect(await problem(createHubClient(f.fetch).send("s-1", "hi"))).toMatchObject({ kind: "error", status: 200 });
+  });
+  it("a connection refused before the request went out is marked not reached; any other network failure is not (review 2, B1)", async () => {
+    const refused = fake(() => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) })));
+    expect(await problem(createHubClient(refused.fetch).send("s-1", "hi"))).toEqual({ kind: "offline", notReached: true });
+    const reset = fake(() => Promise.reject(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) })));
+    expect(await problem(createHubClient(reset.fetch).send("s-1", "hi"))).toEqual({ kind: "offline" });
+    const browser = fake(() => Promise.reject(new TypeError("Failed to fetch")));
+    expect(await problem(createHubClient(browser.fetch).send("s-1", "hi"))).toEqual({ kind: "offline" });
   });
 });

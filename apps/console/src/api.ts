@@ -12,8 +12,13 @@ import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Session
 
 /** Why a request did not give an answer, as the console needs to show it. */
 export type HubProblem =
-  /** No answer at all: the hub (or the network to it) is down. */
-  | { kind: "offline" }
+  /**
+   * No answer at all: the hub (or the network to it) is down. `notReached`:
+   * the connection was refused before the request went out, so the hub
+   * cannot have acted on it (only a runtime that reports the cause, like
+   * Node's fetch, can tell; a browser's fetch never does).
+   */
+  | { kind: "offline"; notReached?: true }
   /** The hub answered but did not let this device in (401). */
   | { kind: "signed-out"; message: string }
   /** The hub answered with an error. */
@@ -58,10 +63,12 @@ export interface HubClient {
   /**
    * Sends the owner's message. Resolves once the hub has accepted it (status
    * 200, the stream is open) with the reply's events; rejects with a
-   * HubRequestError when the hub refused it or could not be reached (then the
-   * message was not stored). If the stream breaks after the owner's message
-   * was stored, the events end with an `error` saying so -- the owner's
-   * message is never lost from view.
+   * HubRequestError otherwise. Not every rejection means "not stored": a
+   * connection that broke after the request went out, a 5xx, or a 200 that
+   * never confirmed (NO_CONFIRMATION) may follow a stored message; send.ts
+   * asks the hub before saying "Not sent". If the stream breaks after the
+   * owner's message was stored, the events end with an `error` saying so --
+   * the owner's message is never lost from view.
    */
   send(sessionId: string, text: string, signal?: AbortSignal): Promise<AsyncIterable<ChatStreamEvent>>;
   deleteMessage(sessionId: string, messageId: string): Promise<void>;
@@ -92,6 +99,14 @@ export async function problemFromResponse(res: Response): Promise<HubProblem> {
   return { kind: "error", status: res.status, error: wire ?? { code: "upstream-error", message: `The hub answered ${res.status} without saying why.`, retryable: false } };
 }
 
+/** Connection errors that happen before a request is written: the hub never saw it. */
+const NOT_REACHED_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"]);
+function refusedBeforeSending(e: unknown): boolean {
+  const cause = e instanceof Error ? (e as { cause?: unknown }).cause : undefined;
+  const code = isRecord(cause) || cause instanceof Error ? (cause as { code?: unknown }).code : undefined;
+  return typeof code === "string" && NOT_REACHED_CODES.has(code);
+}
+
 export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}): HubClient {
   const base = options.base ?? "";
   async function call(path: string, init?: RequestInit, token = options.token?.() ?? null): Promise<Response> {
@@ -108,7 +123,7 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
       });
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") throw e;
-      throw new HubRequestError({ kind: "offline" });
+      throw new HubRequestError(refusedBeforeSending(e) ? { kind: "offline", notReached: true } : { kind: "offline" });
     }
     if (!res.ok) throw new HubRequestError(await problemFromResponse(res));
     return res;
@@ -141,7 +156,7 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     messages: async (id) => (await json<{ messages: ChatMessage[] }>(`/api/sessions/${enc(id)}/messages`)).messages,
     async send(id, text, signal) {
       const res = await call(`/api/sessions/${enc(id)}/messages`, { method: "POST", body: JSON.stringify({ text }), headers: { accept: "text/event-stream" }, ...(signal ? { signal } : {}) });
-      if (!res.body) throw new HubRequestError({ kind: "error", status: res.status, error: { code: "upstream-error", message: "The hub accepted the message but sent no reply stream.", retryable: true } });
+      if (!res.body) throw new HubRequestError({ ...NO_CONFIRMATION, status: res.status });
       return guardStream(res.body);
     },
     async deleteMessage(id, mid) {
@@ -157,6 +172,17 @@ export const CUT_OFF: WireError = {
   retryable: true,
 };
 
+/**
+ * A 200 that never said the message was stored: no body, or a stream that
+ * ended without one event. The hub answers 200 only after storing, so this
+ * is something between here and the hub (a proxy); the console asks the hub.
+ */
+export const NO_CONFIRMATION: Extract<HubProblem, { kind: "error" }> = {
+  kind: "error",
+  status: 200,
+  error: { code: "upstream-error", message: "the hub answered but didn't confirm it saved your message", retryable: true },
+};
+
 /** The reply stream, always ending in exactly one reply or error once the owner's message was stored. */
 async function* guardStream(body: ReadableStream<Uint8Array>): AsyncGenerator<ChatStreamEvent> {
   let stored = false;
@@ -170,6 +196,6 @@ async function* guardStream(body: ReadableStream<Uint8Array>): AsyncGenerator<Ch
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     if (!stored) throw new HubRequestError({ kind: "offline" });
   }
-  if (!stored) throw new HubRequestError({ kind: "offline" });
+  if (!stored) throw new HubRequestError(NO_CONFIRMATION);
   yield { type: "error", error: CUT_OFF };
 }

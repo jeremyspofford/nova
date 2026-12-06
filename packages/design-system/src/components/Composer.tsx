@@ -12,8 +12,12 @@ import { StatusText } from "./StatusText.tsx";
  * - { notSent }: refused; `notSent` is the reason, shown as "Not sent — <reason>".
  *   `cause` names why ("signed-out"), so the app can take the line away with
  *   clearNotSent(cause) once that is over (the owner signed in again).
+ * - { unconfirmed }: it is not known whether the message arrived (the
+ *   connection broke and the receiver can't be asked). Never called "Not
+ *   sent": shown as "Not confirmed — <reason>", the text kept in the field
+ *   like a refusal, so the owner can look before sending it again.
  */
-export type SendResult = "sent" | { queued: string } | { notSent: string; cause?: string };
+export type SendResult = "sent" | { queued: string } | { notSent: string; cause?: string } | { unconfirmed: string };
 
 /** Sends a draft. Throwing (or rejecting) counts as not sent, with the error's message as the reason. */
 export type SendHandler = (text: string) => SendResult | Promise<SendResult>;
@@ -21,7 +25,8 @@ export type SendHandler = (text: string) => SendResult | Promise<SendResult>;
 export type SendOutcome =
   | { status: "sent" }
   | { status: "queued"; note: string }
-  | { status: "not-sent"; reason: string; cause?: string };
+  | { status: "not-sent"; reason: string; cause?: string }
+  | { status: "unconfirmed"; reason: string };
 
 /**
  * Calls the handler and says what happened. Returns null when there is
@@ -34,6 +39,7 @@ export async function trySend(text: string, onSend: SendHandler | undefined): Pr
     if (r === "sent") return { status: "sent" };
     if (typeof r === "object" && r !== null && "queued" in r) return { status: "queued", note: r.queued };
     if (typeof r === "object" && r !== null && "notSent" in r) return { status: "not-sent", reason: r.notSent, ...(r.cause !== undefined ? { cause: r.cause } : {}) };
+    if (typeof r === "object" && r !== null && "unconfirmed" in r) return { status: "unconfirmed", reason: r.unconfirmed };
     return { status: "not-sent", reason: "the send handler gave no answer" };
   } catch (e) {
     const reason = e instanceof Error && e.message ? e.message : "something went wrong";
@@ -110,7 +116,7 @@ export interface ComposerProps {
   onDictate?: () => void;
 }
 
-type Feedback = { tone: "queued" | "not-sent"; text: string; cause?: string } | null;
+type Feedback = { tone: "queued" | "not-sent" | "unconfirmed"; text: string; cause?: string } | null;
 type Pending = { text: string; rewritten: boolean };
 
 /** The mounted Composer showing a draft. */
@@ -347,8 +353,8 @@ function ComposerField({
     // even if it is later retyped to start with it again.
     if (p && !field.value.startsWith(p.text)) p.rewritten = true;
     commitText(slot, field.value);
-    // The owner is changing the draft: an old "Not sent" line no longer applies.
-    if (slot.feedback?.tone === "not-sent") {
+    // The owner is changing the draft: an old "Not sent" (or "Not confirmed") line no longer applies.
+    if (slot.feedback?.tone === "not-sent" || slot.feedback?.tone === "unconfirmed") {
       slot.feedback = null;
       rerender();
     }
@@ -365,9 +371,13 @@ function ComposerField({
     slot.feedback = null;
     rerender();
     const outcome = await trySend(text, onSend);
-    if (!outcome || outcome.status === "not-sent") {
+    if (!outcome || outcome.status === "not-sent" || outcome.status === "unconfirmed") {
       slot.pending = null;
-      slot.feedback = outcome ? { tone: "not-sent", text: `Not sent — ${outcome.reason}`, ...(outcome.cause !== undefined ? { cause: outcome.cause } : {}) } : null;
+      slot.feedback = !outcome
+        ? null
+        : outcome.status === "unconfirmed"
+          ? { tone: "unconfirmed", text: `Not confirmed — ${outcome.reason}` }
+          : { tone: "not-sent", text: `Not sent — ${outcome.reason}`, ...(outcome.cause !== undefined ? { cause: outcome.cause } : {}) };
       slot.owner?.rerender();
       return;
     }
@@ -412,7 +422,7 @@ function ComposerField({
       </div>
       {feedback ? (
         <p className="nova-composer-feedback" role="status">
-          <StatusText status={feedback.tone === "not-sent" ? "down" : "idle"}>{feedback.text}</StatusText>
+          <StatusText status={feedback.tone === "not-sent" ? "down" : feedback.tone === "unconfirmed" ? "attention" : "idle"}>{feedback.text}</StatusText>
         </p>
       ) : null}
       {hint ? <p className="nova-composer-hint">{hint}</p> : null}
