@@ -31,8 +31,11 @@
 // - health(): the "backup" component of /health, in plain words: a backup
 //   older than a day, a failed backup or proof, no proof passed for two proof
 //   intervals (48 hours), snapshots made since the last passed proof, links in
-//   the backed-up folders (a restore refuses them), and folders a restore
-//   replaced that are still kept (deletion does not reach them).
+//   the backed-up folders (a restore refuses them), folders a restore
+//   replaced that are still kept (deletion does not reach them), and plain
+//   text Nova made that it could not remove (degraded until it is gone).
+// - Cleaning up never throws: a scratch folder that cannot be removed is said
+//   (the log, health, the status), and the service goes on.
 // - The status file (state.ts) after every backup and proof, for /health,
 //   GET /api/backup and novad's recovery page.
 //
@@ -52,7 +55,7 @@ import type { ServiceHealth } from "@nova/contracts/schemas/common";
 import { buildManifest, checkTree, pathKey, unstablePaths, type Manifest, type SchemaCheck } from "./manifest.ts";
 import { nextDailyAt } from "./schedule.ts";
 import { ensureStateDir, readStatus, writePrivate, writeStatus, type StatusValidator } from "./state.ts";
-import { findReplacedFolders, prepareStagedTree, problemCode, resolveSourceRoot } from "./folders.ts";
+import { findLeftovers, findReplacedFolders, leftoverWords, type Leftover, prepareStagedTree, problemCode, removeTree, resolveSourceRoot } from "./folders.ts";
 
 /** The name of the snapshot source that carries the manifest and the hub config. Never a data source's name. */
 export const META_SOURCE = "meta";
@@ -167,7 +170,7 @@ export class BackupService {
   async start(): Promise<void> {
     ensureStateDir(this.#o.stateDir);
     // Plain text a crash in the middle of a backup or a proof left: the data lock is ours, so nothing else is using it.
-    for (const n of ["proof-scratch", "meta"]) rmSync(join(this.#o.stateDir, n), { recursive: true, force: true });
+    for (const n of ["proof-scratch", "meta"] as const) this.#cleanUp(n);
     // No restore runs beside the hub: a note of one is of a restore that died before it moved anything.
     delete this.#status.restoreInProgress;
     if (this.#o.engine) {
@@ -186,7 +189,7 @@ export class BackupService {
     this.#pendingSince = this.#readPending();
     if (this.#pendingSince !== undefined && this.#o.engine) {
       this.#log("backup: a deletion's backup was pending when the hub stopped; backing up now");
-      void this.#afterDeleteBackup();
+      this.#quietly(this.#afterDeleteBackup());
     }
   }
 
@@ -215,9 +218,36 @@ export class BackupService {
     return this.#busy ? new Promise((r) => this.#idle.push(r)) : Promise.resolve();
   }
 
-  #ended(): void {
+  /** The end of a backup or restore-proof: its plain-text folder goes, and whatever comes of that, the service is free again. */
+  #ended(folder: "proof-scratch" | "meta"): void {
+    const left = !this.#cleanUp(folder);
     this.#busy = false;
+    if (left || this.#status.leftovers) this.#save();
     for (const r of this.#idle.splice(0)) r();
+  }
+
+  /** Removes a plain-text folder of the state folder; answers whether it is gone (health and the status say when it is not). */
+  #cleanUp(folder: "proof-scratch" | "meta"): boolean {
+    const code = removeTree(join(this.#o.stateDir, folder));
+    if (code !== undefined) this.#log(`backup: ${folder} in the backup state folder holds plain text and could not be removed (${code})`);
+    return code === undefined;
+  }
+
+  /** Work nobody waits for (a timer's): what it throws is logged, never an unhandled rejection that ends the hub. */
+  #quietly(work: Promise<unknown>): Promise<void> {
+    return work.then(
+      () => {},
+      (e: unknown) => this.#log(`backup: a scheduled run failed (${codeOf(e)})`),
+    );
+  }
+
+  /** Removes a small file of the state folder; a failure is logged, never thrown. */
+  #dropFile(...path: string[]): void {
+    try {
+      rmSync(join(this.#o.stateDir, ...path), { force: true });
+    } catch (e) {
+      this.#log(`backup: a file of the backup state folder could not be removed (${codeOf(e)})`);
+    }
   }
 
   status(): BackupStatus {
@@ -246,7 +276,7 @@ export class BackupService {
     if (this.#afterDelete) clearTimeout(this.#afterDelete);
     this.#afterDelete = setTimeout(() => {
       this.#afterDelete = undefined;
-      void this.#afterDeleteBackup();
+      this.#quietly(this.#afterDeleteBackup());
     }, ms);
     this.#afterDelete.unref?.();
   }
@@ -317,7 +347,7 @@ export class BackupService {
       }
       const sources = this.#o.sources().map(resolveSourceRoot);
       const before = await buildManifest(sources);
-      rmSync(meta, { recursive: true, force: true });
+      if (!this.#cleanUp("meta")) throw Object.assign(new Error("in the way"), { code: "cleanup-failed" });
       mkdirSync(meta, { recursive: true, mode: 0o700 });
       const manifest: Manifest = { version: 1, createdAt: startedAt, sources: sources.map((s) => s.name), entries: before };
       writePrivate(join(meta, "manifest.json"), JSON.stringify(manifest));
@@ -348,7 +378,7 @@ export class BackupService {
         const f = await engine.forget(this.#o.retention);
         if (f.ok) {
           removed = f.value.removed.length;
-          for (const id of f.value.removed) rmSync(join(this.#o.stateDir, "snapshots", `${id}.json`), { force: true });
+          for (const id of f.value.removed) this.#dropFile("snapshots", `${id}.json`);
         } else if (f.error.code !== "not-supported") this.#log(`backup: removing old snapshots failed (${f.error.code})`);
       }
       await this.#refreshSnapshots();
@@ -359,7 +389,7 @@ export class BackupService {
       // A deletion noted while this backup ran may not be in it: that one stays pending.
       if (this.#pendingSince !== undefined && deletions === this.#deletions) {
         this.#pendingSince = undefined;
-        rmSync(join(this.#o.stateDir, AFTER_DELETE_PENDING), { force: true });
+        this.#dropFile(AFTER_DELETE_PENDING);
       }
       this.#log(`backup: snapshot ${snap.value.id} (${trigger}): ${files.length} files, ${unstable.length} changed while it ran${removed ? `, ${removed} old snapshot(s) removed` : ""}`);
       return ok(
@@ -380,8 +410,7 @@ export class BackupService {
       return err(new NovaUnavailableError(`the backup could not be made (${codeOf(e)})`));
     } finally {
       // The manifest (file names), the config and the SOUL file live in the encrypted snapshot only.
-      rmSync(meta, { recursive: true, force: true });
-      this.#ended();
+      this.#ended("meta");
     }
   }
 
@@ -405,7 +434,7 @@ export class BackupService {
       if (!list.ok) return ok(done({ outcome: "failed", code: list.error.code }));
       const latest = list.value.at(-1);
       if (!latest) return ok(done({ outcome: "failed", code: "no-snapshot" }));
-      rmSync(scratch, { recursive: true, force: true });
+      if (!this.#cleanUp("proof-scratch")) throw Object.assign(new Error("in the way"), { code: "cleanup-failed" });
       const r = await engine.restore({ snapshotId: latest.id, target: scratch });
       if (!r.ok) return ok(done({ outcome: "failed", code: r.error.code, snapshotId: latest.id }));
       // The same checks a real restore runs before anything goes live.
@@ -434,14 +463,13 @@ export class BackupService {
     } catch (e) {
       return ok(done({ outcome: "failed", code: codeOf(e) }));
     } finally {
-      rmSync(scratch, { recursive: true, force: true });
-      this.#ended();
+      this.#ended("proof-scratch");
     }
   }
 
   async health(): Promise<ServiceHealth> {
     const checkedAt = this.#now().toISOString();
-    this.#refreshReplaced();
+    this.#refreshFolders();
     const s = this.#status;
     const notes: string[] = [];
     const unproven = s.unprovenSnapshots ?? 0;
@@ -455,6 +483,7 @@ export class BackupService {
     const hard = s.lastBackup?.outcome === "ok" ? (s.lastBackup.hardLinks ?? 0) : 0;
     if (hard > 0) notes.push(`${hard} hard-linked file(s) in the backed-up folders: a restore brings each name back as its own copy`);
     const withNotes = (m: string) => [m, ...notes].join("; ");
+    if (s.leftovers) notes.push(leftoverWords(s.leftovers as Leftover[]));
     const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message: withNotes(message) });
     if (s.engine === "missing") return degraded("backups are set up but no backup engine is installed, so nothing is being backed up");
     const last = s.lastBackup;
@@ -479,6 +508,7 @@ export class BackupService {
       const since = s.provenSnapshot ? Math.round((this.#now().getTime() - Date.parse(s.provenSnapshot.provenAt)) / 3600_000) : undefined;
       return degraded(since !== undefined ? `no restore-proof has passed for ${since} hours` : "no restore-proof has passed since the first backup, two days ago or more");
     }
+    if (s.leftovers) return { status: "degraded", checkedAt, message: notes.join("; ") };
     if (!proof) return { status: "healthy", checkedAt, message: withNotes("backed up; the first restore-proof has not run yet") };
     return notes.length > 0 ? { status: "healthy", checkedAt, message: notes.join("; ") } : { status: "healthy", checkedAt };
   }
@@ -502,11 +532,15 @@ export class BackupService {
     else delete this.#status.proofStaleAt;
   }
 
-  /** The replaced folders a restore left beside the sources (no paths: the source and since when). */
-  #refreshReplaced(): void {
+  /** The replaced folders a restore left beside the sources (no paths: the source and since when), and plain text that could not be removed. */
+  #refreshFolders(): void {
     const found = findReplacedFolders(this.#o.sources());
     if (found.length > 0) this.#status.replacedFolders = found.map((f) => ({ source: f.source, since: f.since }));
     else delete this.#status.replacedFolders;
+    if (this.#busy) return; // what is there now is in use
+    const left = findLeftovers(this.#o.stateDir, this.#o.sources());
+    if (left.length > 0) this.#status.leftovers = left;
+    else delete this.#status.leftovers;
   }
 
   /** The unstable lists the state folder knows, by snapshot id (they ride in the next snapshot's meta). */
@@ -542,7 +576,7 @@ export class BackupService {
       const t = setTimeout(async () => {
         this.#timers = this.#timers.filter((x) => x !== t);
         if (this.#closed) return;
-        if (this.#now().getTime() >= next.getTime() - 1000) await run();
+        if (this.#now().getTime() >= next.getTime() - 1000) await this.#quietly(run());
         if (!this.#closed) {
           plan(at, run);
           this.#save();
@@ -557,7 +591,7 @@ export class BackupService {
 
   #save(): void {
     this.#status.updatedAt = this.#now().toISOString();
-    this.#refreshReplaced();
+    this.#refreshFolders();
     try {
       writeStatus(this.#o.stateDir, this.#status, this.#o.validateStatus);
     } catch (e) {

@@ -34,6 +34,17 @@
 // record a removal that never happened there. cameBack counts those, for the
 // report. A delete() of the same memory, before or after, still wins.
 //
+// A deletion record that cannot be read (not JSON, another shape, a link, too
+// large) keeps its memory hidden, as it does in the live store (memory.port):
+// its file name says which memory it is. Nobody can say whether that deletion was
+// asked for or only seen on disk, so nothing is removed: the staged tree gets
+// an unreadable record under the same name (UNREADABLE), which the store
+// hides the memory for and every later backup holds. A readable record in a
+// later root settles it. Anything else that cannot be read (the folder of
+// records itself, .deleting/, a journal file) is told by unreadMemoryDeletions, and the
+// restore refuses. A damaged journal LINE loses no deletion: the records are
+// the tombstones.
+//
 // Nothing is read through a link (lstat, O_NOFOLLOW): the folder being
 // replaced is the owner's and may hold anything. Nothing is logged but counts.
 
@@ -45,7 +56,7 @@ import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { DeletedMemoryRecord } from "@nova/contracts/schemas/memory-record";
 import { FileMemoryStore, MAX_MEMORY_FILE_BYTES, parseRecordKey, recordKey, type MemoryValidators } from "./file-store.ts";
 import { parseMemoryFile } from "./frontmatter.ts";
-import { carryJournalLines, readJournalEntries } from "./journal.ts";
+import { carryJournalLines, readJournalEntries, scanJournal } from "./journal.ts";
 
 /** What under the memory root holds its deletion records, relative to it. */
 export const MEMORY_DELETION_PATHS = [".tombstones", ".deleting", ".journal"] as const;
@@ -63,47 +74,80 @@ export interface MemoryCarrierOptions {
   bus: EventBusPort;
 }
 
-/** A small file's text, never through a link; undefined when it is missing, a link or not a file. */
+/** What stands in the staged tree for a deletion record that cannot be read: not a tombstone either, so the store keeps the memory hidden. */
+const UNREADABLE = `${JSON.stringify({ unreadable: "the deletion record of this memory could not be read when a backup was restored" })}\n`;
+
+/** A small file's text, never through a link; undefined when it is missing or cannot be read (a link, not a file, too large, no permission). */
 async function readSmall(file: string, max = 1024 * 1024): Promise<string | undefined> {
   let fh;
   try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR") return undefined;
-    throw e;
+    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return undefined;
   }
   try {
     const st = await fh.stat();
     if (!st.isFile() || st.size > max) return undefined;
     return await fh.readFile("utf8");
+  } catch {
+    return undefined;
   } finally {
     await fh.close();
   }
 }
 
-/** The names in a folder, [] when it is missing or a link. */
-async function namesIn(dir: string): Promise<string[]> {
-  const st = await lstat(dir).catch(() => undefined);
-  if (!st?.isDirectory()) return [];
-  return readdir(dir);
+/** The names in a folder: [] when it is missing, undefined when it is there and cannot be listed (or is a link). */
+async function listIn(dir: string): Promise<string[] | undefined> {
+  try {
+    return (await lstat(dir)).isDirectory() ? await readdir(dir) : undefined;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? [] : undefined;
+  }
 }
 
-async function readTombstones(root: string, validate: MemoryValidators): Promise<Map<string, DeletedMemoryRecord>> {
-  const out = new Map<string, DeletedMemoryRecord>();
+/** The names in a folder, [] when it cannot be listed. */
+const namesIn = async (dir: string): Promise<string[]> => (await listIn(dir)) ?? [];
+
+/** A root's tombstones by record key, and the keys whose tombstone is there but cannot be read. */
+async function readTombstones(root: string, validate: MemoryValidators): Promise<{ read: Map<string, DeletedMemoryRecord>; unreadable: Set<string> }> {
+  const read = new Map<string, DeletedMemoryRecord>();
+  const unreadable = new Set<string>();
   for (const n of await namesIn(join(root, ".tombstones"))) {
     if (!n.endsWith(".json")) continue;
     const key = n.slice(0, -".json".length);
     if (!parseRecordKey(key)) continue;
-    const text = await readSmall(join(root, ".tombstones", n), 64 * 1024);
-    if (text === undefined) continue;
+    unreadable.add(key);
     try {
-      const v = validate.tombstone(JSON.parse(text));
-      if (v.ok && recordKey(v.value.namespace, v.value.id) === key) out.set(key, v.value);
+      const v = validate.tombstone(JSON.parse((await readSmall(join(root, ".tombstones", n), 64 * 1024)) ?? ""));
+      if (!v.ok || recordKey(v.value.namespace, v.value.id) !== key) continue;
+      read.set(key, v.value);
+      unreadable.delete(key);
     } catch {
-      // not JSON: not knowledge
+      // not JSON
     }
   }
+  return { read, unreadable };
+}
+
+/**
+ * What of a memory folder's deletion records cannot be read and is not
+ * carried by its name ([] when all of it can, or there is none).
+ */
+export async function unreadMemoryDeletions(root: string): Promise<string[]> {
+  const out: string[] = [];
+  if ((await listIn(join(root, ".tombstones"))) === undefined) out.push(".tombstones");
+  const deleting = await listIn(join(root, ".deleting"));
+  let bad = deleting === undefined;
+  for (const n of deleting ?? []) {
+    if (!n.endsWith(".json")) continue;
+    try {
+      bad ||= !Array.isArray((JSON.parse((await readSmall(join(root, ".deleting", n))) ?? "") as { paths?: unknown } | null)?.paths);
+    } catch {
+      bad = true;
+    }
+  }
+  if (bad) out.push(".deleting");
+  if ((await scanJournal(root)).unreadable > 0) out.push(".journal");
   return out;
 }
 
@@ -167,16 +211,26 @@ async function heldCount(stagedRoot: string, keys: { id: string; namespace: stri
 export async function carryMemoryDeletions(newerRoots: readonly string[], stagedRoot: string, o: MemoryCarrierOptions): Promise<number> {
   // Deletions the owner or an agent asked for, whatever else any newer root says of the memory.
   const newer = new Map<string, DeletedMemoryRecord>();
+  const hidden = new Set<string>();
   for (const root of newerRoots) {
-    for (const [key, t] of await readTombstones(root, o.validate)) {
-      if (!removedOnDisk(t) && !newer.has(key)) newer.set(key, t);
+    const t = await readTombstones(root, o.validate);
+    for (const [key, r] of t.read) {
+      hidden.delete(key);
+      if (!removedOnDisk(r) && !newer.has(key)) newer.set(key, r);
     }
+    for (const key of t.unreadable) hidden.add(key);
   }
-  const staged = await readTombstones(stagedRoot, o.validate);
+  const { read: staged, unreadable: stagedUnreadable } = await readTombstones(stagedRoot, o.validate);
   const carried: DeletedMemoryRecord[] = [];
   for (const [key, t] of newer) {
     const s = staged.get(key);
     if (s === undefined || removedOnDisk(s) || s.deletion.state === "deleting") carried.push(t);
+  }
+  for (const key of hidden) {
+    const s = staged.get(key);
+    if (newer.has(key) || stagedUnreadable.has(key) || (s !== undefined && !removedOnDisk(s))) continue; // hidden, or deleted, already
+    await mkdir(join(stagedRoot, ".tombstones"), { recursive: true, mode: 0o700 });
+    await writeStaged(join(stagedRoot, ".tombstones", `${key}.json`), UNREADABLE);
   }
   const count = await heldCount(stagedRoot, carried.map((t) => ({ id: t.id, namespace: t.namespace })));
 
@@ -235,12 +289,18 @@ export async function carryMemoryDeletions(newerRoots: readonly string[], staged
       journal: { device: o.device, agent: "restore", project: "memory", sessionId: `restore-${Date.now().toString(36)}` },
     });
     await rm(join(stagedRoot, ".tmp"), { recursive: true, force: true });
-    const after = await readTombstones(stagedRoot, o.validate);
+    const { read: after } = await readTombstones(stagedRoot, o.validate);
     const unfinished = carried.filter((t) => after.get(recordKey(t.namespace, t.id))?.deletion.state !== "deleted");
     if (unfinished.length > 0) throw Object.assign(new Error("a carried memory deletion could not finish in the restored tree"), { code: "deletion-unfinished" });
   }
 
   return count;
+}
+
+/** How many memories `stagedRoot` holds that stay hidden because their deletion record cannot be read (after carryMemoryDeletions). */
+export async function countHiddenUnread(stagedRoot: string, validate: MemoryValidators): Promise<number> {
+  const { unreadable } = await readTombstones(stagedRoot, validate);
+  return heldCount(stagedRoot, [...unreadable].map((k) => parseRecordKey(k)!));
 }
 
 /**
@@ -249,7 +309,8 @@ export async function carryMemoryDeletions(newerRoots: readonly string[], staged
  * memory holds a removed-on-disk tombstone for it, and the staged tree holds
  * its file (its id and namespace in the frontmatter, in the namespace's
  * folder, under any name but a copy's, <id>.<anything>.md). A root whose
- * journal names the memory and that has no tombstone for it has it back.
+ * journal names the memory and that has no tombstone for it has it back. A
+ * file removed while the hub was stopped has no tombstone, so it is not counted.
  */
 export async function countCameBack(newerRoots: readonly string[], stagedRoot: string, validate: MemoryValidators): Promise<number> {
   const gone = new Set<string>();
@@ -258,10 +319,12 @@ export async function countCameBack(newerRoots: readonly string[], stagedRoot: s
       const ref = e["ref"] as { kind?: unknown; id?: unknown } | undefined;
       if (ref?.kind === "memory" && typeof ref.id === "string" && typeof e["namespace"] === "string") gone.delete(recordKey(e["namespace"], ref.id));
     }
-    for (const [key, t] of await readTombstones(root, validate)) if (removedOnDisk(t)) gone.add(key);
+    for (const [key, t] of (await readTombstones(root, validate)).read) if (removedOnDisk(t)) gone.add(key);
   }
   // What the restored tree itself holds as deleted is not served, whatever files it holds.
-  for (const [key, t] of await readTombstones(stagedRoot, validate)) if (!removedOnDisk(t)) gone.delete(key);
+  const held = await readTombstones(stagedRoot, validate);
+  for (const [key, t] of held.read) if (!removedOnDisk(t)) gone.delete(key);
+  for (const key of held.unreadable) gone.delete(key);
   if (gone.size === 0) return 0;
   const back = new Set<string>();
   const walk = async (dir: string, rel: string): Promise<void> => {
@@ -295,5 +358,5 @@ function deletionKey(e: Record<string, unknown>): string | undefined {
 
 /** The memory carrier a restore runs (core/backup/restore.ts); the composition root hands in the validators and the bus. */
 export function makeMemoryCarrier(o: MemoryCarrierOptions) {
-  return { paths: MEMORY_DELETION_PATHS, carry: (newer: readonly string[], staged: string) => carryMemoryDeletions(newer, staged, o), cameBack: (newer: readonly string[], staged: string) => countCameBack(newer, staged, o.validate) };
+  return { paths: MEMORY_DELETION_PATHS, unread: unreadMemoryDeletions, hiddenUnread: (staged: string) => countHiddenUnread(staged, o.validate), carry: (newer: readonly string[], staged: string) => carryMemoryDeletions(newer, staged, o), cameBack: (newer: readonly string[], staged: string) => countCameBack(newer, staged, o.validate) };
 }

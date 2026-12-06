@@ -143,8 +143,9 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
       lock.release();
       throw new Error("the hub does not start: a restore was interrupted; put it back first: npm run hub:restore -- --recover");
     }
-    const left = removeStagingLeftovers(config.backup.stateDir) + removeRestoringLeftovers(hubBackupSources(config));
-    if (left > 0) log(`backup: removed ${left} leftover(s) of an earlier restore`);
+    const [a, b] = [removeStagingLeftovers(config.backup.stateDir), removeRestoringLeftovers(hubBackupSources(config))];
+    if (a.removed + b.removed > 0) log(`backup: removed ${a.removed + b.removed} leftover(s) of an earlier restore`);
+    if (a.left + b.left > 0) log(`backup: ${a.left + b.left} leftover(s) of an earlier restore hold plain text and could not be removed (see health)`);
   }
   try {
     return await buildHubLocked(config, options, log, lock);

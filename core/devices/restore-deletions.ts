@@ -25,10 +25,11 @@ import { unpairedBy, unpairingRecords, type UnpairingRecord } from "./registry.t
 /** What under the devices folder a restore reads from newer knowledge, relative to it. */
 export const DEVICE_DELETION_PATHS = ["devices.json"] as const;
 
+/** The JSON in a file; undefined when it is missing or cannot be read (unreadUnpairings tells which). */
 async function readJson(file: string): Promise<unknown> {
   let fh;
   try {
-    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return undefined;
   }
@@ -81,5 +82,22 @@ export async function carryDeviceUnpairings(newerRoots: readonly string[], stage
   return gone.size;
 }
 
+/**
+ * What of a devices folder's unpairing records cannot be read ([] when all of
+ * it can, or there is none): a devices.json that is there and cannot be read
+ * or parsed, or a record in it that is not one.
+ */
+export async function unreadUnpairings(root: string): Promise<string[]> {
+  const file = join(root, "devices.json");
+  const there = await lstat(file).then(
+    () => true,
+    (e: NodeJS.ErrnoException) => e.code !== "ENOENT",
+  );
+  if (!there) return [];
+  const v = await readJson(file);
+  const list = v !== null && typeof v === "object" && !Array.isArray(v) ? ((v as { unpaired?: unknown }).unpaired ?? []) : undefined;
+  return Array.isArray(list) && unpairingRecords(list).length === list.length ? [] : ["devices.json"];
+}
+
 /** The devices carrier a restore runs (core/backup/restore.ts). */
-export const deviceCarrier = { paths: DEVICE_DELETION_PATHS, carry: carryDeviceUnpairings };
+export const deviceCarrier = { paths: DEVICE_DELETION_PATHS, unread: unreadUnpairings, carry: carryDeviceUnpairings };

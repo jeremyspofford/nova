@@ -26,7 +26,7 @@ import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline";
 import { readFileSync, rmSync } from "node:fs";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
-import { findReplacedFolders } from "../../backup/folders.ts";
+import { findLeftovers, findReplacedFolders, leftoverWords, removeTree, sourcePlaces } from "../../backup/folders.ts";
 import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
 import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
 import { engineError } from "../../backup/service.ts";
@@ -39,7 +39,7 @@ export interface RestoreCommandOptions {
   list?: boolean;
   /** Go on when the snapshot cannot be fully checked on this machine (--accept-unverified). */
   acceptUnverified?: boolean;
-  /** Go on when a newer snapshot cannot be read, so a deletion recorded only there may come back (--accept-unread-newer). */
+  /** Go on when a newer snapshot, or deletion records in one or in the folders there now, cannot be read, so a deletion recorded only there may come back (--accept-unread-newer). */
   acceptUnreadNewer?: boolean;
   /** Put back what an interrupted restore moved (--recover). */
   recover?: boolean;
@@ -107,8 +107,13 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
   const schedule = { backupAt: b.backupAt, proofAt: b.proofAt, timeZone: b.timeZone };
   const sources = hubBackupSources(o.config);
 
+  const sayLeftovers = () => {
+    const left = findLeftovers(b.stateDir, sources);
+    if (left.length > 0) say(`Note: ${leftoverWords(left)}.`);
+  };
+
   if (o.recover) {
-    const recover = () => recoverInterruptedRestore({ stateDir: b.stateDir, sources, validateStatus: validateBackupStatus, schedule });
+    const recover = (setAside = false) => recoverInterruptedRestore({ stateDir: b.stateDir, sources, validateStatus: validateBackupStatus, schedule, setAside });
     let r = recover();
     if (!r.ok && r.error.code === "conflict") {
       // The lock is in the way. Known to be live: refused below. Otherwise the owner decides here (--clear-lock refuses while a restore is interrupted).
@@ -119,8 +124,34 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
         r = recover();
       }
     }
+    if (r.ok && (r.value.outcome === "unreadable" || r.value.outcome === "misplaced")) {
+      // Nothing says what the restore moved: the owner looks, and decides.
+      say("A restore was interrupted, and its journal of steps cannot be read, so what it moved is not known. The folders now:");
+      for (const p of sourcePlaces(sources)) {
+        say(`  ${p.source}: ${p.there ? `in place at ${p.path}` : `not there (${p.path})`}`);
+        for (const c of p.copies) say(`    a copy is at ${c} ${c.includes(".replaced-") ? "(the folder as it was before a restore)" : "(a restored copy, may be incomplete)"}`);
+      }
+      say("To put a folder back as it was, rename its .replaced- copy to the place named.");
+      if (r.value.outcome === "misplaced") {
+        say("A folder that is not there has a copy that may be your only one. Rename it into place, then run --recover again. Nothing was changed.");
+        return 1;
+      }
+      if ((await ask('When each folder is the one you want, type the word "clear" to set the journal aside (an incomplete restored copy beside a folder is removed when the hub starts): ')) !== "clear") {
+        say("Nothing was changed.");
+        return 1;
+      }
+      r = recover(true);
+    }
     if (!r.ok) {
       say(`Recovery failed (${r.error.code}): ${r.error.message}`);
+      return 1;
+    }
+    if (r.value.outcome === "set-aside") {
+      say("The journal was set aside in the backup state folder. Start the hub, or run the restore again.");
+      return 0;
+    }
+    if (r.value.outcome === "misplaced" || r.value.outcome === "unreadable") {
+      say("The folders changed while you were asked; run --recover again. Nothing was changed.");
       return 1;
     }
     for (const s of r.value.sources) say(`${s.source}: ${putBackWords[s.outcome]}.`);
@@ -128,7 +159,8 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     if (r.value.outcome === "rolled-back" && odd.length === 0) say("The interrupted restore was undone: every folder it had moved was put back as it was. Start the hub, or run the restore again.");
     else if (r.value.outcome === "rolled-back") say("The interrupted restore was undone where it could be; look at the folders named above before you start the hub.");
     else if (r.value.outcome === "finished") say("The interrupted restore had already put every folder in place; what it left behind was removed. Start the hub.");
-    else say("No restore was interrupted. Leftovers of earlier restores, if any, were removed.");
+    else say("No restore was interrupted.");
+    sayLeftovers();
     return 0;
   }
 
@@ -148,9 +180,14 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
         return 1;
       }
       cancel.off();
-      for (const f of found) rmSync(f.path, { recursive: true, force: true });
-      say(`Removed ${found.length} folder(s).`);
-      return 0;
+      let removed = 0;
+      for (const f of found) {
+        const code = removeTree(f.path);
+        if (code === undefined) removed++;
+        else say(`${f.path} could not be removed (${code}); part of it may be gone. Remove it by hand.`);
+      }
+      say(`Removed ${removed} folder(s).`);
+      return removed === found.length ? 0 : 1;
     });
   }
 
@@ -198,9 +235,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     say("memory, chat, background runs, paired devices and the hub's key, installed services.");
     say("Each folder that is there now is kept beside it, renamed \"<folder>.replaced-<time>\".");
     say(
-      newer > 0
-        ? `Deletions and unpairings made after that backup are carried over: the deletion records of the ${newer} newer backup(s) and of the folders there now are read first, and the restore stops if one cannot be read.`
-        : "Deletions and unpairings recorded in the folders there now are carried over.",
+      `Deletions and unpairings made after that backup are carried over: the deletion records ${newer > 0 ? `of the ${newer} newer backup(s) and ` : ""}of the folders there now are read first, and the restore ${o.acceptUnreadNewer ? "goes on even if one cannot be read (--accept-unread-newer)" : "stops if one cannot be read"}. Memory files removed by hand since then come back.`,
     );
     if ((await ask('Type the word "restore" to go on: ')) !== "restore") {
       say("Nothing was restored.");
@@ -223,6 +258,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     cancel.on(r.ok ? "Stopped. The data was restored and is in place; start the hub again." : NOTHING_CHANGED);
     if (!r.ok) {
       say(`Restore failed (${r.error.code}): ${r.error.message}`);
+      sayLeftovers();
       return 1;
     }
     const v = r.value;
@@ -231,14 +267,21 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     else if (v.unverified > 0) say(`${v.unverified} file(s) differ from that backup's list of what it holds; restored anyway (--accept-unverified).`);
     if (v.materialized > 0) say(`${v.materialized} hard-linked file(s) came back as separate copies.`);
     const read = v.newerSnapshots - v.unreadNewerSnapshots;
-    say(v.newerSnapshots > 0 ? `Deletions were read from ${read} of the ${v.newerSnapshots} newer backup(s) still kept and from the folders that were there. Backups already removed to save space are not read.` : "Deletions were read from the folders that were there (no backup is newer than this one).");
+    const folders = v.unreadFolders.length === 0 ? "the folders that were there" : "what could be read of the folders that were there";
+    say(v.newerSnapshots > 0 ? `Deletions were read from ${read} of the ${v.newerSnapshots} newer backup(s) still kept and from ${folders}. Backups already removed to save space are not read.` : `Deletions were read from ${folders} (no backup is newer than this one).`);
+    for (const f of v.unreadFolders) {
+      say(
+        `The deletion records in the ${f} folder that was there could not all be read (restored anyway: --accept-unread-newer). ${f === "devices" ? "A machine whose unpairing only they recorded may have come back: check, and unpair it again." : "Anything whose deletion only they recorded may have come back: check, and delete it again."}`,
+      );
+    }
     if (v.unreadNewerSnapshots > 0) {
       say(
-        `${v.unreadNewerSnapshots} newer backup(s) could not be read (restored anyway: --accept-unread-newer). Anything deleted, or any machine unpaired, that only those backups recorded may have come back: check, and delete or unpair it again.`,
+        `${v.unreadNewerSnapshots} newer backup(s) could not be read, or not fully (restored anyway: --accept-unread-newer). Anything deleted, or any machine unpaired, that only those backups recorded may have come back: check, and delete or unpair it again.`,
       );
     }
     if (v.hiddenMemories > 0) say(`${v.hiddenMemories} memory(ies) in that backup were deleted later; they stay deleted.`);
-    if (v.returnedMemories > 0) say(`${v.returnedMemories} memory file(s) that had been removed by hand (or by a sync tool) after that backup came back. To remove one for good, delete it in Nova.`);
+    if (v.unreadableDeletions > 0) say(`${v.unreadableDeletions} memory(ies) in that backup have a deletion record that cannot be read; they stay hidden. To see one again, remove its file from .tombstones in the memory folder while the hub is stopped.`);
+    if (v.returnedMemories > 0) say(`${v.returnedMemories} memory file(s) that had been removed by hand (or by a sync tool) after that backup came back (files removed while the hub was stopped are not counted). To remove one for good, delete it in Nova.`);
     if (v.droppedMessages > 0) say(`${v.droppedMessages} chat message(s) in that backup were deleted later; they were left out.`);
     if (v.removedDevices > 0) say(`${v.removedDevices} paired machine(s) in that backup were unpaired later; they stay unpaired.`);
     for (const [name, kept] of v.replaced) say(`The ${name} folder that was there is kept at ${kept}.`);
@@ -246,6 +289,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     await offerPutBack(o.config, v, say, ask, { stateDir: b.stateDir, validateStatus: validateBackupStatus, schedule });
     say("Not in any backup: the hub's logs, the dev sign-in token, the backup state folder and the backup key (keep a copy of the key somewhere safe).");
     for (const w of v.warnings) say(`Note: ${w}.`);
+    sayLeftovers();
     say("Start the hub again. Paired machines keep their keys and reconnect on their own.");
     return 0;
   });
@@ -293,7 +337,8 @@ async function offerPutBack(
           say(r.kept ? `Put back the ${f.what} at ${f.place}; yours is kept at ${r.kept}.` : `Put back the ${f.what} at ${f.place}.`);
         } catch (e) {
           outcome[f.key] = "kept";
-          say(`The ${f.what} could not be put back (${(e as NodeJS.ErrnoException).code ?? "error"}); it is still at ${f.restored}.`);
+          const moved = (e as { kept?: string }).kept;
+          say(`The ${f.what} could not be put back (${(e as NodeJS.ErrnoException).code ?? "error"}); it is still at ${f.restored}.${moved ? ` Yours was already moved and could not be moved back: it is at ${moved}; rename it to ${f.place}.` : ""}`);
         }
       }
     } else {
@@ -341,6 +386,8 @@ async function withLock(
         say(`\n${words}`);
         try {
           cancelRestore({ stateDir, validateStatus: validateBackupStatus, schedule });
+          const left = findLeftovers(stateDir, []);
+          if (left.length > 0) say(`Note: ${leftoverWords(left)}.`);
         } finally {
           lock.value.release();
         }

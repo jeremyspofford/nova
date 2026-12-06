@@ -14,7 +14,7 @@ import { ChatStore } from "@nova/core/chat/store";
 import { makeChatCarrier } from "@nova/core/chat/restore-deletions";
 import { FileMemoryStore, recordKey } from "@nova/core/memory/file-store";
 import { makeMemoryCarrier } from "@nova/core/memory/restore-deletions";
-import { carryDeviceUnpairings } from "@nova/core/devices/restore-deletions";
+import { carryDeviceUnpairings, unreadUnpairings } from "@nova/core/devices/restore-deletions";
 
 let work: string;
 beforeEach(() => {
@@ -126,6 +126,128 @@ describe("memory carrier: removed by hand is not carried, a delete() is (review 
     expect(existsSync(join(staged, ".tombstones"))).toBe(false);
     expect(await memoryCarrier.cameBack([a], join(work, "empty"))).toBe(0);
   });
+});
+
+describe("memory carrier: a deletion record that cannot be read (review 4, B2)", () => {
+  const key = "m-1@personal.json";
+  const tombIn = (root: string) => join(root, ".tombstones", key);
+  const valid = (by: string) => JSON.stringify({ id: "m-1", namespace: "personal", deletion: { state: "deleted", requestedAt: "2026-12-02T00:00:00.000Z", requestedBy: { kind: "owner", id: by }, completedAt: "2026-12-02T00:00:00.000Z", pending: [] } });
+  const put = (root: string, text: string) => {
+    mkdirSync(join(root, ".tombstones"), { recursive: true });
+    writeFileSync(tombIn(root), text);
+  };
+  const roots = () => {
+    const [staged, a, b] = ["staged", "a", "b"].map((n) => join(work, n)) as [string, string, string];
+    mkdirSync(join(staged, "personal"), { recursive: true });
+    writeFileSync(join(staged, "personal", "m-1.md"), `---\nid: m-1\nprovenance: {"source":{"kind":"owner-edit","ref":"x"},"createdAt":"2026-12-01T00:00:00.000Z","namespace":"personal","author":{"kind":"owner","id":"o"}}\n---\n\nbody\n`);
+    for (const r of [a, b]) mkdirSync(r);
+    return { staged, a, b };
+  };
+  const served = async (root: string) => (await (await openMemory(root)).read(scope, "m-1")).ok;
+
+  const unreadable: Record<string, (root: string) => void> = {
+    empty: (r) => put(r, ""),
+    "another shape": (r) => put(r, "{}"),
+    "of another memory": (r) => put(r, valid("dev-owner").replace('"m-1"', '"m-2"')),
+    "too large": (r) => put(r, `${valid("dev-owner")}${" ".repeat(70_000)}`),
+    "a link": (r) => {
+      mkdirSync(join(r, ".tombstones"));
+      writeFileSync(join(r, "elsewhere"), valid("dev-owner"));
+      symlinkSync(join(r, "elsewhere"), tombIn(r));
+    },
+  };
+  for (const [what, make] of Object.entries(unreadable)) {
+    it(`${what}: the memory stays hidden, and nothing of it is removed`, async () => {
+      const { staged, a } = roots();
+      make(a);
+      expect(await memoryCarrier.carry([a], staged)).toBe(0);
+      expect(await memoryCarrier.hiddenUnread(staged)).toBe(1);
+      expect(await served(staged)).toBe(false);
+      expect(existsSync(join(staged, "personal", "m-1.md"))).toBe(true);
+    });
+  }
+
+  it("removed by hand in one, unreadable in a later one: hidden, not counted as come back", async () => {
+    const { staged, a, b } = roots();
+    put(a, valid("file-removed-on-disk"));
+    put(b, "");
+    await memoryCarrier.carry([a, b], staged);
+    expect(await memoryCarrier.cameBack([a, b], staged)).toBe(0);
+    expect(await served(staged)).toBe(false);
+  });
+
+  it("readable later: removed by hand comes back, a delete() is carried whichever is later", async () => {
+    const one = roots();
+    put(one.a, "");
+    put(one.b, valid("file-removed-on-disk"));
+    await memoryCarrier.carry([one.a, one.b], one.staged);
+    expect(await memoryCarrier.hiddenUnread(one.staged)).toBe(0);
+    put(one.b, valid("dev-owner"));
+    expect(await memoryCarrier.carry([one.b, one.a], one.staged)).toBe(1);
+    expect(existsSync(join(one.staged, "personal", "m-1.md"))).toBe(false);
+  });
+
+  it("a restored record that a delete() made is never replaced by an unreadable one", async () => {
+    const { staged, a } = roots();
+    put(staged, valid("dev-owner"));
+    put(a, "");
+    await memoryCarrier.carry([a], staged);
+    expect(readFileSync(tombIn(staged), "utf8")).toBe(valid("dev-owner"));
+  });
+
+  it("what is not carried by name counts as unread: a folder of records that is a link, a damaged unfinished deletion", async () => {
+    const { a, b } = roots();
+    expect(await memoryCarrier.unread(a)).toEqual([]);
+    put(a, "");
+    expect(await memoryCarrier.unread(a)).toEqual([]);
+    symlinkSync(a, join(b, ".tombstones"));
+    mkdirSync(join(b, ".deleting"));
+    writeFileSync(join(b, ".deleting", key), "{");
+    symlinkSync(a, join(b, ".journal"));
+    expect(await memoryCarrier.unread(b)).toEqual([".tombstones", ".deleting", ".journal"]);
+  });
+});
+
+describe("chat and devices: what cannot be read (review 4, B2)", () => {
+  const chat = makeChatCarrier({ validateJournal: validateJournalEntry });
+  const line = (kind: string) => JSON.stringify({ id: "j-1", shard: { device: "d", agent: "a", project: "p", date: "2026-12-06" }, seq: 0, time: "2026-12-06T00:00:00.000Z", namespace: "personal", sessionId: "s-1", role: "owner", kind, ref: { kind: "message", id: "m-1" } });
+  const cases: [string, string, boolean][] = [
+    ["nothing", "", false],
+    ["whole lines", `${line("message.appended")}\n${line("message.deleted")}\n`, false],
+    ["a torn line of another kind", line("message.appended").slice(0, -8), false],
+    ["a torn deletion", line("message.deleted").slice(0, -8), true],
+    ["a line torn before its kind", line("message.appended").slice(0, 60), true],
+    ["a line torn inside its kind", line("message.appended").replace(/appended.*/, "app"), true],
+    ["a damaged kind", line("message.deleted").replace('"kind":"message.deleted"', '"k!nd":"message.deleted'), true],
+    ["zeros after a power cut", `${line("message.appended")}\n\0\0\0\0`, true],
+    ["a deletion whose message id is gone", `${line("message.deleted").replace('"m-1"', '""')}\n`, true],
+    ["JSON that is no entry", "[]\n", true],
+  ];
+  for (const [what, text, unread] of cases) {
+    it(`a chat journal holding ${what}: ${unread ? "unread" : "read"}`, async () => {
+      const dir = join(work, ".journal", "d", "a", "p");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "2026-12-06.jsonl"), text);
+      expect(await chat.unread(work)).toEqual(unread ? [".journal"] : []);
+    });
+  }
+
+  const record = { deviceId: "d-1", fingerprint: "f-1", unpairedAt: "2026-12-03T00:00:00.000Z" };
+  const registries: [string, string | undefined, boolean][] = [
+    ["missing", undefined, false],
+    ["with no unpairings", JSON.stringify({ devices: [] }), false],
+    ["with a record", JSON.stringify({ devices: [], unpaired: [record] }), false],
+    ["empty", "", true],
+    ["a list", "[]", true],
+    ["with a damaged record", JSON.stringify({ devices: [], unpaired: [record, { deviceId: "d-2" }] }), true],
+    ["with records that are no list", JSON.stringify({ devices: [], unpaired: {} }), true],
+  ];
+  for (const [what, text, unread] of registries) {
+    it(`a devices.json ${what}: ${unread ? "unread" : "read"}`, async () => {
+      if (text !== undefined) writeFileSync(join(work, "devices.json"), text);
+      expect(await unreadUnpairings(work)).toEqual(unread ? ["devices.json"] : []);
+    });
+  }
 });
 
 describe("chat carrier", () => {

@@ -8,9 +8,15 @@
 //   .<folder>.restoring-<time>    a restored folder on its way in (next to its place, so the
 //                                 last step is a rename on one file system). Only a crash
 //                                 leaves one; removed by the next restore or hub start.
+//
+// A restored folder keeps the mode it was backed up with, so any of them can
+// be read-only (0555), and what is in such a folder cannot be removed, nor the
+// folder moved to another parent, by a user who is not root. Every tree Nova
+// made is removed with removeTree, and a staged tree is worked on and put in
+// place with its folders open (openFolders, placeTree), its modes set last.
 
-import { copyFile, lstat, readdir, rename, rm } from "node:fs/promises";
-import { constants, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmod, copyFile, lstat, readdir, rename, rm } from "node:fs/promises";
+import { chmodSync, constants, cpSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { BackupSource } from "@nova/contracts/ports/backup.port";
@@ -55,41 +61,134 @@ export function findReplacedFolders(sources: readonly BackupSource[]): ReplacedF
   return out.sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
 }
 
-/** Removes `.<folder>.restoring-*` folders a crash left beside the sources' places. Answers how many. */
-export function removeRestoringLeftovers(sources: readonly BackupSource[]): number {
-  let n = 0;
-  for (const s of sources) {
-    const prefix = `.${basename(s.path)}.restoring-`;
-    let names: string[];
-    try {
-      names = readdirSync(dirname(s.path));
-    } catch {
-      continue;
+const errorCode = (e: unknown): string => {
+  const c = (e as { code?: unknown }).code;
+  return typeof c === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(c) ? c.toLowerCase() : "error";
+};
+
+/**
+ * Removes a tree Nova made (scratch, staging, a replaced folder), read-only
+ * folders in it too: each is made writable first. Only folders of that tree,
+ * on its own file system, are changed or looked into: a link in it is
+ * removed, never followed, and a mounted disk inside it stops the removal
+ * before anything is removed. Answers why it could not be removed (a code), or
+ * undefined when it is gone; never throws, so cleaning up never hides what
+ * happened before it.
+ */
+export function removeTree(path: string): string | undefined {
+  const open = (dir: string, mode: number, dev: number): void => {
+    if ((mode & 0o700) !== 0o700) chmodSync(dir, (mode & 0o777) | 0o700);
+    for (const n of readdirSync(dir)) {
+      const p = join(dir, n);
+      const st = lstatSync(p, { throwIfNoEntry: false });
+      if (!st?.isDirectory()) continue;
+      if (st.dev !== dev) throw Object.assign(new Error("a disk is mounted in it"), { code: "mount-point" });
+      open(p, st.mode, dev);
     }
-    for (const x of names) {
-      if (!x.startsWith(prefix)) continue;
-      rmSync(join(dirname(s.path), x), { recursive: true, force: true });
-      n++;
-    }
+  };
+  try {
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    if (st?.isDirectory()) open(path, st.mode, st.dev);
+    rmSync(path, { recursive: true, force: true });
+    return undefined;
+  } catch (e) {
+    return errorCode(e);
   }
-  return n;
 }
 
-/** Removes `restore-*` staging folders a crash left in the state folder. Answers how many. */
-export function removeStagingLeftovers(stateDir: string): number {
-  let n = 0;
-  let names: string[];
+/** The modes of every folder in a tree by its path relative to the root ("" is the root), parents first. */
+export type FolderModes = ReadonlyMap<string, number>;
+
+/** Makes every folder of a staged tree writable by its owner; answers the modes they had, for placeTree to set. */
+export function openFolders(root: string): FolderModes {
+  const modes = new Map<string, number>();
+  const walk = (rel: string): void => {
+    const dir = join(root, rel);
+    const mode = lstatSync(dir).mode & 0o777;
+    modes.set(rel, mode);
+    if ((mode & 0o700) !== 0o700) chmodSync(dir, mode | 0o700);
+    for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) walk(join(rel, e.name));
+  };
+  walk("");
+  return modes;
+}
+
+/**
+ * Moves a staged tree (its folders open: openFolders) to `to`, copying it when
+ * that is on another file system, then gives every folder still in it the mode it
+ * was backed up with, deepest first.
+ */
+export function placeTree(from: string, to: string, modes: FolderModes, move: typeof renameSync = renameSync): void {
   try {
-    names = readdirSync(stateDir);
+    move(from, to);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+    cpSync(from, to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, errorOnExist: true, force: false });
+  }
+  for (const [rel, mode] of [...modes].reverse()) {
+    const dir = join(to, rel);
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    if (st?.isDirectory() && (st.mode & 0o777) !== mode) chmodSync(dir, mode);
+  }
+}
+
+const namesOrNone = (dir: string): string[] => {
+  try {
+    return readdirSync(dir);
   } catch {
-    return 0;
+    return [];
   }
-  for (const x of names) {
-    if (!/^restore-[0-9a-f]+$/.test(x)) continue;
-    rmSync(join(stateDir, x), { recursive: true, force: true });
-    n++;
-  }
-  return n;
+};
+
+const restoringCopies = (sources: readonly BackupSource[]) =>
+  sources.flatMap((s) => namesOrNone(dirname(s.path)).filter((n) => n.startsWith(`.${basename(s.path)}.restoring-`)).map((n) => ({ source: s.name, path: join(dirname(s.path), n) })));
+const stagingFolders = (stateDir: string) => namesOrNone(stateDir).filter((n) => /^restore-[0-9a-f]+$/.test(n)).map((n) => join(stateDir, n));
+
+/** How many leftovers were removed, and how many could not be (findLeftovers says which). */
+export interface Swept {
+  removed: number;
+  left: number;
+}
+
+function sweep(paths: readonly string[]): Swept {
+  const left = paths.filter((p) => removeTree(p) !== undefined).length;
+  return { removed: paths.length - left, left };
+}
+
+/** Removes `.<folder>.restoring-*` folders a crash left beside the sources' places. */
+export const removeRestoringLeftovers = (sources: readonly BackupSource[]): Swept => sweep(restoringCopies(sources).map((c) => c.path));
+
+/** Removes `restore-*` staging folders a crash left in the state folder. */
+export const removeStagingLeftovers = (stateDir: string): Swept => sweep(stagingFolders(stateDir));
+
+/** A plain-text copy of the data Nova made for a while and could not remove. */
+export type Leftover = "proof-scratch" | "meta" | "restore-staging" | "restoring-copy";
+
+/** What Nova made and should have removed, as it is on disk now (while no backup, proof or restore runs). */
+export function findLeftovers(stateDir: string, sources: readonly BackupSource[]): Leftover[] {
+  const names = namesOrNone(stateDir);
+  return [
+    ...(["proof-scratch", "meta"] as const).filter((n) => names.includes(n)),
+    ...(stagingFolders(stateDir).length > 0 ? (["restore-staging"] as const) : []),
+    ...(restoringCopies(sources).length > 0 ? (["restoring-copy"] as const) : []),
+  ];
+}
+
+/** What findLeftovers found, in plain words, and what to do about it. No path. */
+export function leftoverWords(found: readonly Leftover[]): string {
+  const where: Record<Leftover, string> = {
+    "proof-scratch": "proof-scratch in the backup state folder",
+    meta: "meta in the backup state folder",
+    "restore-staging": "restore-* in the backup state folder",
+    "restoring-copy": ".<folder>.restoring-* beside a data folder",
+  };
+  return `a plain-text copy of your data that Nova made could not be removed (${found.map((f) => where[f]).join(", ")}); deleting a memory or a message does not reach it, so remove it by hand`;
+}
+
+/** Each source's place for a restore whose steps are not known: whether its folder is there, and the copies beside it. */
+export function sourcePlaces(sources: readonly BackupSource[]): { source: string; path: string; there: boolean; copies: string[] }[] {
+  const copies = [...findReplacedFolders(sources), ...restoringCopies(sources)];
+  return sources.map((s) => ({ source: s.name, path: s.path, there: lstatSync(s.path, { throwIfNoEntry: false }) !== undefined, copies: copies.filter((c) => c.source === s.name).map((c) => c.path) }));
 }
 
 export type TreeProblem = "symbolic link" | "hard link" | "special file";
@@ -154,13 +253,17 @@ export async function materializeHardLinks(root: string): Promise<number> {
       if (st.isDirectory()) await walk(p);
       else if (st.isFile() && st.nlink > 1) {
         const tmp = join(dir, `.${name}.${randomBytes(6).toString("hex")}.copy`);
+        const mode = (await lstat(dir)).mode & 0o777;
         try {
+          if ((mode & 0o700) !== 0o700) await chmod(dir, mode | 0o700); // a read-only folder, for as long as it takes
           // COPYFILE_EXCL: never through something that appeared at tmp; the copy is a new inode.
           await copyFile(p, tmp, constants.COPYFILE_EXCL);
           await rename(tmp, p);
         } catch (e) {
           await rm(tmp, { force: true });
           throw e;
+        } finally {
+          if ((mode & 0o700) !== 0o700) await chmod(dir, mode);
         }
         n++;
       }

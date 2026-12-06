@@ -14,8 +14,10 @@
 //   restore-in-progress.json  a restore's journal of steps while it swaps folders (restore.ts):
 //                           a crash leaves it, the hub refuses to start while it is there, and
 //                           npm run hub:restore -- --recover puts back what was moved. 0600.
+//   restore-in-progress.json.unreadable-<time>  one that could not be read, set aside by the owner (--recover).
 //   restored/               the hub config and SOUL file a restore brought back, to compare.
 //   data.lock               who holds the data: the hub or a restore (lock.ts). 0600.
+//   data.lock.takeover-*    who may replace a dead holder's lock; gone once it is replaced.
 
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";

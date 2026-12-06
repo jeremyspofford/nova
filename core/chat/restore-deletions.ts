@@ -17,7 +17,7 @@
 import { lstat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { JournalEntry } from "@nova/contracts/schemas/journal-entry";
-import { carryJournalLines, readJournalEntries, type JournalValidator } from "../memory/journal.ts";
+import { carryJournalLines, readJournalEntries, scanJournal, type JournalValidator } from "../memory/journal.ts";
 
 /** What under the chat root holds its deletion records, relative to it. */
 export const CHAT_DELETION_PATHS = [".journal"] as const;
@@ -61,7 +61,27 @@ async function carryFrom(newerRoot: string, stagedRoot: string, validateJournal:
   return dropped;
 }
 
+/**
+ * What of a chat folder's deletion records cannot be read ([] when all of it
+ * can, or there is none): a journal file or folder that cannot be opened, a
+ * deletion line that does not fit the journal's schema, or a line that is no
+ * entry and could have been a deletion. A crash tears the last line, which stays in the
+ * journal for good; one whose start still says it was something else
+ * ("kind":"message.appended") hides no deletion.
+ */
+export async function unreadChatDeletions(root: string, validateJournal: JournalValidator): Promise<string[]> {
+  const j = await scanJournal(root);
+  const unread =
+    j.unreadable > 0 ||
+    j.badLines.some((l) => {
+      const kind = /"kind":"([a-z0-9-]+\.[a-z0-9.-]+)"/.exec(l)?.[1];
+      return kind === undefined || kind === "message.deleted";
+    }) ||
+    j.entries.some((e) => typeof e["kind"] !== "string" || (e["kind"] === "message.deleted" && (!deletedMessage(e) || !validateJournal(e).ok)));
+  return unread ? [".journal"] : [];
+}
+
 /** The chat carrier a restore runs (core/backup/restore.ts), with the journal validator the composition root hands in. */
 export function makeChatCarrier(o: { validateJournal: JournalValidator }) {
-  return { paths: CHAT_DELETION_PATHS, carry: (newer: readonly string[], staged: string) => carryChatDeletions(newer, staged, o.validateJournal) };
+  return { paths: CHAT_DELETION_PATHS, unread: (root: string) => unreadChatDeletions(root, o.validateJournal), carry: (newer: readonly string[], staged: string) => carryChatDeletions(newer, staged, o.validateJournal) };
 }

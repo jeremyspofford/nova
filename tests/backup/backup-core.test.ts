@@ -2,17 +2,17 @@
 // files, the backup settings' checks, the status file's schema, the
 // after-delete backup and one-operation-at-a-time.
 
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/backup/manifest";
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
-import { mountPointsIn, unrestorable } from "@nova/core/backup/folders";
-import { acquireDataLock, clearDataLock, inspectDataLock, lockIdentity } from "@nova/core/backup/lock";
+import { mountPointsIn, openFolders, placeTree, removeTree, unrestorable } from "@nova/core/backup/folders";
+import { acquireDataLock, clearDataLock, inspectDataLock, lockIdentity, takeoverFile } from "@nova/core/backup/lock";
 import { checkStagedTree, putBackRestoredFile } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
@@ -25,7 +25,10 @@ let work: string;
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "nova-backup-core-"));
 });
-afterEach(() => rmSync(work, { recursive: true, force: true }));
+afterEach(() => {
+  execFileSync("chmod", ["-R", "u+rwX", work]); // tests make read-only folders
+  rmSync(work, { recursive: true, force: true });
+});
 
 describe("nextDailyAt", () => {
   it("is later today when the time has not passed, tomorrow when it has", () => {
@@ -540,10 +543,10 @@ describe("review 3: a confirmed clear never removes what is known to be live", (
     mkdirSync(dir, { recursive: true });
     const guard = JSON.stringify({ holder: "restore", pid: process.pid, token: "g", startedAt: new Date().toISOString(), ...lockIdentity() });
     writeFileSync(join(dir, "data.lock"), "garbage");
-    writeFileSync(join(dir, "data.lock.takeover"), guard);
+    writeFileSync(takeoverFile(dir), guard);
     expect(clearDataLock(dir, { confirmed: true })).toMatchObject({ ok: false, error: { code: "conflict" } });
     expect(readFileSync(join(dir, "data.lock"), "utf8")).toBe("garbage");
-    expect(readFileSync(join(dir, "data.lock.takeover"), "utf8")).toBe(guard);
+    expect(readFileSync(takeoverFile(dir), "utf8")).toBe(guard);
   });
 });
 
@@ -635,5 +638,194 @@ describe("review 3: putting back, and folders a restore cannot replace", () => {
     expect(unrestorable(join(work, "dangling"), mounts)).toBe("dangling-link");
     for (const n of ["plain", "missing", "link"]) expect(unrestorable(join(work, n), mounts)).toBeUndefined();
     if (process.platform === "linux") expect(unrestorable("/proc")).toBe("mount-point");
+  });
+});
+
+// ---- review 4 of #26 ---------------------------------------------------------
+
+describe("review 4 (B1): cleaning up never stops the service", () => {
+  async function proofService(now: () => Date, onLog: (line: string) => void = () => {}) {
+    const f = await referenceFixture();
+    const archive = join(work, "memory", "archive");
+    mkdirSync(archive, { recursive: true });
+    writeFileSync(join(archive, "a.md"), "a");
+    chmodSync(archive, 0o555);
+    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: join(work, "memory") }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus, now, log: onLog });
+    await s.start();
+    return s;
+  }
+
+  it("the scheduled proof of a snapshot with a read-only folder passes, leaves nothing and frees the service", async () => {
+    const base = Date.parse("2026-12-06T03:29:59.600Z") - Date.now();
+    const s = await proofService(() => new Date(Date.now() + base));
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    await vi.waitFor(() => expect(s.status().lastProof).toMatchObject({ outcome: "passed" }), { timeout: 5000 });
+    await s.idle();
+    expect(existsSync(join(work, "state", "proof-scratch"))).toBe(false);
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    await s.close();
+  });
+
+  it("plain text that cannot be removed is said in health and the status, frees the service, and clears once it is gone", async () => {
+    const state = join(work, "state");
+    let lock = true;
+    const logs: string[] = [];
+    const s = await proofService(() => new Date(), (l) => {
+      logs.push(l);
+      // The state folder cannot be changed from the end of the proof until the status is saved again.
+      if (lock && l.includes("restore-proof passed")) chmodSync(state, 0o500);
+    });
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(await s.proofNow()).toMatchObject({ ok: true, value: { outcome: "passed" } });
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringMatching(/could not be removed.*proof-scratch/) });
+    expect(s.status().leftovers).toEqual(["proof-scratch"]);
+    expect(logs.join("\n")).toMatch(/could not be removed \(eacces\)/);
+    expect(logs.join("\n")).not.toContain(work);
+    lock = false;
+    chmodSync(state, 0o700);
+    expect(await s.proofNow()).toMatchObject({ ok: true, value: { outcome: "passed" } });
+    expect(await s.health()).toMatchObject({ status: "healthy" });
+    expect(s.status().leftovers).toBeUndefined();
+    await s.close();
+  });
+});
+
+describe("review 4 (B1): removing and placing trees with read-only folders", () => {
+  function readOnlyTree(root: string): void {
+    mkdirSync(join(root, "a", "b"), { recursive: true });
+    writeFileSync(join(root, "a", "b", "x.md"), "x", { mode: 0o400 });
+    chmodSync(join(root, "a", "b"), 0o555);
+    chmodSync(join(root, "a"), 0o550);
+    chmodSync(root, 0o500);
+  }
+  const modes = (root: string) => ["", "a", "a/b"].map((p) => (statSync(join(root, p)).mode & 0o777).toString(8));
+
+  it("removeTree removes one, folders nobody can open too, and answers a code instead of throwing", () => {
+    const t = join(work, "t");
+    readOnlyTree(t);
+    chmodSync(join(t, "a"), 0o000);
+    expect(removeTree(t)).toBeUndefined();
+    expect(existsSync(t)).toBe(false);
+    expect(removeTree(t)).toBeUndefined();
+    const parent = join(work, "p");
+    mkdirSync(join(parent, "t"), { recursive: true });
+    chmodSync(parent, 0o555);
+    expect(removeTree(join(parent, "t"))).toBe("eacces");
+    expect(statSync(parent).mode & 0o777).toBe(0o555); // only the tree's own folders are changed
+  });
+
+  it("a link at the top or inside is removed, never followed", () => {
+    const outside = join(work, "outside");
+    readOnlyTree(outside);
+    mkdirSync(join(work, "t"));
+    symlinkSync(outside, join(work, "t", "l"));
+    symlinkSync(outside, join(work, "l"));
+    expect(removeTree(join(work, "t"))).toBeUndefined();
+    expect(removeTree(join(work, "l"))).toBeUndefined();
+    expect(existsSync(join(work, "l"))).toBe(false);
+    expect(modes(outside)).toEqual(["500", "550", "555"]);
+  });
+
+  for (const how of ["moved", "copied to another file system"]) {
+    it(`a read-only tree ${how} keeps every folder's mode`, () => {
+      const from = join(work, "staging", "memory");
+      mkdirSync(join(work, "staging"));
+      readOnlyTree(from);
+      const was = modes(from);
+      const opened = openFolders(from);
+      writeFileSync(join(from, "a", "b", "new"), "");
+      const exdev = () => {
+        throw Object.assign(new Error("no"), { code: "EXDEV" });
+      };
+      placeTree(from, join(work, "memory"), opened, how === "moved" ? undefined : exdev);
+      expect(modes(join(work, "memory"))).toEqual(was);
+      expect(statSync(join(work, "memory", "a", "b", "x.md")).mode & 0o777).toBe(0o400);
+    });
+  }
+});
+
+describe("review 4 (N1): a dead takeover left behind", () => {
+  const dead = { holder: "hub", pid: 2 ** 22 + 12345, startedAt: "2026-12-06T00:00:00Z", ...lockIdentity() };
+  /** A dead hub's lock, and a process that died while it was taking that lock over. */
+  function plant(round: number): string {
+    const state = join(work, `state-${round}`);
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "data.lock"), JSON.stringify({ ...dead, token: "t" }));
+    writeFileSync(takeoverFile(state, "t"), JSON.stringify({ ...dead, token: "g" }));
+    return state;
+  }
+  /** Another process that takes the lock, slowed (`slow`: JS run with nap() and the real fs) so that takers interleave; it stays up until `until`. */
+  function taker(state: string, at: number, slow: string): Promise<string> {
+    const script = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+let n = 0;
+for (const k of ["rmSync", "unlinkSync", "linkSync", "renameSync", "readFileSync"]) {
+  const real = fs[k];
+  fs[k] = (...a) => { ${slow}; return real(...a); };
+}
+syncBuiltinESMExports();
+const { acquireDataLock } = await import(${JSON.stringify(join(import.meta.dirname, "../../core/backup/lock.ts"))});
+nap(Math.max(0, ${at} - Date.now()));
+const r = acquireDataLock(${JSON.stringify(state)}, "hub");
+process.stdout.write(r.ok ? "held" : "refused");
+nap(Math.max(0, ${at} + 2500 - Date.now()));`;
+    return new Promise((resolve, reject) => execFile(process.execPath, ["--input-type=module", "-e", script], (e, stdout) => (e ? reject(e) : resolve(stdout))));
+  }
+
+  it("a taker that is slow to clear it, and one that is slow to replace the lock: one takes the lock", async () => {
+    const state = plant(0);
+    const at = Date.now() + 1000;
+    const out = await Promise.all([
+      taker(state, at, 'if ((k === "rmSync" || k === "linkSync") && /takeover[^.]*$/.test(String(a.at(k === "linkSync" ? 1 : 0))) && n++ === 1) nap(600)'),
+      taker(state, at + 200, 'if ((k === "unlinkSync" || k === "renameSync") && a.some((x) => String(x).endsWith("data.lock")) && n++ === 0) nap(1000)'),
+    ]);
+    expect(out.filter((x) => x === "held").length, out.join()).toBe(1);
+    expect(readdirSync(state)).toEqual(["data.lock"]);
+  }, 30_000);
+
+  it("many takers at once, each slowed at random: at most one takes the lock", async () => {
+    for (let round = 1; round <= 3; round++) {
+      const state = plant(round);
+      const at = Date.now() + 1000;
+      const out = await Promise.all(Array.from({ length: 6 }, () => taker(state, at, 'if (a.some((x) => String(x).includes("data.lock"))) nap(Math.random() * 40)')));
+      expect(out.filter((x) => x === "held").length, out.join()).toBe(1);
+    }
+  }, 60_000);
+});
+
+describe("review 4 (N3): putting a file back that fails half way", () => {
+  it("puts the owner's file back where it was", () => {
+    const place = join(work, "hub.json");
+    const restored = join(work, "restored.json");
+    writeFileSync(place, "mine");
+    writeFileSync(restored, "from the backup");
+    const failing = (from: string, to: string) => {
+      if (from.endsWith(".restoring")) throw Object.assign(new Error("no"), { code: "EIO" });
+      renameSync(from, to);
+    };
+    expect(() => putBackRestoredFile(restored, place, new Date(), failing)).toThrow();
+    expect(readFileSync(place, "utf8")).toBe("mine");
+    expect(readFileSync(restored, "utf8")).toBe("from the backup");
+    expect(readdirSync(work).sort()).toEqual(["hub.json", "restored.json"]);
+  });
+
+  it("when even that fails, the error says where the owner's file is", () => {
+    const place = join(work, "hub.json");
+    const restored = join(work, "restored.json");
+    writeFileSync(place, "mine");
+    writeFileSync(restored, "from the backup");
+    let n = 0;
+    const failing = (from: string, to: string) => {
+      if (n++ > 0) throw Object.assign(new Error("no"), { code: "EIO" });
+      renameSync(from, to);
+    };
+    let kept: string | undefined;
+    try {
+      putBackRestoredFile(restored, place, new Date(), failing);
+    } catch (e) {
+      kept = (e as { kept?: string }).kept;
+    }
+    expect(readFileSync(kept!, "utf8")).toBe("mine");
   });
 });

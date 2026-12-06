@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore, review 3 fixes)
+Updated: 2026-12-06 (backup/restore, review 4 fixes)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
@@ -8,7 +8,7 @@ Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
 
 Backup/restore (Phase 1 item 5): restic is the engine (Track B), Nova builds the
 restore-proof flow and the recovery page; wipe-and-restore proven by test. Branch
-`phase1/backup-restore` (from main 25578e8), worktree `.worktrees/p1-8-backup-restore`.
+`phase1/backup-restore` (from main 25578e8), worktree `.worktrees/p1-8a-backup`.
 Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
 
 ### Done (PR 1 of 2: contracts, core flow, reference engine, the proof)
@@ -77,6 +77,18 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   note counts deletions. N5 limit documented, report words. N6 unreadable file kept on put
   back, `meta/` cleaned at start, close waits for a backup (20 s), dangling link and mount
   point refused early.
+
+### Done (review 4 of #26)
+
+- B1: read-only folders in the data: `removeTree` (folders.ts) everywhere a tree Nova made is
+  removed; staged trees opened while worked on, modes set last (`openFolders`, `placeTree`);
+  cleanup never throws; plain text left behind is in health and the status (`leftovers`).
+- B2: an unreadable memory tombstone is carried by its file name (memory stays hidden,
+  `unreadableDeletions`); any other unreadable deletion record in a newer snapshot or the live
+  folders refuses the restore (`newer-unread`) unless `--accept-unread-newer` (`unreadFolders`).
+- N1 takeover by election (`data.lock.takeover-<hash>`). N2 `--recover` sets an unreadable
+  journal of steps aside (typed "clear"). N3 put-back that fails half way undoes itself or says
+  where the file is. N4 wording + `returnedMemories` in the status.
 
 ### Next
 

@@ -112,6 +112,17 @@ into the status file and `/health` (component `backup`, in plain words: "the las
 restore-proof failed: 3 file(s) did not come back as they were"). A damaged repository is
 caught here (the contract makes the engine refuse to restore damaged data as good).
 
+**Read-only folders, and cleaning up.** A restored folder keeps its mode, so a read-only
+folder (0555) in the data comes back read-only in the scratch and staging folders too, where
+a hub that is not root could not remove it. Every tree Nova made is removed by one helper
+(`removeTree` in `core/backup/folders.ts`): it makes that tree's own folders writable first,
+never follows a link, and changes nothing outside the tree. While carriers work on a staged
+tree and it is moved into place, its folders are writable; each gets the mode it was backed up
+with before it goes live. Cleaning up never throws and never hides what happened: plain text
+that could not be removed is logged, makes `/health` degraded and is in the status file
+(`leftovers`: which folder, no path) until it is gone; the hub starts, backs up and restores
+meanwhile.
+
 `/health` `backup` is `degraded` when: no engine is installed, no backup yet, the last
 backup failed, the last backup is older than 26 hours, the backed-up folders hold a
 symbolic link (a restore refuses a snapshot holding one), the last restore-proof failed,
@@ -143,7 +154,8 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    restarted since, or, in this very pid space (same host, pid namespace, container and
    boot), no process has its pid or that pid is another program now. A holder in another
    container, pid namespace or machine cannot be proven dead and is never taken over. A
-   dead hub's lock is taken over, and the log says so; a dead restore's lock means a
+   dead hub's lock is taken over by one elected process (`data.lock.takeover-*`, named by the
+   lock being replaced, so a dead taker's file is never removed to make room), and the log says so; a dead restore's lock means a
    restore was interrupted (step 6) if it had begun to move folders, and is taken over
    otherwise. `--clear-lock` removes a dead holder's lock; one whose
    holder cannot be checked, or that does not say who holds it (or a takeover left half way
@@ -182,6 +194,22 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    file (`unreadNewerSnapshots`) then say that deletions recorded only there may have come
    back. The report never says "stays deleted" for what it could not read.
 
+   **A record that is there and cannot be read** (emptied, damaged, no permission, a link) is
+   not the same as one that is not there (a wiped disk: nothing to read, nothing refused).
+   - A memory's tombstone names its memory, so one that cannot be read is carried by its file
+     name: the memory stays hidden after the restore, as it is in the live store (memory port),
+     and the report says how many. It might be a removal by hand (D6) or a delete; nobody can
+     tell, so it stays hidden, and nothing of it is removed.
+   - Anything else: `devices.json`, the `.tombstones/` folder itself, `.deleting/`, a journal
+     file or folder, a chat journal line that could have been a deletion (one torn by a crash
+     whose start still says it was something else is fine). A newer backup holding such a record
+     counts as not read; so does a folder there now. The restore refuses, names the folder or
+     backup and the file, and goes on with `--accept-unread-newer`: what can be read is carried,
+     the report says what could not (`unreadFolders`), and to check.
+     *Example:* the disk filled up and `devices.json` is empty; the hub does not start. The
+     restore says "deletion records in the devices folder there now cannot be read
+     (devices.json)". You never unpaired a machine: run it again with the flag.
+
    **Limit: a snapshot retention removed is not read.** For one hub that loses nothing: what
    a snapshot recorded is in every later one. A hub set up again from nothing on the same
    repository, without restoring, breaks that: its snapshots do not hold the old hub's
@@ -207,7 +235,9 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
      back from an accident. Its tombstone and journal lines are not carried. A snapshot taken
      while the file was absent does not hold it. The report says how many came back ("1 memory
      file(s) that had been removed by hand ... came back") and that deleting one in Nova makes
-     it final; they are not in the "stay deleted" count. A delete in Nova always wins, whether
+     it final; they are not in the "stay deleted" count. A file removed while
+     the hub was stopped left no record, so it comes back uncounted; the command says before it
+     asks that files removed by hand come back. A delete in Nova always wins, whether
      the file was also removed by hand before it or after.
    - Chat (`core/chat/restore-deletions.ts`): the messages newer journals record as
      `message.deleted` are left out, and those journal lines are carried into the restored
@@ -244,6 +274,10 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    place, finishes it), removes its staging and `.<folder>.restoring-*` leftovers, and
    records the outcome. It reports what it did per folder ("memory: put back as it was";
    "memory: the folder it replaced is gone; the restored copy was put in place").
+   When that journal itself cannot be read, nothing says what was moved: `--recover` lists each
+   folder and the copies beside it, and sets the journal aside (kept in the state folder) when
+   the owner types `clear`; never while a folder is missing and a copy of it is there, which is
+   to be renamed into place first.
    When the interrupted restore's lock cannot be checked (another container or machine, an
    unreadable file), `--recover` shows what is known of it and goes on when the owner types
    `clear`; never while its holder is known to run.
@@ -254,7 +288,8 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
    `<stateDir>/restored/`. When one is the same as the file in place, the report says so.
    When it differs, the command offers to put it where the hub config says it goes
    (`configFile`, `chat.soulFile`) and does so only when the owner types `put back`, the
-   file there kept as `<file>.replaced-<time>`, readable or not; otherwise it stays in `restored/` and the
+   file there kept as `<file>.replaced-<time>`, readable or not (when that fails half way it is
+   put back, or the command says where it is); otherwise it stays in `restored/` and the
    report says so. The status file records which (`hubConfig`, `soulFile`: `put-back`,
    `kept`, `same`).
 8. **Devices keep their keys.** The hub's key pair and the paired devices come back as they
@@ -284,7 +319,7 @@ wipe-and-restore proof).
 - `contracts/ports/backup.port.ts` 1.0.0 (new): `init`, `backup`, `snapshots`, `restore`
   (with `sources`/`paths` subsets), `verify`, `forget` (optional capability
   `backup.forget`), `health`. Guarantees in the file; suite `tests/contract/backup/`
-  (14 cases, among them "never shows the repository's location" and "refuses a malicious
+  (15 cases, among them "never shows the repository's location" and "refuses a malicious
   snapshot": its fixture plants raw snapshots) + 14 broken variants. Additive: no ADR
   needed.
 - `contracts/schemas/backup-status.schema.json` 1.0.0 (new): the status file novad reads.

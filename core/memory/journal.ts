@@ -161,48 +161,52 @@ async function readNoFollow(file: string): Promise<string | undefined> {
   }
 }
 
-/** Every .jsonl file under <root>/.journal: lstat only, links skipped. */
-async function journalFiles(root: string): Promise<string[]> {
-  const out: string[] = [];
-  const walk = async (dir: string): Promise<void> => {
-    let names: string[];
+export interface JournalScan {
+  /** Every whole, parsable entry (lines are objects; nothing else is assumed). */
+  entries: Record<string, unknown>[];
+  /** Lines that are not an entry: torn by a crash, or damaged. */
+  badLines: string[];
+  /** Folders and files of the journal that are there and cannot be read (no permission, or a link: never followed). */
+  unreadable: number;
+}
+
+/** Reads a root's whole journal, and says what of it could not be read. A journal that is not there is empty. */
+export async function scanJournal(root: string): Promise<JournalScan> {
+  const out: JournalScan = { entries: [], badLines: [], unreadable: 0 };
+  const read = async (path: string): Promise<void> => {
     try {
-      const st = await lstat(dir);
-      if (!st.isDirectory()) return;
-      names = await readdir(dir);
+      const st = await lstat(path);
+      if (st.isDirectory()) {
+        for (const n of (await readdir(path)).sort()) await read(join(path, n));
+        return;
+      }
+      if (st.isFile() && !path.endsWith(".jsonl") && path !== join(root, ".journal")) return; // nothing the journal wrote
+      const text = st.isFile() && path.endsWith(".jsonl") ? await readNoFollow(path) : undefined;
+      if (text === undefined) {
+        out.unreadable++;
+        return;
+      }
+      for (const line of text.split("\n")) {
+        if (line.trim() === "") continue;
+        let v: unknown;
+        try {
+          v = JSON.parse(line);
+        } catch {
+          v = undefined;
+        }
+        if (v !== null && typeof v === "object" && !Array.isArray(v)) out.entries.push(v as Record<string, unknown>);
+        else out.badLines.push(line);
+      }
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw e;
-    }
-    for (const n of names.sort()) {
-      const p = join(dir, n);
-      const st = await lstat(p);
-      if (st.isDirectory()) await walk(p);
-      else if (st.isFile() && n.endsWith(".jsonl")) out.push(p);
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") out.unreadable++;
     }
   };
-  await walk(join(root, ".journal"));
+  await read(join(root, ".journal"));
   return out;
 }
 
-/** Every whole, parsable entry of a root's journal (lines are objects; nothing else is assumed). */
-export async function readJournalEntries(root: string): Promise<Record<string, unknown>[]> {
-  const out: Record<string, unknown>[] = [];
-  for (const f of await journalFiles(root)) {
-    const text = await readNoFollow(f);
-    if (text === undefined) continue;
-    for (const line of text.split("\n")) {
-      if (line.trim() === "") continue;
-      try {
-        const v: unknown = JSON.parse(line);
-        if (v !== null && typeof v === "object" && !Array.isArray(v)) out.push(v as Record<string, unknown>);
-      } catch {
-        // a torn line
-      }
-    }
-  }
-  return out;
-}
+/** Every whole, parsable entry of a root's journal; what cannot be read is left out (scanJournal says so). */
+export const readJournalEntries = async (root: string): Promise<Record<string, unknown>[]> => (await scanJournal(root)).entries;
 
 const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
