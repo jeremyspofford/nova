@@ -4,6 +4,9 @@
 //   1. Dependency direction is inward only. Core -> contracts. Adapters ->
 //      contracts. Nothing -> a concrete adapter except the hub's composition
 //      root (core/hub/composition-root/), the one place adapters are wired.
+//      The composition root may also wire Nova's own services (services/<x>/)
+//      that the hub hosts in-process; the rest of core reaches them only
+//      through their ports.
 //   5. Services never talk to each other directly. No adapter imports another
 //      adapter; no service imports another service.
 //
@@ -67,8 +70,14 @@ export function violation(from: Zone, to: Zone): string | null {
       case "core":
         return to.kind === "contracts" || to.kind === "core" || to.kind === "shared";
       case "composition-root":
+        // The one place concrete parts are wired: adapters, and Nova's own
+        // services when the hub runs them in-process (the Service Manager).
         return (
-          to.kind === "contracts" || to.kind === "core" || to.kind === "shared" || to.kind === "adapter"
+          to.kind === "contracts" ||
+          to.kind === "core" ||
+          to.kind === "shared" ||
+          to.kind === "adapter" ||
+          to.kind === "service"
         );
       case "adapter":
       case "service":

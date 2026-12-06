@@ -1,0 +1,8 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 7300 },
+  "dataDir": "../../../.tmp/hub-data",
+  "runtime": { "kind": "process", "workDir": "../../..", "stopGraceMs": 5000 },
+  "health": { "intervalOverrideMs": 2000, "retryBaseMs": 500 },
+  "eventNamespace": "system",
+  "devAuthNamespaces": ["system"]
+}

@@ -4,9 +4,13 @@ import { expect, it } from "vitest";
 import { parse } from "yaml";
 import { validateServiceManifest } from "@nova/shared/manifest-validator";
 
-it("adapters/runtime-process/manifest.yaml is a valid manifest implementing service-runtime 1.0.0", () => {
-  const raw = parse(readFileSync(join(import.meta.dirname, "../../../adapters/runtime-process/manifest.yaml"), "utf8"));
-  const r = validateServiceManifest(raw);
+const ROOT = join(import.meta.dirname, "../../..");
+
+it.each([
+  ["adapters/runtime-process/manifest.yaml", "service-runtime"],
+  ["services/service-manager/manifest.yaml", "service-manager"],
+])("%s is a valid manifest implementing %s 1.0.0", (file, port) => {
+  const r = validateServiceManifest(parse(readFileSync(join(ROOT, file), "utf8")));
   expect(r.ok ? [] : r.error.issues).toEqual([]);
-  expect(r.ok && r.value.implements).toEqual([{ port: "service-runtime", contractVersion: "1.0.0" }]);
+  expect(r.ok && r.value.implements).toEqual([{ port, contractVersion: "1.0.0" }]);
 });

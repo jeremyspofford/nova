@@ -26,6 +26,10 @@ describe("violation", () => {
   it("lets only the composition root wire adapters", () => {
     expect(violation(z("core/hub/composition-root/w.ts"), z("adapters/x/src/a.ts"))).toBeNull();
   });
+  it("lets only the composition root wire a Nova service; the rest of core uses its port", () => {
+    expect(violation(z("core/hub/composition-root/w.ts"), z("services/service-manager/src/a.ts"))).toBeNull();
+    expect(violation(z("core/hub/server.ts"), z("services/service-manager/src/a.ts"))).toMatch(/inward only/);
+  });
   it("forbids adapter -> adapter and service -> service", () => {
     expect(violation(z("adapters/a/i.ts"), z("adapters/b/i.ts"))).toMatch(/another adapter/);
     expect(violation(z("services/a/i.ts"), z("services/b/i.ts"))).toMatch(/never talk/);

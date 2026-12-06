@@ -1,0 +1,27 @@
+# Nova's Service Manager. Runs in-process inside the hub (wired by
+# core/hub/composition-root/), so its health is reported through the hub's
+# /health under components."service-manager".
+manifestVersion: 1
+id: service-manager
+name: Service Manager
+kind: service
+version: 0.1.0
+licence: LicenseRef-Nova
+implements:
+  - port: service-manager
+    contractVersion: 1.0.0
+capabilities: []
+permissions:
+  files:
+    # Service records (<dataDir>/services/*.json); dataDir comes from the hub config.
+    read: ["${NOVA_DATA_DIR}/services/**"]
+    write: ["${NOVA_DATA_DIR}/services/**"]
+  network:
+    egress: []
+  secrets:
+    scope: []
+namespaces:
+  - namespace: system
+    mode: read-write   # publishes service.health-changed events here
+health:
+  endpoint: /health

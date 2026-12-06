@@ -5,27 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
 import type { ServiceManifest } from "@nova/contracts/schemas/service-manifest";
 import { waitFor } from "../wait.ts";
-import { baseManifest, serviceRuntimeContract, type FixtureOptions, type RuntimeFixtures } from "./suite.ts";
-
-const SERVICE = join(import.meta.dirname, "../../fixtures/services/http-service.ts");
-
-export const processFixtures: RuntimeFixtures = {
-  service: (o: FixtureOptions): ServiceManifest => ({
-    ...baseManifest(o.id, o.version),
-    run: {
-      process: {
-        command: process.execPath,
-        args: [SERVICE, ...(o.unhealthy ? ["--unhealthy"] : [])],
-        ...(o.env ? { env: o.env } : {}),
-      },
-    },
-  }),
-  unstartable: (o: FixtureOptions): ServiceManifest => ({
-    ...baseManifest(o.id, o.version),
-    run: { process: { command: "/nonexistent/nova-no-such-command" } },
-  }),
-  unrunnable: (o: FixtureOptions): ServiceManifest => baseManifest(o.id, o.version),
-};
+import { processFixtures } from "./process-fixtures.ts";
+import { baseManifest, serviceRuntimeContract } from "./suite.ts";
 
 serviceRuntimeContract("process (adapters/runtime-process)", async () => {
   const runtime = new ProcessRuntime({ stopGraceMs: 2000 });

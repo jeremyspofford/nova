@@ -1,5 +1,6 @@
 {
   "name": "@nova/core",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Nova itself: the hub, and later memory, agents, approvals. Imports contracts and packages/shared only; core/hub/composition-root/ is the one place adapters and services are wired.",

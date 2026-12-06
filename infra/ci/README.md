@@ -15,6 +15,6 @@ Changing a contract: edit it (for a schema: edit the `.schema.json`, then run
 
 Import zones (from file path): `contracts/` imports nothing internal;
 `core/` → contracts, core, `packages/shared`; `core/hub/composition-root/` →
-also adapters; `adapters/<x>/`, `services/<x>/`, `packages/<x>/` → contracts,
+also adapters and services (it wires the in-process Service Manager); `adapters/<x>/`, `services/<x>/`, `packages/<x>/` → contracts,
 `packages/shared`, themselves; `apps/<x>/` → also `packages/*`; `tests/`,
 `tools/`, `infra/` are unrestricted (contract suites import adapters).
