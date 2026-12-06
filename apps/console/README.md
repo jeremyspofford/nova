@@ -37,16 +37,22 @@ console's dev origins are in the hub's `allowedOrigins`
   the hub and reads the reply's server-sent events (`src/sse.ts`). The owner's
   message shows once the hub has stored it and stays whatever happens to the
   reply. A failure (no seat connected, usage limit, connection cut) is shown
-  in the hub's own words as a notice, with "Why this seat".
+  in the hub's own words as a notice, with "Why this seat". Notices sit after
+  the last message, inside the conversation's scroll region, so however many
+  there are the composer keeps its full height. Message text is plain text:
+  a single line break is kept, a blank line starts a paragraph. A seat that a
+  machine's novad drives (#22) streams its reply in as it is written.
 - **Seat page** (one tap from the chat, a page, never a popover): why the seat
   was picked, what the seat is, and what Nova would pick now.
 - **Start a session**: namespace and project; the picker's seat and reason
   are shown before starting.
 - **Delete** a message: asks in place ("Delete for good?"), then removes the
-  message's file on the hub.
+  message's file on the hub. Keyboard focus follows: the confirming Delete,
+  back to Delete after Keep, the next message (or the list) after a delete.
 - **Sending**: a message is sent once the hub has stored it. The console
-  does not queue: if the hub is not answering or refuses, the message field
-  says "Not sent" with the reason and keeps the text. Each session keeps its
+  does not queue: if the hub refuses, the message field says "Not sent" with
+  the reason and keeps the text; if it can't be known whether the hub stored
+  it, the field says "Not confirmed" (it may have been saved) and keeps it. Each session keeps its
   own draft (switching sessions or reloading the tab keeps it).
 - **States**: sign in (with why, when a kept token stopped working),
   loading, empty, hub offline (with and without a last known list), errors
@@ -62,14 +68,25 @@ console's dev origins are in the hub's `allowedOrigins`
   - a hidden seat: "A seat you can't see", no seat, machine or model named;
   - the seat's location changed (conflict) or a local-only refusal: the hub's
     words with "Start a new session".
-- **The text survives every failure** (`src/send.ts`): refused before the hub
-  stored it (401, 403, 409, 429, 503, offline, the stream cut): "Not sent"
-  with the text kept in the field. Stored, then no reply: the text is the
-  saved message, marked "Saved · nothing answered".
+- **The text survives every failure** (`src/send.ts`): "Not sent" only when
+  nothing can have been stored: a 4xx the hub answers before storing (400,
+  401, 403, 404, 409, 413, 415, 429) or a connection refused before the
+  request went out. After anything else (a connection that broke after the
+  request went out, a 5xx from the hub or a proxy, a 200 that never
+  confirmed, a cut stream) the console asks the hub for the messages: stored,
+  it is shown as the saved message; not there, "Not sent"; the hub can't be
+  asked, "Not confirmed — it may have been saved", look before sending it
+  again. The text stays in the field unless it was stored. Stored, then no
+  reply: the text is the saved message, marked "Saved · nothing answered".
+- **Content Security Policy** (`csp.ts`, a meta tag in `index.html`):
+  `default-src 'self'`, `connect-src 'self'` (the hub is reached through this
+  origin), no inline script; only the dev server allows inline styles.
 
 ## Screenshots and gates
 
 `screenshots/<scene>-<phone|desktop>-<light|dark>.png`, of the real app on a
-real dev hub (`scripts/shoot.js` through the Playwright MCP). Gate numbers
+real dev hub (`scripts/shoot.js` through the Playwright MCP). A scene whose
+state is simulated with `page.route` is named `<scene>-simulated-...` and
+carries a "Simulated" caption. Gate numbers
 (one scroll container, CLS, INP, text contrast): `screenshots/perf.md`, from
 `scripts/check-gates.js`.

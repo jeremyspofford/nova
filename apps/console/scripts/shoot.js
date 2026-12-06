@@ -14,9 +14,14 @@
 // a connected seat); each such scene says so in perf.md / the PR.
 // after(page, device): runs after each shot (e.g. delete the message a scene
 // sent, so the next shot starts from the same conversation).
-async function shoot(page, scene, hash, { token = null, prepare, routes = [], after, devices = ["phone", "desktop"], themes = ["light", "dark"] } = {}) {
+// simulated: true for a scene whose state comes from page.route rather than
+// the hub (see perf.md). Its files are named <scene>-simulated-<device>-
+// <theme>.png and carry a small "Simulated" caption in the top-right corner,
+// so a simulated screenshot is never mistaken for the real hub's.
+// base: the console's address (another dev server, e.g. one on a hub that
+// drives a seat).
+async function shoot(page, scene, hash, { token = null, prepare, routes = [], after, devices = ["phone", "desktop"], themes = ["light", "dark"], simulated = false, base = "http://127.0.0.1:5200/" } = {}) {
   const out = "/home/jeremy/workspace/nova/.worktrees/p1-3-console/apps/console/screenshots";
-  const base = "http://127.0.0.1:5200/";
   const sizes = { phone: [390, 844], desktop: [1440, 900], small: [360, 640], landscape: [844, 390] };
   const done = [];
   for (const device of devices) {
@@ -34,7 +39,16 @@ async function shoot(page, scene, hash, { token = null, prepare, routes = [], af
       await page.reload();
       await page.waitForTimeout(800);
       if (prepare) await prepare(page, device);
-      const file = `${out}/${scene}-${device}-${theme}.png`;
+      if (simulated) {
+        await page.evaluate(() => {
+          const tag = document.createElement("div");
+          tag.textContent = "Simulated";
+          tag.setAttribute("aria-hidden", "true");
+          Object.assign(tag.style, { position: "fixed", top: "6px", right: "6px", zIndex: "2147483647", padding: "1px 6px", font: "600 11px/16px system-ui, sans-serif", color: "#fff", background: "rgba(176, 0, 32, 0.85)", borderRadius: "4px", pointerEvents: "none" });
+          document.body.append(tag);
+        });
+      }
+      const file = `${out}/${scene}${simulated ? "-simulated" : ""}-${device}-${theme}.png`;
       await page.screenshot({ path: file });
       done.push(file);
       await page.unrouteAll({ behavior: "ignoreErrors" });
