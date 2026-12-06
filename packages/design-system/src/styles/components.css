@@ -759,6 +759,9 @@ html, body {
 }
 @media (max-width: 760px) {
   .nova-activity-row { gap: 0; }
+  /* The machine and seat wrap rather than being cut short. */
+  .nova-activity-rest { white-space: normal; overflow-wrap: anywhere; }
+  .nova-activity-time { align-self: flex-end; }
   .nova-activity-actions { margin-right: calc(-1 * var(--nova-space-2)); }
 }
 
@@ -919,6 +922,8 @@ html, body {
 @media (max-width: 760px) and (max-height: 520px) {
   .nova-tabbar { height: calc(var(--nova-size-control) + env(safe-area-inset-bottom, 0px)); }
   .nova-tab { flex-direction: row; gap: var(--nova-space-1-5); }
+  /* Icon and label side by side: the badge goes after the label. */
+  .nova-tab .nova-badge { top: calc((var(--nova-size-control) - var(--nova-space-4)) / 2); left: calc(50% + var(--nova-space-12)); }
   .nova-header {
     display: flex;
     align-items: center;

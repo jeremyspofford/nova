@@ -208,6 +208,39 @@ export function groupRuns(views: readonly RunView[]): Groups {
   return g;
 }
 
+const GROUPS = ["answer", "live", "finished"] as const;
+
+/** Where each row was put: family by its first run's id, and the order of every run. */
+export interface Places {
+  group: ReadonlyMap<string, keyof Groups>;
+  order: ReadonlyMap<string, number>;
+}
+
+/**
+ * The groups with every row kept where it was, so nothing moves under the
+ * owner's finger while they look: rows change their words in place. A family
+ * not seen before goes last in its group (under Now, when it has already
+ * ended). `moved`: sorting would put something elsewhere.
+ */
+export function holdPlaces(now: Groups, held: Places | null): { groups: Groups; places: Places; moved: boolean } {
+  const group = new Map(held?.group);
+  const order = new Map(held?.order);
+  const place = (id: string) => order.has(id) || order.set(id, order.size);
+  for (const k of GROUPS)
+    for (const f of now[k]) {
+      const id = f.view.run.id;
+      if (!group.has(id)) group.set(id, held && k === "finished" ? "live" : k);
+      place(id);
+      f.children.forEach((c) => place(c.run.id));
+    }
+  const groups: Groups = { answer: [], live: [], finished: [] };
+  const at = (v: RunView) => order.get(v.run.id)!;
+  for (const k of GROUPS) for (const f of now[k]) groups[group.get(f.view.run.id)!].push({ view: f.view, children: [...f.children].sort((a, b) => at(a) - at(b)) });
+  for (const k of GROUPS) groups[k].sort((a, b) => at(a.view) - at(b.view));
+  const ids = (g: Groups) => JSON.stringify(GROUPS.map((k) => g[k].map((f) => [f.view.run.id, f.children.map((c) => c.run.id)])));
+  return { groups, places: { group, order }, moved: ids(groups) !== ids(now) };
+}
+
 /** How many runs need the owner's answer. */
 export const needAnswer = (views: readonly RunView[]): number => views.filter((v) => v.run.status === "parked").length;
 export const needAnswerWords = (n: number): string => `${n} need${n === 1 ? "s" : ""} your answer`;

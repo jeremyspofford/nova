@@ -3,13 +3,13 @@
 // and killable"). Reference: Things 3 (docs/spec/18). Like screens.tsx, pure
 // views of what they are given, assembled only from the design system.
 
-import { CircleAlert, CircleHelp, CirclePause, CirclePlay, CircleStop, CloudOff, LockKeyhole, PowerOff, RefreshCw, SearchX, Waves } from "lucide-react";
+import { ArrowDownUp, CircleAlert, CircleHelp, CirclePause, CirclePlay, CircleStop, CloudOff, LockKeyhole, PowerOff, RefreshCw, SearchX, Waves } from "lucide-react";
 import { ActivityList, Actions, BackLink, Button, Composer, ConfirmBar, discardDraft, Facts, focusActivity, Header, keptDraft, Notice, Orb, Page, Prose, Section, StatePanel } from "@nova/design-system";
 import type { ActivityRowData, Fact, SendResult } from "@nova/design-system";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { actionWords, allowedActions, childrenOf, duration, groupRuns, isFinished, kindWords, questionWords, rowLine, runWords, spend, startedByWords, summary } from "./activity.ts";
-import type { Family, SeatName } from "./activity.ts";
+import { actionWords, allowedActions, childrenOf, duration, groupRuns, holdPlaces, isFinished, kindWords, questionWords, rowLine, runWords, spend, startedByWords, summary } from "./activity.ts";
+import type { Family, Places, SeatName } from "./activity.ts";
 import { answerKey } from "./activity-store.ts";
 import type { ActionNote, ActivityState } from "./activity-store.ts";
 import type { HubProblem } from "./api.ts";
@@ -82,6 +82,12 @@ function staleWords(state: ActivityState, tooOld: boolean, now: Date): string | 
   return `The hub is not answering. ${at} Work may still be going on.`;
 }
 
+/** The same in the header, which never scrolls away: a notice in the page would push every row down as it appears. */
+const staleMeta = (state: ActivityState, now: Date) =>
+  `last known ${clock(new Date(state.fetchedAt).toISOString(), now)} · ${!state.problem ? "checking with the hub" : state.problem.kind === "error" ? "the hub couldn't say" : "hub not answering"}`;
+
+const RetryButton = ({ onRetry }: { onRetry: () => void }) => <Button variant="quiet" icon={RefreshCw} label="Try again" onClick={onRetry} />;
+
 function StaleNotice({ words, offline, onRetry }: { words: string; offline: boolean; onRetry: () => void }) {
   return (
     <Notice
@@ -109,13 +115,14 @@ function instead(state: ActivityState, onRetry: () => void): ReactNode | null {
 }
 
 const stopQuestion = (what: string, subagents: number) => `Stop ${what}${subagents > 0 ? ` and its ${subagents === 1 ? "subagent" : `${subagents} subagents`}` : ""}? It can't be undone.`;
+const capital = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const shorten = (t: string) => (t.length > 80 ? `${t.slice(0, 79).trimEnd()}…` : t);
 const ICON = { pause: CirclePause, resume: CirclePlay, stop: CircleStop };
 const controlId = (id: string, action: "toggle" | "stop") => `run-${id}-${action}`;
 
 const KIND_SHORT: Record<string, string> = { subagent: "subagent", scheduled: "scheduled", idle: "improvement loop" };
 /** "$0.03 of $0.50 · subagent · on dell · Claude (subscription)" */
-const rowFacts = (v: RunView, seat: SeatName) => [spend(v), KIND_SHORT[v.run.kind], v.run.machine ? `on ${v.run.machine}` : "", v.run.seat ? seat(v.run.seat) : ""].filter(Boolean).join(" · ");
+const rowFacts = (v: RunView, seat: SeatName, nested = false) => [spend(v), nested ? "" : KIND_SHORT[v.run.kind], v.run.machine ? `on ${v.run.machine}` : "", v.run.seat ? seat(v.run.seat) : ""].filter(Boolean).join("\u00a0· ");
 
 // ---------------------------------------------------------------- The list
 
@@ -127,6 +134,26 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
   const offline = state.problem?.kind === "offline";
   const seat = seatNames(seats);
 
+  // Rows stay where they are while the owner looks; they are sorted again on Sort, and on coming back to the tab.
+  const places = useRef<Places | null>(null);
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const resort = () => {
+    places.current = null;
+    rerender();
+  };
+  useEffect(() => {
+    const hidden = () => {
+      if (document.hidden) resort();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    return () => document.removeEventListener("visibilitychange", hidden);
+  }, []);
+  const held = holdPlaces(groupRuns(views), places.current);
+  useLayoutEffect(() => {
+    // Nothing is held before there is a list to look at.
+    places.current = views.length > 0 ? held.places : null;
+  });
+
   // Keyboard focus stays with a run whose button goes away (stopped, so it moves to Finished).
   const follow = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -136,8 +163,9 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
   });
 
   const other = instead(state, onRetry);
-  const meta = noRuntime(state.problem) ? "Not on this hub" : state.views === null ? (state.problem ? "Couldn't load" : "Asking the hub") : stale ? "Last known" : summary(views);
-  const header = <Header mark={<Orb state={offline ? "offline" : !stale && views.some((v) => v.run.status === "running") ? "working" : "idle"} />} title="Activity" meta={<span role="status">{meta}</span>} />;
+  const meta = noRuntime(state.problem) ? "Not on this hub" : state.views === null ? (state.problem ? "Couldn't load" : "Asking the hub") : stale ? capital(staleMeta(state, now)) : summary(views);
+  const sort = held.moved ? <Button variant="quiet" icon={ArrowDownUp} onClick={resort}>Sort</Button> : undefined;
+  const header = <Header actions={stale && views.length > 0 ? <RetryButton onRetry={onRetry} /> : sort} mark={<Orb state={offline ? "offline" : !stale && views.some((v) => v.run.status === "running") ? "working" : "idle"} />} title="Activity" meta={<span role="status">{meta}</span>} />;
   if (other) {
     return (
       <>
@@ -161,7 +189,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     );
   }
 
-  const row = (v: RunView, children: readonly RunView[]): ActivityRowData => {
+  const row = (v: RunView, children: readonly RunView[], nested = false): ActivityRowData => {
     const { run } = v;
     const words = runWords(v, seat, now);
     const op = state.ops.get(run.id);
@@ -169,7 +197,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     const allowed = allowedActions(run);
     const toggle = allowed.find((a) => a !== "stop");
     const liveChildren = children.filter((c) => !isFinished(c.run)).length;
-    const line = op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : stale && !isFinished(run) ? `Last known: ${rowLine(words)}` : rowLine(words);
+    const line = op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : stale && run.status === "running" ? `Last known: ${rowLine(words)}` : rowLine(words);
     const keep = () => {
       setConfirming(null);
       // After the bar is gone.
@@ -185,9 +213,10 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
       href: `#activity/${encodeURIComponent(run.id)}`,
       status: stale && !isFinished(run) ? "off" : words.status,
       line,
-      wrapLine: run.status === "parked",
+      // Why it waits, or what it asks, may take two lines; only a running run's words keep changing.
+      wrapLine: run.status !== "running",
       time: <Elapsed view={v} fetchedAt={state.fetchedAt} frozen={stale !== null} />,
-      facts: rowFacts(v, seat),
+      facts: rowFacts(v, seat, nested),
       ...(allowed.length > 0
         ? {
             actions: (
@@ -218,16 +247,16 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
         : note
           ? { below: <NoteNotice note={note} onDismiss={() => onDismiss(run.id)} /> }
           : {}),
-      children: children.map((c) => row(c, [])),
+      children: children.map((c) => row(c, [], true)),
     };
   };
   const rows = (families: readonly Family[]) => families.map((f) => row(f.view, f.children));
-  const groups = groupRuns(views);
+  const groups = held.groups;
   const older = groups.finished.length - shown;
   return (
     <>
       {header}
-      <Page width="reading" notices={stale ? <StaleNotice words={stale} offline={offline} onRetry={onRetry} /> : undefined}>
+      <Page width="reading">
         {groups.answer.length > 0 ? (
           <Section title={stale ? "Needed your answer" : "Needs your answer"}>
             <ActivityList label="Needs your answer" items={rows(groups.answer)} onOpen={onOpen} />
@@ -274,8 +303,8 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const v = state.views?.find((x) => x.run.id === id);
   const words = v ? runWords(v, seat, now) : null;
   const op = state.ops.get(id);
-  const title = !words ? "Background run" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : stale && v && !isFinished(v.run) ? `Last known: ${words.short}` : words.short;
-  const header = <Header back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} title={<span role="status">{title}</span>} />;
+  const title = !words ? "Background run" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : words.short.split(": ")[0];
+  const header = <Header back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : op ? undefined : words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : undefined} />;
   const parent = v?.run.parentRunId !== undefined ? state.views?.find((x) => x.run.id === v.run.parentRunId) : undefined;
   const key = answerKey(id);
   const parked = v?.run.status === "parked";
@@ -321,7 +350,6 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const frozen = stale !== null;
 
   const notices = [
-    stale ? <StaleNotice key="stale" words={stale} offline={offline} onRetry={onRetry} /> : null,
     note ? <NoteNotice key="note" note={note} onDismiss={() => onDismiss(id)} /> : null,
     answered && !parked && !draftKept ? (
       <Notice key="answered">Your answer reached the run.</Notice>
@@ -339,7 +367,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
       href: `#activity/${encodeURIComponent(c.run.id)}`,
       status: unknown ? "off" : w.status,
       line: unknown ? `Last known: ${rowLine(w)}` : rowLine(w),
-      wrapLine: c.run.status === "parked",
+      wrapLine: c.run.status !== "running",
       time: <Elapsed view={c} fetchedAt={state.fetchedAt} frozen={frozen} />,
       facts: rowFacts(c, seat),
     };

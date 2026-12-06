@@ -136,7 +136,7 @@ describe("the list", () => {
     await open();
     expect([...main().querySelectorAll("h2")].map((h) => h.textContent)).toEqual(["Needs your answer", "Now", "Finished"]);
     expect(text()).toContain("Running · counted 3 of 7 files");
-    expect(text()).toContain("$0.03 of $0.50 · on hub · Claude (subscription)");
+    expect(text()).toContain("$0.03 of $0.50\u00a0· on hub\u00a0· Claude (subscription)");
     expect(text()).toContain(QUESTION);
   });
   it("nests a coordinator's subagents under it", async () => {
@@ -151,6 +151,32 @@ describe("the list", () => {
     expect(t()).toBe("4s");
     await pass(3_000);
     expect(t()).toBe("7s");
+  });
+  it("keeps rows in place as runs change, until Sort or coming back to the tab", async () => {
+    hub.runs = [runView(id), runView(`${id}b`)];
+    await open();
+    const headings = () => [...main().querySelectorAll("h2")].map((h) => h.textContent);
+    const rows = () => [...main().querySelectorAll(".nova-activity-link")].map((a) => a.id);
+    const before = rows();
+    expect(button("Sort")).toBeUndefined();
+    hub.change(before[0]!.replace("nova-activity-", ""), { status: "succeeded", finishedAt: "2026-12-06T22:00:00Z", summary: "7 files" });
+    hub.emit();
+    await pass(200);
+    expect(text()).toContain("Finished · 7 files");
+    expect(headings()).toEqual(["Now"]);
+    expect(rows()).toEqual(before);
+    await click("Sort");
+    expect(headings()).toEqual(["Now", "Finished"]);
+    expect(rows()).toEqual([before[1], before[0]]);
+    expect(button("Sort")).toBeUndefined();
+    hub.change(before[1]!.replace("nova-activity-", ""), { status: "parked", parkedQuestion: "Which?" });
+    hub.emit();
+    await pass(200);
+    expect(headings()).toEqual(["Now", "Finished"]);
+    const hide = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    hide.mockRestore();
+    expect(headings()).toEqual(["Needs your answer", "Finished"]);
   });
   it("asks again on an event, and on the timer", async () => {
     hub.runs = [runView(id)];
@@ -211,7 +237,7 @@ describe("what is shown is never stale without saying so", () => {
     await open();
     hub.down = OFFLINE;
     await pass(POLL_MS + 10);
-    expect(text()).toContain("what is running now is unknown");
+    expect(text()).toMatch(/Last known .* · hub not answering/);
     expect(text()).toContain("Last known: Running");
     expect(button("Pause")!.disabled).toBe(true);
     expect(host.querySelector(".nova-badge")).toBeNull();
@@ -220,7 +246,7 @@ describe("what is shown is never stale without saying so", () => {
     expect(main().querySelector(".nova-activity-time")!.textContent).toBe(t);
     hub.down = null;
     await pass(POLL_MS + 10);
-    expect(text()).not.toContain("unknown");
+    expect(text()).not.toContain("ast known");
     expect(button("Pause")!.disabled).toBe(false);
   });
   it("a list that got old (the hub hangs) is not called current", async () => {
@@ -228,7 +254,7 @@ describe("what is shown is never stale without saying so", () => {
     await open();
     hub.client.agents = () => new Promise(() => {});
     await pass(STALE_AFTER_MS + POLL_MS + 10);
-    expect(text()).toContain("Checking with the hub");
+    expect(text()).toContain("checking with the hub");
     expect(button("Pause")!.disabled).toBe(true);
   });
 });

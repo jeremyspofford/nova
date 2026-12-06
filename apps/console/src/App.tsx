@@ -504,7 +504,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
 
   const groups = useMemo(() => sessionGroups(hub.sessions ?? [], hub.seats, { liveId: liveId ?? undefined, offline }), [hub.sessions, hub.seats, liveId, offline]);
   const loadingList = hub.sessions === null && hub.problem === null;
-  const footer = auth.signedIn ? hubFooter(hub) : { status: "idle" as Status, words: "Hub · not signed in" };
+  const footer = auth.signedIn ? hubFooter(activity.state.problem?.kind === "offline" ? { ...hub, problem: activity.state.problem } : hub) : { status: "idle" as Status, words: "Hub · not signed in" };
   const seatOf = (s: Session | null) => (s && s.seatId !== undefined ? hub.seats.find((x) => x.id === s.seatId) : undefined);
   // Known only once the hub answered: the seats it shows this device, none with a model connected.
   const noSeatConnected = hub.sessions !== null && hub.problem === null && !anySeatConnected(hub.seats);
