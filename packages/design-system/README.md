@@ -116,6 +116,10 @@ The typed source of truth is `src/tokens/`:
 npm run tokens -w @nova/design-system
 ```
 
+novad's recovery page, which must work with no hub, carries copies of `tokens.css`
+and `components.css`. After changing either, run `npm run sync:recovery-css` (a test
+fails until you do).
+
 In CSS, use the custom properties: `var(--nova-color-text-muted)`,
 `var(--nova-space-4)`, `var(--nova-text-md-size)`, `var(--nova-radius-lg)`,
 `var(--nova-size-control)`. `components.css` contains no raw colour values (tested).

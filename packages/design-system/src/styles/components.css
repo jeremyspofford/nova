@@ -693,7 +693,7 @@ html, body {
 .nova-page-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 
 /* A scrollbar that comes or goes as a page grows moves nothing. */
-.nova-page:has(> [data-width="reading"]) { scrollbar-gutter: stable; }
+.nova-main > .nova-page:has(> [data-width="reading"]) { scrollbar-gutter: stable; }
 
 .nova-prose { margin: 0; max-width: var(--nova-layout-reading-width); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nova-prose[data-lead] { font-size: var(--nova-text-lg-size); line-height: var(--nova-text-lg-line); }
@@ -930,7 +930,7 @@ html, body {
 .nova-message-notices, .nova-state-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 .nova-state-notices { align-self: stretch; width: 100%; max-width: var(--nova-layout-reading-width); margin: var(--nova-space-6) auto 0; text-align: left; }
 .nova-state > .nova-state-notices:last-child { margin-bottom: 0; }
-.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page .nova-notice, .nova-activity-below .nova-notice {
+.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-main .nova-page .nova-notice, .nova-activity-below .nova-notice {
   border: 1px solid var(--nova-color-border);
   border-radius: var(--nova-radius-md);
   padding: var(--nova-space-2) var(--nova-space-3);

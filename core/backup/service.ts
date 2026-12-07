@@ -37,8 +37,10 @@
 //   intervals (48 hours), snapshots made since the last passed proof, links in
 //   the backed-up folders (a restore refuses them), folders a restore
 //   replaced that are still kept (deletion does not reach them), plain
-//   text Nova made that it could not remove (degraded until it is gone), and a
-//   repository that cannot be used. Every case: the design note's table.
+//   text Nova made that it could not remove (degraded until it is gone), a
+//   repository that cannot be used, and a hub that runs without its data
+//   while the repository holds backups of it (empty.ts; no snapshot is
+//   removed then, nor for a week after the data is back). Every case: the design note's table.
 // - Cleaning up never throws: a scratch folder that cannot be removed is said
 //   (the log, health, the status), and the service goes on.
 // - The status file (state.ts) after every backup and proof, for /health,
@@ -60,6 +62,7 @@ import type { BackupRun, BackupSchedule, BackupStatus, ProofRun } from "@nova/co
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
 import { buildManifest, checkTree, pathKey, unstablePaths, type Manifest, type SchemaCheck } from "./manifest.ts";
 import { nextDailyAt } from "./schedule.ts";
+import { publishEmpty, readEmpty, runsEmpty, writeEmpty, type EmptyHub } from "./empty.ts";
 import { ensureStateDir, readStatus, writePrivate, writeStatus, type StatusValidator } from "./state.ts";
 import { findLeftovers, findReplacedFolders, leftoverWords, type Leftover, prepareStagedTree, problemCode, removeTree, resolveSourceRoot } from "./folders.ts";
 
@@ -83,6 +86,9 @@ export const CHECK_MS = { ready: 15 * 60_000, bad: 60_000 };
 
 /** A new repository Nova made is mentioned in health for this long. */
 const NEW_REPOSITORY_MS = 7 * 86_400_000;
+
+/** Nothing is removed from the repository for this long after the hub's data came back. */
+const KEEP_ALL_MS = 7 * 86_400_000;
 
 /** A run dated this much later than now: the clock was moved back. */
 const CLOCK_SLACK_MS = 3600_000;
@@ -168,7 +174,11 @@ export class BackupService {
   #checking: Promise<unknown> = Promise.resolve();
   /** The repository could not be used and can be now: what it missed is made up for. */
   #cameBack = false;
+  #looking = false;
   #saveFailed: string | undefined;
+  /** The hubs that began here without their data, and the key of the one that runs (empty.ts). */
+  #empty: EmptyHub | undefined;
+  #hub: string | undefined;
 
   constructor(options: BackupServiceOptions) {
     this.#o = options;
@@ -181,11 +191,57 @@ export class BackupService {
       engine: options.engine ? "ready" : "missing",
       schedule: options.schedule,
     };
+    delete this.#status.restoreOnly; // a hub runs here now
+    delete this.#status.dataRestored;
     for (const s of options.sources()) if (s.name === META_SOURCE) throw new Error(`"${META_SOURCE}" is reserved for the backup's own manifest`);
   }
 
   get stateDir(): string {
     return this.#o.stateDir;
+  }
+
+  /** The key of the hub that starts (hubKeyIn), known before start(). beganEmpty: its data was not there, and it has just made that key. */
+  hubKey(hub: string | undefined, beganEmpty: boolean): void {
+    this.#hub = hub;
+    this.#empty = readEmpty(this.#o.stateDir);
+    if (hub !== undefined && (beganEmpty || this.#empty)) {
+      const now = this.#now().toISOString();
+      const e = this.#empty;
+      if (beganEmpty) {
+        // Lost again: the newest snapshot of the data is still the one known from the first time.
+        this.#empty = { version: 1, at: now, hubs: [...(e?.newest ? e.hubs : []), hub], ...(e?.newest ? { earlier: e.earlier ?? 0, newest: e.newest } : {}) };
+      } else if (!runsEmpty(e, hub)) e!.backAt ??= now;
+      else if (e!.backAt !== undefined) {
+        e!.at = now;
+        delete e!.backAt;
+        delete e!.saved;
+      }
+      this.#saveEmpty();
+    }
+    publishEmpty(this.#status, this.#empty, hub);
+    if (beganEmpty || this.#empty) this.#save(); // before a store makes new data
+  }
+
+  #saveEmpty(): void {
+    try {
+      ensureStateDir(this.#o.stateDir);
+      writeEmpty(this.#o.stateDir, this.#empty);
+    } catch (e) {
+      this.#log(`backup: whether the hub has its data could not be noted (${codeOf(e)})`);
+    }
+  }
+
+  /** Old snapshots may be removed: never while one of the data, or of what was there without it, may still be needed. */
+  #mayForget(): boolean {
+    const e = this.#empty;
+    if (!e?.newest || !e.earlier) return true;
+    if (runsEmpty(e, this.#hub) || e.backAt === undefined) return false;
+    const now = this.#now();
+    if (Date.parse(e.backAt) > now.getTime()) {
+      e.backAt = now.toISOString(); // the clock was wrong then: a week from now
+      this.#saveEmpty();
+    }
+    return now.getTime() - Date.parse(e.backAt) > KEEP_ALL_MS;
   }
 
   /** Prepares the state folder and the repository, writes the status, and starts the schedule. */
@@ -406,12 +462,19 @@ export class BackupService {
         return err(engineError(snap.error));
       }
       this.#remember(repository.id, snap.value);
+      if (this.#empty && !runsEmpty(this.#empty, this.#hub)) {
+        this.#empty.newest = { id: snap.value.id, time: snap.value.time }; // of the data
+        this.#empty.earlier ??= 1;
+        this.#empty.saved = true;
+        this.#saveEmpty();
+      }
       const after = await buildManifest(sources);
       const unstable = unstablePaths(before, after);
       mkdirSync(join(this.#o.stateDir, "snapshots"), { recursive: true, mode: 0o700 });
       writePrivate(join(this.#o.stateDir, "snapshots", `${snap.value.id}.json`), JSON.stringify({ unstable: unstable.map(pathKey) }));
       let removed = 0;
-      if (this.#o.retention) {
+      const mayForget = this.#mayForget();
+      if (this.#o.retention && mayForget) {
         const f = await engine.forget(this.#o.retention);
         if (f.ok) {
           removed = f.value.removed.length;
@@ -438,7 +501,7 @@ export class BackupService {
           changedDuringBackup: unstable.length,
           ...(links > 0 ? { links } : {}),
           ...(hardLinks > 0 ? { hardLinks } : {}),
-          ...(this.#o.retention ? { removedSnapshots: removed } : {}),
+          ...(this.#o.retention && mayForget ? { removedSnapshots: removed } : {}),
         }),
       );
     } catch (e) {
@@ -527,13 +590,20 @@ export class BackupService {
     if (made && this.#now().getTime() - Date.parse(made) < NEW_REPOSITORY_MS) notes.push(`a new backup repository was made on ${made.slice(0, 10)}; if you had backups before, check that the right backup disk is connected`);
     if (s.repository && s.repository.state !== "ready") return degraded(repositoryWords[s.repository.state]);
     if (this.#saveFailed) return degraded(`the backup status file cannot be saved (${this.#saveFailed}): is the disk full? The recovery page shows old information`);
+    const lost = lostData(s);
+    if (lost) {
+      return degraded(
+        `the hub started without its data on ${s.startedEmpty!.at.slice(0, 10)}: is the disk with its data connected? If not, stop the hub, connect it and start the hub again. Only if the data is gone, stop the hub and restore the newest backup from before (${lost.earlier} are there), of ${lost.newest.time} (npm run hub:restore -- --snapshot ${lost.newest.id}); to keep the hub as it is now: npm run hub:restore -- --use-repository. No backup is removed until then`,
+      );
+    }
     const last = s.lastBackup;
-    if (!last) return degraded("no backup has been made yet");
+    if (!last) return degraded(s.snapshots === 0 ? "no backup has been made yet" : s.lastRestore?.outcome === "ok" ? "no backup has been made since the restore" : `no backup has been made from here yet; the backup repository holds ${s.snapshots}`);
     if (last.outcome === "failed") return degraded(`the last backup failed (${last.code === "source-missing" ? "source-missing: a data folder is not there; is its disk connected?" : (last.code ?? "error")})`);
     const ahead = [last.finishedAt, s.lastProof?.finishedAt, s.provenSnapshot?.provenAt].some((t) => t !== undefined && Date.parse(t) > this.#now().getTime() + CLOCK_SLACK_MS);
     if (ahead) return degraded("the last backup or restore-proof is dated in the future: the clock was moved back, so whether one is overdue cannot be told until the next one");
     const age = this.#now().getTime() - Date.parse(last.finishedAt);
     if (age > STALE_AFTER_MS) return degraded(`the last backup is ${Math.round(age / 3600_000)} hours old`);
+    if (s.startedEmpty?.over) return degraded(`no backup has been made since the hub's data came back; the newest of it is of ${s.startedEmpty.newest!.time} (npm run hub:restore -- --snapshot ${s.startedEmpty.newest!.id})`);
     if (last.links) return degraded(`${last.links} symbolic link(s) in the backed-up folders: a restore refuses a snapshot that holds one; replace them with the files they point at`);
     const proof = s.lastProof;
     if (proof?.outcome === "failed") {
@@ -589,8 +659,19 @@ export class BackupService {
     if (c.state !== (was ?? "ready")) this.#log(c.state === "ready" ? "backup: the repository can be used again" : `backup: the repository cannot be used (${c.state})`);
     if (c.state !== "ready") return c;
     if (was !== undefined && was !== "ready") this.#cameBack = true;
-    this.#listed(c.list);
     const newest = c.list.at(-1);
+    const empty = this.#empty;
+    if (empty && empty.earlier === undefined) {
+      // The first look since the hub began empty, before it backed anything up here: what is there is from before.
+      empty.earlier = c.list.length;
+      if (newest) empty.newest = { id: newest.id, time: newest.time };
+      this.#saveEmpty();
+    } else if (empty && !empty.newest && this.#now().getTime() - Date.parse(empty.at) > NEW_REPOSITORY_MS) {
+      // A first start, with no backup from before.
+      this.#empty = undefined;
+      this.#saveEmpty();
+    }
+    this.#listed(c.list);
     if (newest) this.#remember(c.id, newest);
     return c;
   }
@@ -617,7 +698,13 @@ export class BackupService {
     const t = setTimeout(
       async () => {
         this.#timers = this.#timers.filter((x) => x !== t);
-        if (!this.#busy && !this.#closed) await this.#quietly(this.#look());
+        if (this.#closed) return;
+        // A long backup, also one that this looking starts: the status still says the hub saves it.
+        if (this.#busy || this.#looking) this.#save();
+        else {
+          this.#looking = true;
+          void this.#quietly(this.#look()).finally(() => (this.#looking = false));
+        }
         this.#watch();
       },
       this.#status.repository?.state === "ready" && !this.#cameBack ? ms.ready : ms.bad,
@@ -650,6 +737,16 @@ export class BackupService {
     const latest = list.at(-1);
     if (latest) this.#status.latestSnapshot = { id: latest.id, time: latest.time };
     else delete this.#status.latestSnapshot;
+    const e = this.#empty;
+    if (e?.newest) {
+      const at = list.findIndex((x) => x.id === e.newest!.id);
+      const earlier = at >= 0 ? at + 1 : list.filter((x) => x.time <= e.newest!.time).length;
+      if (earlier !== e.earlier) {
+        e.earlier = earlier;
+        this.#saveEmpty();
+      }
+    }
+    publishEmpty(this.#status, e, this.#hub);
     // Snapshots made after the one the last passed proof checked have never been proven.
     const proven = this.#status.provenSnapshot;
     const provenAt = proven ? list.findIndex((x) => x.id === proven.id) : -1;
@@ -728,6 +825,12 @@ export class BackupService {
       this.#log(`backup: the status file could not be written (${codeOf(e)})`);
     }
   }
+}
+
+/** The backups from before the hub started without its data; undefined when it did not, or none is there. */
+export function lostData(s: BackupStatus | undefined): { earlier: number; newest: { id: string; time: string } } | undefined {
+  const e = s?.startedEmpty;
+  return e?.newest && e.earlier && !e.over ? { earlier: e.earlier, newest: e.newest } : undefined;
 }
 
 /**

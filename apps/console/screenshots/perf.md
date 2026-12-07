@@ -529,7 +529,7 @@ another session's message), and chat-reply-deleted.
 All gates on the production build in headed Chromium, against real hubs.
 Gates 1-7 (chat): 229 ok, 0 failed, with a paired novad stopped (no seat
 connected); CLS 0 and INP 16 ms. Gates 8-11, against an agent runtime with
-scripted workers: 438 ok, 0 failed.
+scripted workers: 550 ok, 0 failed.
 - 8 layout: six views at ten sizes, 1440x1200 to 568x320: at most one scroll
   region, nothing past the edge, the answer field whole. 44px targets wherever
   the phone layout shows. A phone on its side (844x390) gets the desktop

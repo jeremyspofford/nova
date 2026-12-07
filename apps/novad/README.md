@@ -12,7 +12,9 @@ Go, standard library only, one static binary. This first slice does three things
 4. **Drives the subscription seats it is allowed to**: Claude Code on this
    machine answers chat through the hub (see "Seat driving" below).
 
-Wake-on-LAN, self-heal and the recovery page are later slices.
+5. **Shows the recovery page** on the hub machine (see "Recovery page" below).
+
+Wake-on-LAN and self-heal are later slices.
 
 ## Pairing a machine
 
@@ -56,6 +58,10 @@ novad run --mesh off              # no mesh on this machine
 `novad status` shows the pairing; `novad unpair` leaves (the hub forgets the
 key); unpaired on the hub, a running novad stops with exit code 3 and forgets
 its key.
+
+A hub that started over has a new key. To pair with it again: stop `novad run`,
+`novad unpair --forget` (with the same `--state-dir`, if you set one), then
+pair as above.
 
 ## When the hub refuses
 
@@ -235,6 +241,48 @@ and the `loopback-dev` stand-in's 127.0.0.1 only when this machine runs the
 stand-in too; never a LAN or internet address the hub names. For direct
 reachability between machines it must listen on the mesh address (e.g.
 `--listen 100.101.102.103:7310`).
+
+## Recovery page
+
+On the hub machine, novad shows the state of the hub's backups at
+`GET /recovery` on its local status address, so the page is there when the hub
+process is down or its data is gone (docs/plans/phase1-backup-restore.md):
+
+```sh
+novad run --backup-status <backup stateDir>/backup-status.json
+novad recovery --backup-status <backup stateDir>/backup-status.json   # no pairing needed
+```
+
+`novad recovery` serves only the page and does not ask the hub anything; use it
+when novad's own state is gone too, or after the hub unpaired this machine
+(`novad run` ends then, and its page with it).
+
+The page says, in plain words, whether the hub runs and answers, how its backups
+stand, a restore that runs or was interrupted, and the one thing to do next, with
+the command for it. It goes by the hub's status file
+(`contracts/schemas/backup-status.schema.json`), the hub's lock and the restore's
+list of steps beside it, and novad's own last heartbeat; it never waits on the
+hub. A status file that is missing, damaged, cut short, too old or from a newer
+Nova is said, and then nothing is shown as fine: fields this novad does not know
+are left out and the page says to update novad; a value that is not in the format
+is refused, not shown. Every state is listed in the design note.
+
+It is read-only: a restore starts at the hub machine's shell with the typed word
+`restore`. There is no sign-in, so it answers only connections that are from and
+to this machine or the tailnet (403 otherwise), asked for by a name or address of
+this machine (421 otherwise, against DNS rebinding), and only `GET` and `HEAD`
+(405 otherwise). `novad recovery` refuses a `--listen` that is neither loopback nor a
+tailnet address. No scripts, no outside requests (strict CSP).
+
+The design system's tokens and component styles are inlined from copies in
+`internal/recovery/`. After changing the design system, run
+`npm run sync:recovery-css`; `tests/schemas/recovery-css.test.ts` fails when they
+differ. Screenshots: `docs/plans/screenshots/recovery-page/`. To make the pages
+they were taken from:
+
+```sh
+NOVA_RECOVERY_PAGES_DIR=<a folder> go test -count=1 -run TestWritePages ./internal/recovery
+```
 
 ## Development
 

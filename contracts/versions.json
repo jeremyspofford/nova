@@ -18,7 +18,7 @@
   "ports/service-manager.port": "1.0.0",
   "ports/service-runtime.port": "1.0.0",
   "ports/workspace-provider.port": "1.0.0",
-  "schemas/backup-status": "1.0.0",
+  "schemas/backup-status": "1.1.0",
   "schemas/common": "1.0.0",
   "schemas/device": "1.0.0",
   "schemas/journal-entry": "1.1.0",

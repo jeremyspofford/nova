@@ -9,6 +9,11 @@
 //	novad run    [--mesh tailscale|loopback-dev|off] [--listen 127.0.0.1:7310] [--seats <file>]
 //	             with a seat list (default <state-dir>/seats.json when it exists),
 //	             also drives those seats for the hub (docs/plans/phase1-seat-driving.md)
+//	             --backup-status <file>: on the hub machine, the hub's backup status
+//	             file; GET /recovery on --listen shows it (the recovery page)
+//	novad recovery [--listen 127.0.0.1:7310] --backup-status <file>
+//	             serves only the recovery page, needs no pairing: for a hub
+//	             machine whose novad state is gone too
 //	novad status
 //	novad unpair [--forget]
 //	novad version
@@ -31,6 +36,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -44,6 +51,7 @@ import (
 	"github.com/jeremyspofford/nova/apps/novad/internal/hubclient"
 	"github.com/jeremyspofford/nova/apps/novad/internal/identity"
 	"github.com/jeremyspofford/nova/apps/novad/internal/mesh"
+	"github.com/jeremyspofford/nova/apps/novad/internal/recovery"
 	"github.com/jeremyspofford/nova/apps/novad/internal/seats"
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
 	"github.com/jeremyspofford/nova/apps/novad/internal/term"
@@ -72,7 +80,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprintf(stderr, "%s novad: %s\n", time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, a...))
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: novad pair|run|status|unpair|version [flags]")
+		fmt.Fprintln(stderr, "usage: novad pair|run|recovery|status|unpair|version [flags]")
 		return exitUsage
 	}
 	cmd, rest := args[0], args[1:]
@@ -119,6 +127,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		tsBin := fs.String("tailscale-bin", "tailscale", "the tailscale CLI")
 		listen := fs.String("listen", "127.0.0.1:7310", `local status address (GET /health); "off" for none`)
 		seatsFile := fs.String("seats", "", "the owner's seat list: which seats, projects and CLIs the hub may drive here (default <state-dir>/seats.json when it exists)")
+		backupStatus := fs.String("backup-status", "", "on the hub machine: the hub's backup status file (<backup stateDir>/backup-status.json), shown at GET /recovery")
 		if !parse() {
 			return exitUsage
 		}
@@ -146,6 +155,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		a := &agent.Agent{
 			Version: Version, StateDir: *stateDir, State: st, Key: key,
 			Hub: hubclient.New(st.HubURL, st.HubPublicKey), Mesh: provider, Listen: *listen, Log: logf,
+			BackupStatus: *backupStatus,
 		}
 		path := *seatsFile
 		if path == "" {
@@ -182,6 +192,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return exitFailed
 		}
 		logf("stopped")
+		return exitOK
+
+	case "recovery":
+		listen := fs.String("listen", "127.0.0.1:7310", "address for the recovery page (GET /recovery)")
+		backupStatus := fs.String("backup-status", "", "the hub's backup status file (<backup stateDir>/backup-status.json)")
+		if fs.Parse(rest) != nil {
+			return exitUsage
+		}
+		if err := serveRecovery(ctx, *listen, *backupStatus, logf); err != nil {
+			logf("%v", err)
+			return exitFailed
+		}
 		return exitOK
 
 	case "status":
@@ -236,8 +258,32 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprintln(stdout, "unpaired")
 		return exitOK
 	}
-	fmt.Fprintf(stderr, "unknown command %q (pair, run, status, unpair, version)\n", cmd)
+	fmt.Fprintf(stderr, "unknown command %q (pair, run, recovery, status, unpair, version)\n", cmd)
 	return exitUsage
+}
+
+// serveRecovery serves only the recovery page until ctx ends. It needs no
+// pairing and never contacts the hub.
+func serveRecovery(ctx context.Context, listen, statusFile string, logf func(string, ...any)) error {
+	if !recovery.CheckListen(listen) {
+		return fmt.Errorf("recovery page: --listen must be this machine (127.0.0.1:7310) or its tailnet address (100.x.y.z:7310): the page has no sign-in")
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return fmt.Errorf("recovery page: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/recovery", &recovery.Page{StatusFile: statusFile})
+	srv := recovery.NewServer(mux)
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+	logf("recovery page on http://%s/recovery", ln.Addr())
+	select {
+	case err := <-failed:
+		return fmt.Errorf("recovery page: %w", err)
+	case <-ctx.Done():
+		return srv.Close()
+	}
 }
 
 func loadPaired(dir string) (*state.State, identity.Key, error) {

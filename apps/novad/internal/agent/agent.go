@@ -31,12 +31,14 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jeremyspofford/nova/apps/novad/internal/hubclient"
 	"github.com/jeremyspofford/nova/apps/novad/internal/identity"
 	"github.com/jeremyspofford/nova/apps/novad/internal/mesh"
+	"github.com/jeremyspofford/nova/apps/novad/internal/recovery"
 	"github.com/jeremyspofford/nova/apps/novad/internal/seats"
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
 )
@@ -56,6 +58,9 @@ type Agent struct {
 	Log    func(format string, args ...any)
 	// ProbeTimeout for one direct peer probe. Default 1.5 s.
 	ProbeTimeout time.Duration
+	// BackupStatus is the hub's backup status file (on the hub machine); the
+	// recovery page (GET /recovery) shows it. "": the page says it was not told.
+	BackupStatus string
 	// Seats drives the seats in this machine's allow-list; nil: no seat driving.
 	Seats *seats.Runner
 	// pollSeats and postSeatEvents stand in for the hub's seat routes in tests.
@@ -70,7 +75,9 @@ type Agent struct {
 	lastHubTry   time.Time
 	// hubProblem says why the last heartbeat did not land when the hub
 	// answered (refusal reason, unsigned answer); "" when it landed.
-	hubProblem    string
+	hubProblem string
+	// hubUnsigned: what answered last did not prove it is the paired hub.
+	hubUnsigned   bool
 	clockOffsetMs *int64
 	lastMesh      mesh.Status
 	lastHealth    hubclient.Health
@@ -127,7 +134,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/health", a.serveHealth)
 		mux.HandleFunc("/probe", a.serveProbe)
-		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+		mux.Handle("/recovery", &recovery.Page{StatusFile: a.BackupStatus, Hub: a.hubView, Names: a.meshNames})
+		srv := recovery.NewServer(mux)
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		a.Log("local status on http://%s/health", ln.Addr())
@@ -210,10 +218,14 @@ func (a *Agent) beat(ctx context.Context) (time.Duration, error) {
 	res, err := a.Hub.Heartbeat(ctx, a.Key, a.State.DeviceID, r)
 	var he *hubclient.HubError
 	answered := err == nil || errors.As(err, &he) || errors.Is(err, hubclient.ErrUnsignedAnswer)
+	if he != nil && !he.Signed && he.Status >= 502 && he.Status <= 504 {
+		answered = false // a proxy in front of the hub, saying that the hub does not answer it
+	}
 	a.mu.Lock()
 	a.lastHubTry = time.Now()
 	a.hubReachable = answered
 	a.hubProblem = ""
+	a.hubUnsigned = errors.Is(err, hubclient.ErrUnsignedAnswer) || he != nil && !he.Signed
 	if err != nil && answered {
 		a.hubProblem = err.Error()
 	}
@@ -241,11 +253,6 @@ func (a *Agent) beat(ctx context.Context) (time.Duration, error) {
 	return time.Duration(res.HeartbeatMs) * time.Millisecond, nil
 }
 
-var (
-	tailnetV4 = netip.MustParsePrefix("100.64.0.0/10")
-	tailnetV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
-)
-
 // MeshAddress reports whether addr may be probed for a peer whose mesh is
 // peerProvider, from a machine whose own mesh is ownProvider: a Tailscale
 // peer's tailnet addresses (100.64.0.0/10, fd7a:115c:a1e0::/48, the ranges
@@ -261,7 +268,7 @@ func MeshAddress(ownProvider, peerProvider, addr string) bool {
 	a = a.Unmap()
 	switch peerProvider {
 	case "tailscale":
-		return tailnetV4.Contains(a) || tailnetV6.Contains(a)
+		return mesh.IsTailnet(a)
 	case "loopback-dev":
 		return ownProvider == "loopback-dev" && a.IsLoopback()
 	}
@@ -349,6 +356,32 @@ func (a *Agent) serveProbe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(ProbeAnswer{DeviceID: id, Challenge: c, Signature: a.Key.Sign(identity.PeerProbeMessage(id, c))})
+}
+
+// hubView is what the recovery page says about the hub: what the last heartbeat found.
+func (a *Agent) hubView() recovery.Hub {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case a.lastHubTry.IsZero():
+		return recovery.Hub{State: "not-tried"}
+	case !a.hubReachable:
+		return recovery.Hub{State: "not-answering", LastTry: a.lastHubTry}
+	case a.hubUnsigned:
+		return recovery.Hub{State: "not-the-hub", LastTry: a.lastHubTry}
+	case a.hubProblem != "":
+		return recovery.Hub{State: "refused", LastTry: a.lastHubTry}
+	}
+	return recovery.Hub{State: "answering", LastTry: a.lastHubTry}
+}
+
+// meshNames are the names this machine goes by on the mesh.
+func (a *Agent) meshNames() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	name := a.lastMesh.DNSName
+	short, _, _ := strings.Cut(name, ".")
+	return []string{name, short}
 }
 
 func (a *Agent) serveHealth(w http.ResponseWriter, r *http.Request) {

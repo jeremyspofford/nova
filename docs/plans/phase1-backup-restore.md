@@ -147,6 +147,8 @@ where the repository is.
 | A new repository was made (first start, or a wiped state folder) | a note for 7 days, also while healthy: "a new backup repository was made on ..." | by itself |
 | The last proof failed (damage, a link, a special file, could not run) | degraded: "the last restore-proof failed: ..." | the next proof that passes |
 | Proof overdue | degraded: "no restore-proof has passed for N hours" | 48 hours after the last |
+| The hub runs without its data while the repository holds backups of it | degraded: is its disk connected? else the newest of them | at start: the data is back; a restore of one of them; or `--use-repository` |
+| The data is back, the newest backups were made without it | degraded, naming the newest of the data | the next backup |
 | Not proven yet | healthy, with a note | the next proof |
 | Clock moved back | degraded: "... dated in the future: the clock was moved back ..." | the next backup and proof, or the clock set right |
 | The status file cannot be saved (state disk full) | degraded: "the backup status file cannot be saved ..." | the next save |
@@ -157,6 +159,44 @@ where the repository is.
 Not seen by health: damage in an older snapshot, until `verify()` is scheduled (Deferred);
 retention that fails (logged; a disk it fills fails the backup); a hub that is down altogether
 (the recovery page).
+
+### A hub that starts without its data
+
+A hub whose data is gone, or on a disk that is not connected, starts all the same, empty, on the same
+repository, and from then on the newest backup is the empty hub's. Every hub makes its own key with its
+data, so the key in place says whose data is in place (`core/backup/empty.ts`):
+
+- A hub that starts with neither its key nor its memory or chat folder makes a new key. Right then, its
+  fingerprint (of the public part) goes to `empty-hub.json` in the state folder. A start that fails
+  before that (a mount point that cannot be written) leaves no trace.
+- At each start the key in place decides. Listed there: the hub runs without its data, and
+  `startedEmpty` is in the status. Any other key: the data is in place (its disk is back, the folder or
+  `dataDir` was put right, or it was restored), and the warning ends by itself. The list stays, so the
+  same empty hub is known again if the disk goes away once more. A restore decides the same way, so
+  restoring an empty hub's backup does not end it.
+- The first look at the repository counts what is there (`earlier`, `newest`). With none, it is a
+  first start, and nothing is said. Later on, `newest` is the newest backup of the data: each backup made with
+  the data in place moves it on.
+
+While the hub runs without its data, health is degraded: connect the disk and start again; only if the
+data is gone, restore `newest`. The page says so first, and the restore command warns before it restores
+a later one. `--use-repository` and the word `use` keep the hub as it is; its key is new, so each machine
+is then paired again (`novad unpair --forget`, then pair), which the command and the page say.
+
+Once the data is back, the repository's newest backups are still the empty hub's until the next backup:
+`startedEmpty.over` (another hub's backups in the same repository do not bring it back). Health and the page say that no backup has been made since, and the page's steps name
+`newest`. What the empty hub collected stays where it was and is not merged in.
+
+**Retention removes nothing** while the hub runs without its data, until the data is backed up again,
+and for a week after it came back: with `keep.last: 5`, five backups made the same day could otherwise
+remove the last real one.
+
+Known limits: only the memory folder (or only the chat folder) gone, with the hub's key in place, is not
+seen, nor is a data folder that is there but empty while the key is; a state folder that is lost while the
+empty hub's data stays forgets which hub was empty.
+
+A restore on a wiped machine writes a status file where none was. It is marked `restoreOnly` until
+a hub starts, and holds only what the restore listed.
 
 ### The repository is never replaced by itself
 
@@ -374,20 +414,80 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
 
 ## The recovery page
 
-Served by **novad on the hub machine** (`GET /recovery` on novad's local status address,
-loopback by default, or its tailnet address), so it is there when the hub process is down
-or its data is gone. It reads `<stateDir>/backup-status.json` (schema
-`schemas/backup-status`), which the hub writes after every backup, proof and restore, and
-shows: whether the hub answers, the last backup and its age, the last restore-proof (and
-whether it is overdue: `proofStaleAt`), the snapshots not proven yet, the snapshot count,
-the next scheduled runs, the last restore, a restore in progress or interrupted
-(`restoreInProgress`), the folders a restore replaced that are still kept, and the exact
-steps to start a restore. Ids, times, counts and codes only, the same exposure as novad's `/health`. It is
-read-only: starting a restore stays at the hub machine's shell (D5). No new auth: it is
-reachable on loopback or the tailnet only, like the rest of novad's local port. It is plain
-semantic HTML with the design system's tokens inlined (it must not depend on the console or
-the hub). **It lands in the next PR** (this one: contracts, core flow, reference engine, the
-wipe-and-restore proof).
+Served by **novad on the hub machine** (`GET /recovery` on novad's local status address), so
+it is there when the hub process is down or its data is gone. `novad run --backup-status
+<file>` serves it beside `/health`; `novad recovery --backup-status <file>` serves only it and
+needs no pairing (for a hub machine whose novad state is gone too). Plain semantic HTML with
+the design system's tokens and styles inlined (it must not depend on the console or the hub);
+`npm run sync:recovery-css` brings the copies up to date. No script.
+
+**What it goes by.** It asks the hub nothing when it is opened:
+
+- `<stateDir>/backup-status.json`, which the hub writes after every backup, proof and restore;
+- `data.lock` and `restore-in-progress.json` beside it, judged as `core/backup/lock.ts` does
+  (pid, start time, boot, host), so a hub that starts, a restore that runs and one that was cut
+  off are told apart even when nothing could be written to the status file;
+- novad's own last heartbeat to the hub (none with `novad recovery`).
+
+**What it says.** One notice at the top: the one thing to do first. When that is about the hub,
+a backup problem has its own notice under Backups. The order of the backup problems is the
+order of the health table above, worked out from the file and the time alone.
+
+| State | The page says | Next command |
+|---|---|---|
+| Hub answers, backups current | Answering; no notice | - |
+| Hub starting (holds its data for under 3 minutes, no answer yet) | "The hub is starting." | - |
+| Hub hung (holds its data, does not answer) | "Stop it, and start it again the way you usually do", how to end its process if it does not end, and not to restore | - |
+| Hub down | check the data's disk first; if the data is gone, restore, do not start ("it would start empty"); otherwise start it the usual way | - |
+| Hub answers without holding its data's lock | "The hub runs without backups" (first "Just stopped", until it answers again) | - |
+| Another key answers while the hub's lock is held | another hub, or another program: check the disk, or restore; if this hub is meant, pair this machine again | `novad unpair --forget` |
+| Something else answers (or a proxy answers 502-504) and no hub runs | as a hub that is not running | none |
+| The hub runs without its data, backups of it are there | is the disk connected? If not, connect it and start again; only if the data is gone, the newest of them | `--snapshot <that one>` |
+| Its data is back, not backed up since | the newest backup of it; not critical | none (the steps name that one) |
+| Wiped machine, a restore failed or was cancelled | "Finish it ... before you start the hub" | the restore |
+| Wiped machine, restored | "Your data was restored. Start the hub" | - |
+| A put-back did not finish | look at the folders before starting the hub | - |
+| A restore runs | "Leave it to finish; then start the hub." | - |
+| A restore was interrupted | "so the hub does not start. Put back what it had moved" | `--recover` |
+| The lock cannot be read or checked | "A lock ... does not say who holds it, so the hub does not start." | `--clear-lock` |
+| Something else answers at the hub's address | "not with the hub's key" | - |
+| No engine | "Nothing is being backed up: ... no backup engine is installed." | - |
+| Repository missing | "Is the backup disk connected?" first; starting over only if it is gone for good | `--use-repository` |
+| Repository changed or older | is it the right disk? If so (a wiped hub that started without it), restore first, then take it up | `--use-repository` |
+| Repository unreachable, damaged, wrong key | what to check or put back | - |
+| Backup failed, too old, or dated in the future | why, and that anything newer is not backed up | - |
+| Proof failed or overdue | "did not pass its test restore" / "nothing has shown lately that your backups can be restored" | - |
+| Plain copies left behind | where (no path), and to remove them by hand | - |
+| Folders a restore replaced | how many, how old, that deleting does not reach them | `--remove-replaced`, hub stopped |
+| Last restore refused | why, and that nothing changed; `--accept-...` only in words, as the last resort | the restore again |
+| No status file | never set up, or a disk not connected, or the data is gone: check the disk, then restore before starting the hub | the restore |
+| Status file damaged or cut short | "how your backups stand is not known" | - |
+| Status file over 2 hours old while the hub runs | "has not saved how the backups stand since ..." | - |
+| Status file from a newer Nova | "something may be wrong that is not shown here. Update novad" | - |
+
+Only a hub known to run, with a status file less than 2 hours old that this novad knows all of,
+lets any row show as fine. A value outside the format is refused, never shown. Every restore
+command carries `--config HUB_CONFIG`: without it, the development config would be used. To
+tell the owner which waiver could help, a refused restore's status code is now `unverified`
+(`--accept-unverified` would let it through) or `mismatch` (it would not);
+`put-back-incomplete` is a put-back that did not finish.
+
+It never prints a command to start the hub: today's hub needs options the page cannot know, and
+"the way you usually do" has them. It does not reload by itself (that loses the place and the
+selected command); it says when it was read and has a "Check again" link. After two minutes
+open it says that was a while ago and no dot shows as fine any more (a CSS timer, no script).
+
+**Who can see it.** There is no sign-in (it must work when the hub, which holds sign-in, is
+down), so reach is the guard: both ends of a connection must be this machine or the tailnet,
+and the name asked for must be one of this machine's (against DNS rebinding). Anyone on the
+tailnet who can reach novad's port can read: whether the hub runs and its process id when it hangs; the times, counts and sizes
+of backups, tests and restores; whether the backup disk is there; the id of a backup whose
+restore was refused, or that should be restored; the kinds of folders left behind. Never content, file names in
+the data, the repository's location, a full path, a key or a token. They can change nothing:
+starting a restore stays at the hub machine's shell (D5). By default novad listens on loopback,
+where only the hub machine itself can read it.
+
+Screenshots at phone and desktop, light and dark: `docs/plans/screenshots/recovery-page/`.
 
 ## Contracts
 
@@ -449,7 +549,6 @@ Each has a default in the code; most are one config line to change.
 
 ## Deferred
 
-- The recovery page in novad (next PR, with screenshots at phone and desktop, light and dark).
 - The restic adapter (`adapters/backup-restic/`, Track B; cross-tool issue).
 - `restic check --read-data` on a schedule (the port's `verify()`); today the proof checks
   the newest snapshot's bytes, not the whole repository's.
