@@ -22,7 +22,7 @@ const QWEN = seat({ id: "local-qwen", label: "Qwen on the Dell", kind: "local", 
 
 const NOW = new Date("2026-12-06T12:00:00Z");
 const all = () => true;
-const registry = (extra: { usageLimitedUntil?: Record<string, string>; now?: () => Date; connected?: (s: Seat) => boolean } = {}) =>
+const registry = (extra: { usageLimitedUntil?: Record<string, string>; now?: () => Date; connected?: (s: Seat) => boolean; busy?: (s: Seat) => boolean } = {}) =>
   new SeatRegistry({ seats: [CLAUDE, CODEX, API, QWEN], defaultSeatId: "claude-sub", namespaces: { "personal/health": { localOnly: true } }, now: () => NOW, connected: all, ...extra });
 
 const chat = { kind: "chat" };
@@ -34,6 +34,20 @@ describe("seat picker", () => {
     expect(r.reason).toBe("Claude (subscription) on beelink: it is your Default Seat and it is free to take this.");
     expect(r.considered.map((c) => c.verdict)).toEqual(["chosen", "eligible", "eligible", "eligible"]);
     expect(r.override).toBeUndefined();
+  });
+
+  it("a busy seat is still picked, and every reason says it is busy instead of free (#32)", () => {
+    const busy = registry({ busy: () => true });
+    const BUSY = "It is busy answering a message right now.";
+    const r = busy.pick({ task: chat, namespace: "personal" });
+    expect(r.chosen?.id).toBe("claude-sub");
+    expect(r.reason).toBe(`Claude (subscription) on beelink: it is your Default Seat. ${BUSY}`);
+    expect(r.considered[1]).toEqual({ seatId: "codex-sub", verdict: "eligible", reason: `Could take this; another seat comes first. ${BUSY}` });
+    const own = busy.pick({ task: chat, namespace: "personal", override: "codex-sub" });
+    expect([own.chosen?.id, own.reason]).toEqual(["codex-sub", `Codex (subscription) on dell: you chose it. ${BUSY}`]);
+    expect(busy.pick({ task: chat, namespace: "personal/health" }).reason).toMatch(/is the first seat in your order that can\. It is busy answering a message right now\.$/);
+    // Kept with a session and read later: how busy the seat is now has no place in it.
+    expect(busy.pick({ task: chat, namespace: "personal", kept: true }).reason).toBe("Claude (subscription) on beelink: it is your Default Seat.");
   });
 
   it("never sends a local-only namespace to a cloud seat, and says why the default was passed over", () => {

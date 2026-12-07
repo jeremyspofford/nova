@@ -176,6 +176,7 @@ export class SeatRegistry {
         localOnly: (ns) => this.isLocalOnly(ns),
         connected: (s) => this.isConnected(s.id),
         whyNotConnected: (s) => this.whyNotConnected(s.id),
+        busy: (s) => this.#busy?.(structuredClone(s)) ?? false,
       },
       request,
     );

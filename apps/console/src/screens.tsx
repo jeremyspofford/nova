@@ -29,16 +29,16 @@ import { Fragment } from "react";
 import type { ReactNode } from "react";
 import type { HubProblem } from "./api.ts";
 import type { Aside, Conversation } from "./conversation.ts";
-import { clock, HIDDEN_SEAT_WORDS, KIND_WORDS, seatLabelOf, seatState, sessionSeatState } from "./view.ts";
+import { clock, HIDDEN_SEAT_WORDS, KIND_WORDS, localTimes, seatLabelOf, seatState, sessionSeatState } from "./view.ts";
 import type { Pick, Seat, SeatMove, Session, WireError } from "./wire.ts";
 
 export { notSentReason } from "./send.ts";
 
 const DEV_AUTH = "npm run hub -- --dev-auth";
 
-/** The hub's words as a sentence that can sit before another: capital first, full stop last. */
-export function sentence(text: string): string {
-  const t = text.trim();
+/** The hub's words as a sentence that can sit before another: capital first, full stop last, its times this device's. */
+export function sentence(text: string, now?: Date): string {
+  const t = localTimes(text.trim(), now);
   if (t === "") return t;
   const first = t[0]!.toUpperCase() + t.slice(1);
   return /[.!?]$/.test(first) ? first : `${first}.`;
@@ -266,7 +266,7 @@ function failureIcon(e: WireError): LucideIcon {
 export function failureWords(e: WireError, sentAt: string | undefined, now: Date): string {
   // Not settled yet (the connection was cut): its own words say so.
   if (e.details?.["reply"] !== undefined || sentAt === undefined) return e.message;
-  return `Your message from ${clock(sentAt, now)} got no answer. ${sentence(e.message)}`;
+  return `Your message from ${clock(sentAt, now)} got no answer. ${sentence(e.message, now)}`;
 }
 
 /** Sending the same again can't help, whatever the seat's state: the hub or the seat's machine refused the work itself. */
@@ -306,15 +306,16 @@ export function failureNote(e: WireError): string {
 /** The note on an owner's message without a stored reply. Offline, what the hub was doing is not known any more. */
 export function asideNote(a: Aside, offline: boolean): string {
   if (a.state === "running") return offline ? "Saved · reply not known yet" : "Saved · replying";
+  if (a.state === "deleted") return "Reply deleted";
   return a.error ? failureNote(a.error) : "Saved · no reply";
 }
 
 /** A move to another seat, in words. The hub's reason names both seats; a hidden move names none. */
-export function moveWords(m: SeatMove): string {
+export function moveWords(m: SeatMove, now?: Date): string {
   if (m.seatHidden) return "This session moved to another seat: its seat hit its usage limit. The seats are not ones this device can see, so they aren't named.";
   // A move the hub gave no reason for is still said, never an empty notice.
   if (m.reason.trim() === "") return "This session moved to another seat: its seat hit its usage limit.";
-  return sentence(m.reason);
+  return sentence(m.reason, now);
 }
 
 export function ChatView(p: ChatViewProps) {
@@ -374,7 +375,8 @@ export function ChatView(p: ChatViewProps) {
     );
   }
   const c = p.conversation;
-  const state = sessionSeatState(s, p.seat, now);
+  // Its own reply keeps its seat busy: said as that.
+  const state = c.working && !p.hubOffline ? "Replying" : sessionSeatState(s, p.seat, now, p.hubOffline).words;
   const failedId = c.failure?.ownerMessageId ?? null;
   // Said before anything is sent, rather than let the first message find out; and for as long as it holds.
   const trouble = p.hubOffline ? null : seatTrouble(s, p.seat, p.seats, now);
@@ -386,7 +388,7 @@ export function ChatView(p: ChatViewProps) {
   const noticeItems = [
     ...c.moves.map((m, i) => (
       <Notice key={`move-${i}`} icon={ArrowRightLeft} action={i === c.moves.length - 1 && !c.failure ? <Button onClick={p.onSeat}>Why this seat</Button> : undefined}>
-        {moveWords(m)}
+        {moveWords(m, now)}
       </Notice>
     )),
     f ? (
@@ -470,7 +472,7 @@ export function ChatView(p: ChatViewProps) {
       ) : (
         <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} notices={notices} takeFocus />
       )}
-      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${trouble?.go === "new" && p.seat ? "Can't answer in this session" : state.words}`} onSend={p.onSend} draftKey={draftKeyOf(s.id)} />
+      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${trouble?.go === "new" && p.seat ? "Can't answer in this session" : state}`} onSend={p.onSend} draftKey={draftKeyOf(s.id)} />
     </>
   );
 }
@@ -507,6 +509,8 @@ export interface SeatViewProps {
   pickNow: Pick | null;
   seats: readonly Seat[];
   pickProblem: HubProblem | null;
+  /** The hub is not answering: the seat's state is not known. */
+  hubOffline?: boolean;
   /** The session is still being looked for. */
   loading?: boolean;
   onBack: () => void;
@@ -514,7 +518,7 @@ export interface SeatViewProps {
   now?: Date;
 }
 
-export function seatFacts(seat: Seat, now: Date): Fact[] {
+export function seatFacts(seat: Seat, now: Date, offline = false): Fact[] {
   return [
     { label: "Seat", value: seat.label },
     { label: "Kind", value: KIND_WORDS[seat.kind] },
@@ -522,11 +526,11 @@ export function seatFacts(seat: Seat, now: Date): Fact[] {
     { label: "Account", value: seat.account },
     { label: "Model", value: seat.models[0] ?? "None listed" },
     { label: "Where data goes", value: seat.location === "local" ? "Stays on your machines" : "Leaves your machines (cloud)" },
-    { label: "Now", value: seatState(seat, now).words },
+    { label: "Now", value: seatState(seat, now, offline).words },
   ];
 }
 
-export function SeatView({ session, seat, pickNow, seats, pickProblem, loading = false, onBack, onRetry, now = new Date() }: SeatViewProps) {
+export function SeatView({ session, seat, pickNow, seats, pickProblem, hubOffline = false, loading = false, onBack, onRetry, now = new Date() }: SeatViewProps) {
   const label = session ? seatLabelOf(session, seat) : "Seat";
   const header = <Header back={<BackLink href={session ? `#session/${session.id}` : "#sessions"} label="Back to the session" onClick={onBack} />} backOnDesktop mark={<Orb />} title={label} meta={session ? `The seat for ${session.project} · ${session.namespace}` : undefined} />;
   if (!session) {
@@ -547,7 +551,7 @@ export function SeatView({ session, seat, pickNow, seats, pickProblem, loading =
       ]
     : seat
       ? [
-          ...seatFacts(seat, now),
+          ...seatFacts(seat, now, hubOffline),
           ...(session.seatLocation && seat.location !== session.seatLocation
             ? [{ label: "Location changed", value: `This seat ran ${whereWords(session.seatLocation)} when the session recorded it and now runs ${whereWords(seat.location)}. Nova doesn't carry a conversation across that change: start a new session to go on.` }]
             : []),
@@ -560,7 +564,7 @@ export function SeatView({ session, seat, pickNow, seats, pickProblem, loading =
         <Section title="Why this seat">
           <Facts
             items={[
-              { label: "Picked on " + clock(session.createdAt, now), value: session.seatReason },
+              { label: "Picked on " + clock(session.createdAt, now), value: localTimes(session.seatReason, now) },
               { label: "Can it change?", value: "Only on its own: when its seat hits its usage limit, the session moves to another seat that can take it, and the chat says so. To choose a seat yourself, start a new session and choose its seat there." },
               ...(session.localOnly ? [{ label: "Local-only", value: "Yes. This session has used local-only content, so it never goes to a cloud seat." }] : []),
             ]}
@@ -573,7 +577,7 @@ export function SeatView({ session, seat, pickNow, seats, pickProblem, loading =
           {pickProblem ? (
             <Facts items={[{ label: "Couldn't ask the hub", value: pickProblem.kind === "offline" ? "The hub is not answering." : pickProblem.kind === "signed-out" ? pickProblem.message : pickProblem.error.message }]} />
           ) : pickNow ? (
-            <Facts items={[{ label: "Nova would pick", value: pickNow.seatId ? labelOf(pickNow.seatId) : "No seat" }, { label: "Why", value: pickNow.reason }, ...pickNow.considered.filter((c) => c.verdict !== "chosen").map((c) => ({ label: labelOf(c.seatId), value: c.reason }))]} />
+            <Facts items={[{ label: "Nova would pick", value: pickNow.seatId ? labelOf(pickNow.seatId) : "No seat" }, { label: "Why", value: localTimes(pickNow.reason, now) }, ...pickNow.considered.filter((c) => c.verdict !== "chosen").map((c) => ({ label: labelOf(c.seatId), value: localTimes(c.reason, now) }))]} />
           ) : (
             <Facts items={[{ label: "Asking the hub", value: "Checking which seat Nova would pick now." }]} />
           )}
@@ -612,10 +616,10 @@ export interface NewSessionViewProps {
 }
 
 /** "Skipped: it is not connected yet." as the reason a seat can't take this: "It is not connected yet." */
-const skippedWords = (reason: string) => sentence(reason.replace(/^Skipped:\s*/, ""));
+const skippedWords = (reason: string, now: Date) => sentence(reason.replace(/^Skipped:\s*/, ""), now);
 
 /** The seat choices: Let Nova pick (with its choice and reason), then every seat this device can see. */
-export function seatOptions(p: { pick: Pick | null; seats: readonly Seat[]; seatChoice: string; seatPick: Pick | null }, now: Date = new Date()): ChoiceOption[] {
+export function seatOptions(p: { pick: Pick | null; seats: readonly Seat[]; seatChoice: string; seatPick: Pick | null; offline?: boolean }, now: Date = new Date()): ChoiceOption[] {
   const seatOf = (id: string) => p.seats.find((x) => x.id === id);
   const named = (id: string) => {
     const s = seatOf(id);
@@ -625,20 +629,20 @@ export function seatOptions(p: { pick: Pick | null; seats: readonly Seat[]; seat
     value: "",
     label: "Let Nova pick",
     // The picker's reason names the seat it chose ("Qwen (local) on dell: ..."); only a reason that doesn't is prefixed.
-    detail: p.pick ? (p.pick.seatId && !p.pick.reason.startsWith(named(p.pick.seatId)) ? `${named(p.pick.seatId)}. ${p.pick.reason}` : p.pick.reason) : "Type a namespace to see which seat Nova would pick and why.",
+    detail: p.pick ? localTimes(p.pick.seatId && !p.pick.reason.startsWith(named(p.pick.seatId)) ? `${named(p.pick.seatId)}. ${p.pick.reason}` : p.pick.reason, now) : "Type a namespace to see which seat Nova would pick and why.",
     ...(p.pick && !p.pick.seatId ? { unavailable: true } : {}),
   };
   return [
     auto,
     ...p.seats.map((s): ChoiceOption => {
       const considered = p.pick?.considered.find((c) => c.seatId === s.id);
-      const refused = p.seatChoice === s.id && p.seatPick?.override?.honoured === false ? p.seatPick.override.reason : undefined;
-      const skipped = considered?.verdict === "skipped" ? skippedWords(considered.reason) : undefined;
+      const refused = p.seatChoice === s.id && p.seatPick?.override?.honoured === false ? localTimes(p.seatPick.override.reason, now) : undefined;
+      const skipped = considered?.verdict === "skipped" ? skippedWords(considered.reason, now) : undefined;
       const why = refused ?? skipped;
       return {
         value: s.id,
         label: `${s.label} on ${s.machine}`,
-        status: seatState(s, now),
+        status: seatState(s, now, p.offline),
         ...(why ? { detail: why, unavailable: true } : {}),
       };
     }),
@@ -662,19 +666,19 @@ export function NewSessionView(p: NewSessionViewProps) {
       : honoured
         ? [
             { label: "You chose", value: chosen ? `${chosen.label} on ${chosen.machine}` : labelOf(p.seatChoice) },
-            { label: "Why", value: p.seatPick.reason },
-            ...(chosen ? [{ label: "Now", value: seatState(chosen).words }] : []),
+            { label: "Why", value: localTimes(p.seatPick.reason) },
+            ...(chosen ? [{ label: "Now", value: seatState(chosen, undefined, offline).words }] : []),
           ]
         : [
-            { label: "Can't start on this seat", value: p.seatPick.override?.reason ?? p.seatPick.reason },
+            { label: "Can't start on this seat", value: localTimes(p.seatPick.override?.reason ?? p.seatPick.reason) },
             { label: "Instead", value: "Choose another seat, or let Nova pick." },
           ];
   } else {
     facts = p.pick
       ? [
           { label: "Nova would pick", value: chosen ? `${chosen.label} on ${chosen.machine}` : p.pick.seatId ? labelOf(p.pick.seatId) : "No seat can take it" },
-          { label: "Why", value: p.pick.reason },
-          ...(chosen ? [{ label: "Now", value: seatState(chosen).words }] : []),
+          { label: "Why", value: localTimes(p.pick.reason) },
+          ...(chosen ? [{ label: "Now", value: seatState(chosen, undefined, offline).words }] : []),
         ]
       : [{ label: "Nova would pick", value: "Type a namespace to see which seat and why." }];
   }
@@ -718,7 +722,8 @@ export function NewSessionView(p: NewSessionViewProps) {
           label="Start a session"
           onSubmit={p.onSubmit}
           actions={
-            <Button variant="primary" type="submit" icon={Plus} disabled={p.submitting || !canStart}>
+            // Not `disabled` while it is asked for: a disabled button loses the keyboard focus for good.
+            <Button variant="primary" type="submit" icon={Plus} disabled={!p.submitting && !canStart} aria-disabled={p.submitting || undefined}>
               {p.submitting ? "Starting" : "Start session"}
             </Button>
           }
@@ -726,7 +731,7 @@ export function NewSessionView(p: NewSessionViewProps) {
           <Field label="Namespace" name="namespace" value={p.namespace} onChange={p.onNamespace} hint="Whose work this is, e.g. personal or client/acme." error={p.namespaceError} autoFocus />
           <Field label="Project" name="project" value={p.project} onChange={p.onProject} hint="Lower-case letters, digits and dashes, e.g. general or nova." error={p.projectError} />
           <Section title="Seat">
-            <Choices legend="Which seat answers" name="seat" value={p.seatChoice} options={seatOptions(p)} onChange={p.onSeatChoice} />
+            <Choices legend="Which seat answers" name="seat" value={p.seatChoice} options={seatOptions({ ...p, offline })} onChange={p.onSeatChoice} />
             <Facts items={facts} />
           </Section>
         </Form>

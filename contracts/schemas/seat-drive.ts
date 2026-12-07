@@ -36,10 +36,11 @@ export type SeatOffer = {
   problem: "cli-missing" | "not-signed-in" | "cli-failed" | "unsupported-agent" | "cli-unsupported" | "cli-unsafe";
 };
 
-/** novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. */
+/** novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. instance: an id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted. */
 export interface SeatPollRequest {
   offers: SeatOffer[];
   running: TurnId[];
+  instance?: string;
 }
 
 /** What the hub asks of novad. start-turn: run one turn of the seat in the project, with the prompt on the CLI's standard input. A start is sent again until novad lists the turn as running or sends an event for it; novad ignores a turn id it has seen. stop-turn: stop that turn if it runs. */
@@ -229,7 +230,7 @@ export const seatDriveSchema = {
     },
     "SeatPollRequest": {
       "title": "SeatPollRequest",
-      "description": "novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now.",
+      "description": "novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. instance: an id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -250,6 +251,12 @@ export const seatDriveSchema = {
           "items": {
             "$ref": "#/$defs/TurnId"
           }
+        },
+        "instance": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]+$"
         }
       }
     },

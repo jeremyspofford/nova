@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -152,9 +153,10 @@ func (a *Agent) runSeats(ctx context.Context) {
 
 func (a *Agent) seatPoll(ctx context.Context) {
 	failures := 0
+	instance := rand.Text()
 	for ctx.Err() == nil {
 		var res seats.PollResponse
-		req := seats.PollRequest{Offers: a.Seats.Offers(), Running: a.Seats.Running()}
+		req := seats.PollRequest{Offers: a.Seats.Offers(), Running: a.Seats.Running(), Instance: instance}
 		var err error
 		if a.pollSeats != nil {
 			err = a.pollSeats(ctx, req, &res)

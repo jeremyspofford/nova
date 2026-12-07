@@ -23,6 +23,8 @@ type Offer struct {
 type PollRequest struct {
 	Offers  []Offer  `json:"offers"`
 	Running []string `json:"running"`
+	// Instance is this run of novad: made when it starts, so the hub sees a restart.
+	Instance string `json:"instance,omitempty"`
 }
 
 // Command is SeatCommand.

@@ -97,6 +97,8 @@ export interface PickRequest {
   machine?: string;
   /** The seat the owner asked for. */
   override?: string;
+  /** The reason is stored and read later: it does not say how busy a seat is now. */
+  kept?: boolean;
   /** Budget as the gateway reports it; absent means not known (no gateway connected). */
   budget?: BudgetState;
 }

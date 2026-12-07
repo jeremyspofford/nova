@@ -280,6 +280,25 @@ describe("chat carrier", () => {
   });
 });
 
+describe("chat carrier: a deleted reply (#32)", () => {
+  it("the message it answered still says so after the restore", async () => {
+    const live = join(work, "chat");
+    const store = await ChatStore.open({ root: live, validateJournal: validateJournalEntry });
+    const s = await store.createSession({ namespace: "personal", project: "general", machine: "beelink", task: "chat", seatId: "local", agent: "ollama", account: "local", createdBy: owner, seatReason: "x", consideredSeats: [], seatLocation: "local", localOnly: false });
+    if (!s.ok) throw s.error;
+    const asked = await store.append(s.value, { role: "owner", text: "q", author: owner });
+    if (!asked.ok) throw asked.error;
+    const reply = await store.append(s.value, { role: "agent", text: "a", author: { kind: "agent", id: "local" }, inReplyTo: asked.value.id });
+    if (!reply.ok) throw reply.error;
+    const staged = join(work, "staged");
+    cpSync(live, staged, { recursive: true });
+    await store.deleteMessage(s.value, reply.value.id, owner);
+    await makeChatCarrier({ validateJournal: validateJournalEntry }).carry([live], staged);
+    const reopened = await ChatStore.open({ root: staged, validateJournal: validateJournalEntry });
+    expect([...(await reopened.repliesDeleted(s.value))]).toEqual([asked.value.id]);
+  });
+});
+
 describe("devices carrier", () => {
   const identity = (pub: string) => JSON.stringify({ publicKey: pub, privateKey: "k" });
   const rec = (deviceId: string, fingerprint: string, pairedAt: string) => ({ deviceId, fingerprint, pairedAt });

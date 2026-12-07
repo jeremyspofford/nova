@@ -26,6 +26,10 @@ routes:
   project id, prompt) or `stop-turn`. A start is re-sent until novad lists the
   turn as running or sends an event for it; novad ignores a turn id it has
   seen. At least once, deduplicated.
+  The poll also carries `instance`, an id novad makes when it starts. A turn
+  novad took and runs no more ends with an error: at once when `instance` is
+  new (novad was restarted), else when novad has not listed it and nothing of
+  it has come for 60 s (its last events may still be on the way).
 - `POST /api/device/seats/events` (signed): novad sends the turn's events
   (text deltas, done with usage, usage-limited with the reset time, failed
   with a code), numbered per turn. The answer lists turns the hub no longer
