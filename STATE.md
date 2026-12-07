@@ -1,10 +1,26 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (recovery page, PR #27, review 3 fixed)
+Updated: 2026-12-06 (LLM gateway)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #33 (b07090c).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c).
 
-## Current milestone: recovery page (PR #27)
+## Current milestone: the LLM gateway (issue #14)
+
+Branch `phase1/llm-gateway`, worktree `.worktrees/p1-11-gateway`. A local model's reply streams
+into the console and is stored. Moved from Codex to Track A by the owner on 2026-12-06.
+
+- `adapters/llm-litellm/`: the adapter, the `llm` hub setting, `npm run llm -- start|stop|status`,
+  and the gateway itself (LiteLLM 1.111.1, hash-locked, no enterprise code, no way out; Nova's own
+  Go relay). Evidence, isolation and updating: its README.
+- Local models only. Any cloud model in the settings stops the hub at start.
+- Core: a reply cut at the length limit is stored with `cutShort`, and the console says so.
+- Dev config: the local seat is now `local-gemma` (`gemma4:latest`, installed here).
+
+Next: review, merge, then the interim PWA (Phase 1 item 3a). Seen on the way, not done here:
+the console shows a reply's Markdown as plain characters; it has no Stop button (leaving the page
+stops a reply after 10 s).
+
+## Merged milestone: recovery page (PR #27)
 
 ### Done (PR #27, recovery page; main 051f06c merged in, no longer stacked)
 

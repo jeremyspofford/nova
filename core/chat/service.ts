@@ -231,7 +231,7 @@ export class ChatService {
     if (!inScope(input.namespace, scope)) {
       return err(new NovaPermissionDeniedError(`namespace "${input.namespace}" is outside what you may reach`, { reason: "namespace", namespace: input.namespace }));
     }
-    // Budget: not passed. No gateway reports the budget caps yet (#23, Track B's adapter); the
+    // Budget: not passed. No gateway reports the budget caps yet (#23: it serves local models only); the
     // picker skips its budget rules when the budget is absent, and the gateway enforces the caps either way.
     const task = input.task ?? "chat";
     const pick = this.#o.seats.pick({

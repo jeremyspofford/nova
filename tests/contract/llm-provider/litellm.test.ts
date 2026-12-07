@@ -224,7 +224,7 @@ describe("the LiteLLM adapter", () => {
       ["nothing", raw(), "unavailable"],
       ["a line without an end", raw("data: ", "x".repeat(2 ** 21)), "unavailable"],
       ["an endless reply", raw(...Array.from({ length: 9 }, () => delta({ content: "x".repeat(500_000) })), END), "upstream-error"],
-      ["an error part-way", raw(delta({ content: "Hel" }), `data: ${JSON.stringify({ error: { message: `${KEY} ${PROMPT}`, code: "500" } })}\n\n`), "upstream-error"],
+      ["an error part-way", raw(delta({ content: "Hel" }), `data: ${JSON.stringify({ error: { message: `${KEY} ${PROMPT}`, code: "500" } })}\n\n`), "unavailable"],
       ["a page", (res) => void res.writeHead(200).end("<html>"), "unavailable"],
       ["a redirect", (res) => void res.writeHead(302, { location: "http://127.0.0.1:1/" }).end(), "unavailable"],
       ["LiteLLM without Ollama", refuse(500, { error: { message: `litellm.APIConnectionError: Ollama_chatException - {"error":"nova-relay: the server behind the relay did not answer"} ${PROMPT}`, code: "500" } }), "unavailable"],
@@ -255,7 +255,7 @@ describe("the LiteLLM adapter", () => {
       },
     });
     const r = await run(p);
-    expect(r.last).toMatchObject({ error: { code: "unavailable", message: "the model gateway has not been started on this machine yet" } });
+    expect(r.last).toMatchObject({ error: { code: "unavailable", message: "The model gateway has not been started on this machine yet." } });
     expect(chats).toEqual([]);
   });
 

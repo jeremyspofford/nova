@@ -1,0 +1,30 @@
+# LiteLLM: Nova's language models, through a gateway on this machine.
+# Implements contracts/ports/llm-provider.port.ts. Runs inside the hub (wired by
+# core/hub/composition-root/); the LiteLLM it talks to runs in Docker (gateway/).
+manifestVersion: 1
+id: llm-litellm
+name: LiteLLM model gateway
+kind: adapter
+version: 0.1.0
+licence: MIT
+upstream:
+  name: LiteLLM
+  version: 1.111.1
+  url: https://github.com/BerriAI/litellm
+implements:
+  - port: llm-provider
+    contractVersion: 1.1.0
+capabilities: []
+permissions:
+  files:
+    # The gateway's access key.
+    read: ["~/.config/nova/llm-gateway/key"]
+    write: []
+  network:
+    # The gateway, and Ollama's list of installed models.
+    egress: ["127.0.0.1"]
+  secrets:
+    scope: []
+namespaces: []
+health:
+  endpoint: /health

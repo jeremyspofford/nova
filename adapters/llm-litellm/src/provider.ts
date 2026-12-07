@@ -48,9 +48,9 @@ export interface LiteLlmOptions {
   firstPieceMs?: number;
   /** Longest silence between two pieces. Default 2 min. */
   idleMs?: number;
-  /** How often the state is checked. Default 5 s. */
+  /** How often the state is checked. Default 3 s. */
   checkMs?: number;
-  /** Longest a check may take. Default 4 s. */
+  /** Longest a check may take. Default 3 s. */
   checkTimeoutMs?: number;
 }
 
@@ -97,7 +97,7 @@ export class LiteLlmProvider implements LlmProviderPort {
         if (p.ok || !worked || n > 1) this.#state.set(m.id, p.ok ? undefined : p.error.message);
       }
       if (this.#closed) return;
-      this.#timer = setTimeout(() => void look(), this.#o.checkMs ?? 5000);
+      this.#timer = setTimeout(() => void look(), this.#o.checkMs ?? 3000);
       this.#timer.unref();
     };
     void look();
@@ -122,12 +122,12 @@ export class LiteLlmProvider implements LlmProviderPort {
 
   async models(): Promise<Result<LlmModel[]>> {
     const r = await this.#get("/v1/models");
-    if (!r.ok) return r;
+    if (!r.ok) return err(sentence(r.error));
     const served = list(r.value["data"]).filter((m) => str(m["id"]) !== "");
     const proofs = await this.#prove();
     // Ollama or the gateway's details cannot be read: not knowing is said, not shown as "not local".
     const down = [...proofs.values()].find((p) => !p.ok && p.error.code === "unavailable" && served.length > 0);
-    if (down && !down.ok && !this.#o.cloud) return down;
+    if (down && !down.ok && !this.#o.cloud) return err(sentence(down.error));
     return ok(
       served.map((m) => {
         const id = str(m["id"]);
@@ -157,13 +157,13 @@ export class LiteLlmProvider implements LlmProviderPort {
     if (request.placement !== "any" || !this.#o.cloud) {
       const p = (await this.#prove(request.model, request.signal)).get(request.model)!;
       if (request.signal?.aborted) return err(cancelled());
-      if (!p.ok) return p;
+      if (!p.ok) return err(sentence(p.error));
       local = p.value;
     }
     const events = this.#events(request, local);
     const first = await events.next();
     if (first.done) return err(new NovaUnavailableError("The model's reply ended before it was finished."));
-    if (first.value.type === "error") return err(first.value.error);
+    if (first.value.type === "error") return err(sentence(first.value.error));
     return ok(
       (async function* () {
         try {
@@ -281,7 +281,8 @@ export class LiteLlmProvider implements LlmProviderPort {
         }
         if (chunk["error"] !== undefined) {
           const status = Number(obj(chunk["error"])["code"]);
-          return yield { type: "error", error: httpError(Number.isInteger(status) ? status : 500, null, chunk, local !== undefined) };
+          const e = httpError(Number.isInteger(status) ? status : 500, null, chunk, local !== undefined);
+          return yield { type: "error", error: size > 0 && e.code === "upstream-error" ? new NovaUnavailableError("The model stopped before its reply was finished.") : e };
         }
         const model = str(chunk["model"]);
         if (local && !this.#isModel(model, request.model, local)) {
@@ -366,9 +367,19 @@ export class LiteLlmProvider implements LlmProviderPort {
   }
 
   #soon(signal?: AbortSignal): AbortSignal {
-    const t = AbortSignal.timeout(this.#o.checkTimeoutMs ?? 4000);
+    const t = AbortSignal.timeout(this.#o.checkTimeoutMs ?? 3000);
     return signal ? AbortSignal.any([signal, t]) : t;
   }
+}
+
+/** The same error as a whole sentence: a message that ends up in the chat, where a seat's state is a few words after a colon. */
+function sentence(e: NovaError): NovaError {
+  const said = `${e.message.charAt(0).toUpperCase()}${e.message.slice(1).replace(/\.$/, "")}.`;
+  if (e instanceof NovaUnavailableError) return new NovaUnavailableError(said);
+  if (e instanceof NovaNotFoundError) return new NovaNotFoundError(said);
+  if (e instanceof NovaInvalidInputError) return new NovaInvalidInputError(said, e.issues);
+  if (e instanceof NovaPermissionDeniedError) return new NovaPermissionDeniedError(said, e.info);
+  return e;
 }
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
