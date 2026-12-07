@@ -35,9 +35,11 @@
 //                    "firstEventMs": 120000,      // longest a turn waits for its machine to start it,
 //                    "idleMs": 600000 }           // longest a turn waits between two pieces of reply
 //   "backup": {                                   // optional: backups (docs/plans/phase1-backup-restore.md)
-//     "repository": "/mnt/backup/nova",           // the engine's repository (restic -r); never logged
+//     "repository": "/mnt/backup/nova",           // the folder restic keeps the backups in; never logged
 //     "passwordFile": "/home/me/.config/nova/backup-key",  // the repository key, in a file only you can
 //                                                 // read (0600), outside every backed-up folder
+//     "restic": "/usr/bin/restic",                // optional: the restic program; default the one
+//                                                 // npm run restic:install installed, else the PATH's
 //     "stateDir": "../../../.tmp/hub-backup",     // status + lock, read by novad's recovery page;
 //                                                 // default: next to dataDir, "<dataDir>-backup"
 //     "backupAt": "03:00", "proofAt": "03:30",    // nightly backup and restore-proof (HH:MM)
@@ -61,6 +63,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
+import { repositoryProblem } from "@nova/adapter-backup-restic/backup";
 import { parseLlmConfig, type LlmConfig } from "@nova/adapter-llm-litellm/config";
 import type { HealthPolicy } from "@nova/service-manager/health-policy";
 import { parseSeatsConfig } from "../../seats/config.ts";
@@ -129,6 +132,8 @@ export interface HubConfig {
 export interface BackupConfig {
   repository: string;
   passwordFile: string;
+  /** The restic program, when it is not the installed one. */
+  restic?: string;
   stateDir: string;
   backupAt: string;
   proofAt: string;
@@ -147,11 +152,16 @@ function parseBackup(raw: unknown, baseDir: string, dataDir: string, agentsTz: s
   }
   const b = raw as Record<string, unknown>;
   for (const k of Object.keys(b)) {
-    if (!["repository", "passwordFile", "stateDir", "backupAt", "proofAt", "timeZone", "keep", "afterDeleteMs"].includes(k)) problems.push(`unknown setting "backup.${k}"`);
+    if (!["repository", "passwordFile", "restic", "stateDir", "backupAt", "proofAt", "timeZone", "keep", "afterDeleteMs"].includes(k)) problems.push(`unknown setting "backup.${k}"`);
   }
   // The repository location can hold a credential (a remote's URL): it is never echoed back.
   if (typeof b["repository"] !== "string" || b["repository"] === "") problems.push("backup.repository is required (where the backup engine keeps the repository)");
+  else {
+    const problem = repositoryProblem(b["repository"]);
+    if (problem) problems.push(problem);
+  }
   if (typeof b["passwordFile"] !== "string" || b["passwordFile"] === "") problems.push("backup.passwordFile is required (a file holding the repository key, readable only by you)");
+  if (b["restic"] !== undefined && (typeof b["restic"] !== "string" || b["restic"] === "")) problems.push("backup.restic must be a path");
   if (b["stateDir"] !== undefined && (typeof b["stateDir"] !== "string" || b["stateDir"] === "")) problems.push("backup.stateDir must be a path");
   for (const k of ["backupAt", "proofAt"]) if (b[k] !== undefined && (typeof b[k] !== "string" || !CLOCK.test(b[k] as string))) problems.push(`backup.${k} must be a time of day, HH:MM`);
   const tz = b["timeZone"] ?? agentsTz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -173,6 +183,7 @@ function parseBackup(raw: unknown, baseDir: string, dataDir: string, agentsTz: s
   return {
     repository: b["repository"],
     passwordFile: resolve(baseDir, b["passwordFile"]),
+    ...(typeof b["restic"] === "string" ? { restic: resolve(baseDir, b["restic"]) } : {}),
     stateDir: typeof b["stateDir"] === "string" ? resolve(baseDir, b["stateDir"]) : resolve(dirname(dataAbs), `${basename(dataAbs)}-backup`),
     backupAt: typeof b["backupAt"] === "string" ? b["backupAt"] : "03:00",
     proofAt: typeof b["proofAt"] === "string" ? b["proofAt"] : "03:30",

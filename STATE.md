@@ -1,10 +1,27 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (LLM gateway)
+Updated: 2026-12-06 (restic)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7).
 
-## Current milestone: the LLM gateway (issue #14)
+## Current milestone: the restic adapter (issue #25)
+
+Branch `phase1/backup-restic`, worktree `.worktrees/p1-13-restic`. Real backups.
+
+- `adapters/backup-restic/`: the adapter, `npm run restic:install` (pinned 0.20.0, sha256 checked;
+  CI runs it). How to turn backups on, restore and what is not verified: its README.
+- Passes the whole contract suite on real restic. The wipe-and-restore tests all run on it too
+  (`tests/e2e/backup-restore-restic.test.ts`), and on the hub as started by hand
+  (`tests/e2e/backup-restic.test.ts`: missing repository, wrong key, killed in a backup, hang).
+- The config `id` of `restic cat config` is the repository id: checked on 0.20.0.
+- Local folders only; a remote is refused at start (D1). New owner decision: D7 (the key's copy).
+
+Seen, not fixed: `POST /api/backup/run` with a wrong backup key answers 401, as if signed out
+(`core/hub/http.ts`).
+
+Next: review, merge, then the interim PWA (Phase 1 item 3a).
+
+## Merged milestone: the LLM gateway (#35 MERGED c2c59d7)
 
 Branch `phase1/llm-gateway`, worktree `.worktrees/p1-11-gateway`. A local model's reply streams
 into the console and is stored. Moved from Codex to Track A by the owner on 2026-12-06.
@@ -16,7 +33,7 @@ into the console and is stored. Moved from Codex to Track A by the owner on 2026
 - Core: a reply cut at the length limit is stored with `cutShort`, and the console says so.
 - Dev config: the local seat is now `local-gemma` (`gemma4:latest`, installed here).
 
-Next: review, merge, then the interim PWA (Phase 1 item 3a). Seen on the way, not done here:
+Seen on the way, not done here:
 the console shows a reply's Markdown as plain characters; it has no Stop button (leaving the page
 stops a reply after 10 s).
 
@@ -29,7 +46,6 @@ then restic. Normal merge gate. Each PR gets a `cross-tool` issue; Codex's part 
 to audit it after merge. All other Track B work stays with Codex. Plan:
 `docs/spec/15-development-plan-and-builder-prompts.md`, "Track reassignments".
 
-Next for Track A: LLM gateway (in review), then the PWA (item 3a) and restic; Activity view (#30) in review.
 
 ## Recovery page (#27 MERGED 8fdbbaa)
 
@@ -62,7 +78,6 @@ Next for Track A: LLM gateway (in review), then the PWA (item 3a) and restic; Ac
 
 ### Next
 
-- Build the restic adapter (#25, now Track A), wire it, re-run the e2e on it.
 - Owner decision items D1-D6 (design note).
 
 ## Merged milestone: console follow-ups (#33 MERGED b07090c)

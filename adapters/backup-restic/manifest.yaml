@@ -1,0 +1,31 @@
+# restic: Nova's encrypted backups. Implements contracts/ports/backup.port.ts.
+# Runs inside the hub and the restore command (wired by
+# core/hub/composition-root/), and starts the restic program for each call.
+manifestVersion: 1
+id: backup-restic
+name: restic backups
+kind: adapter
+version: 0.1.0
+licence: BSD-2-Clause
+upstream:
+  name: restic
+  version: 0.20.0
+  url: https://github.com/restic/restic
+implements:
+  - port: backup
+    contractVersion: 1.0.0
+capabilities:
+  - { name: backup.forget, optional: true, supported: true }
+permissions:
+  files:
+    # What is backed up, the repository's key file, and where a restore goes:
+    # all named by the hub config.
+    read: ["**"]
+    write: ["**"]
+  network:
+    egress: []
+  secrets:
+    scope: []
+namespaces: []
+health:
+  endpoint: /health

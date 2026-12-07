@@ -25,7 +25,7 @@ phase, not later") and the MVP exit test ("a full wipe-and-restore has been demo
 - **16 "Always ask":** spending money and touching the owner's other machines are his
   calls; both shape where an off-site copy goes (decision item D1).
 - **14 (structure):** `contracts/ports/backup.port.ts` is in the planned layout; the
-  restic adapter is `adapters/backup-restic/` (Track B). Core imports the port only.
+  restic adapter is `adapters/backup-restic/`. Core imports the port only.
 
 ## What is backed up
 
@@ -133,7 +133,7 @@ where the repository is.
 | What happened | `/health` | How soon, and how it clears |
 |---|---|---|
 | Backups not set up (no `backup` config) | no `backup` component | - |
-| No engine installed | degraded: "no backup engine is installed, so nothing is being backed up" | at start |
+| restic missing or too old | degraded: "nothing is being backed up: restic ... is not installed", or why, and how to install it | at start |
 | Never ran | degraded: "no backup has been made yet" | at start; the first backup |
 | The last backup failed (full disk, any engine error) | degraded: "the last backup failed (code)" | at that backup; the next good one |
 | A data folder is missing | degraded: "... source-missing: a data folder is not there; is its disk connected?" | as above |
@@ -499,7 +499,7 @@ Screenshots at phone and desktop, light and dark: `docs/plans/screenshots/recove
   needed.
 - `contracts/schemas/backup-status.schema.json` 1.0.0 (new): the status file novad reads.
 - Reference engine: `tests/contract/backup/reference-repo.ts` (test only, AES-256-GCM,
-  content-addressed). The restic adapter is Track B's: cross-tool issue #25.
+  content-addressed). The real engine is restic, `adapters/backup-restic/`.
 
 ## Decision items for the owner
 
@@ -547,9 +547,15 @@ Each has a default in the code; most are one config line to change.
   Nothing is lost either way: the backup still holds the file. Reversible: a change in the
   memory carrier, not a config line.
 
+- **D7. Where is the copy of the backup key kept?** Without the key no backup opens, so a copy
+  must be somewhere other than the hub. *Default:* you copy it into your password manager by
+  hand when you turn backups on (`adapters/backup-restic/README.md`, step 3); Nova cannot check
+  it. *Example:* the hub is stolen; with the copy, a new machine and the backup disk bring
+  everything back, without it nothing does. *Other ways:* on paper; later, fetched from the vault.
+  Reversible: restic can add and change keys.
+
 ## Deferred
 
-- The restic adapter (`adapters/backup-restic/`, Track B; cross-tool issue).
 - `restic check --read-data` on a schedule (the port's `verify()`); today the proof checks
   the newest snapshot's bytes, not the whole repository's.
 - Deletions made by in-process callers (agents) trigger the after-delete backup only through
