@@ -501,12 +501,23 @@ messages real; the proxy drops the connection):
   hub gone; or there, with the session in its list.
 - sign-out-unsent: signing out with a draft in the tab.
 
-## Activity (2026-12-06, after review 1)
+## Review 6
+
+All gates re-run the same way: 229 ok, 0 failed. Regenerated, because why a
+message got no answer is now a quiet notice about then, with the seat's state
+now beside it: chat-no-seat, chat-local-only-refused, chat-location-changed,
+chat-usage-limited, chat-unconfirmed-settled; because the notices moved into
+the scroll region: sessions-unreadable, hub-offline-sessions, sign-out-unsent;
+and, with real words from the fake CLI ($FAKE_CLAUDE_REPLY): chat-reply-cut,
+chat-replying-elsewhere, chat-delete-refused, chat-delete-unsure. New:
+chat-failed-ready, a message sent while the seat was busy, the seat free again.
+
+## Activity (2026-12-06, after review 2)
 
 All gates on the production build in headed Chromium, against real hubs.
 Gates 1-7 (chat): 229 ok, 0 failed, with a paired novad stopped (no seat
 connected); CLS 0 and INP 16 ms. Gates 8-10, against an agent runtime with
-scripted workers: 98 ok, 0 failed.
+scripted workers: 166 ok, 0 failed.
 - 8 layout: six views at ten sizes, 1440x1200 to 568x320: at most one scroll
   region, nothing past the edge, the answer field whole. 44px targets wherever
   the phone layout shows. A phone on its side (844x390) gets the desktop
@@ -518,6 +529,13 @@ scripted workers: 98 ok, 0 failed.
   stopped from elsewhere, the hub going away, the owner's own pause and stop,
   an answer typed. Before rows held their place, a stopped family of three
   measured CLS 0.354 on a phone.
+- 10, a run's page while the run changes: 17 cases at 390x844, 375x667,
+  1440x900 and 568x320. The run asks (also at its usage limit, also at
+  length), is answered here or elsewhere, asks something else, finishes, fails,
+  is paused, preempted, refused a pause, waits for its seat, is stopped with
+  the stop question open; the hub goes away. CLS at most 0.065 on an upright
+  phone, 0.003 on desktop, 0.072 at 568x320, and Stop keeps its place.
+  Before review 2, up to 0.547 on a phone.
 - The event stream stayed open through 75 quiet seconds (the hub's
   keep-alives), against the client's 50 s limit. Dev build, before review 1.
 
@@ -535,7 +553,7 @@ arrived, an answer refused, a run that stopped waiting or asked something else
 while an answer was typed, a run that ended (Sort) or started (New) while the
 list was open.
 
-Every chat scene above was retaken with the Activity destination showing, on
+Every chat scene above, review 6's included, was retaken with the Activity destination showing, on
 the production build: the same states, on new hubs through a proxy that drops
 connections. In hub-offline-*, chat-unconfirmed-* and seat-hub-unreachable the
 hub runs and the proxy (or, for hub-offline-cold, the browser) refuses to reach

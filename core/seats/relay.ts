@@ -105,17 +105,33 @@ export function problemWords(problem: SeatProblem): string {
   return PROBLEM_WORDS[problem];
 }
 
+/** The same when it is told why a message was not answered, which is read later: what held then. */
+const PROBLEM_THEN: Record<SeatProblem, string> = {
+  "cli-missing": "its CLI was not installed at the path its machine allows",
+  "not-signed-in": "its CLI was not signed in on its machine",
+  "cli-failed": "its CLI had failed on the run before",
+  "unsupported-agent": "novad on its machine could not drive that kind of agent",
+  "cli-unsupported": "its CLI on its machine was too old for novad's read-only settings, or its version could not be read",
+  "cli-unsafe": "its CLI on its machine could be changed by other users (the file or its folder)",
+  "machine-offline": "its machine was offline (novad had not been heard from)",
+  "not-offered": "no paired machine of that name offered it (novad's seat list on the machine did not include it, or the machine was not paired)",
+  "agent-mismatch": "its machine offered that seat for a different agent",
+  "machine-ambiguous": "more than one paired machine had that name",
+};
+export const problemThen = (problem: SeatProblem): string => PROBLEM_THEN[problem];
+
+export const failedWords = (code: Extract<SeatTurnEvent, { type: "failed" }>["code"]): string => FAILED_WORDS[code];
 const FAILED_WORDS: Record<Extract<SeatTurnEvent, { type: "failed" }>["code"], string> = {
-  "cli-missing": "its CLI is not installed at the allowed path",
-  "not-signed-in": "its CLI is not signed in",
+  "cli-missing": "its CLI was not installed at the allowed path",
+  "not-signed-in": "its CLI was not signed in",
   "cli-failed": "its CLI stopped with an error",
   "bad-output": "its CLI's output could not be read",
-  refused: "its machine does not allow that seat or project",
-  busy: "it is busy with another turn",
+  refused: "its machine did not allow that seat or project",
+  busy: "it was busy with another turn",
   stopped: "the turn was stopped",
   timeout: "the turn took too long",
-  "cli-unsupported": "its CLI is too old for novad's read-only settings, or its version could not be read",
-  "cli-unsafe": "its CLI can be changed by other users on its machine",
+  "cli-unsupported": "its CLI was too old for novad's read-only settings, or its version could not be read",
+  "cli-unsafe": "its CLI could be changed by other users on its machine",
   "output-too-long": "its CLI's output was longer than novad accepts",
 };
 
@@ -302,20 +318,25 @@ export class SeatRelay implements SeatDriverPort {
     }
   }
 
+  /** It is on a turn: it takes one at a time. */
+  isBusy(seatId: string): boolean {
+    return [...this.#turns.values()].some((t) => t.seatId === seatId && !t.ended);
+  }
+
   async turn(request: SeatTurnRequest): Promise<Result<AsyncIterable<SeatTurnStreamEvent>>> {
     const seat = this.#seats.get(request.seatId);
     if (!seat) return err(new NovaNotFoundError("no driven seat by that id"));
     if (typeof request.prompt !== "string" || request.prompt === "") return err(new NovaInvalidInputError("the prompt is empty", [{ path: "/prompt", message: "must not be empty" }]));
     if (request.prompt.length > 400_000) return err(new NovaInvalidInputError("the prompt is too long for one turn", [{ path: "/prompt", message: "at most 400000 characters" }]));
     const found = this.#driver(seat);
-    if ("problem" in found) return err(new NovaUnavailableError(`This seat cannot answer: ${problemWords(found.problem)}.`));
+    if ("problem" in found) return err(new NovaUnavailableError(`The seat could not answer: ${problemThen(found.problem)}.`));
     if (this.#limitUntil(seat.id) !== undefined) return err(this.#limitedError(seat.id));
     const { offer, deviceId } = found;
-    if (offer.state === "unavailable") return err(new NovaUnavailableError(`This seat cannot answer: ${problemWords(offer.problem)}.`));
+    if (offer.state === "unavailable") return err(new NovaUnavailableError(`The seat could not answer: ${problemThen(offer.problem)}.`));
     if (!offer.projects.includes(request.project)) {
-      return err(new NovaPermissionDeniedError("The seat's machine does not allow this project for it (it is not in novad's seat list there).", { reason: "permission" }));
+      return err(new NovaPermissionDeniedError("The seat's machine did not allow this project for it (it was not in novad's seat list there).", { reason: "permission" }));
     }
-    if ([...this.#turns.values()].some((t) => t.seatId === seat.id && !t.ended)) return err(new NovaUnavailableError("This seat is busy with another turn."));
+    if (this.isBusy(seat.id)) return err(new NovaUnavailableError("The seat was busy with another turn."));
     if (request.signal?.aborted) return err(new NovaUnavailableError("The turn was stopped before it started."));
 
     const id = `turn-${base32(randomBytes(13))}`;
@@ -518,7 +539,7 @@ export class SeatRelay implements SeatDriverPort {
   #limitedError(seatId: string): NovaRateLimitedError {
     const until = this.#limitUntil(seatId);
     return new NovaRateLimitedError(
-      until !== undefined ? `The seat hit its usage limit; it is free again at ${new Date(until).toISOString()}.` : "The seat hit its usage limit.",
+      until !== undefined ? `The seat hit its usage limit; it was to be free again at ${new Date(until).toISOString()}.` : "The seat hit its usage limit.",
       until !== undefined ? Math.max(0, until - this.#now()) : undefined,
     );
   }

@@ -68,6 +68,8 @@ export interface ChatRoutesOptions {
   /** Interval of keep-alive comments in a reply stream. Default 15 s. */
   keepAliveMs?: number;
   log: (line: string) => void;
+  /** Called after a message was deleted (backups back up soon after). */
+  onDeleted?: () => void;
 }
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;
@@ -90,7 +92,7 @@ export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, 
   // The owner sees every seat; any other principal only those usable in at least one of its namespaces.
   const shown = o.seats.status().filter((s) => o.seats.canSee(viewer, s.seat));
   const ids = new Set(shown.map((s) => s.seat.id));
-  const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected }));
+  const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected, busy: s.busy }));
   const defaultSeat = o.seats.defaultSeatId !== undefined && ids.has(o.seats.defaultSeatId) ? o.seats.defaultSeatId : null;
   const namespace = q.get("namespace");
   if (namespace === null) return send(res, 200, { defaultSeat, seats, pick: null, note: "add ?namespace= (and optionally task, machine, seat) to see which seat Nova would pick and why" });
@@ -204,7 +206,10 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     if (rest.length === 3 && rest[1] === "messages" && method === "DELETE") {
       const actor = actorOf(principal); // the same principals as posting; a "user" is refused (403) before anything is removed
       const r = await o.store.deleteMessage(s.value, rest[2]!, actor);
-      if (r.ok) o.log(`${principal.id} deleted message ${rest[2]} in session ${id}`);
+      if (r.ok) {
+        o.log(`${principal.id} deleted message ${rest[2]} in session ${id}`);
+        o.onDeleted?.();
+      }
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
     }
     send(res, 404, { error: { code: "not-found", message: `no route for ${method} /api/sessions/${rest.join("/")}`, retryable: false } });

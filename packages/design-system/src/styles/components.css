@@ -711,7 +711,11 @@ html, body {
   .nova-page[data-dock] > .nova-page-column { padding-bottom: var(--nova-space-8); }
   .nova-page[data-dock] > .nova-page-column > * { order: 2; }
   .nova-page[data-dock] > .nova-page-column > :first-child { order: 0; }
-  .nova-page[data-dock] > .nova-page-column > .nova-page-dock { position: static; order: 1; min-height: calc(2 * var(--nova-space-12)); padding: 0; border: 0; }
+  /* A question about the page stays at its foot, after the rest: the text doesn't move when it goes. */
+  .nova-page[data-dock] > .nova-page-column > .nova-page-dock { display: contents; }
+  .nova-page[data-dock] .nova-page-dock > * { order: 1; }
+  .nova-page[data-dock] .nova-page-dock > :is(.nova-section, .nova-facts) { min-height: calc(2 * var(--nova-space-12)); }
+  .nova-page[data-dock] .nova-page-dock > .nova-confirm { order: 3; position: sticky; bottom: var(--nova-space-2); background: var(--nova-color-canvas); }
 }
 
 .nova-prose { margin: 0; max-width: var(--nova-layout-reading-width); white-space: pre-wrap; overflow-wrap: anywhere; }

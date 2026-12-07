@@ -86,6 +86,8 @@ export interface Seat {
   isDefault: boolean;
   /** Whether this hub has a model provider connected for the seat. */
   connected: boolean;
+  /** It is on a turn now; it takes one at a time. */
+  busy?: boolean;
 }
 
 export interface ConsideredSeat {

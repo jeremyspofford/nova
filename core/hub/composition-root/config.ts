@@ -34,6 +34,17 @@
 //                    "staleAfterMs": 35000,       // silence before a driving machine reads offline,
 //                    "firstEventMs": 120000,      // longest a turn waits for its machine to start it,
 //                    "idleMs": 600000 }           // longest a turn waits between two pieces of reply
+//   "backup": {                                   // optional: backups (docs/plans/phase1-backup-restore.md)
+//     "repository": "/mnt/backup/nova",           // the engine's repository (restic -r); never logged
+//     "passwordFile": "/home/me/.config/nova/backup-key",  // the repository key, in a file only you can
+//                                                 // read (0600), outside every backed-up folder
+//     "stateDir": "../../../.tmp/hub-backup",     // status + lock, read by novad's recovery page;
+//                                                 // default: next to dataDir, "<dataDir>-backup"
+//     "backupAt": "03:00", "proofAt": "03:30",    // nightly backup and restore-proof (HH:MM)
+//     "timeZone": "America/New_York",             // default agents.timeZone, else the machine's
+//     "keep": { "last": 5, "daily": 7, "weekly": 4, "monthly": 12 },   // retention (restic forget)
+//     "afterDeleteMs": 60000                      // back up this long after a deletion; 0: off
+//   }
 // }
 //
 // Subscription seats are driven by novad on the paired machine whose name is
@@ -49,7 +60,7 @@
 // the --dev-auth command-line flag, so a config file can never ship it on.
 
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import type { HealthPolicy } from "@nova/service-manager/health-policy";
 import { parseSeatsConfig } from "../../seats/config.ts";
 import type { SeatsConfig } from "../../seats/config.ts";
@@ -106,6 +117,65 @@ export interface HubConfig {
   seats: SeatsConfig;
   devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
   seatDriving: { pollWaitMs?: number; staleAfterMs?: number; firstEventMs?: number; idleMs?: number };
+  backup?: BackupConfig;
+  /** The config file this was read from (loadHubConfig); copied into each backup. */
+  configFile?: string;
+}
+
+export interface BackupConfig {
+  repository: string;
+  passwordFile: string;
+  stateDir: string;
+  backupAt: string;
+  proofAt: string;
+  timeZone: string;
+  keep: { last?: number; daily?: number; weekly?: number; monthly?: number };
+  afterDeleteMs: number;
+}
+
+const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function parseBackup(raw: unknown, baseDir: string, dataDir: string, agentsTz: string | undefined, problems: string[]): BackupConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    problems.push("backup must be an object");
+    return undefined;
+  }
+  const b = raw as Record<string, unknown>;
+  for (const k of Object.keys(b)) {
+    if (!["repository", "passwordFile", "stateDir", "backupAt", "proofAt", "timeZone", "keep", "afterDeleteMs"].includes(k)) problems.push(`unknown setting "backup.${k}"`);
+  }
+  // The repository location can hold a credential (a remote's URL): it is never echoed back.
+  if (typeof b["repository"] !== "string" || b["repository"] === "") problems.push("backup.repository is required (where the backup engine keeps the repository)");
+  if (typeof b["passwordFile"] !== "string" || b["passwordFile"] === "") problems.push("backup.passwordFile is required (a file holding the repository key, readable only by you)");
+  if (b["stateDir"] !== undefined && (typeof b["stateDir"] !== "string" || b["stateDir"] === "")) problems.push("backup.stateDir must be a path");
+  for (const k of ["backupAt", "proofAt"]) if (b[k] !== undefined && (typeof b[k] !== "string" || !CLOCK.test(b[k] as string))) problems.push(`backup.${k} must be a time of day, HH:MM`);
+  const tz = b["timeZone"] ?? agentsTz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz as string });
+  } catch {
+    problems.push("backup.timeZone must be an IANA time zone, e.g. America/New_York");
+  }
+  const keep = (b["keep"] ?? { last: 5, daily: 7, weekly: 4, monthly: 12 }) as Record<string, unknown>;
+  if (typeof keep !== "object" || Array.isArray(keep)) problems.push("backup.keep must be an object");
+  else for (const [k, v] of Object.entries(keep)) {
+    if (!["last", "daily", "weekly", "monthly"].includes(k)) problems.push(`unknown setting "backup.keep.${k}"`);
+    else if (!isCount(v)) problems.push(`backup.keep.${k} must be a whole number >= 0`);
+  }
+  const afterDeleteMs = b["afterDeleteMs"] ?? 60_000;
+  if (!isCount(afterDeleteMs)) problems.push("backup.afterDeleteMs must be a whole number of milliseconds >= 0");
+  if (typeof b["repository"] !== "string" || typeof b["passwordFile"] !== "string") return undefined;
+  const dataAbs = resolve(baseDir, dataDir);
+  return {
+    repository: b["repository"],
+    passwordFile: resolve(baseDir, b["passwordFile"]),
+    stateDir: typeof b["stateDir"] === "string" ? resolve(baseDir, b["stateDir"]) : resolve(dirname(dataAbs), `${basename(dataAbs)}-backup`),
+    backupAt: typeof b["backupAt"] === "string" ? b["backupAt"] : "03:00",
+    proofAt: typeof b["proofAt"] === "string" ? b["proofAt"] : "03:30",
+    timeZone: tz as string,
+    keep: keep as BackupConfig["keep"],
+    afterDeleteMs: afterDeleteMs as number,
+  };
 }
 
 const IDENTIFIER = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -206,11 +276,12 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     else if (typeof v !== "number" || !Number.isInteger(v) || v < 50) problems.push(`seatDriving.${k} must be a whole number of milliseconds, at least 50`);
   }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "chat", "seats", "namespaces", "llm", "devices", "seatDriving"].includes(k)) {
+    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "chat", "seats", "namespaces", "llm", "devices", "seatDriving", "backup"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
   const agents = parseAgents(o["agents"], problems);
+  const backup = typeof o["dataDir"] === "string" ? parseBackup(o["backup"], baseDir, o["dataDir"], agents.timeZone, problems) : undefined;
   if (problems.length > 0) throw new Error(`hub config is invalid:\n  - ${problems.join("\n  - ")}`);
 
   return {
@@ -239,10 +310,11 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     seats,
     devices: devices as HubConfig["devices"],
     seatDriving: seatDriving as HubConfig["seatDriving"],
+    ...(backup ? { backup } : {}),
   };
 }
 
 export function loadHubConfig(path: string): HubConfig {
   const abs = resolve(path);
-  return parseHubConfig(JSON.parse(readFileSync(abs, "utf8")), dirname(abs));
+  return { ...parseHubConfig(JSON.parse(readFileSync(abs, "utf8")), dirname(abs)), configFile: abs };
 }

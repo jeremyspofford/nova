@@ -9,7 +9,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, parseRoute } from "../App.tsx";
 import { createHubClient } from "../api.ts";
-import type { ChatMessage, Pick, Session } from "../wire.ts";
+import type { ChatMessage, Pick, Seat, Session, WireError } from "../wire.ts";
 import { encoder, ownerMessage, seats, session, sse } from "./fixtures.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +45,8 @@ let messages: ChatMessage[];
 let sessions: Session[];
 let pick: Pick;
 let connected: boolean;
+/** What the hub says of every seat now, over the fixture. */
+let seatNow: Partial<Seat>;
 let posts: Posted[];
 let calls: string[];
 let starts: string[];
@@ -76,7 +78,7 @@ function act0(url: string, method: string, init?: RequestInit): Response {
     return json(201, { session: s, pick: READY });
   }
   if (url === "/api/sessions") return json(200, { sessions, unreadable: 0 });
-  const listed = seats.map((s) => ({ ...s, connected }));
+  const listed = seats.map((s) => ({ ...s, connected, ...seatNow }));
   if (url.startsWith("/api/seats?") && url.includes("seat=")) {
     const seat = /seat=([^&]+)/.exec(url)![1]!;
     return json(200, { seats: listed, defaultSeat: null, pick: connected ? { ...READY, seatId: seat, override: { seatId: seat, honoured: true, reason: "you chose it" } } : { ...OFFLINE, override: { seatId: seat, honoured: false, reason: "its machine is offline" } } });
@@ -115,6 +117,7 @@ beforeEach(() => {
   sessions = [session];
   pick = READY;
   connected = true;
+  seatNow = {};
   posts = [];
   calls = [];
   starts = [];
@@ -580,5 +583,134 @@ describe("N3, N6, N7, N8 and the rest of the class", () => {
     cur = "new";
     refuse();
     await expect(got).rejects.toMatchObject({ problem: { kind: "offline" } });
+  });
+});
+
+describe("review 6: why a message got no reply is in the past; the seat's state is the seat's", () => {
+  const WAS: WireError = { code: "unavailable", message: "This seat was busy with another turn.", retryable: true };
+  async function failed(error: WireError = WAS, text = "anyone there?") {
+    const { wire, msg } = await streaming(text);
+    wire.say("error", { error });
+    wire.end();
+    says(msg.id, { state: "none", error });
+    await ticks();
+    return msg;
+  }
+  const critical = () => [...host.querySelectorAll('.nova-notice[data-tone="critical"]')].map((n) => n.textContent);
+
+  it("sent with the seat not connected, then it connects: not said to be unconnected any more; sending again is offered", async () => {
+    connected = false;
+    await open();
+    expect(notices()).toContain("No model is connected to Claude (subscription) yet");
+    await failed();
+    expect(critical()).toEqual([]);
+    expect(notices()).toContain("got no answer");
+    expect(notices()).toContain("No model is connected to Claude (subscription) yet");
+    expect(notices()).not.toContain("send it again");
+    connected = true;
+    await refresh();
+    expect(notices()).not.toContain("No model is connected");
+    expect(notices()).toContain("Claude (subscription) is ready now: send it again for an answer.");
+    expect(page()).toContain("Saved · nothing answered");
+    // And after a reload.
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open();
+    expect(critical()).toEqual([]);
+    expect(notices()).toContain("is ready now");
+  });
+  it("sent while the seat wrote another reply: not offered until that is over", async () => {
+    await open();
+    const first = await streaming("a slow one");
+    await failed(WAS, "a second one");
+    expect(notices()).toContain("got no answer");
+    expect(notices()).not.toContain("ready now");
+    first.wire.say("reply", { message: store("agent", "done", { inReplyTo: first.msg.id }) });
+    first.wire.end();
+    await ticks();
+    expect(critical()).toEqual([]);
+    expect(notices()).toContain("is ready now");
+  });
+  it("busy with another session's reply, offline, or the hub gone: not ready", async () => {
+    seatNow = { busy: true };
+    await open();
+    await failed();
+    expect(notices()).not.toContain("ready now");
+    seatNow = { availability: { state: "offline", reason: "its CLI is not signed in" } };
+    await refresh();
+    expect(notices()).not.toContain("ready now");
+    expect(notices()).toContain("Claude (subscription) is offline: its CLI is not signed in.");
+    seatNow = {};
+    await refresh();
+    expect(notices()).toContain("ready now");
+    expect(notices()).not.toContain("is offline");
+    fault = reset;
+    await refresh();
+    expect(notices()).not.toContain("ready now");
+  });
+  it("refused for good (the project): the seat being ready is no reason to send it again", async () => {
+    await open();
+    await failed({ code: "permission-denied", message: "The seat's machine did not allow this project.", retryable: false });
+    expect(notices()).not.toContain("ready now");
+    expect(critical()).toEqual([]);
+  });
+  it("the seat's location, a local-only session, a usage limit: said while they hold, and gone when they don't", async () => {
+    seatNow = { location: "local" };
+    await open();
+    expect(notices()).toContain("now runs on your own machines");
+    expect(button(/^Start a new session$/)).toBeDefined();
+    expect(host.querySelector(".nova-composer-hint")!.textContent).not.toContain("Ready");
+    seatNow = {};
+    sessions = [{ ...session, localOnly: true }];
+    await refresh();
+    expect(notices()).not.toContain("now runs");
+    expect(notices()).toContain("This session is local-only");
+    sessions = [session];
+    seatNow = { availability: { state: "usage-limited", until: "2027-01-01T00:00:00.000Z" } };
+    await refresh();
+    expect(notices()).not.toContain("local-only");
+    expect(notices()).toContain("is at its usage limit until");
+    seatNow = {};
+    await refresh();
+    expect(notices()).toBe("");
+  });
+  it("Sessions: the notices are in the scroll region, with a list, without one, and when it can't be loaded", async () => {
+    location.hash = "#sessions";
+    await open();
+    fault = reset;
+    await refresh();
+    const outside = () => [...host.querySelectorAll("main .nova-notice")].filter((n) => !n.closest(".nova-page, .nova-state"));
+    expect(notices()).toContain("not answering");
+    expect(outside()).toEqual([]);
+    sessionStorage.setItem("nova-draft:x", "unsent");
+    await act(async () => button(/^Sign out of the hub$/).click());
+    expect(notices()).toContain("unsent text");
+    expect(outside()).toEqual([]);
+    fault = (u) => (u === "/api/sessions" ? hubError(500, "unavailable", "no") : undefined);
+    await refresh();
+    expect(notices()).toContain("unsent text");
+    expect(outside()).toEqual([]);
+    sessions = [];
+    fault = () => undefined;
+    await refresh();
+    expect(page()).toContain("No sessions yet");
+    expect(notices()).toContain("unsent text");
+    expect(outside()).toEqual([]);
+  });
+  it("signing out while an earlier Send is being asked about: the new text is not sent, and not kept", async () => {
+    await open();
+    fault = (u) => (u.endsWith("/messages") ? reset() : undefined);
+    await send("the first");
+    let release!: () => void;
+    fault = (u, m) => (m === "GET" && u.endsWith("/messages") ? new Promise((r) => (release = () => r(json(200, { messages })))) : undefined);
+    await send("the second");
+    const before = posts.length;
+    await go("#sessions");
+    await act(async () => button(/^Sign out of the hub$/).click());
+    await act(async () => button(/^Sign out and delete/).click());
+    release();
+    await ticks();
+    expect(posts.length).toBe(before);
+    expect(Object.keys({ ...sessionStorage }).filter((k) => /^nova-(sends|draft)/.test(k))).toEqual([]);
   });
 });

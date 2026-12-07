@@ -87,7 +87,8 @@ describe("Chat states", () => {
     expect(t).toContain("What changed on the hub today?");
     expect(t).toContain("Saved · nothing answered");
     expect(t).toContain("Why this seat");
-    expect(html).toMatch(/class="nova-notice" data-tone="critical"/);
+    // What happened is not an alarm about now.
+    expect(html).not.toMatch(/class="nova-notice" data-tone="critical"/);
     // every message timestamped
     expect(html).toMatch(/<time dateTime="2026-12-06T05:21:00.000Z">/);
   });
@@ -208,7 +209,7 @@ describe("Chat: chat API states", () => {
   });
   it("the seat's location changed (conflict): the hub's words, and the way on is a new session", () => {
     const conversation = after({ type: "owner-message", message: ownerMessage }, { type: "error", error: { code: "conflict", message: LOCATION_CHANGED, retryable: false } });
-    const t = text(render(ChatView, { ...base, conversation }));
+    const t = text(render(ChatView, { ...base, session: { ...session, seatLocation: "local" }, conversation }));
     expect(t).toContain(LOCATION_CHANGED);
     expect(t).toContain("Start a new session");
     expect(t).toContain("Saved · nothing answered");

@@ -1,6 +1,8 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (console, review 5 fixed)
+Updated: 2026-12-06 (console, review 6 fixed)
+
+Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c, merged in here).
 
 ## Current milestone
 
@@ -35,6 +37,13 @@ named dell offers it") show on Start a session and the seat page.
 
 Main 25578e8 (#23 seat-driving hardening) merged in (8a5d30c; STATE.md conflict
 only, both sides kept).
+
+Review 6 (2026-12-06): why a message got no reply is said in the past, by the
+hub and novad's relay (it is kept and read later); what stops the seat now is
+said from the seat's state (`seatTrouble`, screens.tsx; `busy` on `/api/seats`).
+Also: Sessions' notices in its scroll region, a message without a `sendId` reads
+as replying, signing out during a Send keeps nothing. Left with the owner: an
+unwatched reply ends after 10 s.
 
 Review 5 (2026-12-06), all findings fixed. The rule now: the hub is the truth,
 every screen asks again at every refresh the hub answers, and what is kept
@@ -145,7 +154,7 @@ Review 1 (2026-12-06), all findings fixed:
 
 ### Next
 
-- Review 5 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
+- Review 6 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
 - Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
 - Streaming text measured live once a provider adapter exists (none yet).
 
@@ -202,7 +211,122 @@ Owner questions (defaults in code):
   answered. Proposed: an optional `expected` marker on the answer route; the hub
   answers 409 when it does not match.
 
-## Merged milestone: seat driving hardening (#23 MERGED 25578e8)
+## Merged: backup/restore (#26, 051f06c)
+
+Backup/restore (Phase 1 item 5): restic is the engine (Track B), Nova builds the
+restore-proof flow and the recovery page; wipe-and-restore proven by test. Branch
+`phase1/backup-restore` (from main 25578e8), worktree `.worktrees/p1-8a-backup`.
+Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
+
+### Done (PR 1 of 2: contracts, core flow, reference engine, the proof)
+
+- Contracts (additive): `ports/backup.port` 1.0.0, `schemas/backup-status` 1.0.0
+  (the status file novad reads). Suite `tests/contract/backup/` (12 cases) + 12
+  broken variants; test-only reference engine `tests/contract/backup/reference-repo.ts`.
+- Core: `core/backup/` (BackupService: manifest twice, snapshot, retention,
+  restore-proof, nightly schedule, after-delete backup, `/health` component `backup`,
+  status file; `restoreFromBackup`: hub-lock check, staged + manifest-checked, newer
+  deletions carried in, atomic per source, replaced folders kept). Carriers:
+  `core/memory/restore-deletions.ts`, `core/chat/restore-deletions.ts`.
+- Hub: `backup` config, key-file checks, `GET /api/backup`, `POST /api/backup/run|proof`
+  (owner only), `npm run hub:restore` (typed word "restore"). No engine wired:
+  `installedBackupEngine` returns none until #25.
+- Proof: `tests/e2e/backup-restore.test.ts` (populate incl. deleted memory/message, run,
+  paired device; back up; rm -rf the data dir; restore; byte-identical tree; deletions
+  stay deleted; journals intact; device heartbeat accepted with the same hub key; older
+  snapshot: tombstones win). Unit tests `tests/backup/backup-core.test.ts`.
+- Cross-tool issue #25: restic adapter for Track B.
+
+### Done (review 1 of #26)
+
+- B1: carriers carry the deletion journal lines into the restored journal (chat
+  message.deleted; memory delete-requested/deleted/removed-on-disk), seq renumbered per
+  shard; devices carrier drops machines unpaired since (same hub key only). E2 ported.
+- B2: memory carrier reopens carried owner/agent deletions as "deleting" with the staged
+  .links/.deleting paths and opens the store on the staged tree to finish them (its own
+  rules); a second DELETE of a finished deletion whose files came back removes them.
+- B3: `core/backup/lock.ts` data.lock (link-based exclusive create, pid + procStart +
+  bootId); hub takes it before any store opens, restore holds it throughout; dead hub
+  lock taken over, dead restore lock -> `--recover`; `--clear-lock`.
+- NB: staged tree check (links/hardlinks/specials), restore-in-progress.json journal +
+  rollback + `--recover`, leftovers cleaned, `--accept-unverified`, unstable lists ride in
+  meta/unstable.json, SOUL file in meta, newer owner tombstone replaces weaker, health:
+  proofStaleAt/unprovenSnapshots/replacedFolders/links, engineError fixed messages,
+  `--remove-replaced`, port + suite: location rule, malicious snapshot (plantSnapshot).
+
+### Done (review 2 of #26)
+
+- B1: a restore reads the deletion records of EVERY newer snapshot (port `paths`; suite case
+  "a path or source the snapshot does not hold restores nothing") and the live folders;
+  carriers take many roots. Devices: registry records unpairings (`unpaired`: id,
+  fingerprint, time) and the carrier drops by id or fingerprint, any hub key. A newer
+  snapshot that cannot be read refuses (`newer-unread`) unless `--accept-unread-newer`;
+  report and status say how many were read. Probe A ported.
+- B2: `prepareStagedTree` (hard links to copies, then no link/special file) shared by
+  restore and proof; proof fails `symbolic-link`/`special-file`; symlinked source roots
+  resolved; manifest flags hard links (`hardLinks` in the run, health note). Probes B, E.
+- B3: restore command modes take the data lock and refuse while interrupted (but
+  `--recover`); `rollBack` never removes a copy unless the other is in place; `--recover`
+  reports per folder. Probe C.
+- NB1 schema checks for files the hub rewrites (`hubSchemaCheck`); NB2 scheduled retry with
+  back-off; NB3 `after-delete-pending` runs at next start; NB4 meta staging removed after
+  backup; NB5 config/SOUL put back after typed "put back"; NB6 lock records host, machine id,
+  pid ns, container, no takeover without proof; NB7 `--clear-lock` asks for "clear" on an
+  unreadable or uncheckable lock; NB8 no duplicate memory.deleted lines.
+
+### Done (review 3 of #26)
+
+- B1: a memory removed by hand comes back with a backup that holds it (D6): removed-on-disk
+  tombstones are not carried, a delete() still always wins, and the report counts both truly.
+- N1 devices.json made when the snapshot has none. N2 `--recover` asks ("clear") when the lock
+  cannot be checked; a live lock or takeover is never cleared. N3 Ctrl-C before the first move
+  leaves nothing; a dead restore's lock without a journal of steps is taken over. N4 pending
+  note counts deletions. N5 limit documented, report words. N6 unreadable file kept on put
+  back, `meta/` cleaned at start, close waits for a backup (20 s), dangling link and mount
+  point refused early.
+
+### Done (review 4 of #26)
+
+- B1: read-only folders in the data: `removeTree` (folders.ts) everywhere a tree Nova made is
+  removed; staged trees opened while worked on, modes set last (`openFolders`, `placeTree`);
+  cleanup never throws; plain text left behind is in health and the status (`leftovers`).
+- B2: an unreadable memory tombstone is carried by its file name (memory stays hidden,
+  `unreadableDeletions`); any other unreadable deletion record in a newer snapshot or the live
+  folders refuses the restore (`newer-unread`) unless `--accept-unread-newer` (`unreadFolders`).
+- N1 takeover by election (`data.lock.takeover-<hash>`). N2 `--recover` sets an unreadable
+  journal of steps aside (typed "clear"). N3 put-back that fails half way undoes itself or says
+  where the file is. N4 wording + `returnedMemories` in the status.
+
+### Done (review 5 of #26)
+
+- B1: nothing is removed through a mount, a bind mount of the same disk included (`removeTree`
+  reads the mount list before it changes anything and again before it removes; no list: only
+  trees that never left the state folder). A restore refuses a folder with a mount inside it.
+- An emptied chat journal counts as unread. A memory whose tombstone is gone but whose delete
+  request is in the journal stays hidden. A rerun of `--recover` says what an earlier run did.
+  Temp files left in the state folder are swept. `--accept-unread-newer` lists what it waives
+  and asks for `accept`. A missing source folder fails the backup (`source-missing`).
+- Left for the coordinator to file: no override for a known-unstable mismatch; hub start waits
+  on the engine.
+
+### Done (review 6 of #26)
+
+- B1: a backup repository that is gone, cannot be opened, is another one or lost its newest
+  backups is degraded (`status.repository`), never made anew, never backed up to; it is used again by
+  itself once it is back. `--use-repository` starts over. Port: `open()`, only `init()` creates. The health table
+  is in the design note.
+- A carried deletion removes only paths the restored tree knew (N1). A memory un-hidden later
+  stays visible (N2). The restore counts the runs that carry on before it asks (N4). A data folder
+  that cannot be looked into is an error in plain words (N5).
+
+### Next
+
+- PR 2: novad recovery page (`GET /recovery`, reads `backup-status.json`, works with the
+  hub down), screenshots phone/desktop light/dark.
+- Wire the restic adapter when #25 lands; re-run the e2e on it.
+- Owner decision items D1-D6 (design note).
+
+## Previous milestone: seat driving hardening (#23 MERGED 25578e8)
 
 Seat driving hardening (review 2 of #22, follow-up PR). Branch
 `phase1/seat-driving-hardening` (from main 4c9f393, which has #22), worktree

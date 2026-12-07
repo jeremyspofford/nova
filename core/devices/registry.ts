@@ -3,10 +3,17 @@
 //
 // Storage, under <dataDir>/devices/ (directory 0700, files 0600):
 //   hub-identity.json  the hub's Ed25519 key pair, made on first start
-//   devices.json       { "devices": DeviceRecord[], "lastAccepted": { keyId: ms } }:
-//                      the paired devices, and per device key the time stamp of
-//                      the last signed request accepted (the replay floor after
-//                      a restart)
+//   devices.json       { "devices": DeviceRecord[], "lastAccepted": { keyId: ms },
+//                        "unpaired": [{ deviceId, fingerprint, unpairedAt }] }:
+//                      the paired devices, per device key the time stamp of the
+//                      last signed request accepted (the replay floor after a
+//                      restart), and a record of every unpairing (ids, a key
+//                      fingerprint and a time, nothing else). The records are
+//                      what keeps an unpaired machine unpaired when an older
+//                      backup is restored (devices/restore-deletions.ts), on
+//                      this hub or one set up again from a backup. A device the
+//                      file holds that an unpairing record covers (same device
+//                      id or key fingerprint, paired before it) is not loaded.
 //
 // Pairings live in memory only: they are short-lived, and a hub restart ends
 // every pairing in progress (the owner starts a new one). A pairing code is
@@ -155,6 +162,8 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   readonly #lastAccepted = new Map<string, number>();
   /** Device keyId -> the replay floor loaded at start: lastAccepted before the restart. */
   readonly #floor = new Map<string, number>();
+  /** Every unpairing: deviceId, key fingerprint, when (persisted; never shrinks). */
+  readonly #unpaired: UnpairingRecord[] = [];
   /** When this hub started (ms): requests stamped earlier are refused. */
   readonly #startedAt: number;
   readonly #randomId: () => string;
@@ -308,7 +317,9 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   }
 
   async unpair(deviceId: string, by: "owner" | "device"): Promise<Result<void>> {
-    if (!this.#devices.delete(deviceId)) return err(new NovaNotFoundError("no such device"));
+    const gone = this.#devices.get(deviceId);
+    if (!gone || !this.#devices.delete(deviceId)) return err(new NovaNotFoundError("no such device"));
+    this.#unpaired.push({ deviceId, fingerprint: gone.record.fingerprint, unpairedAt: iso(this.#now()) });
     this.#nonces.delete(`device:${deviceId}`);
     this.#lastAccepted.delete(`device:${deviceId}`);
     this.#floor.delete(`device:${deviceId}`);
@@ -620,11 +631,16 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   #load(): void {
     const file = join(this.#dir, "devices.json");
     if (!existsSync(file)) return;
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as { devices?: unknown[]; lastAccepted?: Record<string, unknown> };
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { devices?: unknown[]; lastAccepted?: Record<string, unknown>; unpaired?: unknown };
+    this.#unpaired.push(...unpairingRecords(parsed.unpaired));
     for (const raw of parsed.devices ?? []) {
       const r = this.#validate.record(raw);
       if (!r.ok) {
         this.#log(`devices.json: skipped a record that does not match its schema`);
+        continue;
+      }
+      if (unpairedBy(r.value, this.#unpaired)) {
+        this.#log(`devices.json: device ${r.value.deviceId} was unpaired; not loaded`);
         continue;
       }
       // Nothing heard since the restart: offline, health unknown (no lastSeen).
@@ -640,8 +656,43 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   #save(): void {
     const devices = [...this.#devices.values()].map((d) => this.#view(d));
     const lastAccepted = Object.fromEntries(this.#lastAccepted);
-    writePrivate(join(this.#dir, "devices.json"), `${JSON.stringify({ devices, lastAccepted }, null, 2)}\n`);
+    writePrivate(join(this.#dir, "devices.json"), `${JSON.stringify({ devices, lastAccepted, unpaired: this.#unpaired }, null, 2)}\n`);
   }
+}
+
+/** A record that a device was unpaired: what identifies it, and when. No name, no key. */
+export interface UnpairingRecord {
+  deviceId: string;
+  fingerprint: string;
+  unpairedAt: string;
+}
+
+const RECORD_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const RECORD_FP = /^[0-9a-f]{4}(-[0-9a-f]{4}){7}$|^[A-Za-z0-9_-]{1,128}$/;
+
+/** The well-formed unpairing records in a devices.json value (anything else is skipped). */
+export function unpairingRecords(v: unknown): UnpairingRecord[] {
+  if (!Array.isArray(v)) return [];
+  const out: UnpairingRecord[] = [];
+  for (const r of v) {
+    if (r === null || typeof r !== "object") continue;
+    const { deviceId, fingerprint, unpairedAt } = r as Record<string, unknown>;
+    if (typeof deviceId !== "string" || !RECORD_ID.test(deviceId) || typeof fingerprint !== "string" || !RECORD_FP.test(fingerprint)) continue;
+    if (typeof unpairedAt !== "string" || Number.isNaN(Date.parse(unpairedAt))) continue;
+    out.push({ deviceId, fingerprint, unpairedAt });
+  }
+  return out;
+}
+
+/**
+ * Whether an unpairing record covers a device: the same device id or the
+ * same key fingerprint (an unpaired key stays unpaired, also on a hub set up
+ * again), unpaired at or after it was paired. A machine paired again after
+ * its unpairing is a new pairing, and stays.
+ */
+export function unpairedBy(d: { deviceId?: unknown; fingerprint?: unknown; pairedAt?: unknown }, records: readonly UnpairingRecord[]): boolean {
+  const pairedAt = typeof d.pairedAt === "string" ? Date.parse(d.pairedAt) : Number.NaN;
+  return records.some((u) => (u.deviceId === d.deviceId || u.fingerprint === d.fingerprint) && !(Date.parse(u.unpairedAt) < pairedAt));
 }
 
 function iso(ms: number): string {

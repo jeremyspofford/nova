@@ -438,7 +438,7 @@ async (page, opts = {}) => {
     await page.waitForTimeout(800);
   };
   const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  // The hub's own 409 words (core/chat/service.ts), the longest refusal a send gets: "Not sent — <these words>".
+  // The hub's own 409 words when this gate was written, the longest refusal a send gets: "Not sent — <these words>".
   const refuseSendLong = () =>
     page.route("**/api/sessions/*/messages", (r) =>
       r.request().method() === "POST"

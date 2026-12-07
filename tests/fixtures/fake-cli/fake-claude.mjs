@@ -12,6 +12,9 @@
 //   Code does.
 // - "[[think:<ms>]]" in the message: nothing for that long, then the reply.
 //   "[[slow:<ms>]]": the reply's pieces are spread over that long.
+// - The same from the environment, for screenshots, where the message must read
+//   as a real one: $FAKE_CLAUDE_THINK_MS, $FAKE_CLAUDE_SLOW_MS, $FAKE_CLAUDE_LIMIT
+//   (any value: the usage limit), and $FAKE_CLAUDE_REPLY, the reply's words.
 // - Otherwise streams "Fake Claude (<name>) heard: <the new message>" in
 //   pieces, then a success result with usage.
 
@@ -44,16 +47,16 @@ if (process.env.FAKE_CLAUDE_LOG) {
 const session = `fake-${process.pid}`;
 out({ type: "system", subtype: "init", model: "claude-fake-1", session_id: session });
 
-if (name === "limited" && message.includes("[[usage-limit]]")) {
+if (process.env.FAKE_CLAUDE_LIMIT || (name === "limited" && message.includes("[[usage-limit]]"))) {
   const resetsAt = Number(process.env.FAKE_CLAUDE_RESETS_AT ?? Math.floor(Date.now() / 1000) + 3600);
   out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt }, session_id: session });
   out({ type: "result", subtype: "success", is_error: true, api_error_status: 429, result: "You've hit your limit", session_id: session });
   process.exit(1);
 }
 
-const reply = `Fake Claude (${name}) heard: ${message}`;
+const reply = process.env.FAKE_CLAUDE_REPLY || `Fake Claude (${name}) heard: ${message}`;
 const pieces = reply.match(/.{1,12}/gs) ?? [];
-const ms = (word) => Number(new RegExp(`\\[\\[${word}:(\\d+)\\]\\]`).exec(message)?.[1] ?? 0);
+const ms = (word) => Number(new RegExp(`\\[\\[${word}:(\\d+)\\]\\]`).exec(message)?.[1] ?? process.env[`FAKE_CLAUDE_${word.toUpperCase()}_MS`] ?? 0);
 await sleep(ms("think"));
 for (const text of pieces) {
   out({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });

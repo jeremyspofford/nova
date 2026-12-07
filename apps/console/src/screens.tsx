@@ -45,14 +45,14 @@ export function sentence(text: string): string {
 }
 
 /** The surface for a problem that leaves nothing else to show. */
-export function ProblemPanel({ problem, what, onRetry }: { problem: HubProblem; what: string; onRetry: () => void }) {
+export function ProblemPanel({ problem, what, onRetry, notices }: { problem: HubProblem; what: string; onRetry: () => void; notices?: ReactNode }) {
   const retry = (
     <Button icon={RefreshCw} onClick={onRetry}>
       Try again
     </Button>
   );
   if (problem.kind === "offline") {
-    return <StatePanel kind="error" icon={CloudOff} title="The hub is not answering" body={`Nova couldn't reach the hub to load ${what}. Check that the hub is running, then try again.`} action={retry} />;
+    return <StatePanel kind="error" icon={CloudOff} title="The hub is not answering" body={`Nova couldn't reach the hub to load ${what}. Check that the hub is running, then try again.`} action={retry} notices={notices} />;
   }
   if (problem.kind === "signed-out") {
     return (
@@ -62,10 +62,11 @@ export function ProblemPanel({ problem, what, onRetry }: { problem: HubProblem; 
         title="The hub didn't let this device in"
         body={`${sentence(problem.message)} Sign in again with the token the hub printed when it started.`}
         action={retry}
+        notices={notices}
       />
     );
   }
-  return <StatePanel kind="error" icon={CircleAlert} title={`Couldn't load ${what}`} body={`The hub said: ${problem.error.message}`} action={retry} />;
+  return <StatePanel kind="error" icon={CircleAlert} title={`Couldn't load ${what}`} body={`The hub said: ${problem.error.message}`} action={retry} notices={notices} />;
 }
 
 /** In-flow line for a hub that stopped answering while there is still something to show. */
@@ -128,26 +129,29 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
           </>
         }
       />
-      {signOutAsk ? (
-        <Notice
-          icon={LogOut}
-          action={
-            <>
-              <Button onClick={signOutAsk.onSignOut}>Sign out and delete it</Button>
-              <Button onClick={signOutAsk.onStay}>Stay signed in</Button>
-            </>
-          }
-        >
-          You have unsent text in this tab. Signing out deletes it.
-        </Notice>
-      ) : null}
     </>
   );
+  // In the screen's scroll region, so however many there are the list keeps its room.
+  const leave = signOutAsk ? (
+    <Notice
+      key="leave"
+      icon={LogOut}
+      reveal
+      action={
+        <>
+          <Button onClick={signOutAsk.onSignOut}>Sign out and delete it</Button>
+          <Button onClick={signOutAsk.onStay}>Stay signed in</Button>
+        </>
+      }
+    >
+      You have unsent text in this tab. Signing out deletes it.
+    </Notice>
+  ) : null;
   if (loading) {
     return (
       <>
         {header}
-        <StatePanel kind="loading" title="Loading sessions" body="Asking the hub for the sessions on each machine." />
+        <StatePanel kind="loading" title="Loading sessions" body="Asking the hub for the sessions on each machine." notices={leave} />
       </>
     );
   }
@@ -155,22 +159,26 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
     return (
       <>
         {header}
-        <ProblemPanel problem={problem} what="sessions" onRetry={onRetry} />
+        <ProblemPanel problem={problem} what="sessions" onRetry={onRetry} notices={leave} />
       </>
     );
   }
   const unreadableNotice =
     unreadable && unreadable.count > 0 ? (
-      <Notice icon={FileWarning} action={<Button icon={RefreshCw} onClick={onRetry}>Check again</Button>}>
+      <Notice key="unreadable" icon={FileWarning} action={<Button icon={RefreshCw} onClick={onRetry}>Check again</Button>}>
         {unreadableWords(unreadable)}
       </Notice>
     ) : null;
+  const noticeItems = [
+    leave,
+    offline ? <OfflineNotice key="offline">The hub is not answering. This is the last list this device saw{count > 0 ? "; what is running now is unknown" : ""}.</OfflineNotice> : null,
+    unreadableNotice,
+  ].filter((n) => n !== null);
+  const notices = noticeItems.length > 0 ? noticeItems : undefined;
   if (count === 0) {
     return (
       <>
         {header}
-        {offline ? <OfflineNotice>The hub is not answering. This is the last list this device saw.</OfflineNotice> : null}
-        {unreadableNotice}
         <StatePanel
           kind="empty"
           icon={noSeatConnected && !offline ? Unplug : SquarePen}
@@ -185,6 +193,7 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
               Start a session
             </Button>
           }
+          notices={notices}
         />
       </>
     );
@@ -192,9 +201,7 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
   return (
     <>
       {header}
-      {offline ? <OfflineNotice>The hub is not answering. This is the last list this device saw; what is running now is unknown.</OfflineNotice> : null}
-      {unreadableNotice}
-      <Page>
+      <Page notices={notices}>
         <SessionList groups={groups} onOpen={onOpen} />
       </Page>
     </>
@@ -248,15 +255,37 @@ export function actionProblemWords({ problem: p, unsure }: ActionProblem): strin
  * The console does not queue: a message the hub did not store is not sent,
  * and the Composer keeps the text in the field.
  */
-/** How a reply failure is shown: its icon, and what the notice offers. */
-export function failureKind(e: WireError): { icon: LucideIcon; action: "seat" | "new"; tone: "neutral" | "critical" } {
-  // The session's seat moved between your machines and the cloud: this session cannot go on.
-  if (e.code === "conflict") return { icon: MapPinOff, action: "new", tone: "critical" };
-  // A local-only session and a cloud seat (or a model that is not local).
-  if (e.code === "permission-denied") return { icon: LockKeyhole, action: "new", tone: "critical" };
-  if (e.code === "rate-limited") return { icon: Clock, action: "seat", tone: "critical" };
-  if (e.code === "unavailable" && /no model seat is connected|no connection to it/i.test(e.message)) return { icon: Unplug, action: "seat", tone: "critical" };
-  return { icon: CircleAlert, action: "seat", tone: "critical" };
+/** The icon of a reply failure. */
+function failureIcon(e: WireError): LucideIcon {
+  if (e.code === "conflict") return MapPinOff;
+  if (e.code === "permission-denied") return LockKeyhole;
+  return e.code === "rate-limited" ? Clock : CircleAlert;
+}
+
+/** Why a message got no answer: what happened then, in the hub's words, never how things are now (seatTrouble). */
+export function failureWords(e: WireError, sentAt: string | undefined, now: Date): string {
+  // Not settled yet (the connection was cut): its own words say so.
+  if (e.details?.["reply"] !== undefined || sentAt === undefined) return e.message;
+  return `Your message from ${clock(sentAt, now)} got no answer. ${sentence(e.message)}`;
+}
+
+/** Sending the same again can't help, whatever the seat's state: the hub or the seat's machine refused the work itself. */
+const REFUSED = new Set(["permission-denied", "invalid-input", "not-found"]);
+
+/** What keeps this session from getting an answer now, from the seat's state as the hub last gave it; null when nothing does. `go`: what the owner can do. */
+export function seatTrouble(s: Session, seat: Seat | undefined, seats: readonly Seat[] | undefined, now: Date): { icon: LucideIcon; words: string; go: "seat" | "new" } | null {
+  if (s.seatHidden || s.seatId === undefined) return null;
+  if (!seat) return seats && seats.length > 0 ? { icon: Unplug, go: "new", words: "This session's seat isn't registered any more, so nothing can answer here." } : null;
+  const runs = (where: string) => (where === "local" ? "on your own machines" : "in the cloud");
+  if (s.seatLocation !== undefined && s.seatLocation !== seat.location) {
+    return { icon: MapPinOff, go: "new", words: `${seat.label} now runs ${runs(seat.location)}; this session began with it ${runs(s.seatLocation)}. Nova doesn't carry a conversation across that change, so nothing can answer here.` };
+  }
+  if (s.localOnly && seat.location === "cloud") return { icon: LockKeyhole, go: "new", words: `This session is local-only and ${seat.label} runs in the cloud, so nothing can answer here.` };
+  const a = seat.availability;
+  if (a.state === "usage-limited") return { icon: Clock, go: "seat", words: `${seat.label} is at its usage limit until ${clock(a.until, now)}. A message you send goes to another seat, if one can take it.` };
+  if (a.state === "offline") return { icon: Unplug, go: "seat", words: `${seat.label} is offline: ${a.reason}. A message you send is saved, but nothing answers until it is back.` };
+  if (!seat.connected) return { icon: Unplug, go: "seat", words: `No model is connected to ${seat.label} yet. A message you send is saved, but nothing answers until one is.` };
+  return null;
 }
 
 /** The Composer's draft key for a session: the app settles an unconfirmed send through it (settleSend). */
@@ -347,11 +376,10 @@ export function ChatView(p: ChatViewProps) {
   const c = p.conversation;
   const state = sessionSeatState(s, p.seat, now);
   const failedId = c.failure?.ownerMessageId ?? null;
-  const failure = c.failure ? failureKind(c.failure.error) : null;
-  // Before anything is sent: say that nothing will answer, rather than let the first message find out.
-  // It stays up while the message is being stored (not hidden on `working`), so the layout above the
-  // conversation changes once, when the hub's own words replace it, not twice in one send.
-  const notConnected = !hidden && p.seat !== undefined && !p.seat.connected && !p.hubOffline && c.failure === null;
+  // Said before anything is sent, rather than let the first message find out; and for as long as it holds.
+  const trouble = p.hubOffline ? null : seatTrouble(s, p.seat, p.seats, now);
+  const f = c.failure?.error;
+  const again = f !== undefined && f.details?.["reply"] === undefined && !REFUSED.has(f.code) && !hidden && !p.hubOffline && !trouble && p.seat !== undefined && !p.seat.busy && !c.working;
   // In the conversation's scroll region, after the messages (review 2, B2): what happened to the last
   // message first (seat moves, the failure), then what holds now (nothing connected, an action that
   // failed, the hub offline), nearest the composer. However many there are, the composer keeps its height.
@@ -361,13 +389,18 @@ export function ChatView(p: ChatViewProps) {
         {moveWords(m)}
       </Notice>
     )),
-    c.failure && failure ? (
+    f ? (
+      <Notice key="failure" icon={failureIcon(f)} action={trouble ? undefined : <Button onClick={p.onSeat}>Why this seat</Button>}>
+        {failureWords(f, c.messages.find((m) => m.id === failedId)?.createdAt, now)}
+        {again ? ` ${seatLabel} is ready now: send it again for an answer.` : ""}
+      </Notice>
+    ) : null,
+    trouble ? (
       <Notice
-        key="failure"
-        tone={failure.tone}
-        icon={failure.icon}
+        key="seat"
+        icon={trouble.icon}
         action={
-          failure.action === "new" ? (
+          trouble.go === "new" ? (
             <Button icon={SquarePen} onClick={p.onNew}>
               Start a new session
             </Button>
@@ -376,12 +409,7 @@ export function ChatView(p: ChatViewProps) {
           )
         }
       >
-        {c.failure.error.message}
-      </Notice>
-    ) : null,
-    notConnected ? (
-      <Notice key="not-connected" icon={Unplug} action={<Button onClick={p.onSeat}>Why this seat</Button>}>
-        No model is connected to {seatLabel} yet. A message you send is saved, but nothing answers until one is.
+        {trouble.words}
       </Notice>
     ) : null,
     p.unconfirmedSend ? (
@@ -442,7 +470,7 @@ export function ChatView(p: ChatViewProps) {
       ) : (
         <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} notices={notices} takeFocus />
       )}
-      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${state.words}`} onSend={p.onSend} draftKey={draftKeyOf(s.id)} />
+      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${trouble?.go === "new" && p.seat ? "Can't answer in this session" : state.words}`} onSend={p.onSend} draftKey={draftKeyOf(s.id)} />
     </>
   );
 }
