@@ -59,6 +59,8 @@
 //    Pause, Stop and the like on an 844x390 touch screen); the
 //    answer field is whole, inside the window and unobscured.
 // 9. Activity, contrast >= 4.5:1 for the same views, light and dark.
+//    (Gate 10 also opens a run's page and changes the run under it, at four
+//    sizes: Stop must stay where it is.)
 // 10. Activity, CLS <= 0.1 and INP <= 200ms, desktop and phone: 12 s of live
 //    updates (the hub's progress, ticking times); a run paused and resumed
 //    from elsewhere; pausing, resuming and asking to stop by hand; opening a
@@ -285,6 +287,75 @@ async (page, opts = {}) => {
           const ok = m.cls <= 0.1 && m.inp <= 200;
           if (!ok) result.activityFailures++;
           result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: CLS ${m.cls.toFixed(4)}, INP ${Math.round(m.inp)}ms (${m.n} events over 16ms)`);
+        }
+      }
+      // A run's page while the run changes: the hub's own list, with that run changed on the way (page.route).
+      let how = {};
+      let at;
+      const id = running.run.id;
+      const changed = (v) => ({ ...v, ...how.view, run: { ...v.run, status: "running", progress: "counted 3 of 87 files", ...how.run } });
+      const set = async (run, view = {}) => {
+        how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files", waiting: undefined, ...view } };
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await page.waitForTimeout(1200);
+      };
+      const ends = { finishedAt: new Date().toISOString() };
+      const limit = { status: "parked", parkedQuestion: "Every seat this run can use is at its usage limit (claude-sub until 2026-12-07T02:02:00.000Z). Answer to let it continue on the next free seat, or stop it." };
+      const short = { status: "parked", parkedQuestion: "docs/adr has four decision records and a README. Should the README count as one of them?" };
+      const paused = { status: "paused", pauseReason: "owner" };
+      const answer = async () => { await page.fill("textarea", "Yes."); await page.keyboard.press("Enter"); await page.waitForTimeout(2500); };
+      const cases = {
+        "asks": [{}, () => set(short)],
+        "asks, at its usage limit": [{}, () => set(limit)],
+        "asks a long question": [{}, () => set({ ...short, parkedQuestion: "Which of these folders should be counted as well? ".repeat(30) })],
+        "answered elsewhere": [limit, () => set({})],
+        "answered here, a 0.7 s hub": [short, answer],
+        "asks something else, an answer typed": [short, async () => { await page.fill("textarea", "Yes."); await page.waitForTimeout(700); await set(limit); }],
+        "answered elsewhere, an answer typed": [short, async () => { await page.fill("textarea", "Yes."); await page.waitForTimeout(700); await set({}); }],
+        "finishes": [{}, () => set({ status: "succeeded", summary: "Counted 87 files in 12 folders; 3 could not be read and are listed in the report.", ...ends }, { doing: "Counted 87 files in 12 folders; 3 could not be read and are listed in the report." })],
+        "fails": [{}, () => set({ status: "failed", error: { code: "budget-exceeded", message: "the run spent $2.10, past its $2.00 budget", retryable: false }, ...ends }, { doing: "the run spent $2.10, past its $2.00 budget" })],
+        "paused elsewhere": [{}, () => set(paused)],
+        "paused and resumed here": [{}, async () => { await page.click("main button:has-text('Pause')"); await page.waitForTimeout(1800); await page.click("main button:has-text('Resume')"); await page.waitForTimeout(1800); }],
+        "preempted": [{}, () => set({ status: "paused", pauseReason: "preempted" })],
+        "waits for its seat": [{}, () => set({ status: "queued", seat: "claude-sub" }, { waiting: { code: "seat-resting", seat: "claude-sub", until: new Date(Date.now() + 3600e3).toISOString() } })],
+        "the stop question, then stopped elsewhere": [{}, async () => { await page.click("main button:has-text('Stop')"); await page.waitForTimeout(700); at = await stopAt(); await set({ status: "cancelled", summary: "stopped by the owner", ...ends }, { doing: "stopped by the owner" }); }],
+        "the stop question, then it asks": [{}, async () => { await page.click("main button:has-text('Stop')"); await page.waitForTimeout(700); at = await stopAt(); await set(limit); }],
+        "a pause refused": [{}, async () => { how.refuse = true; await page.click("main button:has-text('Pause')"); await page.waitForTimeout(1500); }],
+        "the hub goes away and comes back": [limit, async () => { await abort(); await page.unroute("**/api/**"); await set(limit); }],
+      };
+      // Where Stop is (asking to stop may scroll to the question: from there on).
+      const stopAt = () => page.evaluate(() => { const r = document.querySelector("[id^=run-][id$=-stop]")?.getBoundingClientRect(); return r ? `${Math.round(r.x)},${Math.round(r.y)}` : "gone"; });
+      for (const [w, h] of [[390, 844], [375, 667], [1440, 900], [568, 320]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, [start, flow]] of Object.entries(cases)) {
+          await page.unrouteAll({ behavior: "ignoreErrors" });
+          how = { run: start, view: { doing: "counted 3 of 87 files" } };
+          const list = async (r) => { const res = await r.fetch(); const b = await res.json(); await r.fulfill({ response: res, json: { agents: b.agents.map((v) => (v.run.id === id ? changed(v) : v)) } }); };
+          const one = async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: changed(await res.json()) }); };
+          const act = async (r) => {
+            await new Promise((ok) => setTimeout(ok, 700));
+            if (how.refuse) return r.fulfill({ status: 403, json: { error: { code: "permission-denied", message: "not the owner", retryable: false } } });
+            const run = r.request().url().endsWith("/pause") ? paused : {};
+            how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files" } };
+            await r.fulfill({ json: changed(running).run });
+          };
+          await page.goto(base);
+          await page.route(/\/api\/agents$/, list);
+          await page.route(new RegExp(`/api/agents/${id}$`), one);
+          await page.route(new RegExp(`/api/agents/${id}/\\w+$`), act);
+          await page.goto(`${base}#activity/${id}`);
+          await page.reload();
+          await page.waitForTimeout(900);
+          await page.evaluate(() => { window.__shifts = []; window.__events = []; });
+          at = await stopAt();
+          await flow();
+          const now = await stopAt();
+          const m = await page.evaluate(() => ({ cls: window.__shifts.reduce((a, b) => a + b, 0), inp: Math.max(0, ...window.__events) }));
+          const ok = m.cls <= 0.1 && m.inp <= 200 && at === now && at !== "gone";
+          if (!ok) result.activityFailures++;
+          result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} a run's page: ${name}: CLS ${m.cls.toFixed(4)}, INP ${Math.round(m.inp)}ms, Stop ${at === now ? "stays" : `moved ${at} -> ${now}`}`);
+          await done();
+          await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("nova-asked:")).forEach((k) => sessionStorage.removeItem(k)));
         }
       }
     }

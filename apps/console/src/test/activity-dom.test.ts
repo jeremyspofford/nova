@@ -155,7 +155,7 @@ describe("the list", () => {
     await pass(3_000);
     expect(t()).toBe("7s");
   });
-  it("keeps rows in place as runs change, until Sort or coming back to the tab", async () => {
+  it("keeps rows in place as runs change, until Sort", async () => {
     hub.runs = [runView(id), runView(`${id}b`)];
     await open();
     const headings = () => [...main().querySelectorAll("h2")].map((h) => h.textContent);
@@ -172,14 +172,6 @@ describe("the list", () => {
     expect(headings()).toEqual(["Now", "Finished"]);
     expect(rows()).toEqual([before[1], before[0]]);
     expect(button("Sort")).toBeUndefined();
-    hub.change(before[1]!.replace("nova-activity-", ""), { status: "parked", parkedQuestion: "Which?" });
-    hub.emit();
-    await pass(200);
-    expect(headings()).toEqual(["Now", "Finished"]);
-    const hide = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    act(() => void document.dispatchEvent(new Event("visibilitychange")));
-    hide.mockRestore();
-    expect(headings()).toEqual(["Needs your answer", "Finished"]);
   });
   it("asks again on an event, and on the timer", async () => {
     hub.runs = [runView(id)];
@@ -883,5 +875,242 @@ describe("rows (N3, N4, N6)", () => {
     expect(words).toContain("Running");
     expect(words).toContain("$0.03 of $0.50");
     expect(words).toContain("4s");
+  });
+});
+
+// ---- Review 2
+
+describe("coming back to the list (review 2, B1)", () => {
+  const rows = () => [...main().querySelectorAll(".nova-activity-link")].map((a) => a.id.replace("nova-activity-", ""));
+  let shown = true;
+  const see = (visible: boolean) => {
+    shown = visible;
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  };
+  beforeEach(() => {
+    shown = true;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => !shown);
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => (shown ? "visible" : "hidden"));
+  });
+  afterEach(() => void vi.restoreAllMocks());
+  const ends = () => {
+    hub.change("live", { status: "succeeded", finishedAt: LATER });
+    hub.runs = [...hub.runs, parked("new")];
+  };
+  beforeEach(() => void (hub.runs = [runView("live"), runView("old", { status: "succeeded", finishedAt: "2026-12-06T21:00:00Z" })]));
+  it("what changed while away is sorted, with or without an event while hidden", async () => {
+    for (const event of [false, true]) {
+      hub.runs = [runView("live"), runView("old", { status: "succeeded", finishedAt: "2026-12-06T21:00:00Z" })];
+      await open();
+      await pass(POLL_MS);
+      see(false);
+      ends();
+      if (event) hub.emit();
+      await pass(60_000);
+      see(true);
+      await pass(1_000);
+      expect(rows()).toEqual(["new", "live", "old"]);
+      act(() => root.render(null));
+    }
+  });
+  it("then rows are held again", async () => {
+    await open();
+    see(false);
+    await pass(1_000);
+    see(true);
+    await pass(1_000);
+    ends();
+    await pass(POLL_MS + 10);
+    expect(rows()).toEqual(["live", "old", "new"]);
+  });
+  it("a list asked for before coming back is not the one that counts", async () => {
+    await open();
+    await pass(POLL_MS);
+    const real = hub.client.agents;
+    let early = (_: RunView[]) => {};
+    const before = structuredClone(hub.runs);
+    hub.client.agents = () => new Promise((r) => (early = r));
+    await pass(POLL_MS);
+    hub.client.agents = real;
+    see(false);
+    ends();
+    see(true);
+    await act(async () => early(before));
+    await pass(1_000);
+    expect(rows()).toEqual(["new", "live", "old"]);
+  });
+  it("after the list was too old to be current (a device that slept)", async () => {
+    await open();
+    await pass(POLL_MS);
+    hub.down = OFFLINE;
+    await pass(STALE_AFTER_MS + POLL_MS);
+    ends();
+    hub.down = null;
+    await pass(POLL_MS + 1_000);
+    expect(rows()).toEqual(["new", "live", "old"]);
+  });
+  it("not under a finger: waits until it is up, and a tap just after the rows moved does nothing", async () => {
+    await open();
+    await pass(POLL_MS);
+    see(false);
+    ends();
+    see(true);
+    const row = main().querySelector(".nova-page")!;
+    act(() => void row.dispatchEvent(new Event("touchstart", { bubbles: true })));
+    await pass(3_000);
+    expect(rows()).toEqual(["live", "old", "new"]);
+    act(() => void row.dispatchEvent(new Event("touchend", { bubbles: true })));
+    await pass(400);
+    expect(rows()).toEqual(["live", "old", "new"]);
+    for (let i = 0; i < 20 && rows()[0] !== "new"; i++) await pass(100);
+    expect(rows()).toEqual(["new", "live", "old"]);
+    await act(async () => button("Stop: Goal of new")!.click());
+    expect(button("Stop for good")).toBeUndefined();
+    await pass(600);
+    await click("Stop: Goal of new");
+    expect(button("Stop for good")).toBeDefined();
+  });
+});
+
+describe("the run page holds still (review 2, B2)", () => {
+  const column = () => [...main().querySelector(".nova-page-column")!.children];
+  const controls = () => column().findIndex((e) => e.contains(document.getElementById(`run-${id}-stop`)));
+  const before = (words: string) => {
+    const at = column().findIndex((e) => e.textContent!.includes("Details"));
+    return column().slice(0, at + 1).some((e) => e.textContent!.includes(words));
+  };
+  const facts = () => [...main().querySelector('section[aria-label="Details"]')!.querySelectorAll("dt")].map((e) => e.textContent);
+  it("controls first; what comes and goes is after everything else", async () => {
+    hub.runs = [runView(id, { progress: "counted 1 of 4" })];
+    await open(`#activity/${id}`);
+    expect(controls()).toBe(0);
+    const stop = document.getElementById(`run-${id}-stop`)!;
+    expect(stop.previousElementSibling).toBeNull();
+    const kept = facts().slice(1);
+    for (const run of [
+      { status: "parked", parkedQuestion: QUESTION },
+      { status: "queued", parkedQuestion: undefined },
+      { status: "paused", pauseReason: "preempted", seat: "claude-sub" },
+      { status: "succeeded", pauseReason: undefined, summary: "It went well", finishedAt: LATER },
+    ] as const) {
+      hub.change(id, run);
+      await pass(POLL_MS + 10);
+      expect(document.getElementById(`run-${id}-stop`)).toBe(stop);
+      expect(stop.previousElementSibling).toBeNull();
+      expect(facts().slice(1)).toEqual(kept);
+      for (const w of [QUESTION, "It went well", "goes first"]) expect(before(w)).toBe(false);
+    }
+    expect(text()).toContain("It went well");
+  });
+  it("a refusal and the stop question too", async () => {
+    hub.runs = [runView(id)];
+    hub.onAction = () => {
+      throw new HubRequestError(err(403, "permission-denied"));
+    };
+    await open(`#activity/${id}`);
+    await click("Pause");
+    expect(text()).toContain("Not paused");
+    expect(before("Not paused")).toBe(false);
+    await click("Stop");
+    expect(text()).toContain("can't be undone");
+    expect(before("can't be undone")).toBe(false);
+    expect(controls()).toBe(0);
+  });
+  it("a finished run opened has no controls", async () => {
+    hub.runs = [runView(id, { status: "succeeded", summary: "7 files", finishedAt: LATER })];
+    await open(`#activity/${id}`);
+    expect(button("Stop")).toBeUndefined();
+  });
+  it("a long question is there in full", async () => {
+    const long = `${"Which of these should go? ".repeat(30)}The end.`;
+    hub.runs = [parked(id, { parkedQuestion: long })];
+    await open(`#activity/${id}`);
+    expect(text()).toContain("The end.");
+    expect(button("Read it all")).toBeDefined();
+  });
+});
+
+describe("review 2, N1-N5", () => {
+  it("N1: a lost answer, and the run still asks the same: not called moved on", async () => {
+    hub.runs = [parked(id)];
+    hub.onAction = () => {
+      hub.down = OFFLINE;
+      throw new HubRequestError(OFFLINE);
+    };
+    await open(`#activity/${id}`);
+    await answer("No, four.");
+    hub.down = null;
+    hub.change(id, { updatedAt: LATER }); // A subagent's spend.
+    await pass(POLL_MS + 10);
+    expect(feedback()).not.toContain("moved on");
+    expect(feedback()).toContain("may not have your answer");
+    hub.change(id, { status: "running", parkedQuestion: undefined });
+    await pass(POLL_MS + 10);
+    expect(feedback()).toContain("most likely has your answer");
+  });
+  const cancel = () => hub.change(id, { status: "cancelled", finishedAt: LATER, summary: "stopped by the owner" });
+  it("N2: stopping on the run page keeps focus", async () => {
+    hub.runs = [runView(id)];
+    hub.onAction = cancel;
+    await open(`#activity/${id}`);
+    await click("Stop");
+    act(() => button("Stop for good")!.focus());
+    await click("Stop for good");
+    await pass(POLL_MS + 10);
+    expect(text()).toContain("Stopped by you");
+    expect(document.activeElement?.id).toBe(`run-${id}-stop`);
+  });
+  it("N2: stopped from elsewhere while the stop question is open", async () => {
+    hub.runs = [runView(id)];
+    await open(`#activity/${id}`);
+    await click("Stop");
+    cancel();
+    await pass(POLL_MS + 10);
+    expect(button("Stop for good")).toBeUndefined();
+    expect(document.activeElement?.id).toBe(`run-${id}-stop`);
+  });
+  it("N2: the list likewise", async () => {
+    hub.runs = [runView(id)];
+    await open();
+    await click("Stop");
+    cancel();
+    await pass(POLL_MS + 10);
+    expect(document.activeElement?.id).toBe(`nova-activity-${id}`);
+  });
+  it("N3: the second tap of a double tap on Pause does not resume", async () => {
+    hub.runs = [runView(id)];
+    hub.onAction = (_, what) => hub.change(id, what === "pause" ? { status: "paused", pauseReason: "owner" } : { status: "running", pauseReason: undefined });
+    await open(`#activity/${id}`);
+    await click("Pause");
+    await pass(300);
+    await click("Resume");
+    expect(hub.posts).toEqual([`pause ${id}`]);
+    await pass(800);
+    await click("Resume");
+    expect(hub.posts).toEqual([`pause ${id}`, `resume ${id}`]);
+  });
+  it("N5: 'only Nova's owner' goes with the sign-in it was about", async () => {
+    hub.runs = [parked(id)];
+    hub.onAction = () => {
+      throw new HubRequestError(err(403, "permission-denied"));
+    };
+    await open(`#activity/${id}`);
+    await answer("No, four.");
+    expect(feedback()).toContain("only Nova's owner");
+    const agents = hub.client.agents;
+    hub.client.agents = async () => {
+      throw new HubRequestError({ kind: "signed-out", message: "Sign-in required." });
+    };
+    await pass(POLL_MS + 10);
+    hub.client.agents = agents;
+    const t = main().querySelector<HTMLInputElement>('input[name="token"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(t, "new");
+      t.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => main().querySelector("form")!.requestSubmit());
+    await pass(300);
+    expect(field()!.value).toBe("No, four.");
+    expect(feedback()).toBeNull();
   });
 });

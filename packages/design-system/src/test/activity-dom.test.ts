@@ -38,7 +38,7 @@ it("a row's link is named by its title and described by its line, spend and time
 it("ConfirmBar starts on the way out, and Escape keeps", () => {
   const onKeep = vi.fn();
   const onConfirm = vi.fn();
-  act(() => root.render(createElement(ConfirmBar, { question: "Stop?", confirmLabel: "Stop for good", keepLabel: "Keep it going", onKeep, onConfirm })));
+  act(() => root.render(createElement(ConfirmBar, { question: "Stop?", confirmLabel: "Stop for good", keepLabel: "Keep it going", onKeep, onConfirm, returnFocus: () => {} })));
   expect(document.activeElement?.textContent).toBe("Keep it going");
   act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(onKeep).toHaveBeenCalledOnce();

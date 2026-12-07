@@ -29,6 +29,8 @@ import type { Run, RunAction, RunView } from "./wire.ts";
 export const STALE_AFTER_MS = 35_000;
 export const POLL_MS = 4_000;
 const SOON_MS = 150;
+/** A pause or resume this soon after the last one is the second tap of a double tap. */
+const DOUBLE_TAP_MS = 700;
 const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 20_000];
 
 /** Why an action on a run did not happen: the hub refused it, or the hub was asked afterwards and it had not. */
@@ -37,7 +39,8 @@ export type ActionNote = { action: RunAction; problem: HubProblem } | { action: 
 export interface ActivityState {
   /** Null until the hub has answered once. */
   views: readonly RunView[] | null;
-  /** When `views` came (epoch ms). */
+  /** When `views` was asked for, and when it came (epoch ms). */
+  askedAt: number;
   fetchedAt: number;
   /** Why the last refresh failed. */
   problem: HubProblem | null;
@@ -46,7 +49,7 @@ export interface ActivityState {
   notes: ReadonlyMap<string, ActionNote>;
 }
 
-const EMPTY: ActivityState = { views: null, fetchedAt: 0, problem: null, ops: new Map(), notes: new Map() };
+const EMPTY: ActivityState = { views: null, askedAt: 0, fetchedAt: 0, problem: null, ops: new Map(), notes: new Map() };
 
 /**
  * A question a run asked. The words alone don't tell (the same ones may be
@@ -59,6 +62,8 @@ export interface Asked {
   updatedAt: string;
 }
 export const askedBy = (run: Run): Asked | null => (run.status === "parked" && run.parkedQuestion !== undefined ? { question: run.parkedQuestion, updatedAt: run.updatedAt } : null);
+/** Whether the run asks in the same words: the same question, or (`updatedAt` can't tell) the same again. */
+const asks = (run: Run | undefined, asked: Asked) => run?.status === "parked" && run.parkedQuestion === asked.question;
 const same = (a: Asked | null | undefined, b: Asked | null | undefined) => !!a && !!b && a.question === b.question && a.updatedAt === b.updatedAt;
 
 /** In sessionStorage, next to the Composer's draft: the question it was typed under. */
@@ -68,6 +73,7 @@ export const answerKey = (runId: string) => `run:${runId}`;
 /** It is not known whether the hub took the answer. */
 export const ANSWER_UNKNOWN = "it may already have reached this run. Nova checks when the hub is back.";
 export const ANSWER_UNKNOWN_MOVED = "the connection broke, but this run has moved on since. It most likely has your answer.";
+export const ANSWER_UNKNOWN_ASKS = "the connection broke, and this run is asking the same question. It may not have your answer.";
 export const ANSWER_UNKNOWN_STOPPED = "the connection broke, and this run was stopped. It may not have seen your answer.";
 export const ANSWER_UNKNOWN_GONE = "the connection broke, and this run isn't on the hub any more.";
 export const ANSWER_NOT_TAKEN = "the connection broke before the hub took your answer. Your text is still here; send it again.";
@@ -90,6 +96,8 @@ export class ActivityStore {
   #answering = new Set<string>();
   /** The question each typed answer was typed under. */
   #typed = new Map<string, Asked>();
+  /** When each run's last pause or resume was settled. */
+  #toggled = new Map<string, number>();
   /** Counts the times the owner signed out on purpose. */
   #forgotten = 0;
   /** Counts sign-outs of any kind: what was asked before one changes nothing after it. */
@@ -202,6 +210,7 @@ export class ActivityStore {
 
   async #ask(): Promise<void> {
     const epoch = this.#epoch;
+    const askedAt = this.#now();
     let views: RunView[];
     try {
       views = await this.#client.agents();
@@ -217,7 +226,7 @@ export class ActivityStore {
       return;
     }
     this.#settle(views);
-    this.#set({ views, fetchedAt: this.#now(), problem: null });
+    this.#set({ views, askedAt, fetchedAt: this.#now(), problem: null });
   }
 
   /** What was unknown, by what the hub says now. */
@@ -237,8 +246,9 @@ export class ActivityStore {
     }
     for (const [id, lost] of this.#lost) {
       if (this.#answering.has(id)) continue;
-      const r = this.#fate(lost.asked, byId.get(id));
-      if ("notSent" in r) {
+      const run = byId.get(id);
+      const r = this.#fate(lost.asked, run);
+      if (asks(run, lost.asked)) {
         // Watched on: it may be on its way yet.
         if (!lost.told) settleSend(answerKey(id), r, keptDraft(answerKey(id)));
         lost.told = true;
@@ -254,6 +264,7 @@ export class ActivityStore {
   #fate(asked: Asked, run: Run | undefined): { notSent: string } | { unconfirmed: string } {
     if (!run) return { unconfirmed: ANSWER_UNKNOWN_GONE };
     if (same(askedBy(run), asked)) return { notSent: ANSWER_NOT_TAKEN };
+    if (asks(run, asked)) return { unconfirmed: ANSWER_UNKNOWN_ASKS };
     return { unconfirmed: run.status === "cancelled" ? ANSWER_UNKNOWN_STOPPED : ANSWER_UNKNOWN_MOVED };
   }
 
@@ -282,6 +293,8 @@ export class ActivityStore {
 
   readonly control = async (id: string, action: RunAction): Promise<void> => {
     if (this.#state.ops.has(id)) return;
+    // Pause becomes Resume under the finger.
+    if (action !== "stop" && this.#now() - (this.#toggled.get(id) ?? -Infinity) < DOUBLE_TAP_MS) return;
     const session = this.#session;
     this.#note(id, null);
     this.#op(id, { action, phase: "sending" });
@@ -290,6 +303,7 @@ export class ActivityStore {
       if (session !== this.#session) return;
       this.#patch(run);
       this.#op(id, null);
+      if (action !== "stop") this.#toggled.set(id, this.#now());
     } catch (e) {
       const p = problemOf(e);
       if (session !== this.#session) return;
@@ -340,10 +354,9 @@ export class ActivityStore {
       const lost = this.#lost.get(id);
       if (lost) {
         // The earlier one, then.
-        const r = this.#fate(lost.asked, before);
-        if ("unconfirmed" in r) {
+        if (!asks(before, lost.asked)) {
           this.#lost.delete(id);
-          return r;
+          return this.#fate(lost.asked, before);
         }
       }
       return { notSent: before.status !== "parked" ? NOT_WAITING : QUESTION_CHANGED };
@@ -368,10 +381,10 @@ export class ActivityStore {
     this.#lost.set(id, lost);
     this.#epoch++;
     try {
-      const r = this.#fate(asked, (await this.#client.agent(id)).run);
-      if ("notSent" in r) lost.told = true;
+      const { run } = await this.#client.agent(id);
+      if (asks(run, asked)) lost.told = true;
       else this.#lost.delete(id);
-      return r;
+      return this.#fate(asked, run);
     } catch (e) {
       const p = problemOf(e);
       this.#onProblem(p);
@@ -385,7 +398,7 @@ export class ActivityStore {
 
   #notSent(p: HubProblem): SendResult {
     if (p.kind === "signed-out") return { notSent: notSentReason(p), cause: SIGNED_OUT };
-    if (p.kind === "error" && p.status === 403) return { notSent: "only Nova's owner can answer a run. Your text is still here." };
+    if (p.kind === "error" && p.status === 403) return { notSent: "only Nova's owner can answer a run. Your text is still here.", cause: SIGNED_OUT };
     if (p.kind === "error" && p.status === 404) return { notSent: "this run isn't on the hub any more. Your text is still here." };
     if (p.kind === "error" && p.status === 409) return { notSent: NOT_WAITING };
     return { notSent: notSentReason(p) };

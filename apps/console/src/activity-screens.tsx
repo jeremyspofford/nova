@@ -138,25 +138,47 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
   const offline = state.problem?.kind === "offline";
   const seat = seatNames(seats);
 
-  // Rows stay where they are while the owner looks; they are sorted again on Sort, and on coming back to the tab.
+  // Rows stay where they are while the owner looks. They are sorted on Sort, and by the first list asked for after the
+  // owner opened the view or came back to it: from here on `since` is when that was, until then.
   const places = useRef<Places | null>(null);
+  const since = useRef<number | null>(Date.now());
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const resort = () => {
     places.current = null;
     rerender();
   };
   useEffect(() => {
-    const hidden = () => {
-      if (document.hidden) resort();
+    const back = () => {
+      if (!document.hidden) since.current = Date.now();
     };
-    document.addEventListener("visibilitychange", hidden);
-    return () => document.removeEventListener("visibilitychange", hidden);
+    // Before the store hears of it, and asks.
+    document.addEventListener("visibilitychange", back, true);
+    addEventListener("pageshow", back);
+    return () => {
+      document.removeEventListener("visibilitychange", back, true);
+      removeEventListener("pageshow", back);
+    };
   }, []);
-  const held = holdPlaces(views, places.current);
+  const hands = useHands();
+  const due = since.current !== null && state.views !== null && !stale && state.askedAt >= since.current;
+  const sorting = due && confirming === null && hands.still();
+  const asHeld = holdPlaces(views, places.current);
+  const held = sorting && asHeld.moved ? holdPlaces(views, null) : asHeld;
   useLayoutEffect(() => {
+    // Too old to be current: the device slept.
+    if (tooOld) since.current ??= 0;
+    if (sorting) {
+      since.current = null;
+      if (asHeld.moved && places.current) hands.moved();
+    }
     // Nothing is held before there is a list to look at.
     places.current = state.views !== null && held.places.order.size > 0 ? held.places : null;
   });
+  useEffect(() => {
+    if (!due || sorting) return;
+    const t = setInterval(rerender, 250);
+    return () => clearInterval(t);
+  }, [due, sorting]);
 
   // A stop question whose run can't be stopped any more is over: it does not come back.
   const stoppable = confirming !== null && !held.gone.has(confirming) && views.some((v) => v.run.id === confirming && allowedActions(v.run).includes("stop"));
@@ -204,10 +226,10 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     const room = held.places.room.get(run.id)!;
     const liveChildren = views.filter((c) => c.run.parentRunId === run.id && !isFinished(c.run)).length;
     const line = gone ? "No longer on the hub" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : stale && run.status === "running" ? `Last known: ${rowLine(words)}` : rowLine(words);
-    const keep = () => {
-      setConfirming(null);
-      // After the bar is gone.
-      setTimeout(() => document.getElementById(controlId(run.id, "stop"))?.focus(), 0);
+    const toStop = () => {
+      const stop = document.getElementById(controlId(run.id, "stop"));
+      if (stop) stop.focus({ preventScroll: true });
+      else focusActivity(run.id);
     };
     const button = (action: RunAction, onClick: () => void) => (
       <Button id={controlId(run.id, action === "stop" ? "stop" : "toggle")} variant="quiet" icon={ICON[action]} label={`${actionWords(run, action)}: ${shorten(run.goal)}`} {...lost(run.id)} unavailable={op !== undefined || stale !== null} onClick={onClick} />
@@ -240,11 +262,11 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
                 question={stopQuestion(`“${shorten(run.goal)}”`, liveChildren)}
                 confirmLabel="Stop for good"
                 keepLabel="Keep it going"
-                onKeep={keep}
+                onKeep={() => setConfirming(null)}
+                returnFocus={toStop}
                 unavailable={op !== undefined || stale !== null}
                 onConfirm={() => {
                   setConfirming(null);
-                  focusActivity(run.id);
                   void onControl(run.id, "stop");
                 }}
               />
@@ -295,6 +317,34 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
   );
 }
 
+/** How long a hand is taken to be busy after its last touch, click, key or scroll; and how soon after rows moved a click was meant for what was there before. */
+const HAND_MS = 500;
+
+/** Whether the owner's hands are off the page, so rows may move; and taps already on their way when they did. */
+function useHands(): { still: () => boolean; moved: () => void } {
+  const at = useRef({ down: false, last: -Infinity, moved: -Infinity });
+  useEffect(() => {
+    const use = (e: Event) => {
+      if (e.type === "touchstart" || e.type === "mousedown") at.current.down = true;
+      else if (e.type === "touchend" || e.type === "touchcancel" || e.type === "mouseup") at.current.down = false;
+      at.current.last = Date.now();
+    };
+    const click = (e: Event) => {
+      if (Date.now() - at.current.moved >= HAND_MS || !(e.target as Element).closest(".nova-activity")) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const uses = ["touchstart", "touchend", "touchcancel", "mousedown", "mouseup", "keydown", "scroll"];
+    for (const t of uses) document.addEventListener(t, use, { capture: true, passive: true });
+    document.addEventListener("click", click, true);
+    return () => {
+      for (const t of uses) document.removeEventListener(t, use, true);
+      document.removeEventListener("click", click, true);
+    };
+  }, []);
+  return { still: () => !at.current.down && Date.now() - at.current.last >= HAND_MS, moved: () => void (at.current.moved = Date.now()) };
+}
+
 /**
  * Keyboard focus when a control that had it goes away (the run ended while it
  * was being paused): `to` gets it, once. Focus the owner let go of, or moved,
@@ -322,6 +372,10 @@ function useLostFocus(to: (id: string) => void): (id: string) => { onFocus: (e: 
 
 // ---------------------------------------------------------------- One run
 
+/** How much of a question or a result the dock shows; the page has the rest at its end. */
+const DOCK_CHARS = 240;
+const WHOLE = "run-said";
+
 export interface RunPageProps extends ActivityProps {
   id: string;
   /** What was typed, the question it belongs to, and sending it. */
@@ -333,6 +387,8 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const [confirming, setConfirming] = useState(false);
   const [answered, setAnswered] = useState(false);
   const [answering, setAnswering] = useState(false);
+  /** The run could be stopped while this page was open: its controls keep their place. */
+  const live = useRef(false);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const stale = staleWords(state, tooOld, now);
   const offline = state.problem?.kind === "offline";
@@ -341,7 +397,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const words = v ? runWords(v, seat, now) : null;
   const op = state.ops.get(id);
   const title = !words ? "Background run" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : words.short.split(": ")[0];
-  const header = <Header oneLine back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : op ? undefined : words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : undefined} />;
+  const header = <Header oneLine back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : !op && words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : (kindWords[v!.run.kind] ?? v!.run.kind)} />;
   const parent = v?.run.parentRunId !== undefined ? state.views?.find((x) => x.run.id === v.run.parentRunId) : undefined;
   const key = answerKey(id);
   const parked = v?.run.status === "parked";
@@ -373,6 +429,9 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
     if (!stoppable) setConfirming(false);
   }, [stoppable]);
 
+  const toStop = () => document.getElementById(controlId(id, "stop"))?.focus({ preventScroll: true });
+  const lost = useLostFocus(toStop);
+
   const other = instead(state, onRetry);
   if (other || !v || !words) {
     return (
@@ -395,6 +454,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const note = state.notes.get(id);
   const allowed = allowedActions(run);
   const toggle = allowed.find((a) => a !== "stop");
+  if (allowed.length > 0) live.current = true;
   const children = childrenOf(state.views ?? [], id);
   const liveChildren = children.filter((c) => !isFinished(c.run)).length;
   const finished = isFinished(run);
@@ -438,65 +498,82 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
     };
   };
 
+  // Always the same rows, so none moves as the run changes.
   const facts: Fact[] = [
-    ...(parked ? [] : words.long ? [{ label: "Why", value: words.long }] : []),
-    ...(words.doing && !parked && !finished ? [{ label: run.status === "running" && !frozen ? "Doing now" : "Last did", value: sentence(words.doing) }] : []),
     { label: finished ? "Took" : "Time so far", value: <Elapsed view={v} fetchedAt={state.fetchedAt} frozen={frozen} /> },
     { label: "Spent", value: spend(v) },
-    ...(run.machine ? [{ label: "Machine", value: run.machine }] : []),
-    ...(run.seat ? [{ label: "Seat", value: seat(run.seat) }] : []),
+    { label: "Machine", value: run.machine ?? "Not chosen" },
+    { label: "Seat", value: run.seat ? seat(run.seat) : "None" },
     { label: "Kind", value: run.kind === "subagent" && !parent ? "A subagent of a run that isn't listed here" : (kindWords[run.kind] ?? run.kind) },
     ...(run.kind === "subagent" ? [] : [{ label: "Started by", value: startedByWords[run.spawnedBy.kind] ?? run.spawnedBy.kind }]),
     { label: "Started", value: clock(run.createdAt, now) },
-    ...(run.finishedAt ? [{ label: "Ended", value: clock(run.finishedAt, now) }] : []),
+    { label: "Ended", value: run.finishedAt ? clock(run.finishedAt, now) : "Not yet" },
     { label: "Namespace", value: run.namespace },
   ];
+
+  // How it is with the run now: in the dock, with all else that comes and goes.
+  const lately: Fact[] =
+    parked || finished
+      ? []
+      : [
+          ...(words.long ? [{ label: "Why", value: words.long }] : []),
+          ...(words.doing ? [{ label: run.status === "running" && !frozen ? "Doing now" : "Last did", value: sentence(words.doing) }] : []),
+        ];
+  const said =
+    parked && run.parkedQuestion
+      ? { title: frozen ? "It asked" : "It asks", text: questionWords(run.parkedQuestion, seat, now) }
+      : finished && words.doing
+        ? { title: run.status === "succeeded" ? "Result" : run.status === "failed" ? "Why it ended" : "How it ended", text: sentence(words.doing) }
+        : null;
+  const whole = said && said.text.length > DOCK_CHARS ? said : null;
+  const dock = [
+    ...notices,
+    said ? (
+      <Section key="said" title={said.title}>
+        <Prose lead={parked}>{whole ? `${whole.text.slice(0, DOCK_CHARS).trimEnd()}…` : said.text}</Prose>
+        {whole ? (
+          <Actions>
+            <Button onClick={() => document.getElementById(WHOLE)?.scrollIntoView()}>Read it all</Button>
+          </Actions>
+        ) : null}
+      </Section>
+    ) : lately.length > 0 ? (
+      <Facts key="now" items={lately} />
+    ) : null,
+    confirming && stoppable ? (
+      <ConfirmBar
+        key="stop"
+        unavailable={op !== undefined || frozen}
+        question={stopQuestion("this run", liveChildren)}
+        confirmLabel="Stop for good"
+        keepLabel="Keep it going"
+        onKeep={() => setConfirming(false)}
+        returnFocus={toStop}
+        onConfirm={() => {
+          setConfirming(false);
+          void onControl(id, "stop");
+        }}
+      />
+    ) : null,
+  ].filter((x) => x !== null);
 
   return (
     <>
       {header}
-      <Page width="reading" notices={notices.length > 0 ? notices : undefined}>
-        <Prose lead>{run.goal}</Prose>
-        {parked && run.parkedQuestion ? (
-          <Section title={frozen ? "It asked" : "It asks"}>
-            <Prose lead>{questionWords(run.parkedQuestion, seat, now)}</Prose>
-          </Section>
-        ) : null}
-        {finished && words.doing ? (
-          <Section title={run.status === "succeeded" ? "Result" : run.status === "failed" ? "Why it ended" : "How it ended"}>
-            <Prose>{sentence(words.doing)}</Prose>
-          </Section>
-        ) : null}
-        {allowed.length > 0 ? (
-          confirming ? (
-            <ConfirmBar
-              unavailable={op !== undefined || frozen}
-              question={stopQuestion("this run", liveChildren)}
-              confirmLabel="Stop for good"
-              keepLabel="Keep it going"
-              onKeep={() => {
-                setConfirming(false);
-                setTimeout(() => document.getElementById(controlId(id, "stop"))?.focus(), 0);
-              }}
-              onConfirm={() => {
-                setConfirming(false);
-                setTimeout(() => document.getElementById(controlId(id, "stop"))?.focus(), 0);
-                void onControl(id, "stop");
-              }}
-            />
-          ) : (
-            <Actions>
-              {toggle ? (
-                <Button id={controlId(id, "toggle")} icon={ICON[toggle]} unavailable={op !== undefined || frozen} onClick={() => void onControl(id, toggle)}>
-                  {actionWords(run, toggle)}
-                </Button>
-              ) : null}
-              <Button id={controlId(id, "stop")} icon={CircleStop} unavailable={op !== undefined || frozen} onClick={() => setConfirming(true)}>
-                Stop
+      <Page width="reading" dock={dock}>
+        {live.current ? (
+          <Actions>
+            <Button id={controlId(id, "stop")} icon={CircleStop} unavailable={op !== undefined || frozen || !stoppable} onClick={() => setConfirming(true)}>
+              Stop
+            </Button>
+            {toggle ? (
+              <Button id={controlId(id, "toggle")} icon={ICON[toggle]} {...lost(id)} unavailable={op !== undefined || frozen} onClick={() => void onControl(id, toggle)}>
+                {actionWords(run, toggle)}
               </Button>
-            </Actions>
-          )
+            ) : null}
+          </Actions>
         ) : null}
+        <Prose lead>{run.goal}</Prose>
         <Section title="Details">
           <Facts items={facts} />
         </Section>
@@ -510,11 +587,16 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
             <ActivityList label="Its subagents" items={children.map(plainRow)} onOpen={onOpen} />
           </Section>
         ) : null}
+        {whole ? (
+          <Section id={WHOLE} title={whole.title}>
+            <Prose>{whole.text}</Prose>
+          </Section>
+        ) : null}
       </Page>
       {composer ? (
         <Composer
           placeholder="Your answer"
-          hint={unfit ? "Read the question above, then say whether your text still fits" : parked || answering ? "The run goes on once it has your answer" : "This run isn't waiting for an answer"}
+          hint={unfit ? "Say above whether your text still fits" : parked || answering ? "The run goes on once it has your answer" : "This run isn't waiting for an answer"}
           draftKey={key}
           onDraftChange={(text) => {
             answers.draftChanged(id, draft, text, asked);

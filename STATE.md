@@ -185,6 +185,8 @@ gates: `apps/console/screenshots/` (`activity-*`, `run-*`), `perf.md` "Activity"
 Review 1 (PR #30): B1-B4, N1-N6 and N8 fixed, each with a test that failed
 first. N7 (an event stream per tab) and N9 (one malformed run fails the list)
 are the coordinator's to file.
+Review 2: B1 (coming back sorts), B2 (the run page holds still: controls first, a
+dock for the rest), N1, N2, N3, N5 fixed. N4 left: no field of the run changes only on parking.
 
 Next: a fresh review; after #8 merges, change the PR's base to main.
 

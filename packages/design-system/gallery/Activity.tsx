@@ -38,7 +38,7 @@ export function ActivityScreen() {
     time: "59m 59s",
     facts: "$0.12 of $2.00 · on hub",
     actions: controls(CirclePlay, "Resume"),
-    ...(confirming ? { below: <ConfirmBar question="Stop “Count every file under core”? It can't be undone." confirmLabel="Stop for good" keepLabel="Keep it going" onConfirm={() => setConfirming(false)} onKeep={() => setConfirming(false)} /> } : {}),
+    ...(confirming ? { below: <ConfirmBar returnFocus={() => {}} question="Stop “Count every file under core”? It can't be undone." confirmLabel="Stop for good" keepLabel="Keep it going" onConfirm={() => setConfirming(false)} onKeep={() => setConfirming(false)} /> } : {}),
   };
   const finished: ActivityRowData[] = [
     { id: "architecture", title: "Count the files in the architecture docs", href: "?screen=activity", status: "idle", line: "Finished · 1 files, 11710 bytes", time: "1s", facts: "$0.01 of $2.00 · on hub" },
