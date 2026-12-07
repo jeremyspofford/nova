@@ -64,7 +64,14 @@
 // 10. Activity, CLS <= 0.1 and INP <= 200ms, desktop and phone: 12 s of live
 //    updates (the hub's progress, ticking times); a run paused and resumed
 //    from elsewhere; pausing, resuming and asking to stop by hand; opening a
-//    run and typing an answer.
+//    run and typing an answer; a stop question whose run ends and a pause
+//    refused late, in the list (no row may move).
+// 11. Activity, a run's page, at gate 1's sizes and 390x664, 375x667, 390x420
+//    and 360x360 (a keyboard open): with long questions, progress, results,
+//    drafts and notices, some place it can be scrolled to shows Stop, Pause and
+//    every notice's button whole, as what a tap there hits; and the first and
+//    the last line of the text. A page opened on a run that asks shows the
+//    question, or the button that goes to it. Simulated with page.route.
 // opts.only: the gate numbers to run (e.g. [4, 5]); 1-7 (the chat's) when left out.
 // opts.base: the console's address, when it is not the dev server's.
 async (page, opts = {}) => {
@@ -147,7 +154,7 @@ async (page, opts = {}) => {
       return worst;
     });
   // ---- 8, 9, 10. Activity.
-  if (run(8) || run(9) || run(10)) {
+  if (run(8) || run(9) || run(10) || run(11)) {
     const agents = (await get(`${base}api/agents`)).agents;
     const pick = (what, f) => agents.find(f) ?? (() => { throw new Error(`the hub needs ${what}`); })();
     const running = pick("a running run that is not a coordinator", (v) => v.run.status === "running" && !agents.some((x) => x.run.parentRunId === v.run.id));
@@ -233,6 +240,43 @@ async (page, opts = {}) => {
       }
       await touch.close();
     }
+    // A run's page while the run changes: the hub's own list, with that run changed on the way (page.route).
+    let how = {};
+    let at;
+    const id = running.run.id;
+    const changed = (v) => ({ ...v, ...how.view, run: { ...v.run, status: "running", progress: "counted 3 of 87 files", ...how.run } });
+    const set = async (run, view = {}) => {
+      how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files", waiting: undefined, ...view } };
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await page.waitForTimeout(1200);
+    };
+    const ends = { finishedAt: new Date().toISOString() };
+    const limit = { status: "parked", parkedQuestion: "Every seat this run can use is at its usage limit (claude-sub until 2026-12-07T02:02:00.000Z). Answer to let it continue on the next free seat, or stop it." };
+    const short = { status: "parked", parkedQuestion: "docs/adr has four decision records and a README. Should the README count as one of them?" };
+    const paused = { status: "paused", pauseReason: "owner" };
+    const answer = async () => { await page.fill("textarea", "Yes."); await page.keyboard.press("Enter"); await page.waitForTimeout(2500); };
+    const show = async (start, view = {}) => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      how = { run: start, view: { doing: "counted 3 of 87 files", ...view } };
+      const list = async (r) => { const res = await r.fetch(); const b = await res.json(); await r.fulfill({ response: res, json: { agents: b.agents.map((v) => (v.run.id === id ? changed(v) : v)) } }); };
+      const one = async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: changed(await res.json()) }); };
+      const act = async (r) => {
+        await new Promise((ok) => setTimeout(ok, 700));
+        if (how.refuse) return r.fulfill({ status: 403, json: { error: { code: "permission-denied", message: "not the owner", retryable: false } } });
+        const run = r.request().url().endsWith("/pause") ? paused : {};
+        how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files" } };
+        await r.fulfill({ json: changed(running).run });
+      };
+      await page.goto(base);
+      await page.route(/\/api\/agents$/, list);
+      await page.route(new RegExp(`/api/agents/${id}$`), one);
+      await page.route(new RegExp(`/api/agents/${id}/\\w+$`), act);
+    };
+    const forget = async () => {
+      await done();
+      await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("nova-asked:")).forEach((k) => sessionStorage.removeItem(k)));
+    };
+    const open = async (hash) => { await page.goto(base + hash); await page.reload(); await page.waitForTimeout(900); };
     for (const theme of run(9) ? ["light", "dark"] : []) {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       for (const [w, h] of [[1440, 900], [390, 844]]) {
@@ -289,21 +333,30 @@ async (page, opts = {}) => {
           result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: CLS ${m.cls.toFixed(4)}, INP ${Math.round(m.inp)}ms (${m.n} events over 16ms)`);
         }
       }
-      // A run's page while the run changes: the hub's own list, with that run changed on the way (page.route).
-      let how = {};
-      let at;
-      const id = running.run.id;
-      const changed = (v) => ({ ...v, ...how.view, run: { ...v.run, status: "running", progress: "counted 3 of 87 files", ...how.run } });
-      const set = async (run, view = {}) => {
-        how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files", waiting: undefined, ...view } };
-        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-        await page.waitForTimeout(1200);
+      // The list, while a run ends under its stop question, or an action fails late: no row moves.
+      const inList = {
+        "the stop question, then it ends": async () => { await page.click(`[id="run-${id}-stop"]`); return async () => { how = { run: { status: "succeeded", summary: "87 files", ...ends }, view: { doing: "87 files" } }; await page.waitForTimeout(5500); }; }, // By the refresh: a return sorts.
+        "a pause refused, late": async () => async () => { how.refuse = true; await page.click(`[id="run-${id}-toggle"]`); await page.waitForTimeout(1800); },
       };
-      const ends = { finishedAt: new Date().toISOString() };
-      const limit = { status: "parked", parkedQuestion: "Every seat this run can use is at its usage limit (claude-sub until 2026-12-07T02:02:00.000Z). Answer to let it continue on the next free seat, or stop it." };
-      const short = { status: "parked", parkedQuestion: "docs/adr has four decision records and a README. Should the README count as one of them?" };
-      const paused = { status: "paused", pauseReason: "owner" };
-      const answer = async () => { await page.fill("textarea", "Yes."); await page.keyboard.press("Enter"); await page.waitForTimeout(2500); };
+      for (const [w, h] of [[390, 844], [375, 667], [1440, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, start] of Object.entries(inList)) {
+          await show({});
+          await open("#activity");
+          const then = await start();
+          await page.waitForTimeout(900);
+          const ys = () => page.evaluate(() => [...document.querySelectorAll(".nova-activity-link, .nova-confirm, .nova-confirm button")].map((e) => { const r = e.getBoundingClientRect(); return `${Math.round(r.x)} ${Math.round(r.y + document.querySelector(".nova-page").scrollTop)}`; }).join());
+          const y = await ys();
+          await page.evaluate(() => { window.__shifts = []; });
+          await then();
+          const now = await ys();
+          const cls = await page.evaluate(() => window.__shifts.reduce((a, b) => a + b, 0));
+          const ok = cls <= 0.1 && y === now;
+          if (!ok) result.activityFailures++;
+          result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} the list: ${name}: CLS ${cls.toFixed(4)}, ${y === now ? "no row moves" : "rows move"}`);
+          await forget();
+        }
+      }
       const cases = {
         "asks": [{}, () => set(short)],
         "asks, at its usage limit": [{}, () => set(limit)],
@@ -328,24 +381,8 @@ async (page, opts = {}) => {
       for (const [w, h] of [[390, 844], [375, 667], [1440, 900], [568, 320]]) {
         await page.setViewportSize({ width: w, height: h });
         for (const [name, [start, flow]] of Object.entries(cases)) {
-          await page.unrouteAll({ behavior: "ignoreErrors" });
-          how = { run: start, view: { doing: "counted 3 of 87 files" } };
-          const list = async (r) => { const res = await r.fetch(); const b = await res.json(); await r.fulfill({ response: res, json: { agents: b.agents.map((v) => (v.run.id === id ? changed(v) : v)) } }); };
-          const one = async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: changed(await res.json()) }); };
-          const act = async (r) => {
-            await new Promise((ok) => setTimeout(ok, 700));
-            if (how.refuse) return r.fulfill({ status: 403, json: { error: { code: "permission-denied", message: "not the owner", retryable: false } } });
-            const run = r.request().url().endsWith("/pause") ? paused : {};
-            how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files" } };
-            await r.fulfill({ json: changed(running).run });
-          };
-          await page.goto(base);
-          await page.route(/\/api\/agents$/, list);
-          await page.route(new RegExp(`/api/agents/${id}$`), one);
-          await page.route(new RegExp(`/api/agents/${id}/\\w+$`), act);
-          await page.goto(`${base}#activity/${id}`);
-          await page.reload();
-          await page.waitForTimeout(900);
+          await show(start);
+          await open(`#activity/${id}`);
           await page.evaluate(() => { window.__shifts = []; window.__events = []; });
           at = await stopAt();
           await flow();
@@ -354,8 +391,100 @@ async (page, opts = {}) => {
           const ok = m.cls <= 0.1 && m.inp <= 200 && at === now && at !== "gone";
           if (!ok) result.activityFailures++;
           result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} a run's page: ${name}: CLS ${m.cls.toFixed(4)}, INP ${Math.round(m.inp)}ms, Stop ${at === now ? "stays" : `moved ${at} -> ${now}`}`);
-          await done();
-          await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("nova-asked:")).forEach((k) => sessionStorage.removeItem(k)));
+          await forget();
+        }
+      }
+    }
+    if (run(11)) {
+      const FIRST = "First words of it.", LAST = "Last words of it.";
+      const fill = (k) => "The worker compares the invoices in the folder with the statement. ".repeat(20).slice(0, k - 40);
+      const text = { long: `${FIRST} ${fill(1024)} ${LAST}`, list: `${FIRST}\n${Array.from({ length: 12 }, (_, i) => `${i + 1}. file${i + 1}.txt`).join("\n")}\n${LAST}` };
+      const type = (n) => page.fill("textarea", Array.from({ length: n }, (_, i) => `Line ${i + 1} of my answer to it`).join("\n"));
+      const parked = (t) => ({ status: "parked", parkedQuestion: t });
+      const ended = (t) => ({ status: "succeeded", summary: t, ...ends });
+      const cases = {
+        "asks": [short], "asks at its usage limit": [limit],
+        "asks at length": [parked(text.long)], "asks with a list": [parked(text.list)],
+        "asks at length, 1 line typed": [parked(text.long), {}, () => type(1)],
+        "asks at length, 8 lines typed": [parked(text.long), {}, () => type(8)],
+        "asks with a list, 5 lines typed": [parked(text.list), {}, () => type(5)],
+        "asks something else at length, 5 lines typed": [short, {}, async () => { await type(5); await set(parked(text.long)); }],
+        "answered elsewhere at length, 8 lines typed": [short, {}, async () => { await type(8); await set({}, { doing: text.long }); }],
+        "finishes at length, 8 lines typed": [short, {}, async () => { await type(8); await set(ended(text.long), { doing: text.long }); }],
+        "asks at length, 8 lines typed, refused": [parked(text.long), {}, async () => { await type(8); how.refuse = true; await page.click("button[aria-label=Send]"); await page.waitForTimeout(1200); }],
+        "doing a lot": [{}, { doing: text.long }],
+        "waits for its seat, doing a lot": [{ status: "queued" }, { doing: text.long, waiting: { code: "seat-unknown", machine: "dell", seat: "claude-sub" } }],
+        "a pause refused, doing a lot": [{}, { doing: text.long }, async () => { how.refuse = true; await page.locator("main button:has-text('Pause')").click({ timeout: 3000 }); await page.waitForTimeout(1500); }],
+        "the stop question, doing a lot": [{}, { doing: text.long }, async () => { await page.locator("main button:has-text('Stop')").click({ timeout: 3000 }); await page.waitForTimeout(400); }],
+        "the stop question, then it finishes at length": [{}, {}, async () => { await page.locator("main button:has-text('Stop')").click(); await page.waitForTimeout(700); await set(ended(text.long), { doing: text.long }); }],
+        "finishes at length": [{}, {}, () => set(ended(text.long), { doing: text.long })],
+        "fails at length": [{}, {}, () => set({ status: "failed", error: { code: "internal", message: text.long, retryable: false }, ...ends }, { doing: text.long })],
+        "a long goal": [{ ...short, goal: `${FIRST} ${fill(600)} ${LAST}` }],
+      };
+      // Every place the page can be scrolled to: is each button whole there, and what a tap hits; is each line of text to be read?
+      const look = () => page.evaluate(([FIRST, LAST]) => {
+        const region = document.querySelector(".nova-page"), bad = [];
+        const clear = (r, el) => {
+          const p = region.getBoundingClientRect();
+          if (r.top < p.top - 0.5 || r.bottom > p.bottom + 0.5) return false;
+          return [[0.5, 0.5], [0.05, 0.1], [0.95, 0.9], [0.05, 0.9], [0.95, 0.1]].every(([x, y]) => el.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)));
+        };
+        const was = region.scrollTop;
+        const ever = (rect, el) => { for (let y = 0; ; y += 8) { region.scrollTop = y; if (clear(rect(), el)) return true; if (y > region.scrollHeight) return false; } };
+        for (const [sel, name] of [["[id^=run-][id$=-stop]", "Stop"], ["[id^=run-][id$=-toggle]", "Pause"]]) {
+          const el = region.querySelector(sel);
+          if (el ? !ever(() => el.getBoundingClientRect(), el) : name === "Stop") bad.push(`${name} can't be reached`);
+        }
+        for (const el of region.querySelectorAll(".nova-notice button, .nova-confirm button")) if (!ever(() => el.getBoundingClientRect(), el)) bad.push(`${el.textContent} can't be reached`);
+        const lines = (words) => {
+          const out = [], w = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+          while (w.nextNode()) { const i = w.currentNode.data.indexOf(words); if (i >= 0) out.push([w.currentNode, i]); }
+          return out;
+        };
+        const whole = [...lines(FIRST), ...lines(LAST)].length > 0;
+        for (const words of whole ? [FIRST, LAST] : []) {
+          const seen = lines(words).some(([n, i]) => { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + words.length); return ever(() => r.getClientRects()[0], n.parentElement); });
+          if (!seen) bad.push(`"${words}" can't be read`);
+        }
+        region.scrollTop = was;
+        if (region.clientHeight < 64) bad.push(`the page has ${region.clientHeight}px`);
+        return bad;
+      }, [FIRST, LAST]);
+      // A page opened on a run that asks: its question, or the button to it, is in view.
+      const asked = () => page.evaluate(() => {
+        const p = document.querySelector(".nova-page").getBoundingClientRect();
+        const within = (r) => r && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
+        const q = document.querySelector("section[aria-label='It asks'] p");
+        const line = q && (() => { const r = document.createRange(); r.selectNodeContents(q); return r.getClientRects()[0]; })();
+        const b = [...document.querySelectorAll(".nova-page button")].find((x) => x.textContent === "Read the question");
+        return within(line) ? "ok" : b && within(b.getBoundingClientRect()) ? "button" : "no";
+      });
+      for (const [w, h] of [...sizes, [390, 664], [375, 667], [390, 420], [360, 360]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, [start, view, flow]] of Object.entries(cases)) {
+          await show(start, view);
+          await open(`#activity/${id}`);
+          const bad = [];
+          try {
+            if (start.status === "parked" && name !== "a long goal") {
+              const q = await asked();
+              if (q === "no") bad.push("the question is not in view");
+              if (q === "button") {
+                await page.click("text=Read the question");
+                await page.waitForTimeout(200);
+                const top = await page.evaluate(() => { const p = document.querySelector(".nova-page").getBoundingClientRect(), r = document.querySelector("section[aria-label='It asks']").getBoundingClientRect(); return r.top >= p.top - 0.5 && r.top < p.bottom - 24; });
+                if (!top) bad.push("Read the question does not show it");
+                await page.evaluate(() => { document.querySelector(".nova-page").scrollTop = 0; });
+              }
+            }
+            await flow?.();
+            bad.push(...(await look()));
+          } catch (e) {
+            bad.push(String(e).split("\n")[0]);
+          }
+          if (bad.length > 0) result.activityFailures++;
+          result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} reach: ${name}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
+          await forget();
         }
       }
     }

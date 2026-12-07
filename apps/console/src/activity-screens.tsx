@@ -130,7 +130,7 @@ const rowFacts = (v: RunView, seat: SeatName, nested = false) => [spend(v), nest
 
 // ---------------------------------------------------------------- The list
 
-export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismiss, onRetry, now = new Date() }: ActivityProps) {
+export function ActivityView({ state, tooOld, seats, onOpen, onControl, onRetry, now = new Date() }: ActivityProps) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [shown, setShown] = useState(FINISHED_PAGE);
   const views = state.views ?? [];
@@ -145,6 +145,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const resort = () => {
     places.current = null;
+    if (!asking) setConfirming(null);
     rerender();
   };
   useEffect(() => {
@@ -160,16 +161,20 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     };
   }, []);
   const hands = useHands();
-  const due = since.current !== null && state.views !== null && !stale && state.askedAt >= since.current;
-  const sorting = due && confirming === null && hands.still();
   const asHeld = holdPlaces(views, places.current);
+  const due = since.current !== null && state.views !== null && !stale && state.askedAt >= since.current;
+  // A stop question whose run can't be stopped any more stays, saying so, until it is closed or the rows are sorted.
+  const stoppable = (id: string) => !asHeld.gone.has(id) && views.some((v) => v.run.id === id && allowedActions(v.run).includes("stop"));
+  const asking = confirming !== null && stoppable(confirming);
+  const sorting = due && !asking && hands.still();
   const held = sorting && asHeld.moved ? holdPlaces(views, null) : asHeld;
   useLayoutEffect(() => {
     // Too old to be current: the device slept.
     if (tooOld) since.current ??= 0;
     if (sorting) {
       since.current = null;
-      if (asHeld.moved && places.current) hands.moved();
+      if (confirming !== null) setConfirming(null);
+      if (places.current && (asHeld.moved || confirming !== null)) hands.moved();
     }
     // Nothing is held before there is a list to look at.
     places.current = state.views !== null && held.places.order.size > 0 ? held.places : null;
@@ -180,16 +185,12 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     return () => clearInterval(t);
   }, [due, sorting]);
 
-  // A stop question whose run can't be stopped any more is over: it does not come back.
-  const stoppable = confirming !== null && !held.gone.has(confirming) && views.some((v) => v.run.id === confirming && allowedActions(v.run).includes("stop"));
-  useEffect(() => {
-    if (confirming !== null && !stoppable) setConfirming(null);
-  }, [confirming, stoppable]);
-
   const lost = useLostFocus((id) => focusActivity(id));
 
   const other = instead(state, onRetry);
-  const meta = noRuntime(state.problem) ? "Not on this hub" : state.views === null ? (state.problem ? "Couldn't load" : "Asking the hub") : stale ? capital(staleMeta(state, now)) : summary(views);
+  /** Pauses, resumes and stops that were refused or lost. */
+  const failed = views.filter((v) => state.notes.has(v.run.id) && !state.ops.has(v.run.id)).length;
+  const meta = noRuntime(state.problem) ? "Not on this hub" : state.views === null ? (state.problem ? "Couldn't load" : "Asking the hub") : stale ? capital(staleMeta(state, now)) : `${failed > 0 ? `${failed} didn't work · ` : ""}${summary(views)}`;
   const sort = held.moved ? <Button variant="quiet" icon={ArrowDownUp} onClick={resort}>{held.groups.added.length > 0 ? "Show new" : "Sort"}</Button> : undefined;
   const header = <Header oneLine actions={stale && state.views !== null && held.places.order.size > 0 ? <RetryButton onRetry={onRetry} /> : sort} mark={<Orb state={offline ? "offline" : !stale && views.some((v) => v.run.status === "running") ? "working" : "idle"} />} title="Activity" meta={<span role="status">{meta}</span>} />;
   if (other) {
@@ -225,7 +226,8 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     const toggle = allowed.find((a) => a !== "stop");
     const room = held.places.room.get(run.id)!;
     const liveChildren = views.filter((c) => c.run.parentRunId === run.id && !isFinished(c.run)).length;
-    const line = gone ? "No longer on the hub" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : stale && run.status === "running" ? `Last known: ${rowLine(words)}` : rowLine(words);
+    // A refusal is said in the row's own line, so no row moves; its page has the rest.
+    const line = gone ? "No longer on the hub" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : `${note ? `${noteWords(note, run)} ` : ""}${stale && run.status === "running" ? "Last known: " : ""}${rowLine(words)}`;
     const toStop = () => {
       const stop = document.getElementById(controlId(run.id, "stop"));
       if (stop) stop.focus({ preventScroll: true });
@@ -234,12 +236,11 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
     const button = (action: RunAction, onClick: () => void) => (
       <Button id={controlId(run.id, action === "stop" ? "stop" : "toggle")} variant="quiet" icon={ICON[action]} label={`${actionWords(run, action)}: ${shorten(run.goal)}`} {...lost(run.id)} unavailable={op !== undefined || stale !== null} onClick={onClick} />
     );
-    const confirmingThis = confirming === run.id && stoppable;
     return {
       id: run.id,
       title: run.goal,
       href: `#activity/${encodeURIComponent(run.id)}`,
-      status: gone || (stale && !isFinished(run)) ? "off" : words.status,
+      status: note && !op && !gone ? "down" : gone || (stale && !isFinished(run)) ? "off" : words.status,
       line,
       // Why it waits, or what it asks, may take two lines; only a running run's words keep changing.
       wrapLine: room.wrap,
@@ -255,7 +256,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
             ),
           }
         : {}),
-      ...(confirmingThis
+      ...(confirming === run.id
         ? {
             below: (
               <ConfirmBar
@@ -265,6 +266,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
                 onKeep={() => setConfirming(null)}
                 returnFocus={toStop}
                 unavailable={op !== undefined || stale !== null}
+                ended={asking ? undefined : `“${shorten(run.goal)}” ended. Nothing to stop.`}
                 onConfirm={() => {
                   setConfirming(null);
                   void onControl(run.id, "stop");
@@ -272,9 +274,7 @@ export function ActivityView({ state, tooOld, seats, onOpen, onControl, onDismis
               />
             ),
           }
-        : note
-          ? { below: <NoteNotice note={note} run={run} onDismiss={() => onDismiss(run.id)} /> }
-          : {}),
+        : {}),
       children: children.map((c) => row(c, [], true)),
     };
   };
@@ -372,9 +372,8 @@ function useLostFocus(to: (id: string) => void): (id: string) => { onFocus: (e: 
 
 // ---------------------------------------------------------------- One run
 
-/** How much of a question or a result the dock shows; the page has the rest at its end. */
-const DOCK_CHARS = 240;
-const WHOLE = "run-said";
+/** The run's question (or result), at its page's end. */
+const QUESTION = "run-question";
 
 export interface RunPageProps extends ActivityProps {
   id: string;
@@ -425,12 +424,14 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
     if (parked) setAnswered(false);
   }, [parked]);
   const stoppable = v !== undefined && allowedActions(v.run).includes("stop");
-  useEffect(() => {
-    if (!stoppable) setConfirming(false);
-  }, [stoppable]);
 
   const toStop = () => document.getElementById(controlId(id, "stop"))?.focus({ preventScroll: true });
   const lost = useLostFocus(toStop);
+  const toQuestion = () => {
+    const el = document.getElementById(QUESTION);
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "start" });
+  };
 
   const other = instead(state, onRetry);
   if (other || !v || !words) {
@@ -498,20 +499,22 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
     };
   };
 
-  // Always the same rows, so none moves as the run changes.
+  // Short, and always the same rows, so none moves as the run changes.
   const facts: Fact[] = [
-    { label: finished ? "Took" : "Time so far", value: <Elapsed view={v} fetchedAt={state.fetchedAt} frozen={frozen} /> },
+    { label: finished ? "Took" : "Time so far", value: <><Elapsed view={v} fetchedAt={state.fetchedAt} frozen={frozen} />{run.finishedAt ? `, ended ${clock(run.finishedAt, now)}` : ""}</> },
     { label: "Spent", value: spend(v) },
-    { label: "Machine", value: run.machine ?? "Not chosen" },
-    { label: "Seat", value: run.seat ? seat(run.seat) : "None" },
-    { label: "Kind", value: run.kind === "subagent" && !parent ? "A subagent of a run that isn't listed here" : (kindWords[run.kind] ?? run.kind) },
-    ...(run.kind === "subagent" ? [] : [{ label: "Started by", value: startedByWords[run.spawnedBy.kind] ?? run.spawnedBy.kind }]),
-    { label: "Started", value: clock(run.createdAt, now) },
-    { label: "Ended", value: run.finishedAt ? clock(run.finishedAt, now) : "Not yet" },
-    { label: "Namespace", value: run.namespace },
+    { label: "Runs on", value: [run.machine ?? "Not chosen yet", run.seat ? seat(run.seat) : ""].filter(Boolean).join(" · ") },
+    {
+      label: "Started",
+      value: [
+        `${clock(run.createdAt, now)}${run.kind === "subagent" ? "" : ` by ${(startedByWords[run.spawnedBy.kind] ?? run.spawnedBy.kind).replace(/^A/, "a")}`}`,
+        run.kind === "subagent" && !parent ? "A subagent of a run that isn't listed here" : (kindWords[run.kind] ?? run.kind),
+        run.namespace,
+      ].join(" · "),
+    },
   ];
 
-  // How it is with the run now: in the dock, with all else that comes and goes.
+  // How it is with the run now: last on the page, with all else that comes and goes, so nothing moves.
   const lately: Fact[] =
     parked || finished
       ? []
@@ -525,42 +528,12 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
       : finished && words.doing
         ? { title: run.status === "succeeded" ? "Result" : run.status === "failed" ? "Why it ended" : "How it ended", text: sentence(words.doing) }
         : null;
-  const whole = said && said.text.length > DOCK_CHARS ? said : null;
-  const dock = [
-    ...notices,
-    said ? (
-      <Section key="said" title={said.title}>
-        <Prose lead={parked}>{whole ? `${whole.text.slice(0, DOCK_CHARS).trimEnd()}…` : said.text}</Prose>
-        {whole ? (
-          <Actions>
-            <Button onClick={() => document.getElementById(WHOLE)?.scrollIntoView()}>Read it all</Button>
-          </Actions>
-        ) : null}
-      </Section>
-    ) : lately.length > 0 ? (
-      <Facts key="now" items={lately} />
-    ) : null,
-    confirming && stoppable ? (
-      <ConfirmBar
-        key="stop"
-        unavailable={op !== undefined || frozen}
-        question={stopQuestion("this run", liveChildren)}
-        confirmLabel="Stop for good"
-        keepLabel="Keep it going"
-        onKeep={() => setConfirming(false)}
-        returnFocus={toStop}
-        onConfirm={() => {
-          setConfirming(false);
-          void onControl(id, "stop");
-        }}
-      />
-    ) : null,
-  ].filter((x) => x !== null);
 
   return (
     <>
       {header}
-      <Page width="reading" dock={dock}>
+      <Page width="reading">
+        <Prose lead>{run.goal}</Prose>
         {live.current ? (
           <Actions>
             <Button id={controlId(id, "stop")} icon={CircleStop} unavailable={op !== undefined || frozen || !stoppable} onClick={() => setConfirming(true)}>
@@ -571,12 +544,25 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
                 {actionWords(run, toggle)}
               </Button>
             ) : null}
+            {parked && said ? <Button onClick={toQuestion}>Read the question</Button> : null}
           </Actions>
         ) : null}
-        <Prose lead>{run.goal}</Prose>
-        <Section title="Details">
-          <Facts items={facts} />
-        </Section>
+        {confirming ? (
+          <ConfirmBar
+            unavailable={op !== undefined || frozen}
+            question={stopQuestion("this run", liveChildren)}
+            ended={stoppable ? undefined : "This run ended. Nothing to stop."}
+            confirmLabel="Stop for good"
+            keepLabel="Keep it going"
+            onKeep={() => setConfirming(false)}
+            returnFocus={toStop}
+            onConfirm={() => {
+              setConfirming(false);
+              void onControl(id, "stop");
+            }}
+          />
+        ) : null}
+        <Facts compact items={facts} />
         {parent ? (
           <Section title="Part of">
             <ActivityList label="Part of" items={[plainRow(parent)]} onOpen={onOpen} />
@@ -587,11 +573,14 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
             <ActivityList label="Its subagents" items={children.map(plainRow)} onOpen={onOpen} />
           </Section>
         ) : null}
-        {whole ? (
-          <Section id={WHOLE} title={whole.title}>
-            <Prose>{whole.text}</Prose>
+        {said ? (
+          <Section id={QUESTION} title={said.title}>
+            <Prose lead={parked}>{said.text}</Prose>
           </Section>
+        ) : lately.length > 0 ? (
+          <Facts items={lately} />
         ) : null}
+        {notices}
       </Page>
       {composer ? (
         <Composer

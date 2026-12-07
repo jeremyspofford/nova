@@ -154,18 +154,19 @@ spent, with pause, resume, stop and answer. Reference: Things 3.
   35 s without the hub) sorts with the first list asked for since: not while a
   finger is down, or within half a second of the last touch, key or scroll, or
   with a stop question open; and for half a second after the rows moved, a tap
-  on one does nothing. What can still move: the
-  stop question and a refusal open under their own row, and on a phone a row's
-  line may take a second line, so the rows below shift by that much. The view
-  never scrolls or moves the focus by itself.
-- **A run's page holds still**: the controls come first, then what never
-  changes place. All that comes and goes (the question, what it is doing,
-  notices, the stop question) is in a dock at the page's foot, or in a short
-  window right under the controls.
+  on one does nothing. A stop question opens under its row and goes only when
+  the owner closes it: if the run ends first it says so and can't be confirmed.
+  A refusal takes the row's own line; the run's page says it in full. On a phone
+  a row's line may take a second line, so the rows below shift by that much. The
+  view never scrolls or moves the focus by itself.
+- **A run's page holds still**: the goal, Stop and Pause, and a few short facts come
+  first. All that comes and goes by itself (subagents, then the question, the
+  result or what it is doing, then notices) is last, in full, in the page's one
+  scroll region. While it asks, "Read the question" beside Stop goes to it.
 - **Pause, resume, stop**: only what the run's state allows. Stop asks first,
   in place, and says how many subagents stop with it. When the answer is lost,
   "not confirmed yet" until the hub's list says what happened. A refusal
-  (403: only the owner) is said under the run.
+  (403: only the owner) is said on the run's row and page.
 - **Answering**: the text leaves the field only once the hub has accepted it.
   Refused: "Not sent". Lost: "Not confirmed", and every list after that is
   checked until the run has moved on; the console then says it most likely has

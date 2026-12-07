@@ -9,6 +9,8 @@ export interface ConfirmBarProps {
   /** The way out: "Keep it going". */
   keepLabel: string;
   onConfirm: () => void;
+  /** There is nothing left to confirm: what to say instead, no longer than the question. It stays, the same size, until the owner closes it: nothing moves under a finger. */
+  ended?: string | undefined;
   /** It can't be confirmed for now (the hub is away): the question stays, so nothing moves. */
   unavailable?: boolean;
   onKeep: () => void;
@@ -16,12 +18,22 @@ export interface ConfirmBarProps {
   returnFocus: () => void;
 }
 
+/** `instead` takes the place of `now`, at the size of `now`. */
+function Words({ now, instead }: { now: string; instead: string | undefined }) {
+  return (
+    <span className="nova-confirm-words">
+      <span aria-hidden={instead !== undefined || undefined}>{now}</span>
+      {instead !== undefined ? <span>{instead}</span> : null}
+    </span>
+  );
+}
+
 /**
  * A question asked in place before something that can't be undone; never a
  * dialog over the content. It takes keyboard focus on the way out (Keep), so
  * pressing Enter twice never confirms, and Escape keeps.
  */
-export function ConfirmBar({ question, confirmLabel, keepLabel, onConfirm, onKeep, returnFocus, unavailable = false }: ConfirmBarProps) {
+export function ConfirmBar({ question, confirmLabel, keepLabel, onConfirm, onKeep, returnFocus, ended, unavailable = false }: ConfirmBarProps) {
   const id = useId();
   const keep = useRef<HTMLButtonElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -49,14 +61,14 @@ export function ConfirmBar({ question, confirmLabel, keepLabel, onConfirm, onKee
       }}
     >
       <p id={id} className="nova-confirm-question">
-        {question}
+        <Words now={question} instead={ended} />
       </p>
       <div className="nova-actions">
-        <Button variant="critical" unavailable={unavailable} onClick={onConfirm}>
+        <Button variant="critical" unavailable={unavailable || ended !== undefined} onClick={onConfirm}>
           {confirmLabel}
         </Button>
         <Button ref={keep} aria-describedby={id} onClick={onKeep}>
-          {keepLabel}
+          <Words now={keepLabel} instead={ended === undefined ? undefined : "Close"} />
         </Button>
       </div>
     </div>

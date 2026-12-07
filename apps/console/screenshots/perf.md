@@ -512,12 +512,12 @@ and, with real words from the fake CLI ($FAKE_CLAUDE_REPLY): chat-reply-cut,
 chat-replying-elsewhere, chat-delete-refused, chat-delete-unsure. New:
 chat-failed-ready, a message sent while the seat was busy, the seat free again.
 
-## Activity (2026-12-06, after review 2)
+## Activity (2026-12-06, after review 3)
 
 All gates on the production build in headed Chromium, against real hubs.
 Gates 1-7 (chat): 229 ok, 0 failed, with a paired novad stopped (no seat
-connected); CLS 0 and INP 16 ms. Gates 8-10, against an agent runtime with
-scripted workers: 166 ok, 0 failed.
+connected); CLS 0 and INP 16 ms. Gates 8-11, against an agent runtime with
+scripted workers: 438 ok, 0 failed.
 - 8 layout: six views at ten sizes, 1440x1200 to 568x320: at most one scroll
   region, nothing past the edge, the answer field whole. 44px targets wherever
   the phone layout shows. A phone on its side (844x390) gets the desktop
@@ -533,9 +533,14 @@ scripted workers: 166 ok, 0 failed.
   1440x900 and 568x320. The run asks (also at its usage limit, also at
   length), is answered here or elsewhere, asks something else, finishes, fails,
   is paused, preempted, refused a pause, waits for its seat, is stopped with
-  the stop question open; the hub goes away. CLS at most 0.065 on an upright
-  phone, 0.003 on desktop, 0.072 at 568x320, and Stop keeps its place.
-  Before review 2, up to 0.547 on a phone.
+  the stop question open; the hub goes away. CLS 0 in every case, and Stop
+  keeps its place. Before review 2, up to 0.547 on a phone.
+- 10, the list: a stop question whose run ends, and a pause refused late, move
+  no row.
+- 11 reach: 19 cases of a run's page (long questions, progress, results, drafts
+  and refusals) at 14 sizes, two of them as small as with a keyboard open: Stop
+  and Pause can be brought whole into view, and the first and last lines of the
+  text read. With review 2's dock, 82 of the 266 failed.
 - The event stream stayed open through 75 quiet seconds (the hub's
   keep-alives), against the client's 50 s limit. Dev build, before review 1.
 

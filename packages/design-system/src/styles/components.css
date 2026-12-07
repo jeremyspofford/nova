@@ -655,6 +655,8 @@ html, body {
 .nova-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .nova-fact { grid-template-columns: minmax(0, 1fr); gap: var(--nova-space-0-5); }
+  /* The label beside its value here too: a few short facts before what matters. */
+  .nova-facts[data-compact] .nova-fact { grid-template-columns: 104px minmax(0, 1fr); gap: var(--nova-space-2); padding: var(--nova-space-1) 0; }
   .nova-field-input { font-size: var(--nova-text-lg-size); }
 }
 
@@ -690,33 +692,8 @@ html, body {
 /* Notices about a page: compact cards at its top, part of its one scroll region. */
 .nova-page-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 
-/* Focus never lands on something under the dock. */
-.nova-page[data-dock] :is(a, button):not(.nova-page-dock *) { scroll-margin-bottom: 40cqh; }
-.nova-page[data-dock] { scrollbar-gutter: stable; }
-.nova-page[data-dock] > .nova-page-column { padding-bottom: 0; }
-.nova-page-dock {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--nova-space-3);
-  padding: var(--nova-space-3) 0 var(--nova-space-4);
-  border-top: 1px solid var(--nova-color-border);
-  background: var(--nova-color-canvas);
-}
-.nova-page-dock:empty { display: none; }
-.nova-page-dock .nova-section-title { margin-bottom: var(--nova-space-1); }
-/* The main area (its container) has no room for it. */
-@container (max-height: 540px) {
-  .nova-page[data-dock] > .nova-page-column { padding-bottom: var(--nova-space-8); }
-  .nova-page[data-dock] > .nova-page-column > * { order: 2; }
-  .nova-page[data-dock] > .nova-page-column > :first-child { order: 0; }
-  /* A question about the page stays at its foot, after the rest: the text doesn't move when it goes. */
-  .nova-page[data-dock] > .nova-page-column > .nova-page-dock { display: contents; }
-  .nova-page[data-dock] .nova-page-dock > * { order: 1; }
-  .nova-page[data-dock] .nova-page-dock > :is(.nova-section, .nova-facts) { min-height: calc(2 * var(--nova-space-12)); }
-  .nova-page[data-dock] .nova-page-dock > .nova-confirm { order: 3; position: sticky; bottom: var(--nova-space-2); background: var(--nova-color-canvas); }
-}
+/* A scrollbar that comes or goes as a page grows moves nothing. */
+.nova-page:has(> [data-width="reading"]) { scrollbar-gutter: stable; }
 
 .nova-prose { margin: 0; max-width: var(--nova-layout-reading-width); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nova-prose[data-lead] { font-size: var(--nova-text-lg-size); line-height: var(--nova-text-lg-line); }
@@ -735,6 +712,10 @@ html, body {
   border-radius: var(--nova-radius-lg);
 }
 .nova-confirm-question { flex: 1 1 240px; margin: 0; overflow-wrap: anywhere; }
+/* Two texts in one place: what it says changes, its size doesn't. */
+.nova-confirm-words { display: grid; }
+.nova-confirm-words > * { grid-area: 1 / 1; }
+.nova-confirm-words > [aria-hidden] { visibility: hidden; }
 
 /* ---------- ActivityList ---------- */
 
@@ -949,7 +930,7 @@ html, body {
 .nova-message-notices, .nova-state-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 .nova-state-notices { align-self: stretch; width: 100%; max-width: var(--nova-layout-reading-width); margin: var(--nova-space-6) auto 0; text-align: left; }
 .nova-state > .nova-state-notices:last-child { margin-bottom: 0; }
-.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page-notices .nova-notice, .nova-page-dock .nova-notice, .nova-activity-below .nova-notice {
+.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page-notices .nova-notice, .nova-activity-below .nova-notice {
   border: 1px solid var(--nova-color-border);
   border-radius: var(--nova-radius-md);
   padding: var(--nova-space-2) var(--nova-space-3);

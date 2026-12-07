@@ -107,8 +107,14 @@ async function open(hash = "#activity"): Promise<void> {
 }
 const main = () => host.querySelector(".nova-main")!;
 const text = () => main().textContent ?? "";
+/** Its words, less what is hidden from everyone but the layout. */
+const said = (el: Element) => {
+  const copy = el.cloneNode(true) as Element;
+  copy.querySelectorAll("span[aria-hidden]").forEach((e) => e.remove());
+  return copy.textContent ?? "";
+};
 const button = (name: string) =>
-  [...main().querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent ?? "").startsWith(name));
+  [...main().querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? said(b)).startsWith(name));
 const click = async (name: string) => {
   await act(async () => button(name)!.click());
   await pass(1);
@@ -296,6 +302,8 @@ describe("pause, resume, stop", () => {
     await click("Pause");
     expect(text()).toContain("Not paused: only Nova's owner can");
     expect(text()).toContain("Running");
+    expect(text()).toContain("1 didn't work");
+    await act(async () => main().querySelector<HTMLElement>(".nova-activity-link")!.click());
     await click("Dismiss");
     expect(text()).not.toContain("Not paused");
   });
@@ -976,14 +984,14 @@ describe("the run page holds still (review 2, B2)", () => {
   const column = () => [...main().querySelector(".nova-page-column")!.children];
   const controls = () => column().findIndex((e) => e.contains(document.getElementById(`run-${id}-stop`)));
   const before = (words: string) => {
-    const at = column().findIndex((e) => e.textContent!.includes("Details"));
+    const at = column().findIndex((e) => e.matches(".nova-facts"));
     return column().slice(0, at + 1).some((e) => e.textContent!.includes(words));
   };
-  const facts = () => [...main().querySelector('section[aria-label="Details"]')!.querySelectorAll("dt")].map((e) => e.textContent);
+  const facts = () => [...main().querySelector(".nova-facts")!.querySelectorAll("dt")].map((e) => e.textContent);
   it("controls first; what comes and goes is after everything else", async () => {
     hub.runs = [runView(id, { progress: "counted 1 of 4" })];
     await open(`#activity/${id}`);
-    expect(controls()).toBe(0);
+    expect(controls()).toBe(1);
     const stop = document.getElementById(`run-${id}-stop`)!;
     expect(stop.previousElementSibling).toBeNull();
     const kept = facts().slice(1);
@@ -1002,7 +1010,7 @@ describe("the run page holds still (review 2, B2)", () => {
     }
     expect(text()).toContain("It went well");
   });
-  it("a refusal and the stop question too", async () => {
+  it("a refusal too", async () => {
     hub.runs = [runView(id)];
     hub.onAction = () => {
       throw new HubRequestError(err(403, "permission-denied"));
@@ -1011,10 +1019,6 @@ describe("the run page holds still (review 2, B2)", () => {
     await click("Pause");
     expect(text()).toContain("Not paused");
     expect(before("Not paused")).toBe(false);
-    await click("Stop");
-    expect(text()).toContain("can't be undone");
-    expect(before("can't be undone")).toBe(false);
-    expect(controls()).toBe(0);
   });
   it("a finished run opened has no controls", async () => {
     hub.runs = [runView(id, { status: "succeeded", summary: "7 files", finishedAt: LATER })];
@@ -1026,7 +1030,9 @@ describe("the run page holds still (review 2, B2)", () => {
     hub.runs = [parked(id, { parkedQuestion: long })];
     await open(`#activity/${id}`);
     expect(text()).toContain("The end.");
-    expect(button("Read it all")).toBeDefined();
+    expect(column().at(-1)!.textContent).toContain("The end.");
+    await click("Read the question");
+    expect(document.activeElement?.textContent).toContain("The end.");
   });
 });
 
@@ -1066,7 +1072,12 @@ describe("review 2, N1-N5", () => {
     await click("Stop");
     cancel();
     await pass(POLL_MS + 10);
-    expect(button("Stop for good")).toBeUndefined();
+    expect(text()).toContain("Nothing to stop");
+    expect(document.activeElement).toBe(button("Close"));
+    await click("Stop for good");
+    expect(hub.posts).toEqual([]);
+    await click("Close");
+    await pass(10);
     expect(document.activeElement?.id).toBe(`run-${id}-stop`);
   });
   it("N2: the list likewise", async () => {
@@ -1075,6 +1086,9 @@ describe("review 2, N1-N5", () => {
     await click("Stop");
     cancel();
     await pass(POLL_MS + 10);
+    expect(document.activeElement).toBe(button("Close"));
+    await click("Close");
+    await pass(10);
     expect(document.activeElement?.id).toBe(`nova-activity-${id}`);
   });
   it("N3: the second tap of a double tap on Pause does not resume", async () => {
@@ -1112,5 +1126,43 @@ describe("review 2, N1-N5", () => {
     await pass(300);
     expect(field()!.value).toBe("No, four.");
     expect(feedback()).toBeNull();
+  });
+});
+
+describe("review 3: nothing in the list moves by itself", () => {
+  const below = () => main().querySelectorAll(".nova-activity-below, .nova-notice").length;
+  it("N1: a stop question whose run ends stays, harmless, until it is closed", async () => {
+    hub.runs = [runView(id)];
+    await open();
+    await click("Stop");
+    hub.change(id, { status: "succeeded", finishedAt: LATER });
+    await pass(POLL_MS + 10);
+    expect(below()).toBe(1);
+    expect(main().querySelector(".nova-confirm-question")!.textContent).toContain("can't be undone");
+    expect(text()).toContain("Nothing to stop");
+    await click("Stop for good");
+    expect(hub.posts).toEqual([]);
+    await click("Close");
+    expect(below()).toBe(0);
+  });
+  it("N1: one that ended does not keep the list from sorting on return", async () => {
+    hub.runs = [runView(id)];
+    await open();
+    await click("Stop");
+    hub.change(id, { status: "succeeded", finishedAt: LATER });
+    await pass(POLL_MS + 10);
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    await pass(2_000);
+    expect(below()).toBe(0);
+  });
+  it("N2: a refusal adds nothing to the list", async () => {
+    hub.runs = [runView(id)];
+    hub.onAction = () => {
+      throw new HubRequestError(err(403, "permission-denied"));
+    };
+    await open();
+    await click("Pause");
+    expect(main().querySelector(".nova-activity-line")!.textContent).toContain("Not paused");
+    expect(below()).toBe(0);
   });
 });

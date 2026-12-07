@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (Activity, review 2 fixed)
+Updated: 2026-12-06 (Activity, review 3 fixed)
 
 Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #8 (e1c9a1b).
 
@@ -199,9 +199,11 @@ Review 1 (PR #30): B1-B4, N1-N6 and N8 fixed, each with a test that failed
 first. N7 (an event stream per tab) and N9 (one malformed run fails the list)
 are the coordinator's to file.
 Review 2: B1 (coming back sorts), B2 (the run page holds still: controls first, a
-dock for the rest), N1, N2, N3, N5 fixed. N4 left: no field of the run changes only on parking.
+dock for the rest; replaced in review 3), N1, N2, N3, N5 fixed. N4 left: no field of the run changes only on parking.
 
-origin/main e1c9a1b (#8, #26) merged in. Next: a fresh review.
+origin/main e1c9a1b (#8, #26) merged in.
+Review 3: B1 (the dock is gone: what comes and goes is last on the run's page, in full),
+N1, N2 (no row of the list moves by itself), N3 fixed. Next: a fresh review.
 
 Owner questions (defaults in code):
 - "Keep paused" on a run Nova paused itself turns it into an owner pause.
@@ -724,7 +726,7 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 - #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8): MERGED.
 - #8 (e1c9a1b), #26 (051f06c): MERGED.
-- #30 phase1/activity -> main. Activity view; review 2 fixed, ready for review 3.
+- #30 phase1/activity -> main. Activity view; review 3 fixed, ready for review 4.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next
