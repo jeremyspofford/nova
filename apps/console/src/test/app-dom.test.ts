@@ -10,7 +10,7 @@ import { App } from "../App.tsx";
 import { HubRequestError } from "../api.ts";
 import type { HubClient } from "../api.ts";
 import type { TokenStore } from "../auth.ts";
-import { seats, session } from "./fixtures.ts";
+import { noRuns, seats, session } from "./fixtures.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -34,6 +34,7 @@ it("signing in again clears the stale Not sent line, and keeps the text", async 
   let token: string | null = "old";
   const tokens: TokenStore = { get: () => token, set: (t) => void (token = t), clear: () => void (token = null) };
   const client: HubClient = {
+    ...noRuns,
     health: async () => ({ status: "healthy", version: "test" }),
     checkToken: async () => {},
     seats: async () => ({ seats, defaultSeat: "claude-sub", pick: null }),

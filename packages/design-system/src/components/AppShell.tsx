@@ -5,6 +5,8 @@ export interface Destination {
   id: string;
   label: string;
   icon: LucideIcon;
+  /** A small count of things waiting for the owner there; its label says what: "2 need your answer". */
+  badge?: { count: number; label: string };
 }
 
 export interface AppShellProps {
@@ -41,6 +43,11 @@ export function AppShell({ destinations, active, onNavigate, sidebar, footer, ch
       >
         <Icon size={where === "side" ? 16 : 22} strokeWidth={1.75} aria-hidden="true" />
         <span>{d.label}</span>
+        {d.badge && d.badge.count > 0 ? (
+          <span className="nova-badge" role="img" aria-label={d.badge.label}>
+            {d.badge.count > 99 ? "99+" : d.badge.count}
+          </span>
+        ) : null}
       </a>
     );
   };

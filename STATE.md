@@ -2,7 +2,7 @@
 
 Updated: 2026-12-06 (LLM gateway)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f).
 
 ## Current milestone: the LLM gateway (issue #14)
 
@@ -65,7 +65,7 @@ Next for Track A: LLM gateway (in review), then the PWA (item 3a) and restic; Ac
 - Build the restic adapter (#25, now Track A), wire it, re-run the e2e on it.
 - Owner decision items D1-D6 (design note).
 
-## Console follow-ups (#33 MERGED b07090c)
+## Merged milestone: console follow-ups (#33 MERGED b07090c)
 
 Console follow-ups, issue #32, items 1-4, 6-8 and 10. Branch
 `phase1/console-followups`, worktree `.worktrees/p1-10-console-followups`.
@@ -78,7 +78,7 @@ Console follow-ups, issue #32, items 1-4, 6-8 and 10. Branch
 - 4: "Reply deleted" (an empty marker by message id). 6: local times.
 - 7: focus stays on Start. 8: no hidden seat's model or id in failures.
 - 10: screenshots retaken with real words.
-Next: review, then merge. Left in #32: 5 (touch sizes) and 9.
+Left in #32: 5 (touch sizes) and 9.
 
 ## Merged milestone: the console (#8 MERGED e1c9a1b)
 
@@ -259,6 +259,38 @@ Review 1 (2026-12-06), all findings fixed:
    emptied, because the text is the saved message shown above ("Saved ·
    nothing answered"); keeping it in the field too would invite a duplicate.
    Every refusal before storing keeps the text in the field.
+
+## Activity view (Phase 1 item 4, rest): branch `phase1/activity`, PR #30, base `main`
+
+Worktree `.worktrees/p1-9-activity`. Built: console Activity list and run page
+(`apps/console/README.md` "Activity"), design-system ActivityList, ConfirmBar,
+Prose, Actions, navigation badge. No hub or contract change. Screenshots and
+gates: `apps/console/screenshots/` (`activity-*`, `run-*`), `perf.md` "Activity".
+
+Review 1 (PR #30): B1-B4, N1-N6 and N8 fixed, each with a test that failed
+first. N7 (an event stream per tab) and N9 (one malformed run fails the list)
+are the coordinator's to file.
+Review 2: B1 (coming back sorts), B2 (the run page holds still: controls first, a
+dock for the rest; replaced in review 3), N1, N2, N3, N5 fixed. N4 left: no field of the run changes only on parking.
+
+origin/main e1c9a1b (#8, #26) merged in.
+Review 3: B1 (the dock is gone: what comes and goes is last on the run's page, in full),
+N1, N2 (no row of the list moves by itself), N3 fixed.
+Review 4: B1 (a failed or unknown action is said in the run page's header), N1, N2, N3, N5
+fixed; N4 (the answer POST repeated by Chromium) is the coordinator's to file. origin/main
+aebe955 (#33, #27, #29) merged in. Next: a fresh review.
+
+Owner questions (defaults in code):
+- "Keep paused" on a run Nova paused itself turns it into an owner pause.
+- A coordinator's whole family moves to "Needs your answer" when one subagent asks.
+- Rows hold their place while the list is open, with Sort in the header
+  (re-sorting live measured CLS 0.35 on a phone).
+- Finished shows 10 runs, then "Show older".
+- Spec 13's "2-3 variants, owner picks" was not done for this screen.
+- The answer route takes no question id. The console ties typed text to the
+  question, but a question that changes while the answer is on its way is still
+  answered. Proposed: an optional `expected` marker on the answer route; the hub
+  answers 409 when it does not match.
 
 ## Merged: backup/restore (#26, 051f06c)
 
@@ -594,6 +626,10 @@ review fixes) follows "Merged to main".
   novad into chat; `ports/seat-driver.port`, `schemas/seat-drive`).
 - #23 phase1/seat-driving-hardening — 25578e8 (review 2 of #22: reads
   outside the project blocked, usage-limit marks from the bound machine only).
+- #26 phase1/backup-restore — 051f06c (backup/restore flow and its proof; `ports/backup.port`).
+- #8 phase1/console — e1c9a1b (console chat UI).
+- #33 phase1/console-followups — b07090c (busy seats, lost turns, unknown while offline, deleted replies).
+- #27 phase1/recovery-page — 8fdbbaa (novad's recovery page). #29 — aebe955 (a test's time limit).
 
 ### #5 memory files: done
 
@@ -776,12 +812,13 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 ## Open PRs (stack)
 
 - #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8): MERGED.
-- #8 phase1/console -> main (main 25578e8 merged in). Console chat UI; review 3 fixed, ready for review 4.
+- #8 (e1c9a1b), #26 (051f06c), #33 (b07090c), #27 (8fdbbaa), #29 (aebe955): MERGED.
+- #30 phase1/activity -> main. Activity view; review 4 fixed, ready for review 5.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next
 
-1. Merge #8 under the spec-19 gate (CI green + clean fresh-context reviewer + screenshots).
+1. Merge #30 under the spec-19 gate (CI green + clean fresh-context reviewer + screenshots).
 2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik
    (declare `idpUnreachable` in the harness). PR #4 review fixes (2026-12-06): dev token sign-in,
    browser guards, process-group reaping, Service Manager contract suite, `exited` state.
