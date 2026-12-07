@@ -137,11 +137,11 @@ describe("hostile text", () => {
       for (const streaming of [true, false]) {
         const t = performance.now();
         const el = await show(text, streaming);
-        // Far above what it takes (tens of ms); far below what quadratic work on this much would.
-        expect(performance.now() - t).toBeLessThan(3000);
+        // Far above what it takes (tens of ms; a table of 16,000 rows, seconds in this DOM); far below what quadratic work on this much would.
+        expect(performance.now() - t).toBeLessThan(10_000);
         expect(el).not.toBeNull();
       }
-    });
+    }, 30_000);
   }
 });
 
@@ -223,6 +223,20 @@ describe("while it streams", () => {
     await show("Some words being written, and more.\n\nNext", true);
     await show("Some words being written, and more.\n\nNext.");
     expect(text.isConnected).toBe(true);
+  });
+
+  it("one very long list is not drawn again for every word, and is whole at the end", async () => {
+    const line = "- one thing\n";
+    const text = line.repeat(2000);
+    let drawn = 0;
+    let seen = 0;
+    for (let i = 12_000; i <= text.length; i += 12) {
+      const n = (await show(text.slice(0, i), true)).querySelectorAll("li").length;
+      if (n !== seen) drawn++;
+      seen = n;
+    }
+    expect(drawn).toBeLessThan(25);
+    expect((await show(text)).querySelectorAll("li")).toHaveLength(2000);
   });
 
   it("a long reply costs the same at its end as at its start", async () => {

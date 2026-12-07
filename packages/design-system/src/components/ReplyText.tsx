@@ -33,6 +33,9 @@ export const ReplyText = memo(function ReplyText({ text, streaming = false }: Re
 /** Quotes and lists inside each other, at most; deeper ones are plain text. */
 const MAX_DEPTH = 8;
 
+/** Characters in a block still being written that make it a very long one. */
+const LONG_BLOCK = 10_000;
+
 /** A reply's blocks, kept from one piece of it to the next. */
 class Blocks {
   #text = "";
@@ -41,12 +44,22 @@ class Blocks {
   #from = 0;
   /** It streamed here, so its text is kept in nodes that grow. */
   #grows = false;
+  #drawn: ReactNode[] = [];
+  #next = 0;
 
   read(text: string, streaming: boolean): ReactNode[] {
     if (!text.startsWith(this.#text)) {
       this.#settled = [];
       this.#from = 0;
-    }
+    } else if (streaming && text.length < this.#next) return this.#drawn;
+    this.#drawn = this.#read(text, streaming);
+    // One very long list or table is drawn again only once it is a good bit longer, so that all of them together cost no more than a few.
+    const last = text.length - this.#from;
+    this.#next = last > LONG_BLOCK ? text.length + last / 20 : 0;
+    return this.#drawn;
+  }
+
+  #read(text: string, streaming: boolean): ReactNode[] {
     this.#text = text;
     this.#grows ||= streaming;
     const rest = text.slice(this.#from);
