@@ -1,7 +1,7 @@
 // A minimal LLMProviderPort over an OpenAI-compatible API, used only to prove
 // the contract suite is passable and to drive the chat core end to end in
 // tests. Test-only: it is not an adapter, has no manifest, and is never wired
-// into the hub. The real adapter is adapters/llm-litellm/ (Track B).
+// into the hub. The real adapter is adapters/llm-litellm/.
 
 import {
   NovaBudgetExceededError,

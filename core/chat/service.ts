@@ -658,7 +658,7 @@ export class ChatService {
             );
             return;
           }
-          const reply = await this.#o.store.append(session, { role: "agent", text, author: { kind: "agent", id: seat.id }, seatId: seat.id, seatLocation: seat.location, usage: e.usage, inReplyTo: owner.id });
+          const reply = await this.#o.store.append(session, { role: "agent", text, author: { kind: "agent", id: seat.id }, seatId: seat.id, seatLocation: seat.location, usage: e.usage, ...(e.finishReason === "length" ? { cutShort: true as const } : {}), inReplyTo: owner.id });
           yield reply.ok ? { type: "reply", message: reply.value } : await fail(reply.error);
           return;
         }

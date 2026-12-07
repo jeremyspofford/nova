@@ -1,0 +1,64 @@
+# The LLM gateway on this machine: `npm run llm -- start` (gateway/cli.ts sets the variables).
+#
+#   hub -> 127.0.0.1:<port> -> relay -> LiteLLM        (network "inner": no way out)
+#                              relay <- LiteLLM
+#                              relay -> this machine's Ollama, chats with the listed models only
+name: nova2-llm
+
+x-locked-down: &locked-down
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  litellm:
+    <<: *locked-down
+    container_name: nova2-llm-litellm
+    image: nova2-llm-litellm:1.111.1
+    build: ./litellm
+    pull_policy: never
+    user: "${NOVA_LLM_USER:?}" # whoever owns the key file
+    networks: [inner]
+    dns: ["127.0.0.1"] # names on "inner" still resolve; nothing is asked outside
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 128
+    # No log at all: LiteLLM's error text can hold a prompt.
+    logging: { driver: none }
+    volumes:
+      - { type: bind, source: "${NOVA_LLM_DIR:?}/key", target: /run/nova/key, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${NOVA_LLM_DIR:?}/litellm.yaml", target: /run/nova/litellm.yaml, read_only: true, bind: { create_host_path: false } }
+    environment:
+      HOME: /tmp
+      LITELLM_LOG: ERROR
+      LITELLM_MODE: PRODUCTION # reads no .env file
+      LITELLM_LOCAL_MODEL_COST_MAP: "True" # fetches no price list
+      DISABLE_ADMIN_UI: "True"
+      NO_DOCS: "True"
+      NO_REDOC: "True"
+      PYTHONDONTWRITEBYTECODE: "1"
+
+  relay:
+    <<: *locked-down
+    container_name: nova2-llm-relay
+    image: nova2-llm-relay:1
+    build: ./relay
+    pull_policy: never
+    networks: [inner, edge]
+    ports: ["127.0.0.1:${NOVA_LLM_PORT:?}:4000"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 128m
+    cpus: 1
+    pids_limit: 64
+    logging: { driver: json-file, options: { max-size: 1m, max-file: "1" } }
+    command: ["-litellm", "http://litellm:4000", "-ollama", "http://host.docker.internal:${NOVA_LLM_OLLAMA_PORT:?}", "-models", "${NOVA_LLM_MODELS:?}"]
+
+networks:
+  inner:
+    name: nova2-llm-inner
+    internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated } # not even this machine is on it
+  edge:
+    name: nova2-llm-edge

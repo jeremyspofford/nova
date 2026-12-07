@@ -427,6 +427,7 @@ describe("review 1, findings 2 and 4 in the hub", () => {
   async function start(options: { providers?: (s: Seat) => LlmProviderPort | undefined; soulFile?: string; log?: (l: string) => void } = {}) {
     dataDir = mkdtempSync(join(tmpdir(), "nova-hub-r1-"));
     const raw = JSON.parse(readFileSync(join(import.meta.dirname, "../../core/hub/composition-root/hub.dev.json"), "utf8")) as Record<string, unknown>;
+    delete raw["llm"]; // tests reach no real gateway
     const config = parseHubConfig({ ...raw, listen: { host: "127.0.0.1", port: 0 }, dataDir, memory: { device: "beelink" }, ...(options.soulFile ? { chat: { soulFile: options.soulFile } } : {}) }, process.cwd());
     hub = await buildHub(config, { devAuth: true, version: "0.1.0-test", log: options.log ?? (() => {}), ...(options.providers ? { providers: options.providers } : {}) });
     await hub.listen();
@@ -434,25 +435,25 @@ describe("review 1, findings 2 and 4 in the hub", () => {
   }
 
   it("a subscription seat counts as not connected even when a provider is handed in: it is not served through the provider port", async () => {
-    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["qwen3-14b"] });
+    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["gemma4"] });
     const h = await start({ providers: () => client });
     expect(h.seats.status().map((s) => [s.seat.id, h.seats.isConnected(s.seat.id)])).toEqual([
       ["claude-sub", false],
       ["codex-sub", false],
-      ["local-qwen", true],
+      ["local-gemma", true],
     ]);
     const pick = h.seats.pick({ task: { kind: "chat" }, namespace: "personal" });
-    expect(pick.chosen?.id).toBe("local-qwen");
+    expect(pick.chosen?.id).toBe("local-gemma");
     expect(pick.reason).toContain("Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it.");
   });
 
   it("a SOUL file that cannot be read is logged with its error code only", async () => {
     const lines: string[] = [];
     const missing = join(tmpdir(), "nova-r1-no-such-dir", "SECRETNAME-SOUL.md");
-    // The dev config's local seat uses qwen3-14b: the upstream serves it, so the local-only placement check (review 2) passes.
+    // The dev config's local seat uses gemma4: the upstream serves it, so the local-only placement check (review 2) passes.
     await upstream.close();
-    upstream = await ScriptedUpstream.start([{ id: "qwen3-14b", owned_by: "ollama" }]);
-    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["qwen3-14b"] });
+    upstream = await ScriptedUpstream.start([{ id: "gemma4", owned_by: "ollama" }]);
+    const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["gemma4"] });
     const h = await start({ soulFile: missing, providers: () => client, log: (l) => lines.push(l) });
     const c = await h.chat.createSession(["personal"], OWNER, { namespace: "personal", project: "general" });
     if (!c.ok) throw c.error;

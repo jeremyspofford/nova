@@ -98,6 +98,7 @@ export interface AppendInput {
   seatId?: string;
   seatLocation?: "local" | "cloud";
   usage?: LlmUsage;
+  cutShort?: true;
   /** The client's id for this Send: stored at most once per session and author. */
   sendId?: string;
   inReplyTo?: string;
@@ -254,6 +255,7 @@ export class ChatStore {
         ...(input.seatId !== undefined ? { seatId: input.seatId } : {}),
         ...(input.seatLocation !== undefined ? { seatLocation: input.seatLocation } : {}),
         ...(input.usage !== undefined ? { usage: input.usage } : {}),
+        ...(input.cutShort ? { cutShort: true as const } : {}),
         ...(input.sendId !== undefined ? { sendId: input.sendId } : {}),
         ...(input.inReplyTo !== undefined ? { inReplyTo: input.inReplyTo } : {}),
         path,

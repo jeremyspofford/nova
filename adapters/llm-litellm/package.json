@@ -1,0 +1,12 @@
+{
+  "name": "@nova/adapter-llm-litellm",
+  "private": true,
+  "type": "module",
+  "description": "Language models through a LiteLLM gateway on this machine (contracts/ports/llm-provider.port.ts). Local models only for now.",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@nova/contracts": "*"
+  }
+}

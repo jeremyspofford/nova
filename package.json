@@ -25,10 +25,11 @@
     "check:contracts-semver": "node infra/ci/contract-semver.ts",
     "ci": "npm run typecheck && npm test && npm run test:novad && npm run check:boundaries && npm run check:contracts-gen && npm run check:contracts",
     "hub": "node core/hub/composition-root/main.ts",
+    "llm": "node adapters/llm-litellm/gateway/cli.ts",
     "hub:restore": "node core/hub/composition-root/restore.ts",
     "hub:agents-demo": "node core/hub/composition-root/agents-demo.dev.ts",
     "sync:recovery-css": "cp packages/design-system/src/styles/tokens.css packages/design-system/src/styles/components.css apps/novad/internal/recovery/",
-    "test:novad": "cd apps/novad && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./..."
+    "test:novad": "cd apps/novad && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./... && cd ../../adapters/llm-litellm/gateway/relay && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./..."
   },
   "devDependencies": {
     "@types/node": "26.6.11",

@@ -2,7 +2,7 @@
 // gateway, docs/spec/13-build-vs-integrate-map-v3.md). Chat, completion,
 // streaming, the model list, and what each call used and cost.
 //
-// The first adapter is adapters/llm-litellm/ (Track B): every API seat goes
+// The first adapter is adapters/llm-litellm/: every API seat goes
 // through the LiteLLM gateway, which enforces the budget caps and holds the
 // virtual keys. Core (chat, context assembly, the seat picker) sees only this
 // interface and cannot tell which gateway or vendor is behind it.

@@ -57,6 +57,8 @@ export interface ChatMessageRecord {
   /** For agent messages: where the seat that wrote it ran. Read as "local" when absent: never sent to a cloud seat. */
   seatLocation?: "local" | "cloud";
   usage?: LlmUsage;
+  /** For agent messages: the reply stopped at the longest one the model may write, so it is not whole. */
+  cutShort?: true;
   /** For owner messages: the id the sending client made for this Send, if it made one. Shown only to whoever sent it. */
   sendId?: string;
   /** For agent messages: the message this answers. */

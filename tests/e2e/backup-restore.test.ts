@@ -48,6 +48,7 @@ let hub: Hub | undefined;
 let upstream: ScriptedUpstream;
 
 const devConfig = JSON.parse(readFileSync(join(import.meta.dirname, "../../core/hub/composition-root/hub.dev.json"), "utf8")) as Record<string, unknown>;
+delete devConfig["llm"]; // tests reach no real gateway
 
 beforeEach(async () => {
   work = mkdtempSync(join(tmpdir(), "nova-wipe-restore-"));
@@ -70,7 +71,7 @@ beforeEach(async () => {
     ),
     configFile: join(work, "hub.json"),
   };
-  upstream = await ScriptedUpstream.start([{ id: "qwen3-14b", owned_by: "ollama" }]);
+  upstream = await ScriptedUpstream.start([{ id: "gemma4", owned_by: "ollama" }]);
 });
 
 afterEach(async () => {
@@ -82,7 +83,7 @@ afterEach(async () => {
 });
 
 async function startHub(): Promise<Hub> {
-  const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["qwen3-14b"] });
+  const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["gemma4"] });
   hub = await buildHub(config, {
     devAuth: true,
     version: "0.1.0-test",

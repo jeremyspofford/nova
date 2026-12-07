@@ -50,9 +50,9 @@
 // Subscription seats are driven by novad on the paired machine whose name is
 // the seat's "machine" (docs/plans/phase1-seat-driving.md); nothing to set here.
 //
-// No LLM provider is configured here yet: the first adapter
-// (adapters/llm-litellm/, Track B) brings its own "llm" setting. Until then
-// every seat is "not connected", the picker picks none, and chat says so.
+// "llm": the LLM gateway (see adapters/llm-litellm/src/config.ts). Seats of
+// kind "local" whose first model it lists are connected to it. Without it, no
+// local or API seat is connected, the picker picks none, and chat says so.
 //
 // Agent run records, checkpoints and the pacing ledger live in <dataDir>/agents/.
 //
@@ -60,13 +60,16 @@
 // the --dev-auth command-line flag, so a config file can never ship it on.
 
 import { readFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
+import { parseLlmConfig, type LlmConfig } from "@nova/adapter-llm-litellm/config";
 import type { HealthPolicy } from "@nova/service-manager/health-policy";
 import { parseSeatsConfig } from "../../seats/config.ts";
 import type { SeatsConfig } from "../../seats/config.ts";
 import type { MachineConfig, SeatConfig } from "../../agents/runtime.ts";
 import type { Seat } from "../../seats/seat.ts";
 
+/** What chat assembles when chat.contextBudgetTokens is not set (core/context/assemble.ts). */
+const DEFAULT_CONTEXT_BUDGET = 8000;
 /** Default run limit of a machine that only the seat list names. */
 export const SEAT_MACHINE_MAX_CONCURRENT = 4;
 
@@ -117,6 +120,7 @@ export interface HubConfig {
   seats: SeatsConfig;
   devices: { heartbeatMs?: number; offlineAfterMs?: number; pairingTtlMs?: number };
   seatDriving: { pollWaitMs?: number; staleAfterMs?: number; firstEventMs?: number; idleMs?: number };
+  llm?: LlmConfig;
   backup?: BackupConfig;
   /** The config file this was read from (loadHubConfig); copied into each backup. */
   configFile?: string;
@@ -264,7 +268,19 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     if (chat[k] !== undefined && (typeof chat[k] !== "number" || !Number.isInteger(chat[k]) || (chat[k] as number) < 1)) problems.push(`chat.${k} must be a whole number above 0`);
   }
   const seats = parseSeatsConfig(o["seats"], o["namespaces"], problems);
-  if (o["llm"] !== undefined) problems.push('"llm": no LLM provider adapter exists in this build yet (the first, adapters/llm-litellm/, is coming); remove the setting');
+  const llm = parseLlmConfig(o["llm"], baseDir, problems);
+  if (llm) {
+    // Tokens are estimated at four characters each; some text takes twice that, and the reply needs its room too.
+    const budget = typeof chat["contextBudgetTokens"] === "number" ? chat["contextBudgetTokens"] : DEFAULT_CONTEXT_BUDGET;
+    for (const m of llm.models) {
+      if (m.contextTokens < budget * 2 + m.maxTokens) problems.push(`llm.models: ${m.id} needs contextTokens of at least ${budget * 2 + m.maxTokens} (twice chat.contextBudgetTokens, plus maxTokens)`);
+      if (seats.seats.some((s) => s.location === "cloud" && s.models.includes(m.id))) problems.push(`llm.models: ${m.id} runs on this machine, so a seat that names it must have location local`);
+    }
+    // The key must not end up in a backup.
+    for (const root of [o["dataDir"], memory["root"], chat["root"]]) {
+      if (typeof root === "string" && !relative(resolve(baseDir, root), llm.keyFile).startsWith(`..${sep}`)) problems.push("llm.keyFile must be outside the hub's data, memory and chat folders (they are backed up)");
+    }
+  }
   const devices = (o["devices"] ?? {}) as Record<string, unknown>;
   for (const [k, v] of Object.entries(devices)) {
     if (!["heartbeatMs", "offlineAfterMs", "pairingTtlMs"].includes(k)) problems.push(`unknown setting "devices.${k}"`);
@@ -310,6 +326,7 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     seats,
     devices: devices as HubConfig["devices"],
     seatDriving: seatDriving as HubConfig["seatDriving"],
+    ...(llm ? { llm } : {}),
     ...(backup ? { backup } : {}),
   };
 }
