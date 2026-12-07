@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"strings"
 	"time"
 )
 
@@ -29,7 +30,6 @@ const (
 // read the development config.
 const (
 	restoreCmd = "npm run hub:restore -- --config HUB_CONFIG"
-	startCmd   = "npm run hub -- --config HUB_CONFIG"
 	typeNote   = "Type it on the hub machine, in Nova's folder, with the full path of your hub's config file in place of HUB_CONFIG."
 )
 
@@ -79,7 +79,9 @@ type PageView struct {
 	Backups       []Row
 	Written       string
 	Blocked       string // why a restore cannot be started now; "" shows the steps
-	Lost          bool   // no status here: this machine may have been wiped
+	Read          string // when this was read
+	Before        string // the newest backup from before the hub started without its data
+	Lost          bool   // no hub ran here: this machine may have been wiped
 	RestoreCmd    string
 	TypeNote      string
 	TokensCSS     template.CSS
@@ -125,12 +127,13 @@ func View(in Input) PageView {
 			c.loc = l
 		}
 	}
+	v.Read = c.at(in.Now)
 	hub := hubNow(in, c)
 	v.Hub, v.Blocked, v.Top = hub.rows, hub.blocked, hub.notice
 
 	var backups *Notice
 	if st := in.Status; st != nil {
-		current := hub.running == "yes" && !st.Newer && !statusOld(st, in.Now) && st.UpdatedAt.Sub(in.Now) < clockSlack
+		current := hub.running == "yes" && !hub.noBackups && !st.Newer && !statusOld(st, in.Now) && st.UpdatedAt.Sub(in.Now) < clockSlack
 		v.Backups = backupRows(in, hub, c)
 		if !current {
 			// What the hub last wrote is not what is true now: nothing is shown as fine.
@@ -141,7 +144,20 @@ func View(in Input) PageView {
 			}
 		}
 		backups = backupNotice(st, hub, c)
+		if hub.noBackups {
+			backups = &Notice{Tone: "critical", Text: "The hub runs without backups: they are no longer set up in its config. Nothing is being backed up."}
+		}
+		if b := fromBefore(st); b != nil {
+			v.Before = b.ID
+			if hub.running != "no" && !hub.mending {
+				v.Top = nil // whatever the hub says, that comes first
+			}
+		}
+		v.Lost = st.RestoreOnly && !didRestore(st)
 		v.Written = "As the hub last wrote it, " + c.ago(st.UpdatedAt)
+		if st.RestoreOnly {
+			v.Written = "As the restore last wrote it, " + c.ago(st.UpdatedAt)
+		}
 		if v.Blocked == "" && st.Engine == "missing" {
 			v.Blocked = "This hub has no backup engine installed, so the restore command cannot run yet."
 		}
@@ -170,7 +186,7 @@ func (v *PageView) noteFirstCommand() {
 	}
 	for i := range v.Backups {
 		if v.Backups[i].Command != "" {
-			v.Backups[i].Note = typeNote
+			v.Backups[i].Note = strings.TrimSpace(typeNote + " " + v.Backups[i].Note)
 			return
 		}
 	}
@@ -184,7 +200,7 @@ func noStatus(in Input, hub hubState) (n *Notice, lost bool) {
 	case errors.Is(in.Err, ErrNoStatus) && hub.running == "yes":
 		return &Notice{Tone: "critical", Text: "The hub is running, but there is no backup status here: backups are not set up, or novad was told the wrong place. Nothing is known to be backed up."}, false
 	case errors.Is(in.Err, ErrNoStatus):
-		return &Notice{Tone: "critical", Text: "There is no backup status here. Either backups were never set up on this machine, or its data is gone. If you had backups, they are still where they were kept, and the steps below bring them back: do that before you start the hub."}, true
+		return &Notice{Tone: "critical", Text: "There is no backup status here. Backups were never set up on this machine, or the disk with the hub's data is not connected, or that data is gone. Check the disk first. If the data is gone, your backups are still where they were kept: restore one with the steps below before you start the hub."}, true
 	case errors.Is(in.Err, ErrTorn):
 		return &Notice{Tone: "critical", Text: "The backup status file is damaged, so how your backups stand is not known." + known + " The hub writes a new one when it starts."}, false
 	case errors.Is(in.Err, ErrUnknown):
@@ -208,6 +224,39 @@ type hubState struct {
 	blocked string // why a restore cannot be started
 	// mending: a restore runs or was interrupted, so no other command works.
 	mending bool
+	// noBackups: the hub runs without holding its data's lock: backups are not set up.
+	noBackups bool
+}
+
+// fromBefore is the newest backup from before the hub started without its
+// data; nil when it did not, or there is none.
+func fromBefore(st *Status) *SnapshotRef {
+	if e := st.StartedEmpty; e != nil && e.Newest != nil && e.Earlier != nil && *e.Earlier > 0 {
+		return e.Newest
+	}
+	return nil
+}
+
+func didRestore(st *Status) bool { return st.LastRestore != nil && st.LastRestore.Outcome == "ok" }
+
+// startFirst: what the owner must know before starting a hub that stopped. A
+// hub whose data is gone does start: empty, on the same backups.
+const startFirst = " First check that the disk with its data is connected. If its data is gone, do not start it: it would start empty. Restore a backup instead, with the steps at the end of this page. Otherwise, start it the way you usually do."
+
+// stopped is what to do about a hub that does not run.
+func stopped(in Input, what string) *Notice {
+	st := in.Status
+	switch {
+	case st != nil && st.RestoreOnly && didRestore(st):
+		return &Notice{Text: "Your data was restored. Start the hub the way you usually do."}
+	case st != nil && st.RestoreOnly:
+		return &Notice{Tone: "critical", Text: "A restore was begun here and did not finish, and no hub has run here since. Finish it, with the steps below, before you start the hub: without its data it would start empty."}
+	case st != nil && fromBefore(st) != nil:
+		return nil // that it lost its data comes first
+	case st != nil && st.LastRestore != nil && st.LastRestore.Code == "put-back-incomplete" && st.UpdatedAt.Sub(st.LastRestore.At) < 10*time.Minute:
+		return &Notice{Tone: "critical", Text: "The last restore could not put every folder back as it was. Before you start the hub, look at its data folders, and at those beside them with .replaced- in the name: one may be your only copy."}
+	}
+	return &Notice{Tone: "critical", Text: what + startFirst}
 }
 
 func hubNow(in Input, c times) hubState {
@@ -232,8 +281,13 @@ func hubNow(in Input, c times) hubState {
 	}
 
 	// What it answered.
+	known := in.Status != nil || in.Told && !errors.Is(in.Err, ErrNoStatus)
 	switch {
-	case answers && in.Status != nil && (f.Lock == "free" || f.Alive == "dead"):
+	case answers && known && f.unheld() && !f.Unheld.IsZero() && h.LastTry.After(f.Unheld):
+		// It answered after its lock was seen to be free: it runs, and not with backups.
+		s.running, s.noBackups = "yes", true
+		row("attention", "Answering, without backups", details()...)
+	case answers && known && f.unheld():
 		// A hub with backups set up holds its lock while it runs: it stopped since it was asked.
 		row("off", "Just stopped", details()...)
 	case h.State == "answering":
@@ -241,7 +295,7 @@ func hubNow(in Input, c times) hubState {
 		row("live", "Answering", details()...)
 	case h.State == "refused":
 		s.running = "yes"
-		row("attention", "Answering, but it refuses this machine", details("Run novad status on this machine to see why.")...)
+		row("attention", "Answering, but it refuses this machine", details("Novad's log on this machine says why.")...)
 	}
 
 	restoring := f.Lock == "restore" && f.Alive == "yes"
@@ -254,7 +308,7 @@ func hubNow(in Input, c times) hubState {
 		s.blocked = "The restore command is already running on the hub machine."
 		if f.Steps || in.Status != nil && in.Status.RestoreInProgress != nil {
 			s.rows = append(s.rows, Row{Label: "Restore", Status: "attention", Text: "Running", Details: since(c, f.Since)})
-			s.notice = &Notice{Text: "A restore is running. Leave it to finish; then start the hub."}
+			s.notice = &Notice{Text: "A restore is running. Leave it to finish, then look here again."}
 		} else {
 			s.rows = append(s.rows, Row{Label: "Restore", Status: "attention", Text: "The restore command is open", Details: since(c, f.Since)})
 			s.notice = &Notice{Text: "The restore command is open on the hub machine, and may be waiting for an answer there. The hub cannot start until it ends."}
@@ -280,11 +334,10 @@ func hubNow(in Input, c times) hubState {
 		return s
 	}
 
-	const restoreElse = "If it does not start because its data is lost or damaged, restore a backup: the steps are at the end of this page."
 	asksNothing := h.State == "not-checked" || h.State == "not-tried"
 	clear := func(text string) {
 		row("down", "Cannot start", details()...)
-		s.notice = &Notice{Tone: "critical", Text: text + " Make sure that no hub and no restore is running on this data anywhere, then clear the lock:", Command: restoreCmd + " --clear-lock", After: "It shows what it knows of the lock and asks you to type clear. Then start the hub."}
+		s.notice = &Notice{Tone: "critical", Text: text + " Make sure that no hub and no restore is running on this data anywhere, then clear the lock:", Command: restoreCmd + " --clear-lock", After: "It shows what it knows of the lock and asks you to type clear. Then look here again."}
 		s.blocked = "Clear the lock first, as said at the top."
 	}
 	switch {
@@ -304,14 +357,18 @@ func hubNow(in Input, c times) hubState {
 	case f.Lock == "hub" && f.Alive == "yes" && asksNothing:
 		s.running = "yes"
 		row("off", "Running", append(since(c, f.Since), "Whether it answers was not checked.")...)
-	case f.Lock == "hub" && f.Alive == "yes" && in.Now.Sub(f.Since) < startingFor:
+	case h.State == "not-the-hub" && f.Lock == "hub" && f.Alive == "yes":
+		s.running = "yes"
+		row("down", "Running, with another key", append(since(c, f.Since), details()...)...)
+		s.notice = &Notice{Tone: "critical", Text: "The hub here is not the one this machine was paired with: its key is another one. Most likely it started without its data. Stop it and check that the disk with its data is connected. If its data is gone, restore a backup with the steps at the end of this page."}
+	case f.Lock == "hub" && f.Alive == "yes" && in.Now.Sub(f.Since) < startingFor && f.Since.Sub(in.Now) < time.Minute:
 		s.running = "yes"
 		row("attention", "Starting", append(since(c, f.Since), details()...)...)
 		s.notice = &Notice{Text: "The hub is starting. This usually takes a few seconds."}
 	case f.Lock == "hub" && f.Alive == "yes":
 		s.running = "unknown"
 		row("down", "Running, but not answering", append(since(c, f.Since), details()...)...)
-		s.notice = &Notice{Tone: "critical", Text: "The hub is running but does not answer. Stop it (Ctrl-C in its terminal, or stop its service) and start it again the way you usually do, or with:", Command: startCmd, After: "Do not restore a backup for this: its data may be fine."}
+		s.notice = &Notice{Tone: "critical", Text: "The hub is running but does not answer. Stop it (Ctrl-C in its terminal, or stop its service), and start it again the way you usually do.", After: fmt.Sprintf("If it has not ended after half a minute, end its process: kill -9 %d. A new one cannot start before that. Do not restore a backup for this: its data may be fine.", f.PID)}
 	case h.State == "not-the-hub":
 		row("down", "Not answering", details("Something else answers at the hub's address, or the hub's key changed.")...)
 		s.notice = &Notice{Tone: "critical", Text: "Something answers at the hub's address, but not with the hub's key. Check that the hub is running there and nothing else is."}
@@ -319,12 +376,12 @@ func hubNow(in Input, c times) hubState {
 		// A hub with backups set up always holds its lock while it runs.
 		s.running = "no"
 		row("down", "Not running", details()...)
-		s.notice = &Notice{Tone: "critical", Text: "The hub is not running. Start it the way you usually do, or with:", Command: startCmd, After: restoreElse}
+		s.notice = stopped(in, "The hub is not running.")
 	case h.State == "not-answering":
 		row("down", "Not answering", details()...)
 		s.notice = &Notice{Tone: "critical", Text: "The hub is not answering."}
 		if in.Told && !errors.Is(in.Err, ErrNoStatus) {
-			s.notice = &Notice{Tone: "critical", Text: "The hub is not answering. Start it the way you usually do, or with:", Command: startCmd, After: restoreElse}
+			s.notice = stopped(in, "The hub is not answering.")
 		} else if in.Told {
 			s.notice = nil // the notice that its data may be gone says what to do, and starting it is not that
 		}
@@ -425,10 +482,27 @@ func backupNotice(st *Status, hub hubState, c times) *Notice {
 			n.Text += " Only if that disk is gone for good, stop the hub and start over:"
 			n.Command = restoreCmd + " --use-repository"
 			n.After = "It says what it found and asks before it changes anything."
+			if st.Repository.State != "missing" {
+				n.Text = w.text + " If it is the right disk, and this machine was wiped and its hub started without that disk: stop the hub, restore them first with the steps at the end of this page, then take them up again:"
+			}
 		}
 		return n
 	case hub.running == "yes" && statusOld(st, c.now):
-		return bad("The hub is running, but has not saved how the backups stand since " + c.ago(st.UpdatedAt) + ". Its disk may be full. What is below may no longer be true.")
+		return bad("The hub is running, but has not saved how the backups stand since " + c.ago(st.UpdatedAt) + ". The disk it saves that on may be full. What is below may no longer be true.")
+	case st.RestoreOnly:
+		return nil // only a restore ran here: the hub's notice says what to do
+	case fromBefore(st) != nil:
+		n := bad("The hub started without its data on " + c.ago(st.StartedEmpty.At) + ", and " + plural(*st.StartedEmpty.Earlier, "backup", "backups") + " from before are there, the newest of " + c.at(fromBefore(st).Time) + ". Stop the hub if it runs, and check that the disk with its data is connected. If the data is gone, restore that backup:")
+		if hub.mending {
+			return bad("The hub started without its data on " + c.ago(st.StartedEmpty.At) + ".")
+		}
+		n.Command = restoreCmd + " --snapshot " + fromBefore(st).ID
+		n.After = "Backups made since hold only what the hub has had since. None from before is removed until you restore one, or say that the hub is right as it is, by running the restore command with --use-repository."
+		return n
+	case b == nil && *st.Snapshots > 0 && didRestore(st):
+		return &Notice{Text: "No backup has been made since the restore. The hub makes the next one by itself."}
+	case b == nil && *st.Snapshots > 0:
+		return bad("No backup has been made from here yet.")
 	case b == nil:
 		return bad("No backup has been made yet.")
 	case b.Outcome == "failed":
@@ -456,7 +530,24 @@ func backupRows(in Input, hub hubState, c times) []Row {
 	var rows []Row
 	add := func(r Row) { rows = append(rows, r) }
 
+	if st.RestoreOnly {
+		kept := Row{Label: "Backups", Status: "off", Text: "Not known"}
+		if *st.Snapshots > 0 {
+			kept.Label, kept.Text = "Kept", plural(*st.Snapshots, "backup", "backups")
+			if st.LatestSnapshot != nil {
+				kept.Details = []string{"The newest is from " + c.at(st.LatestSnapshot.Time) + "."}
+			}
+		}
+		add(kept)
+		if st.LastRestore != nil {
+			add(restoreRow(st.LastRestore, hub, c))
+		}
+		return rows
+	}
+
 	switch b := st.LastBackup; {
+	case b == nil && didRestore(st):
+		add(Row{Label: "Last backup", Status: "off", Text: "None since the restore"})
 	case b == nil:
 		add(Row{Label: "Last backup", Status: "off", Text: "None yet"})
 	case b.Outcome == "failed":

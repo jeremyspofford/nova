@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata" // the schedule's time zone, on a machine without a zoneinfo database
 
@@ -50,6 +51,9 @@ type Page struct {
 	// Names this machine goes by on the mesh, besides its host name.
 	Names func() []string
 	Now   func() time.Time
+
+	mu     sync.Mutex
+	unheld time.Time // Folder.Unheld
 }
 
 // NewServer is an HTTP server with limits: what it serves is small and quick.
@@ -192,6 +196,14 @@ func (p *Page) look() Input {
 	select {
 	case f := <-got:
 		in.Status, in.Err, in.Folder = f.status, f.err, f.folder
+		p.mu.Lock()
+		if !f.folder.unheld() {
+			p.unheld = time.Time{}
+		} else if p.unheld.IsZero() {
+			p.unheld = in.Now
+		}
+		in.Folder.Unheld = p.unheld
+		p.mu.Unlock()
 	case <-time.After(readTimeout):
 		in.Err = ErrSlow
 	}
@@ -209,7 +221,6 @@ var page = template.Must(template.New("recovery").Parse(`{{define "command"}}<pr
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="refresh" content="60">
 <meta name="color-scheme" content="light dark">
 <title>Nova recovery</title>
 <style>{{.TokensCSS}}</style>
@@ -218,6 +229,14 @@ var page = template.Must(template.New("recovery").Parse(`{{define "command"}}<pr
   /* Page layout only; every colour, size and space is a design-system token. */
   body { display: flex; flex-direction: column; }
   p { margin: 0; }
+  .recovery-read { white-space: normal; }
+  .recovery-read a { color: var(--nova-color-accent-text, var(--nova-color-accent)); display: inline-block; }
+  @media (pointer: coarse) { .recovery-read a { padding: var(--nova-space-3) 0; } }
+  /* No script and no reload: a page left open says so itself, and stops showing anything as fine. */
+  .recovery-old { visibility: hidden; animation: recovery-old 0s 120s forwards; }
+  .nova-dot[data-status="live"] { animation: recovery-dot-old 0s 120s forwards; }
+  @keyframes recovery-old { to { visibility: visible; } }
+  @keyframes recovery-dot-old { to { background: transparent; box-shadow: inset 0 0 0 1.5px var(--nova-color-border-strong); } }
   .nova-notice { border: 1px solid var(--nova-color-border); border-radius: var(--nova-radius-md); padding: var(--nova-space-3) var(--nova-space-4); font-size: var(--nova-text-md-size); line-height: var(--nova-text-md-line); }
   .nova-notice-text { display: flex; flex-direction: column; gap: var(--nova-space-2); }
   .recovery-backups { display: flex; flex-direction: column; }
@@ -252,7 +271,7 @@ var page = template.Must(template.New("recovery").Parse(`{{define "command"}}<pr
   <div class="nova-header-row">
     <div class="nova-header-text">
       <h1 class="nova-header-title">Recovery</h1>
-      <div class="nova-header-meta">This page works when Nova does not. It refreshes every minute.</div>
+      <div class="nova-header-meta recovery-read"><span>As it was {{.Read}}.</span> <span class="recovery-old">That is a while ago.</span> <a href="/recovery">Check again</a></div>
     </div>
   </div>
 </header>
@@ -276,9 +295,11 @@ var page = template.Must(template.New("recovery").Parse(`{{define "command"}}<pr
         <li>See the backups you can go back to:
           <pre class="recovery-command"><code>{{.RestoreCmd}} --list</code></pre>
           <p class="recovery-small">{{.TypeNote}}</p></li>
-        <li>Restore the newest, and type <code>restore</code> when it asks:
+        {{if .Before}}<li>Restore the newest from before the hub started without its data, and type <code>restore</code> when it asks:
+          <pre class="recovery-command"><code>{{.RestoreCmd}} --snapshot {{.Before}}</code></pre>
+          <p class="recovery-small">For another one, use its id from the list.</p></li>{{else}}<li>Restore the newest, and type <code>restore</code> when it asks:
           <pre class="recovery-command"><code>{{.RestoreCmd}}</code></pre>
-          <p class="recovery-small">For an older one, add --snapshot and its id from the list.</p></li>
+          <p class="recovery-small">Look at the dates and the number of files first. If the hub ran for a while without your data, its newest backups do not hold it: choose one from before. For an older one, add --snapshot and its id from the list.</p></li>{{end}}
         <li>Start the hub again. Your machines reconnect by themselves.</li>
       </ol>
       <p class="recovery-small">The data there now is not thrown away: it is kept beside the restored data. The restore stops and says why when it cannot be sure that a backup is whole, or that what you deleted since stays deleted.</p>{{end}}

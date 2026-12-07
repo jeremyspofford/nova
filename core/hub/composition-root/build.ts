@@ -77,7 +77,7 @@ import { BackupService } from "../../backup/service.ts";
 import { acquireDataLock, type DataLock } from "../../backup/lock.ts";
 import { restoreInterrupted } from "../../backup/restore.ts";
 import { removeRestoringLeftovers, removeStagingLeftovers } from "../../backup/folders.ts";
-import { backupSettingProblems, hubBackupSources, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
+import { backupSettingProblems, hubBackupSources, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, startsEmpty, type BackupEngineFactory } from "./backup.ts";
 
 export interface BuildOptions {
   /** Switch on dev sign-in. Only honoured when the hub listens on a loopback address. */
@@ -160,6 +160,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
   if (config.backup) {
     const b = config.backup;
     const soulFile = soulOutsideBackup(config);
+    const empty = startsEmpty(config);
     backup = new BackupService({
       ...(() => {
         const engine = (options.backupEngine ?? installedBackupEngine)(b);
@@ -174,8 +175,10 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
       ...(soulFile ? { soulFile } : {}),
       validateStatus: validateBackupStatus,
       schemaCheck: hubSchemaCheck,
+      startedEmpty: empty,
       log,
     });
+    if (empty) backup.save();
   }
 
   const authLog = (l: string) => log(`hub: auth: ${l}`);

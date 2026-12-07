@@ -23,6 +23,11 @@ type Folder struct {
 	// Alive, of a hub or restore lock: "yes", "dead", or "unknown" (it ran in
 	// another container or on another machine).
 	Alive string
+	// PID of the process that took the lock.
+	PID int
+	// Unheld is when this novad first saw that nothing running holds the lock
+	// (zero: something does, or it was not looked at before).
+	Unheld time.Time
 	// Since the lock was taken (zero: not known).
 	Since time.Time
 	// Steps: the journal of steps of a restore that has not ended is there.
@@ -52,7 +57,7 @@ func ReadFolder(dir string) Folder {
 	if _, err := os.Lstat(filepath.Join(dir, "restore-in-progress.json")); err == nil {
 		f.Steps = true
 	}
-	f.Lock, f.Alive, f.Since = readLock(filepath.Join(dir, "data.lock"))
+	f.Lock, f.Alive, f.Since, f.PID = readLock(filepath.Join(dir, "data.lock"))
 	if f.Lock == "free" || f.Lock == "" || f.Alive == "yes" {
 		return f
 	}
@@ -61,30 +66,33 @@ func ReadFolder(dir string) Folder {
 		if strings.HasSuffix(t, ".tmp") {
 			continue
 		}
-		if kind, alive, _ := readLock(t); kind == "unreadable" || alive == "unknown" {
+		if kind, alive, _, _ := readLock(t); kind == "unreadable" || alive == "unknown" {
 			f.Stuck = true
 		}
 	}
 	return f
 }
 
+// unheld: nothing that runs holds the hub's data.
+func (f Folder) unheld() bool { return f.Lock == "free" || f.Alive == "dead" }
+
 var globRe = regexp.MustCompile(`[*?\[\\]`)
 
 func globEscape(p string) string { return globRe.ReplaceAllString(p, `\$0`) }
 
-func readLock(file string) (kind, alive string, since time.Time) {
+func readLock(file string) (kind, alive string, since time.Time, pid int) {
 	raw, err := readSmall(file, 64<<10)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return "free", "", time.Time{}
+		return "free", "", time.Time{}, 0
 	case errors.Is(err, os.ErrPermission):
-		return "", "", time.Time{}
+		return "", "", time.Time{}, 0
 	}
 	var i lockInfo
 	if err != nil || json.Unmarshal(raw, &i) != nil || !oneOf(i.Holder, "hub", "restore") || i.PID < 1 || i.Token == "" {
-		return "unreadable", "", time.Time{}
+		return "unreadable", "", time.Time{}, 0
 	}
-	return i.Holder, i.alive(thisPlace()), i.StartedAt
+	return i.Holder, i.alive(thisPlace()), i.StartedAt, i.PID
 }
 
 // place is where this process runs (lock.ts lockIdentity).

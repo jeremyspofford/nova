@@ -12,7 +12,10 @@ import { request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { NovaUnavailableError } from "@nova/contracts/errors/errors";
+import { err } from "@nova/contracts/errors/result";
+import type { BackupPort } from "@nova/contracts/ports/backup.port";
 import { acquireDataLock } from "@nova/core/backup/lock";
 import { restoreFromBackup } from "@nova/core/backup/restore";
 import { hubBackupSources, hubDeletionCarriers } from "@nova/core/hub/composition-root/backup";
@@ -94,69 +97,315 @@ async function until(url: string, words: string): Promise<string> {
   throw new Error(`the page never said ${JSON.stringify(words)}:\n${text}`);
 }
 
+/** A hub machine under `dir`: a hub (in this process, on the reference engine) and its paired novad. */
+async function machine(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  const f = await referenceFixture();
+  const stateDir = join(dir, "backup-state");
+  const dataDir = join(dir, "hub");
+  const m = {
+    engine: f.port as BackupPort,
+    repoDir: f.repoDir,
+    stateDir,
+    dataDir,
+    url: "",
+    hub: undefined as Hub | undefined,
+    config: parseHubConfig(
+      { listen: { host: "127.0.0.1", port: 0 }, dataDir, devAuthNamespaces: ["system", "personal"], devices: { heartbeatMs: 200 }, backup: { repository: f.repoDir, passwordFile: f.keyFile, stateDir, afterDeleteMs: 0, timeZone: "America/New_York", keep: { last: 3 } } },
+      dir,
+    ) as HubConfig,
+    startHub: async () => {
+      m.hub = await buildHub(m.config, { devAuth: true, version: "0.1.0-test", log: () => {}, backupEngine: () => m.engine });
+      await m.hub.listen();
+    },
+    stopHub: async () => {
+      await m.hub?.close();
+      m.hub = undefined;
+    },
+    api: async (path: string, method = "POST", body?: unknown) => {
+      const auth = { authorization: `Bearer ${m.hub!.devToken}` };
+      const res = await fetch(new URL(path, m.hub!.url()), { method, ...(body === undefined ? { headers: auth } : { headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) }) });
+      return (await res.json()) as Record<string, unknown>;
+    },
+    owner: (path: string, body?: unknown) => m.api(path, "POST", body),
+    run: async (options: Partial<RestoreCommandOptions>, typed: string[] = []) => {
+      const output = new PassThrough();
+      let out = "";
+      output.on("data", (c: Buffer) => (out += c.toString("utf8")));
+      const code = await restoreCommand({ config: m.config, engine: () => m.engine, input: Readable.from(typed.map((l) => `${l}\n`)), output, ...options });
+      return { code, out };
+    },
+  };
+  await m.startHub();
+  m.config = { ...m.config, listen: { ...m.config.listen, port: Number(new URL(m.hub!.url()).port) } }; // the same address every time it starts
+
+  // Pair this machine's novad, as the owner would.
+  const started = await m.owner("/api/pairings");
+  const [, ...args] = (started["command"] as string).split(" ");
+  const pair = spawn(novadBin, [...args, "--name", "beelink", "--state-dir", join(dir, "novad-state"), "--poll", "100ms"], { stdio: ["pipe", "pipe", "pipe"] });
+  children.push(pair);
+  const ended = new Promise((r) => pair.on("exit", r));
+  pair.stdin.write(`${started["code"] as string}\n`);
+  const fingerprint = await new Promise<string>((resolve, reject) => {
+    let out = "";
+    pair.on("exit", (code) => reject(new Error(`novad pair ended (${code}): ${out}`)));
+    pair.stderr.on("data", (c: Buffer) => (out += c.toString()));
+    pair.stdout.on("data", (c: Buffer) => {
+      const m = /fingerprint reads:\s+([0-9a-f]{4}(?:-[0-9a-f]{4}){7})/.exec((out += c.toString()));
+      if (m) resolve(m[1]!);
+    });
+  });
+  await m.owner(`/api/pairings/${(started["pairing"] as { pairingId: string }).pairingId}/confirm`, { fingerprint });
+  expect(await ended).toBe(0);
+  const on = await novad(["run", "--state-dir", join(dir, "novad-state"), "--mesh", "loopback-dev", "--listen", "127.0.0.1:0", "--backup-status", join(stateDir, "backup-status.json")], /local status on (http:\/\/[^\s]+)\/health/);
+  m.url = `${on[1]!}/recovery`;
+  return m;
+}
+type Machine = Awaited<ReturnType<typeof machine>>;
+
+describe("after the data is lost, doing exactly what the page says", () => {
+  let m: Machine;
+  let memory: string;
+  let n = 0;
+
+  /** A machine with a memory and three backups of it, the last tested; the hub stopped. */
+  beforeEach(async () => {
+    m = await machine(join(work, `lost-${n++}`));
+    const made = await m.owner("/api/memory", { namespace: "personal", body: "The mini PC is the hub.", title: "Hub" });
+    memory = made["id"] as string;
+    expect(memory, JSON.stringify(made)).toBeTruthy();
+    for (let i = 0; i < 3; i++) {
+      expect(await m.hub!.backup!.backupNow("manual")).toMatchObject({ ok: true });
+    }
+    expect(await m.owner("/api/backup/proof")).toMatchObject({ outcome: "passed" });
+    await m.stopHub();
+    await until(m.url, "Not running");
+  });
+  afterEach(async () => {
+    await m.stopHub();
+    for (const c of children.splice(0)) c.kill("SIGKILL");
+  });
+
+  const loseData = () => renameSync(m.dataDir, `${m.dataDir}.lost`);
+  const loseState = () => renameSync(m.stateDir, `${m.stateDir}.lost`);
+
+  /** Nothing on the page may send the owner to an empty hub, or call the backups none. */
+  const saysRestoreFirst = (text: string) => {
+    expect(text).toContain("before you start the hub");
+    expect(text).not.toMatch(/Start it|npm run hub -- /);
+    expect(text).not.toContain("No backup has been made yet");
+    expect(text).not.toMatch(/\b0 backups/);
+  };
+
+  const instead = (engine: BackupPort, over: Partial<BackupPort>): BackupPort =>
+    new Proxy(engine, {
+      get: (t, k) => {
+        const v = over[k as keyof BackupPort] ?? t[k as keyof BackupPort];
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+  const failedRestore = async () => {
+    const engine = m.engine;
+    m.engine = instead(engine, { restore: async () => err(new NovaUnavailableError("test")) });
+    const r = await m.run({}, ["restore"]);
+    m.engine = engine;
+    expect(r.code, r.out).toBe(1);
+  };
+  /** Ctrl-C while the backup is being fetched (after the typed word). */
+  const cancelledRestore = async () => {
+    const engine = m.engine;
+    let interrupt = () => {};
+    let cancelled = () => {};
+    const done = new Promise<void>((r) => (cancelled = r));
+    m.engine = instead(engine, {
+      restore: async (o: Parameters<BackupPort["restore"]>[0]) => {
+        if (o.paths) return engine.restore(o); // counting the runs, before the word
+        interrupt();
+        cancelled();
+        return new Promise(() => {}); // the process is gone
+      },
+    });
+    void m.run({ interrupts: (cleanUp) => ((interrupt = cleanUp), () => {}) }, ["restore"]);
+    await done;
+    m.engine = engine;
+  };
+
+  const hasItsData = async () => {
+    expect(await m.api(`/api/memory/${memory}`, "GET")).toMatchObject({ body: expect.stringContaining("The mini PC is the hub.") });
+  };
+
+  it("everything gone: a cancelled and a failed restore change nothing the page says, and the restore brings the data back", async () => {
+    loseData();
+    loseState();
+    saysRestoreFirst(await read(m.url));
+    await cancelledRestore();
+    saysRestoreFirst(await read(m.url));
+    await failedRestore();
+    const text = await read(m.url);
+    saysRestoreFirst(text);
+    expect(text).toContain("the backups could not be reached");
+    const r = await m.run({}, ["restore", ""]);
+    expect(r.code, r.out).toBe(0);
+    const after = await read(m.url);
+    expect(after).toContain("Your data was restored. Start the hub");
+    expect(after).not.toContain("No backup has been made yet");
+    expect(after).not.toMatch(/\b0 backups/);
+    await m.startHub();
+    const up = await until(m.url, "Answering");
+    expect(up).toContain("No backup has been made since the restore");
+    expect(up).not.toContain("No backup has been made yet");
+    expect(up).not.toContain("started without its data");
+    await hasItsData();
+  });
+
+  it("only the data gone: the page says to look for it and restore, not that a hub without it does not start", async () => {
+    loseData();
+    const text = await read(m.url);
+    expect(text).toContain("check that the disk with its data is connected");
+    expect(text).toContain("it would start empty");
+    expect(text).not.toContain("If it does not start");
+    await cancelledRestore();
+    await failedRestore();
+    expect(await read(m.url)).toContain("it would start empty");
+    const r = await m.run({}, ["restore", ""]);
+    expect(r.code, r.out).toBe(0);
+    await m.startHub();
+    const up = await until(m.url, "Answering");
+    expect(up).not.toContain("started without its data");
+    await hasItsData();
+  });
+
+  for (const all of [true, false]) {
+    it(`${all ? "everything" : "only the data"} gone, and the hub was started all the same: said until the data is restored, whatever the empty hub backs up`, async () => {
+      loseData();
+      if (all) loseState();
+      const real = await m.engine.snapshots();
+      const newest = real.ok ? real.value.at(-1)! : undefined;
+      await m.startHub();
+      expect((await m.hub!.backup!.health()).message).toMatch(/started without its data.*stop the hub and restore/);
+      for (let i = 0; i < 4; i++) expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
+      expect(await m.owner("/api/backup/proof")).toMatchObject({ outcome: "passed" });
+      await m.stopHub();
+      await m.startHub(); // and a restart does not make it forget
+      const text = await until(m.url, "The hub started without its data");
+      expect(text).toContain(`npm run hub:restore -- --config HUB_CONFIG --snapshot ${newest!.id}`);
+      expect(text).not.toContain("Restore the newest, and");
+      expect(text).not.toContain("Stop it (Ctrl-C in its terminal, or stop its service) and start it again");
+      expect(text).not.toContain("Do not restore a backup");
+      const kept = await m.engine.snapshots();
+      expect(kept.ok && kept.value.map((s) => s.id)).toContain(newest!.id); // retention (the last 3) waits
+      await m.stopHub();
+      await cancelledRestore();
+      await failedRestore();
+      // Restoring the empty hub's own backup is not getting the data back: it is still said.
+      const wrong = await m.run({}, ["restore", ""]);
+      expect(wrong.out).toContain(`--snapshot ${newest!.id}`);
+      expect(await read(m.url)).toContain("The hub started without its data");
+      const r = await m.run({ snapshotId: newest!.id }, ["restore", ""]);
+      expect(r.code, r.out).toBe(0);
+      await m.startHub();
+      const up = await until(m.url, "Answering");
+      expect(up).not.toContain("started without its data");
+      await hasItsData();
+      expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
+      expect((await m.hub!.backup!.health()).message ?? "").not.toContain("started without its data");
+    });
+  }
+
+  it("the owner can say the empty hub is meant: --use-repository", async () => {
+    loseData();
+    loseState();
+    await m.startHub();
+    await m.stopHub();
+    expect((await m.run({ useRepository: true }, ["no"])).code).toBe(1);
+    expect(await read(m.url)).toContain("The hub started without its data");
+    const r = await m.run({ useRepository: true }, ["use"]);
+    expect(r.code, r.out).toBe(0);
+    expect(await read(m.url)).not.toContain("started without its data");
+    await m.startHub();
+    expect((await m.hub!.backup!.health()).message).not.toContain("started without its data");
+  });
+
+  it("a wiped hub that started without its backup disk: once the disk is back, its backups are named", async () => {
+    loseData();
+    loseState();
+    renameSync(m.repoDir, `${m.repoDir}.away`);
+    await m.startHub(); // it makes a new, empty one
+    expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
+    await m.stopHub();
+    rmSync(m.repoDir, { recursive: true });
+    renameSync(`${m.repoDir}.away`, m.repoDir);
+    await m.startHub();
+    const text = await read(m.url);
+    expect(text).toContain("restore them first");
+    expect(text).toContain("--use-repository");
+    await m.stopHub();
+    expect((await m.run({ useRepository: true }, ["use"])).code).toBe(0); // not restored first: still said
+    await m.startHub();
+    await until(m.url, "The hub started without its data");
+    expect((await m.hub!.backup!.health()).message).toContain("started without its data");
+  });
+
+  it("everything gone, and the restore was interrupted: after --recover, still the restore first", async () => {
+    loseData();
+    loseState();
+    const r = await restoreFromBackup({ engine: m.engine, sources: hubBackupSources(m.config), stateDir: m.stateDir, carriers: hubDeletionCarriers(m.config), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "America/New_York" }, validateStatus: validateBackupStatus, crashAt: (step, source) => step === "swap" && source === "chat" });
+    expect(r.ok).toBe(false);
+    const lockFile = join(m.stateDir, "data.lock");
+    writeFileSync(lockFile, JSON.stringify({ ...JSON.parse(readFileSync(lockFile, "utf8")), bootId: "another-boot" }));
+    expect(await read(m.url)).toContain("--recover");
+    const back = await m.run({ recover: true });
+    expect(back.out).toContain("run the restore again before you start the hub");
+    saysRestoreFirst(await read(m.url));
+  });
+
+  it("an empty hub that dies while it starts is still known to have started empty", async () => {
+    loseData();
+    loseState();
+    const engine = m.engine;
+    let asked = () => {};
+    const starting = new Promise<void>((r) => (asked = r));
+    m.engine = instead(engine, { init: () => (asked(), new Promise(() => {})) });
+    void m.startHub();
+    await starting; // its stores have made their folders, the backups were not looked at yet
+    m.engine = engine;
+    const lockFile = join(m.stateDir, "data.lock");
+    writeFileSync(lockFile, JSON.stringify({ ...JSON.parse(readFileSync(lockFile, "utf8")), bootId: "another-boot" }));
+    await m.startHub();
+    expect((await m.hub!.backup!.health()).message).toContain("started without its data");
+  });
+
+  it("a hub whose config has no backups any more does not read as stopped for ever", async () => {
+    const { backup: _, ...without } = m.config;
+    const config = m.config;
+    m.config = without as HubConfig;
+    await m.startHub();
+    m.config = config;
+    const text = await until(m.url, "Answering, without backups");
+    expect(text).toContain("Nothing is being backed up.");
+  });
+
+  it("a first hub on a new repository is not a lost one", async () => {
+    expect(readFileSync(join(m.stateDir, "backup-status.json"), "utf8")).not.toContain('"newest"');
+    await m.startHub();
+    expect((await m.hub!.backup!.health()).message ?? "").not.toContain("started without its data");
+  });
+});
+
 describe("the recovery page beside a real hub", () => {
-  let config: HubConfig;
+  let m: Machine;
   let stateDir: string;
   let repoDir: string;
-  let engine: Awaited<ReturnType<typeof referenceFixture>>["port"];
-  let hub: Hub | undefined;
   let url: string;
-
-  const startHub = async () => {
-    hub = await buildHub(config, { devAuth: true, version: "0.1.0-test", log: () => {}, backupEngine: () => engine });
-    await hub.listen();
-  };
-  const stopHub = async () => {
-    await hub?.close();
-    hub = undefined;
-  };
-  const owner = async (path: string, body?: unknown) => {
-    const auth = { authorization: `Bearer ${hub!.devToken}` };
-    const res = await fetch(new URL(path, hub!.url()), { method: "POST", ...(body === undefined ? { headers: auth } : { headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) }) });
-    return (await res.json()) as Record<string, unknown>;
-  };
-  const run = async (options: Partial<RestoreCommandOptions>, typed: string[] = []) => {
-    const output = new PassThrough();
-    let out = "";
-    output.on("data", (c: Buffer) => (out += c.toString("utf8")));
-    const code = await restoreCommand({ config, engine: () => engine, input: Readable.from(typed.map((l) => `${l}\n`)), output, ...options });
-    return { code, out };
-  };
+  const startHub = () => m.startHub();
+  const stopHub = () => m.stopHub();
+  const owner = (path: string, body?: unknown) => m.owner(path, body);
+  const run = (options: Partial<RestoreCommandOptions>, typed: string[] = []) => m.run(options, typed);
   const restoring = { schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "America/New_York" }, validateStatus: validateBackupStatus };
 
   beforeAll(async () => {
-    const f = await referenceFixture();
-    engine = f.port;
-    repoDir = f.repoDir;
-    stateDir = join(work, "backup-state");
-    config = parseHubConfig(
-      { listen: { host: "127.0.0.1", port: 0 }, dataDir: join(work, "hub"), devices: { heartbeatMs: 200 }, backup: { repository: f.repoDir, passwordFile: f.keyFile, stateDir, afterDeleteMs: 0, timeZone: "America/New_York" } },
-      work,
-    );
-    await startHub();
-    config = { ...config, listen: { ...config.listen, port: Number(new URL(hub!.url()).port) } }; // the same address every time it starts
-
-    // Pair this machine's novad, as the owner would.
-    const started = await owner("/api/pairings");
-    const [, ...args] = (started["command"] as string).split(" ");
-    const pair = spawn(novadBin, [...args, "--name", "beelink", "--state-dir", join(work, "novad-state"), "--poll", "100ms"], { stdio: ["pipe", "pipe", "pipe"] });
-    children.push(pair);
-    const ended = new Promise((r) => pair.on("exit", r));
-    pair.stdin.write(`${started["code"] as string}\n`);
-    const fingerprint = await new Promise<string>((resolve, reject) => {
-      let out = "";
-      pair.on("exit", (code) => reject(new Error(`novad pair ended (${code}): ${out}`)));
-      pair.stderr.on("data", (c: Buffer) => (out += c.toString()));
-      pair.stdout.on("data", (c: Buffer) => {
-        const m = /fingerprint reads:\s+([0-9a-f]{4}(?:-[0-9a-f]{4}){7})/.exec((out += c.toString()));
-        if (m) resolve(m[1]!);
-      });
-    });
-    await owner(`/api/pairings/${(started["pairing"] as { pairingId: string }).pairingId}/confirm`, { fingerprint });
-    expect(await ended).toBe(0);
-
-    const m = await novad(["run", "--state-dir", join(work, "novad-state"), "--mesh", "loopback-dev", "--listen", "127.0.0.1:0", "--backup-status", join(stateDir, "backup-status.json")], /local status on (http:\/\/[^\s]+)\/health/);
-    url = `${m[1]!}/recovery`;
+    m = await machine(work);
+    ({ stateDir, repoDir, url } = m);
   });
   afterAll(stopHub);
 
@@ -188,7 +437,7 @@ describe("the recovery page beside a real hub", () => {
   it("the hub is down: nothing it wrote reads as fine", async () => {
     await stopHub();
     const text = await until(url, "Not running");
-    expect(text).toContain("npm run hub -- --config HUB_CONFIG");
+    expect(text).toContain("start it the way you usually do");
     expect(text).toContain("None until the hub runs again");
     expect(text).not.toContain("[fine]");
   });
@@ -200,7 +449,7 @@ describe("the recovery page beside a real hub", () => {
   });
 
   it("a restore runs, is interrupted, and --recover puts it back", async () => {
-    const r = await restoreFromBackup({ ...restoring, engine, sources: hubBackupSources(config), stateDir, carriers: hubDeletionCarriers(config), crashAt: (step, source) => step === "swap" && source === "memory" });
+    const r = await restoreFromBackup({ ...restoring, engine: m.engine, sources: hubBackupSources(m.config), stateDir, carriers: hubDeletionCarriers(m.config), crashAt: (step, source) => step === "swap" && source === "memory" });
     expect(r.ok).toBe(false);
     // Its process (this one) still runs.
     const running = await read(url);
@@ -264,7 +513,7 @@ describe("the recovery page beside a real hub", () => {
     const text = await read(url);
     expect(text).toContain("There is no backup status here.");
     expect(text).toContain("before you start the hub");
-    expect(text).not.toContain("npm run hub -- --config");
+    expect(text).not.toContain("start it the way");
     const r = await run({}, ["restore", ""]);
     expect(r.code, r.out).toBe(0);
     await startHub();

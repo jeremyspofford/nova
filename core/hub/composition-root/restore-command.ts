@@ -34,7 +34,7 @@ import { findLeftovers, findReplacedFolders, leftoverWords, mountsUnder, prepare
 import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
 import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
 import { checkRepository, knownRepository, rememberRepository, repositoryWords } from "../../backup/repository.ts";
-import { engineError } from "../../backup/service.ts";
+import { engineError, lostData } from "../../backup/service.ts";
 import { readStatus, writeStatus } from "../../backup/state.ts";
 import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, installedBackupEngine, runsThatCarryOn, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 import type { HubConfig } from "./config.ts";
@@ -155,7 +155,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
       return 1;
     }
     if (r.value.outcome === "set-aside") {
-      say("The journal was set aside in the backup state folder. Start the hub, or run the restore again.");
+      say(`The journal was set aside in the backup state folder. ${sourcePlaces(sources).some((p) => !p.there) ? "The hub's data is not all here: run the restore again before you start the hub, which would start without it." : "Start the hub, or run the restore again."}`);
       return 0;
     }
     if (r.value.outcome === "misplaced" || r.value.outcome === "unreadable") {
@@ -164,7 +164,9 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     }
     for (const s of r.value.sources) say(`${s.source}: ${putBackWords[s.outcome]}.`);
     const odd = r.value.sources.filter((s) => s.outcome === "restored-kept" || s.outcome === "missing");
-    if (r.value.outcome === "rolled-back" && odd.length === 0) say("The interrupted restore was undone: every folder it had moved was put back as it was. Start the hub, or run the restore again.");
+    const gone = sourcePlaces(sources).some((p) => !p.there);
+    if (r.value.outcome === "rolled-back" && gone) say("The interrupted restore was undone. The hub's data is not all here: run the restore again before you start the hub, which would start without it.");
+    else if (r.value.outcome === "rolled-back" && odd.length === 0) say("The interrupted restore was undone: every folder it had moved was put back as it was. Start the hub, or run the restore again.");
     else if (r.value.outcome === "rolled-back") say("The interrupted restore was undone where it could be; look at the folders named above before you start the hub.");
     else if (r.value.outcome === "finished") say("The interrupted restore had already put every folder in place; what it left behind was removed. Start the hub.");
     else say("No restore was interrupted.");
@@ -272,6 +274,10 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
         `Note: ${notTheOne === "changed" ? "this is another backup repository than the one Nova backs up to" : "the backup repository no longer holds the newest backups (it was emptied, or it is an older copy)"}. Is the right backup disk connected? Deletions recorded only in backups that are not here are not known, unless the folders there now hold them.`,
       );
     }
+    const lost = lostData(readStatus(b.stateDir, validateBackupStatus));
+    if (lost && list.value.indexOf(snap) > list.value.findIndex((s) => s.id === lost.newest.id)) {
+      say(`Note: the hub started without its data, and this backup was made after that: it holds only what the hub has had since. The newest from before is of ${lost.newest.time}: answer no, and add --snapshot ${lost.newest.id}`);
+    }
     if (runs === undefined) say("Background runs that were not finished in that backup carry on when the hub starts, also those you stopped since; they could not be counted. Stop them again in Activity.");
     else if (runs > 0) say(`${runs} background run(s) that were not finished in that backup carry on when the hub starts, also those you stopped since. Stop them again in Activity.`);
     if ((await ask('Type the word "restore" to go on: ')) !== "restore") {
@@ -356,6 +362,22 @@ async function countRuns(engine: BackupPort, snap: BackupSnapshot, stateDir: str
 /** --use-repository: the owner starts over with a new repository, or takes up the one there now. */
 async function useRepository(engine: BackupPort, stateDir: string, known: ReturnType<typeof knownRepository>, say: (l: string) => void, ask: (prompt: string) => Promise<string>, cancel: Cancel): Promise<number> {
   let c = await checkRepository(engine, known);
+  const lost = lostData(readStatus(stateDir, validateBackupStatus));
+  if (c.state === "ready" && lost) {
+    say(`The hub started without its data, and this repository holds ${lost.earlier} backup(s) from before that, the newest of ${lost.newest.time} (snapshot ${lost.newest.id}).`);
+    say(`If this machine was wiped or its data was lost, restore that one instead: npm run hub:restore -- --snapshot ${lost.newest.id}`);
+    say("To keep the hub as it is now: it backs up here as before, and old backups, those too, are removed as your backup settings say (backup.keep).");
+    if ((await ask('Type the word "use" to keep the hub as it is now: ')) !== "use") {
+      say("Nothing was changed.");
+      return 1;
+    }
+    cancel.off();
+    const s = readStatus(stateDir, validateBackupStatus)!;
+    delete s.startedEmpty;
+    writeStatus(stateDir, { ...s, updatedAt: new Date().toISOString() }, validateBackupStatus);
+    say("Done. Start the hub.");
+    return 0;
+  }
   if (c.state === "ready") {
     say("The backup repository there is already the one Nova uses. Nothing was changed.");
     return 0;
@@ -382,6 +404,7 @@ async function useRepository(engine: BackupPort, stateDir: string, known: Return
     say(c.state === "changed" ? "Another backup repository is there than the one Nova backed up to." : "The backup repository no longer holds the newest backups (it was emptied, or it is an older copy).");
     const newest = c.list.at(-1);
     say(`It holds ${c.list.length} backup(s)${newest ? `, the newest of ${newest.time}` : ""}. If that is not what you expect, check that the right backup disk is connected.`);
+    if (newest) say("If these are the backups of this hub, and it lost its data since, restore them first: npm run hub:restore. Then run this.");
     say("Once Nova uses it, new backups go there, and old ones there are removed as your backup settings say (backup.keep).");
     if ((await ask('Type the word "use" to back up to it from now on: ')) !== "use") {
       say("Nothing was changed.");
@@ -405,6 +428,11 @@ async function useRepository(engine: BackupPort, stateDir: string, known: Return
   if (status) {
     for (const k of ["repository", "lastBackup", "lastProof", "provenSnapshot", "latestSnapshot", "unprovenSnapshots", "proofStaleAt"] as const) delete status[k];
     const newest = c.list.at(-1);
+    // The hub started without its data and was not restored since: the backups here from before that may be of what it lost.
+    const empty = status.startedEmpty;
+    const before = empty ? c.list.filter((s) => Date.parse(s.time) < Date.parse(empty.at)) : [];
+    const lastBefore = before.at(-1);
+    if (empty && lastBefore) status.startedEmpty = { at: empty.at, earlier: before.length, newest: { id: lastBefore.id, time: lastBefore.time } };
     writeStatus(stateDir, { ...status, snapshots: c.list.length, ...(newest ? { latestSnapshot: { id: newest.id, time: newest.time } } : {}), updatedAt: new Date().toISOString() }, validateBackupStatus);
   }
   say("Done. Nova backs up there from now on. Start the hub, and back up now rather than wait for tonight.");

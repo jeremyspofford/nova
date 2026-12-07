@@ -14,7 +14,7 @@ import (
 // folders, about 100 KB).
 const MaxStatusBytes = 512 << 10
 
-// Status is the backup status file (schemas/backup-status 1.0.0).
+// Status is the backup status file (schemas/backup-status 1.1.0).
 // TestStatusKnowsTheWholeSchema fails when the schema has a field this does not.
 type Status struct {
 	UpdatedAt         time.Time          `json:"updatedAt"`
@@ -34,10 +34,20 @@ type Status struct {
 	ReplacedFolders   []ReplacedFolder   `json:"replacedFolders,omitempty"`
 	Leftovers         []string           `json:"leftovers,omitempty"`
 	RestoreInProgress *RestoreInProgress `json:"restoreInProgress,omitempty"`
+	RestoreOnly       bool               `json:"restoreOnly,omitempty"`
+	StartedEmpty      *StartedEmpty      `json:"startedEmpty,omitempty"`
 
 	// Newer: the file holds a field this novad does not know (a newer Nova
 	// wrote it). The field is never shown, and nothing is shown as fine.
 	Newer bool `json:"-"`
+}
+
+// StartedEmpty: the hub last started without its data; Newest is the newest
+// backup from before that, if there is one.
+type StartedEmpty struct {
+	At      time.Time    `json:"at"`
+	Earlier *int         `json:"earlier,omitempty"`
+	Newest  *SnapshotRef `json:"newest,omitempty"`
 }
 
 type Repository struct {
@@ -267,6 +277,9 @@ func (s *Status) ok() bool {
 		}
 	}
 	if r := s.RestoreInProgress; r != nil && (r.PID < 1 || !snap(r.SnapshotID) || anyZero(r.StartedAt)) {
+		return false
+	}
+	if e := s.StartedEmpty; e != nil && (anyZero(e.At) || e.Earlier != nil && *e.Earlier < 0 || e.Newest != nil && (!snapRe.MatchString(e.Newest.ID) || anyZero(e.Newest.Time))) {
 		return false
 	}
 	return true

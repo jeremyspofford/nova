@@ -94,7 +94,7 @@ func TestOnlyReads(t *testing.T) {
 		}
 	}
 	body := get("GET", "/recovery").Body.String()
-	for _, bad := range []string{"<script", "http://", "https://", "url(", "@import", "<form", "<a "} {
+	for _, bad := range []string{"<script", "http://", "https://", "url(", "@import", "<form"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the page has %q", bad)
 		}

@@ -37,8 +37,10 @@
 //   intervals (48 hours), snapshots made since the last passed proof, links in
 //   the backed-up folders (a restore refuses them), folders a restore
 //   replaced that are still kept (deletion does not reach them), plain
-//   text Nova made that it could not remove (degraded until it is gone), and a
-//   repository that cannot be used. Every case: the design note's table.
+//   text Nova made that it could not remove (degraded until it is gone), a
+//   repository that cannot be used, and a hub that started without its data
+//   while the repository holds backups from before (status.startedEmpty; no
+//   snapshot is removed meanwhile). Every case: the design note's table.
 // - Cleaning up never throws: a scratch folder that cannot be removed is said
 //   (the log, health, the status), and the service goes on.
 // - The status file (state.ts) after every backup and proof, for /health,
@@ -139,6 +141,8 @@ export interface BackupServiceOptions {
   retryDelaysMs?: readonly number[];
   /** Default CHECK_MS. */
   checkMs?: { ready: number; bad: number };
+  /** The hub's data was not there when it started (it may have been lost): it starts empty. */
+  startedEmpty?: boolean;
   log?: (line: string) => void;
   now?: () => Date;
 }
@@ -181,11 +185,19 @@ export class BackupService {
       engine: options.engine ? "ready" : "missing",
       schedule: options.schedule,
     };
+    delete this.#status.restoreOnly; // a hub runs here now
+    // Lost again before the first loss was settled: the backups from before that one are still the ones meant.
+    if (options.startedEmpty && !this.#status.startedEmpty?.newest) this.#status.startedEmpty = { at: this.#status.updatedAt };
     for (const s of options.sources()) if (s.name === META_SOURCE) throw new Error(`"${META_SOURCE}" is reserved for the backup's own manifest`);
   }
 
   get stateDir(): string {
     return this.#o.stateDir;
+  }
+
+  /** Saves the status now: that the hub started empty is on disk before a store makes new data (a crash then would hide it). */
+  save(): void {
+    this.#save();
   }
 
   /** Prepares the state folder and the repository, writes the status, and starts the schedule. */
@@ -411,7 +423,8 @@ export class BackupService {
       mkdirSync(join(this.#o.stateDir, "snapshots"), { recursive: true, mode: 0o700 });
       writePrivate(join(this.#o.stateDir, "snapshots", `${snap.value.id}.json`), JSON.stringify({ unstable: unstable.map(pathKey) }));
       let removed = 0;
-      if (this.#o.retention) {
+      // While the hub may have lost its data, the backups from before are the only copy: none is removed.
+      if (this.#o.retention && !lostData(this.#status)) {
         const f = await engine.forget(this.#o.retention);
         if (f.ok) {
           removed = f.value.removed.length;
@@ -438,7 +451,7 @@ export class BackupService {
           changedDuringBackup: unstable.length,
           ...(links > 0 ? { links } : {}),
           ...(hardLinks > 0 ? { hardLinks } : {}),
-          ...(this.#o.retention ? { removedSnapshots: removed } : {}),
+          ...(this.#o.retention && !lostData(this.#status) ? { removedSnapshots: removed } : {}),
         }),
       );
     } catch (e) {
@@ -527,8 +540,14 @@ export class BackupService {
     if (made && this.#now().getTime() - Date.parse(made) < NEW_REPOSITORY_MS) notes.push(`a new backup repository was made on ${made.slice(0, 10)}; if you had backups before, check that the right backup disk is connected`);
     if (s.repository && s.repository.state !== "ready") return degraded(repositoryWords[s.repository.state]);
     if (this.#saveFailed) return degraded(`the backup status file cannot be saved (${this.#saveFailed}): is the disk full? The recovery page shows old information`);
+    const lost = lostData(s);
+    if (lost) {
+      return degraded(
+        `the hub started without its data on ${s.startedEmpty!.at.slice(0, 10)}, and the backup repository holds ${lost.earlier} backup(s) from before, the newest of ${lost.newest.time}: if this machine was wiped or its data was lost, stop the hub and restore that one (npm run hub:restore -- --snapshot ${lost.newest.id}); to keep the hub as it is now: npm run hub:restore -- --use-repository. No backup is removed until then`,
+      );
+    }
     const last = s.lastBackup;
-    if (!last) return degraded("no backup has been made yet");
+    if (!last) return degraded(s.snapshots === 0 ? "no backup has been made yet" : s.lastRestore?.outcome === "ok" ? "no backup has been made since the restore" : `no backup has been made from here yet; the backup repository holds ${s.snapshots}`);
     if (last.outcome === "failed") return degraded(`the last backup failed (${last.code === "source-missing" ? "source-missing: a data folder is not there; is its disk connected?" : (last.code ?? "error")})`);
     const ahead = [last.finishedAt, s.lastProof?.finishedAt, s.provenSnapshot?.provenAt].some((t) => t !== undefined && Date.parse(t) > this.#now().getTime() + CLOCK_SLACK_MS);
     if (ahead) return degraded("the last backup or restore-proof is dated in the future: the clock was moved back, so whether one is overdue cannot be told until the next one");
@@ -589,8 +608,13 @@ export class BackupService {
     if (c.state !== (was ?? "ready")) this.#log(c.state === "ready" ? "backup: the repository can be used again" : `backup: the repository cannot be used (${c.state})`);
     if (c.state !== "ready") return c;
     if (was !== undefined && was !== "ready") this.#cameBack = true;
-    this.#listed(c.list);
     const newest = c.list.at(-1);
+    const empty = this.#status.startedEmpty;
+    // The first look since the hub started empty, before it backed anything up here: what is there is from before.
+    if (empty && empty.earlier === undefined) this.#status.startedEmpty = { at: empty.at, earlier: c.list.length, ...(newest ? { newest: { id: newest.id, time: newest.time } } : {}) };
+    // A first start that found no backup from before is not worth remembering for ever.
+    else if (empty?.earlier === 0 && this.#now().getTime() - Date.parse(empty.at) > NEW_REPOSITORY_MS) delete this.#status.startedEmpty;
+    this.#listed(c.list);
     if (newest) this.#remember(c.id, newest);
     return c;
   }
@@ -618,6 +642,7 @@ export class BackupService {
       async () => {
         this.#timers = this.#timers.filter((x) => x !== t);
         if (!this.#busy && !this.#closed) await this.#quietly(this.#look());
+        else if (!this.#closed) this.#save(); // a long backup: the status still says the hub saves it
         this.#watch();
       },
       this.#status.repository?.state === "ready" && !this.#cameBack ? ms.ready : ms.bad,
@@ -650,6 +675,11 @@ export class BackupService {
     const latest = list.at(-1);
     if (latest) this.#status.latestSnapshot = { id: latest.id, time: latest.time };
     else delete this.#status.latestSnapshot;
+    const before = this.#status.startedEmpty;
+    if (before?.newest) {
+      const at = list.findIndex((x) => x.id === before.newest!.id);
+      before.earlier = at >= 0 ? at + 1 : list.filter((x) => x.time <= before.newest!.time).length;
+    }
     // Snapshots made after the one the last passed proof checked have never been proven.
     const proven = this.#status.provenSnapshot;
     const provenAt = proven ? list.findIndex((x) => x.id === proven.id) : -1;
@@ -728,6 +758,12 @@ export class BackupService {
       this.#log(`backup: the status file could not be written (${codeOf(e)})`);
     }
   }
+}
+
+/** The backups from before the hub started without its data; undefined when it did not, or none is there. */
+export function lostData(s: BackupStatus | undefined): { earlier: number; newest: { id: string; time: string } } | undefined {
+  const e = s?.startedEmpty;
+  return e?.newest && e.earlier ? { earlier: e.earlier, newest: e.newest } : undefined;
 }
 
 /**

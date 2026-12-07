@@ -115,6 +115,13 @@ export interface RestoreInProgress {
   pid: number;
 }
 
+/** The hub last started without its data (a first start, or the data was lost). earlier: how many snapshots from before that the repository holds; absent until it could be listed, 0 for a first start on a new repository. While there are any, health is degraded and retention removes nothing, until the data is restored from one of them or the owner keeps the hub as it is (npm run hub:restore -- --use-repository). newest: the newest of them. */
+export interface StartedEmpty {
+  at: Timestamp;
+  earlier?: number;
+  newest?: SnapshotRef;
+}
+
 /** How Nova's backups stand (docs/plans/phase1-backup-restore.md). The hub writes it to <backup stateDir>/backup-status.json (0600, outside the data folder) after every backup, restore-proof and restore; novad's recovery page reads it, so it is there to read when the hub is down. Ids, times, counts and codes only: never a path, a file name, the repository's location (a remote location can hold a credential) or content. */
 export interface BackupStatus {
   updatedAt: Timestamp;
@@ -140,6 +147,9 @@ export interface BackupStatus {
   /** Plain-text copies of the data Nova made for a while and could not remove (health is degraded until they are gone): proof-scratch, meta, restore-staging (restore-*) in the backup state folder; restoring-copy beside a data folder. Never a path. */
   leftovers?: Identifier[];
   restoreInProgress?: RestoreInProgress;
+  /** true: the restore command wrote this where no status was, and no hub has started here since. snapshots and latestSnapshot are what the restore listed (0 when it could not list); nothing else is known of the backups. */
+  restoreOnly?: boolean;
+  startedEmpty?: StartedEmpty;
 }
 
 /** The JSON Schema (draft 2020-12) these types are generated from. */
@@ -227,6 +237,13 @@ export const backupStatusSchema = {
     },
     "restoreInProgress": {
       "$ref": "#/$defs/RestoreInProgress"
+    },
+    "restoreOnly": {
+      "description": "true: the restore command wrote this where no status was, and no hub has started here since. snapshots and latestSnapshot are what the restore listed (0 when it could not list); nothing else is known of the backups.",
+      "type": "boolean"
+    },
+    "startedEmpty": {
+      "$ref": "#/$defs/StartedEmpty"
     }
   },
   "$defs": {
@@ -570,6 +587,27 @@ export const backupStatusSchema = {
         "since": {
           "description": "When the restore that replaced it ran.",
           "$ref": "common.schema.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "StartedEmpty": {
+      "title": "StartedEmpty",
+      "description": "The hub last started without its data (a first start, or the data was lost). earlier: how many snapshots from before that the repository holds; absent until it could be listed, 0 for a first start on a new repository. While there are any, health is degraded and retention removes nothing, until the data is restored from one of them or the owner keeps the hub as it is (npm run hub:restore -- --use-repository). newest: the newest of them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "earlier": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "newest": {
+          "$ref": "#/$defs/SnapshotRef"
         }
       }
     },

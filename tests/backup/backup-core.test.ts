@@ -1000,6 +1000,21 @@ describe("review 6 (B1): a backup repository that is gone, is another one, or lo
     await s.close();
   }
 
+  it("a long backup: the status is still saved meanwhile, so the recovery page does not take it for a full disk", async () => {
+    let finish = () => {};
+    const slow = new Promise<void>((r) => (finish = r));
+    const x = await set({ checkMs: { ready: 20, bad: 20 }, engine: (p) => ({ init: () => p.init(), open: () => p.open(), snapshots: () => p.snapshots(), backup: async (o: Parameters<BackupPort["backup"]>[0]) => (await slow, p.backup(o)) }) as BackupPort });
+    const s = x.make();
+    await s.start();
+    const running = s.backupNow("manual");
+    const at = () => (onDisk() as unknown as { updatedAt: string }).updatedAt;
+    const first = at();
+    await vi.waitFor(() => expect(at() > first).toBe(true));
+    finish();
+    expect((await running).ok).toBe(true);
+    await s.close();
+  });
+
   it("gone while the hub runs: said by itself; back: used again by itself, and the backup it missed is made", async () => {
     const x = await set({ checkMs: { ready: 20, bad: 20 } });
     await history(x);

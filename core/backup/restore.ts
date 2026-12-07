@@ -309,7 +309,8 @@ function rollBack(m: RestoreMarker, stateDir: string): { source: string; outcome
 
 function recordRestore(o: { stateDir: string; validateStatus: StatusValidator; schedule: BackupSchedule; now: () => Date; log: (l: string) => void }, change: (s: BackupStatus) => void): void {
   const prev = readStatus(o.stateDir, o.validateStatus);
-  const status: BackupStatus = prev ?? { updatedAt: o.now().toISOString(), engine: "ready", schedule: o.schedule, snapshots: 0 };
+  // No status here: nothing is known of the backups but what the restore finds (restoreOnly).
+  const status: BackupStatus = prev ?? { updatedAt: o.now().toISOString(), engine: "ready", schedule: o.schedule, snapshots: 0, restoreOnly: true };
   change(status);
   status.updatedAt = o.now().toISOString();
   try {
@@ -493,7 +494,10 @@ async function restoreLocked(
   const blocked = cannotReplace(o.sources, snap);
   if (blocked) return fail(new NovaConflictError(`${blocked}. Nothing was restored`), snap.id);
   const newerList = list.value.slice(list.value.indexOf(snap) + 1);
-  recordRestore(ctx, (s) => (s.restoreInProgress = { startedAt: lock.info.startedAt, snapshotId: snap.id, pid: process.pid }));
+  recordRestore(ctx, (s) => {
+    s.restoreInProgress = { startedAt: lock.info.startedAt, snapshotId: snap.id, pid: process.pid };
+    if (s.restoreOnly) Object.assign(s, { snapshots: list.value.length, latestSnapshot: { id: newest.id, time: newest.time } });
+  });
 
   const work = join(o.stateDir, `restore-${randomBytes(6).toString("hex")}`);
   setWork(work);
@@ -715,8 +719,9 @@ async function restoreLocked(
 
   // A wiped machine: from now on this is the repository its backups go to (never replaced by a new one when it is gone).
   try {
-    if (knownRepository(o.stateDir, readStatus(o.stateDir, o.validateStatus)) === undefined) {
-      const c = await checkRepository(o.engine, undefined);
+    const known = knownRepository(o.stateDir, readStatus(o.stateDir, o.validateStatus));
+    if (known?.id === undefined) {
+      const c = await checkRepository(o.engine, known);
       if (c.state === "ready") rememberRepository(o.stateDir, { id: c.id, newest: c.list.at(-1) });
     }
   } catch (e) {
@@ -728,6 +733,10 @@ async function restoreLocked(
   const removedDevices = carried["devices"] ?? 0;
   const unverifiedCount = Math.max(unverified, 0);
   recordRestore(ctx, (s) => {
+    // A hub that started without its data has it back, unless what was restored is a backup it made since.
+    const empty = s.startedEmpty?.newest;
+    const at = empty ? list.value.findIndex((x) => x.id === empty.id) : -1;
+    if (!empty || (at >= 0 ? list.value.indexOf(snap) <= at : snap.time <= empty.time)) delete s.startedEmpty;
     s.lastRestore = {
       at: now().toISOString(),
       outcome: "ok",
