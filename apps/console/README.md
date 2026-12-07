@@ -42,9 +42,19 @@ console's dev origins are in the hub's `allowedOrigins`
   answering now is another notice, taken from the seat's state, never from
   those words. Notices sit after
   the last message, inside the conversation's scroll region, so however many
-  there are the composer keeps its full height. Message text is plain text:
-  a single line break is kept, a blank line starts a paragraph. A seat that a
+  there are the composer keeps its full height. The owner's text is
+  shown as typed; Nova's replies as formatted text (the design system's
+  ReplyText: no HTML, and nothing in a reply is ever loaded, images
+  included). A seat that a
   machine's novad drives (#22) streams its reply in as it is written.
+- **Stop**: while a reply is coming, the composer has Stop (beside Send,
+  never in its place). It names the message whose reply it stops, so it can't
+  hit a later one; it works after a reload and from another tab too. The part
+  already written stays on screen marked "Stopped · not saved, gone on
+  reload": the hub never stores part of a reply. If the hub can't be asked,
+  the console says it isn't known whether the reply stopped. A Send that
+  takes over a second can be stopped too: nothing is sent if it had not gone
+  out, else its reply is stopped.
 - **A busy seat**: says "Busy answering a message" wherever a seat's state is
   shown ("Replying" under the session's own reply). Send first asks the hub;
   if the seat is busy then, nothing goes out (the hub would save the message

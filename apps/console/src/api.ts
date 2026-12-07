@@ -127,6 +127,8 @@ export interface HubClient {
    */
   send(sessionId: string, text: string, sendId?: string): Promise<AsyncIterable<ChatStreamEvent>>;
   deleteMessage(sessionId: string, messageId: string): Promise<void>;
+  /** Stops the reply being written to that message. Resolves once the hub has said what became of it ("finished": it was whole before the stop came). */
+  stopReply(sessionId: string, messageId: string): Promise<{ state: string }>;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -241,6 +243,7 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     async deleteMessage(id, mid) {
       await answered(`/api/sessions/${enc(id)}/messages/${enc(mid)}`, { method: "DELETE" }, async () => {});
     },
+    stopReply: (id, mid) => json<{ state: string }>(`/api/sessions/${enc(id)}/messages/${enc(mid)}/stop`, { method: "POST" }),
   };
 }
 

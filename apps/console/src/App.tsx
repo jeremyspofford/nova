@@ -157,12 +157,13 @@ function useSession(client: HubClient, id: string | null, answered: number, afte
   }, [chats, id, waiting]);
   const send = useCallback(async (text: string): Promise<SendResult> => (id ? chats.send(id, text) : { notSent: "no session is open. Your text is still here." }), [chats, id]);
   const del = useCallback(async (messageId: string) => (id ? chats.deleteMessage(id, messageId) : undefined), [chats, id]);
+  const stop = useCallback(() => void (id && chats.stop(id)), [chats, id]);
   const view = chats.view(id);
   // The open session's reply may be one only the hub hears.
   const heard = chats.live;
   const working = id !== null && view.conv.working;
   const live = useMemo(() => (working && !heard.has(id!) ? new Set([...heard, id!]) : heard), [heard, working, id]);
-  return { ...view, send, del, reload, live, forget: chats.forget, unsent: () => chats.unsent() };
+  return { ...view, stopIs: view.stop, stop, send, del, reload, live, forget: chats.forget, unsent: () => chats.unsent() };
 }
 
 type FieldErrors = { namespace?: string | undefined; project?: string | undefined };
@@ -499,6 +500,8 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         unconfirmedSend={session.unconfirmedSend}
         onSend={session.send}
         onDelete={session.del}
+        onStop={session.stopIs === "none" ? undefined : session.stop}
+        stopping={session.stopIs === "stopping"}
         onBack={() => go({ name: "sessions" })}
         onNew={() => go({ name: "new" })}
         onSeat={() => go({ name: "seat", id: route.id })}

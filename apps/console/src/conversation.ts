@@ -29,6 +29,12 @@ export interface Conversation {
   failure: { error: WireError; ownerMessageId: string | null } | null;
   /** The hub is working on a reply. */
   working: boolean;
+  /** The owner message whose reply is being written (the newest, of several): what Stop stops. */
+  replying?: string | null;
+  /** The owner message `streaming` answers. */
+  streamingOf?: string | null;
+  /** The reply was stopped: no failure. */
+  stopped?: boolean;
   /** Seat moves during the last message's reply, in order. */
   moves: SeatMove[];
   /** What is known about an owner message's reply beside the stored messages, by the message's id: shown with that message, wherever it is. */
@@ -38,8 +44,8 @@ export interface Conversation {
 }
 
 export interface Aside {
-  /** running: the hub is writing the reply, and this console doesn't hear it. none: no reply, and nothing is known of why. deleted: there was one. */
-  state: "running" | "failed" | "none" | "deleted";
+  /** running: the hub is writing the reply, and this console doesn't hear it. none: no reply, and nothing is known of why. stopped: someone stopped it. deleted: there was one. */
+  state: "running" | "failed" | "none" | "stopped" | "deleted";
   /** failed: why. */
   error?: WireError;
   /** The part of it that streamed in here. */
@@ -70,6 +76,7 @@ export function applyChatEvent(c: Conversation, e: ChatStreamEvent, now: () => s
     case "reply":
       return { ...c, messages: withMessage(c.messages, e.message), streaming: null, working: false };
     case "error":
+      if (e.stopped) return stopped(c, now);
       return {
         ...c,
         streaming: null,
@@ -79,6 +86,15 @@ export function applyChatEvent(c: Conversation, e: ChatStreamEvent, now: () => s
       };
   }
 }
+
+const stopped = (c: Conversation, now: () => string = () => new Date().toISOString()): Conversation => ({
+  ...c,
+  streaming: null,
+  partial: c.streaming ? { text: c.streaming, at: now() } : c.partial,
+  failure: null,
+  working: false,
+  stopped: true,
+});
 
 /** One message's reply: `conv` holds only that owner message and what became of its reply. */
 interface Turn {
@@ -157,6 +173,8 @@ export function mergeList(s: SessionState, list: readonly ChatMessage[], known: 
     .filter((t) => t.conv.working || messages.some((m) => m.id === t.ownerId))
     .map((t) => {
       if (replyTo(messages, t.ownerId)) return { ...t, conv: { ...t.conv, streaming: null, partial: null, failure: null, working: false } };
+      // The hub says it was stopped; a stream here that has not said so may never do.
+      if (t.conv.working && messages.find((m) => m.id === t.ownerId)?.reply?.state === "stopped") return { ...t, conv: stopped(t.conv) };
       // Asked now: no reply is stored yet (no longer "couldn't tell").
       if (replyOpen(t.conv)) return { ...t, conv: { ...t.conv, failure: { error: REPLY_NONE_YET, ownerMessageId: t.ownerId } } };
       return t;
@@ -184,13 +202,23 @@ export function conversationOf(s: SessionState): Conversation {
   const newest = lastOwnerId(s.messages);
   const asides = new Map<string, Aside>();
   let working = s.turns.some((t) => t.conv.working);
+  let replying: string | null = null;
   let failure: Conversation["failure"] = null;
   for (const m of s.messages) {
+    if (m.role !== "owner" || answered.has(m.id)) continue;
     const t = turns.get(m.id);
-    if (m.role !== "owner" || answered.has(m.id) || t?.working) continue;
+    if (t?.working) {
+      replying = m.id;
+      continue;
+    }
     const partial = t?.partial ?? null;
+    if (t?.stopped || m.reply?.state === "stopped") {
+      asides.set(m.id, { state: "stopped", partial });
+      continue;
+    }
     if (m.reply?.state === "running") {
       working = true;
+      replying = m.id;
       asides.set(m.id, { state: "running", partial });
       continue;
     }
@@ -205,10 +233,12 @@ export function conversationOf(s: SessionState): Conversation {
       if (m.id === newest) failure = { error, ownerMessageId: m.id };
     } else if (m.reply) asides.set(m.id, { state: "none", partial });
   }
-  const streams = s.turns.map((t) => t.conv.streaming).filter((x) => x !== null);
+  const streams = s.turns.filter((t) => t.conv.streaming !== null);
   return {
     messages: [...s.messages],
-    streaming: streams.at(-1) ?? null,
+    streaming: streams.at(-1)?.conv.streaming ?? null,
+    streamingOf: streams.at(-1)?.ownerId ?? null,
+    replying,
     partial: null,
     failure,
     working,

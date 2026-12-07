@@ -97,7 +97,7 @@ export function toChatEvent(raw: RawEvent): ChatStreamEvent | null {
     case "text":
       return typeof data["text"] === "string" ? { type: "text", text: data["text"] } : null;
     case "error":
-      return { type: "error", error: wireError(data["error"]) };
+      return { type: "error", error: wireError(data["error"]), ...(data["stopped"] === true ? { stopped: true as const } : {}) };
     default:
       return null;
   }

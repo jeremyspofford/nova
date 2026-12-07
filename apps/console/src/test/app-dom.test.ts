@@ -42,6 +42,7 @@ it("signing in again clears the stale Not sent line, and keeps the text", async 
     createSession: () => Promise.reject(new Error("not used")),
     messages: async () => [],
     deleteMessage: async () => {},
+    stopReply: async () => ({ state: "none" }),
     send: async () => {
       throw new HubRequestError({ kind: "signed-out", message: "Sign-in required." });
     },
