@@ -49,27 +49,54 @@
 //    sizes, with the hub's long 503 (simulated with page.route) showing, the
 //    page's scroll region is as tall as without it, and the notice is inside
 //    it and in view.
-// opts.only: the gate numbers to run (e.g. [4, 5]); all when left out.
+// 8. Activity, layout (needs a hub with at least one running run, one that can
+//    be paused, and one that waits for an answer; no sessions needed): at every
+//    size, the list, the list asking before a stop, the list with the hub's
+//    routes aborted, a running run's page, and a waiting run's page (plain,
+//    and with a 12-line draft and a "Not sent" line): at most one scroll
+//    region, nothing past the main area or the window's width; on phones every
+//    button and link in view is at least 44px tall and buttons 44px wide (and
+//    Pause, Stop and the like on an 844x390 touch screen); the
+//    answer field is whole, inside the window and unobscured.
+// 9. Activity, contrast >= 4.5:1 for the same views, light and dark.
+//    (Gate 10 also opens a run's page and changes the run under it, at four
+//    sizes: Stop must stay where it is.)
+// 10. Activity, CLS <= 0.1 and INP <= 200ms, desktop and phone: 12 s of live
+//    updates (the hub's progress, ticking times); a run paused and resumed
+//    from elsewhere; pausing, resuming and asking to stop by hand; opening a
+//    run and typing an answer; a stop question whose run ends and a pause
+//    refused late, in the list (no row may move).
+// 11. Activity, a run's page, at gate 1's sizes and 390x664, 375x667, 390x420
+//    and 360x360 (a keyboard open): with long questions, progress, results,
+//    drafts and notices, some place it can be scrolled to shows Stop, Pause and
+//    every notice's button whole, as what a tap there hits; and the first and
+//    the last line of the text. A page opened on a run that asks shows the
+//    question, or the button that goes to it. A stop, pause or resume that
+//    failed, or may have, is said in the header without scrolling, and leads
+//    to why. Simulated with page.route.
+// opts.only: the gate numbers to run (e.g. [4, 5]); 1-7 (the chat's) when left out.
 // opts.base: the console's address, when it is not the dev server's.
 async (page, opts = {}) => {
-  const run = (n) => !opts.only || opts.only.includes(n);
+  const only = opts.only ?? [1, 2, 3, 4, 5, 6, 7];
+  const run = (n) => only.includes(n);
   const base = opts.base ?? "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
   const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
   if (!token) throw new Error("sign in on the console in this tab first");
   const get = (u) => page.evaluate(async ([u, t]) => (await fetch(u, { headers: { authorization: `Bearer ${t}` } })).json(), [u, token]);
-  const sessions = (await get(`${base}api/sessions`)).sessions;
-  if (sessions.length < 2) throw new Error("start at least two sessions first");
+  const chat = only.some((n) => n <= 7);
+  const sessions = !chat ? [] : (await get(`${base}api/sessions`)).sessions;
+  if (chat && sessions.length < 2) throw new Error("start at least two sessions first");
   const counts = [];
   for (const s of sessions) counts.push((await get(`${base}api/sessions/${s.id}/messages`)).messages.length);
   const withMessages = sessions[counts.findIndex((n) => n > 0)] ?? sessions[0];
   const other = sessions.find((s) => s.id !== withMessages.id);
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
-  const initial = new Set((await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [] };
+  const initial = new Set(!chat ? [] : (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [], activity: [], activityFailures: 0 };
   const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375], [568, 320]];
 
-  const views = { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
+  const views = !chat ? {} : { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   for (const [w, h] of run(1) ? sizes : []) {
     await page.setViewportSize({ width: w, height: h });
@@ -128,6 +155,384 @@ async (page, opts = {}) => {
       }
       return worst;
     });
+  // ---- 8, 9, 10. Activity.
+  if (run(8) || run(9) || run(10) || run(11)) {
+    const agents = (await get(`${base}api/agents`)).agents;
+    const pick = (what, f) => agents.find(f) ?? (() => { throw new Error(`the hub needs ${what}`); })();
+    const running = pick("a running run that is not a coordinator", (v) => v.run.status === "running" && !agents.some((x) => x.run.parentRunId === v.run.id));
+    const waiting = pick("a run waiting for an answer", (v) => v.run.status === "parked");
+    const go = async (hash) => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.goto(base + hash);
+      await page.reload();
+      await page.waitForTimeout(900);
+    };
+    const abort = async () => {
+      await page.route("**/api/**", (r) => r.abort());
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await page.waitForTimeout(600);
+    };
+    const scenes = {
+      "list": () => go("#activity"),
+      "list, asking before a stop": async () => { await go("#activity"); await page.locator(".nova-activity-actions button[aria-label^='Stop']").first().click(); },
+      "list, hub away": async () => { await go("#activity"); await abort(); },
+      "run": () => go(`#activity/${running.run.id}`),
+      "run, waiting": () => go(`#activity/${waiting.run.id}`),
+      "run, waiting, long draft + Not sent": async () => {
+        await go(`#activity/${waiting.run.id}`);
+        await abort();
+        await page.fill("textarea[name=message]", Array.from({ length: 12 }, (_, i) => `draft line ${i + 1}`).join("\n"));
+        await page.click("button[aria-label=Send]");
+        await page.waitForSelector(".nova-composer-feedback");
+      },
+    };
+    const done = async () => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("nova-draft:")).forEach((k) => sessionStorage.removeItem(k)));
+    };
+    for (const [w, h] of run(8) ? sizes : []) {
+      await page.setViewportSize({ width: w, height: h });
+      for (const [name, make] of Object.entries(scenes)) {
+        await make();
+        const bad = await page.evaluate(() => {
+          const bad = [];
+          const scrolling = [...document.querySelectorAll("*")].filter((el) => !el.matches("textarea") && /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1);
+          const doc = document.scrollingElement;
+          if (scrolling.length > 1) bad.push(`${scrolling.length} scroll regions`);
+          if (doc.scrollHeight > innerHeight + 1 || doc.scrollWidth > innerWidth) bad.push("the document scrolls");
+          const main = document.querySelector(".nova-main");
+          if (main.scrollHeight > main.clientHeight + 1) bad.push("main overflows");
+          const right = main.getBoundingClientRect().right + 0.5;
+          for (const el of main.querySelectorAll("*")) if (el.getBoundingClientRect().right > right && !el.closest(".nova-activity-title, .nova-activity-line, .nova-activity-rest")) { bad.push(`past the right edge: ${el.className || el.tagName}`); break; }
+          if (innerWidth <= 760) {
+            for (const el of document.querySelectorAll("main button, main a, .nova-tab")) {
+              const r = el.getBoundingClientRect();
+              if (r.height > 0 && (r.height < 43.5 || (el.tagName === "BUTTON" && r.width < 43.5))) bad.push(`small target ${Math.round(r.width)}x${Math.round(r.height)}: ${el.getAttribute("aria-label") ?? el.textContent}`);
+            }
+          }
+          const f = document.querySelector("textarea");
+          if (f) {
+            const c = f.closest(".nova-composer");
+            const r = f.getBoundingClientRect();
+            if (c.scrollHeight > c.getBoundingClientRect().height + 1) bad.push("the composer is squeezed");
+            if (r.top < 0 || r.bottom > innerHeight) bad.push("the field is outside the window");
+            if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== f) bad.push("the field is obscured");
+            if (document.querySelector(".nova-page").clientHeight < 48) bad.push(`the page has ${document.querySelector(".nova-page").clientHeight}px`);
+          }
+          return bad;
+        });
+        if (bad.length > 0) result.activityFailures++;
+        result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} ${name}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
+        await done();
+      }
+    }
+    // A phone on its side is wider than the phone layout, and still a finger.
+    if (run(8)) {
+      const touch = await page.context().browser().newContext({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+      const p = await touch.newPage();
+      await p.goto(base);
+      await p.evaluate((t) => sessionStorage.setItem("nova-hub-token", t), token);
+      for (const hash of ["#activity", `#activity/${running.run.id}`]) {
+        await p.goto(base + hash);
+        await p.reload();
+        await p.waitForTimeout(900);
+        const small = await p.locator(".nova-activity-actions button, .nova-actions button").evaluateAll((els) => els.map((el) => [el.getBoundingClientRect(), el.getAttribute("aria-label") ?? el.textContent]).filter(([r]) => r.width < 43.5 || r.height < 43.5).map(([r, name]) => `${r.width}x${r.height} ${name}`));
+        if (small.length > 0) result.activityFailures++;
+        result.activity.push(`${small.length === 0 ? "ok  " : "FAIL"} 844x390 touch ${hash}${small.length > 0 ? `: small ${small.join("; ")}` : ""}`);
+      }
+      await touch.close();
+    }
+    // A run's page while the run changes: the hub's own list, with that run changed on the way (page.route).
+    let how = {};
+    let at;
+    const id = running.run.id;
+    const changed = (v) => ({ ...v, ...how.view, run: { ...v.run, status: "running", progress: "counted 3 of 87 files", ...how.run } });
+    const set = async (run, view = {}) => {
+      how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files", waiting: undefined, ...view } };
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await page.waitForTimeout(1200);
+    };
+    const ends = { finishedAt: new Date().toISOString() };
+    const limit = { status: "parked", parkedQuestion: "Every seat this run can use is at its usage limit (claude-sub until 2026-12-07T02:02:00.000Z). Answer to let it continue on the next free seat, or stop it." };
+    const short = { status: "parked", parkedQuestion: "docs/adr has four decision records and a README. Should the README count as one of them?" };
+    const paused = { status: "paused", pauseReason: "owner" };
+    const answer = async () => { await page.fill("textarea", "Yes."); await page.keyboard.press("Enter"); await page.waitForTimeout(2500); };
+    const show = async (start, view = {}) => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      how = { run: start, view: { doing: "counted 3 of 87 files", ...view } };
+      const list = async (r) => { if (how.away) return r.abort(); const res = await r.fetch(); const b = await res.json(); await r.fulfill({ response: res, json: { agents: b.agents.map((v) => (v.run.id === id ? changed(v) : v)) } }); };
+      const one = async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: changed(await res.json()) }); };
+      const act = async (r) => {
+        if (how.lost) return r.abort("connectionreset");
+        await new Promise((ok) => setTimeout(ok, 700));
+        if (how.refuse) return r.fulfill({ status: 403, json: { error: { code: "permission-denied", message: "not the owner", retryable: false } } });
+        const run = r.request().url().endsWith("/pause") ? paused : {};
+        how = { run: { ...run, updatedAt: new Date().toISOString() }, view: { doing: "counted 3 of 87 files" } };
+        await r.fulfill({ json: changed(running).run });
+      };
+      await page.goto(base);
+      await page.route(/\/api\/agents$/, list);
+      await page.route(new RegExp(`/api/agents/${id}$`), one);
+      await page.route(new RegExp(`/api/agents/${id}/\\w+$`), act);
+    };
+    const forget = async () => {
+      await done();
+      await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("nova-asked:")).forEach((k) => sessionStorage.removeItem(k)));
+    };
+    const open = async (hash) => { await page.goto(base + hash); await page.reload(); await page.waitForTimeout(900); };
+    for (const theme of run(9) ? ["light", "dark"] : []) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      for (const [w, h] of [[1440, 900], [390, 844]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, make] of Object.entries(scenes)) {
+          await make();
+          await page.waitForTimeout(300);
+          const c = await lowestContrast();
+          if (c.ratio < 4.5) result.activityFailures++;
+          result.activity.push(`${c.ratio >= 4.5 ? "ok  " : "FAIL"} contrast ${theme} ${w}x${h} ${name}: lowest ${c.ratio.toFixed(2)}:1 ("${c.text}")`);
+          await done();
+        }
+      }
+    }
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    if (run(10)) {
+      await page.addInitScript(() => {
+        window.__shifts = [];
+        window.__events = [];
+        new PerformanceObserver((l) => l.getEntries().forEach((e) => !e.hadRecentInput && window.__shifts.push(e.value))).observe({ type: "layout-shift", buffered: true });
+        new PerformanceObserver((l) => l.getEntries().forEach((e) => e.interactionId && window.__events.push(e.duration))).observe({ type: "event", buffered: true, durationThreshold: 16 });
+      });
+      const post = (action) => page.evaluate(async ([u, t]) => void (await fetch(u, { method: "POST", headers: { authorization: `Bearer ${t}` } })), [`${base}api/agents/${running.run.id}/${action}`, token]);
+      const own = (verb) => page.locator(`.nova-activity-item:not(:has(.nova-activity)):has(#nova-activity-${running.run.id}) button[aria-label^="${verb}"]`);
+      const flows = {
+        "12 s of live updates": ["#activity", () => page.waitForTimeout(12_000)],
+        "paused and resumed from elsewhere": ["#activity", async () => { await post("pause"); await page.waitForTimeout(1500); await post("resume"); await page.waitForTimeout(1500); }],
+        "the hub goes away": ["#activity", abort],
+        "a coordinator and its subagents stopped from elsewhere (one per size)": ["#activity", async () => {
+          const now = (await get(`${base}api/agents`)).agents;
+          const live = (v) => ["running", "parked", "queued", "paused"].includes(v.run.status);
+          const top = now.filter((v) => live(v) && !v.run.parentRunId && v.run.id !== running.run.id && v.run.id !== waiting.run.id && v.run.id !== waiting.run.parentRunId);
+          const target = top.find((v) => now.some((x) => x.run.parentRunId === v.run.id)) ?? top[0];
+          await page.evaluate(async ([u, t]) => void (await fetch(u, { method: "POST", headers: { authorization: `Bearer ${t}` } })), [`${base}api/agents/${target.run.id}/stop`, token]);
+          await page.waitForTimeout(2500);
+        }],
+        "pause, resume, ask to stop, keep": ["#activity", async () => {
+          await own("Pause").click(); await own("Resume").waitFor(); await page.waitForTimeout(700);
+          await own("Resume").click(); await own("Pause").waitFor(); await page.waitForTimeout(700);
+          await own("Stop").click(); await page.waitForTimeout(700);
+          await page.click("text=Keep it going"); await page.waitForTimeout(700);
+        }],
+        "open a run, type an answer": ["#activity", async () => { await page.click(`#nova-activity-${waiting.run.id}`); await page.waitForTimeout(700); await page.click("textarea"); await page.keyboard.type("Count the four records only.", { delay: 20 }); await page.waitForTimeout(700); await done(); }],
+      };
+      for (const [w, h] of [[1440, 900], [390, 844]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, [hash, flow]] of Object.entries(flows)) {
+          await go(hash);
+          await page.evaluate(() => { window.__shifts = []; window.__events = []; });
+          await flow();
+          const m = await page.evaluate(() => ({ cls: window.__shifts.reduce((a, b) => a + b, 0), inp: Math.max(0, ...window.__events), n: window.__events.length }));
+          const ok = m.cls <= 0.1 && m.inp <= 200;
+          if (!ok) result.activityFailures++;
+          result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} ${name}: CLS ${m.cls.toFixed(4)}, INP ${Math.round(m.inp)}ms (${m.n} events over 16ms)`);
+        }
+      }
+      // The list, while a run ends under its stop question, or an action fails late: no row moves.
+      const inList = {
+        "the stop question, then it ends": async () => { await page.click(`[id="run-${id}-stop"]`); return async () => { how = { run: { status: "succeeded", summary: "87 files", ...ends }, view: { doing: "87 files" } }; await page.waitForTimeout(5500); }; }, // By the refresh: a return sorts.
+        "a pause refused, late": async () => async () => { how.refuse = true; await page.click(`[id="run-${id}-toggle"]`); await page.waitForTimeout(1800); },
+      };
+      for (const [w, h] of [[390, 844], [375, 667], [1440, 900]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, start] of Object.entries(inList)) {
+          await show({});
+          await open("#activity");
+          const then = await start();
+          await page.waitForTimeout(900);
+          const ys = () => page.evaluate(() => [...document.querySelectorAll(".nova-activity-link, .nova-confirm, .nova-confirm button")].map((e) => { const r = e.getBoundingClientRect(); return `${Math.round(r.x)} ${Math.round(r.y + document.querySelector(".nova-page").scrollTop)}`; }).join());
+          const y = await ys();
+          await page.evaluate(() => { window.__shifts = []; });
+          await then();
+          const now = await ys();
+          const cls = await page.evaluate(() => window.__shifts.reduce((a, b) => a + b, 0));
+          const ok = cls <= 0.1 && y === now;
+          if (!ok) result.activityFailures++;
+          result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} the list: ${name}: CLS ${cls.toFixed(4)}, ${y === now ? "no row moves" : "rows move"}`);
+          await forget();
+        }
+      }
+      const cases = {
+        "asks": [{}, () => set(short)],
+        "asks, at its usage limit": [{}, () => set(limit)],
+        "asks a long question": [{}, () => set({ ...short, parkedQuestion: "Which of these folders should be counted as well? ".repeat(30) })],
+        "answered elsewhere": [limit, () => set({})],
+        "answered here, a 0.7 s hub": [short, answer],
+        "asks something else, an answer typed": [short, async () => { await page.fill("textarea", "Yes."); await page.waitForTimeout(700); await set(limit); }],
+        "answered elsewhere, an answer typed": [short, async () => { await page.fill("textarea", "Yes."); await page.waitForTimeout(700); await set({}); }],
+        "finishes": [{}, () => set({ status: "succeeded", summary: "Counted 87 files in 12 folders; 3 could not be read and are listed in the report.", ...ends }, { doing: "Counted 87 files in 12 folders; 3 could not be read and are listed in the report." })],
+        "fails": [{}, () => set({ status: "failed", error: { code: "budget-exceeded", message: "the run spent $2.10, past its $2.00 budget", retryable: false }, ...ends }, { doing: "the run spent $2.10, past its $2.00 budget" })],
+        "paused elsewhere": [{}, () => set(paused)],
+        "paused and resumed here": [{}, async () => { await page.click("main button:has-text('Pause')"); await page.waitForTimeout(1800); await page.click("main button:has-text('Resume')"); await page.waitForTimeout(1800); }],
+        "preempted": [{}, () => set({ status: "paused", pauseReason: "preempted" })],
+        "waits for its seat": [{}, () => set({ status: "queued", seat: "claude-sub" }, { waiting: { code: "seat-resting", seat: "claude-sub", until: new Date(Date.now() + 3600e3).toISOString() } })],
+        "the stop question, then stopped elsewhere": [{}, async () => { await page.click("main button:has-text('Stop')"); await page.waitForTimeout(700); at = await stopAt(); await set({ status: "cancelled", summary: "stopped by the owner", ...ends }, { doing: "stopped by the owner" }); }],
+        "the stop question, then it asks": [{}, async () => { await page.click("main button:has-text('Stop')"); await page.waitForTimeout(700); at = await stopAt(); await set(limit); }],
+        "a pause refused": [{}, async () => { how.refuse = true; await page.click("main button:has-text('Pause')"); await page.waitForTimeout(1500); }],
+        "the hub goes away and comes back": [limit, async () => { await abort(); await page.unroute("**/api/**"); await set(limit); }],
+      };
+      // Where Stop is (asking to stop may scroll to the question: from there on).
+      const stopAt = () => page.evaluate(() => { const r = document.querySelector("[id^=run-][id$=-stop]")?.getBoundingClientRect(); return r ? `${Math.round(r.x)},${Math.round(r.y)}` : "gone"; });
+      for (const [w, h] of [[390, 844], [375, 667], [1440, 900], [568, 320]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, [start, flow]] of Object.entries(cases)) {
+          await show(start);
+          await open(`#activity/${id}`);
+          await page.evaluate(() => { window.__shifts = []; window.__events = []; });
+          at = await stopAt();
+          await flow();
+          const now = await stopAt();
+          const m = await page.evaluate(() => ({ cls: window.__shifts.reduce((a, b) => a + b, 0), inp: Math.max(0, ...window.__events) }));
+          const ok = m.cls <= 0.1 && m.inp <= 200 && at === now && at !== "gone";
+          if (!ok) result.activityFailures++;
+          result.activity.push(`${ok ? "ok  " : "FAIL"} ${w}x${h} a run's page: ${name}: CLS ${m.cls.toFixed(4)}, INP ${Math.round(m.inp)}ms, Stop ${at === now ? "stays" : `moved ${at} -> ${now}`}`);
+          await forget();
+        }
+      }
+    }
+    if (run(11)) {
+      const FIRST = "First words of it.", LAST = "Last words of it.";
+      const fill = (k) => "The worker compares the invoices in the folder with the statement. ".repeat(20).slice(0, k - 40);
+      const text = { long: `${FIRST} ${fill(1024)} ${LAST}`, list: `${FIRST}\n${Array.from({ length: 12 }, (_, i) => `${i + 1}. file${i + 1}.txt`).join("\n")}\n${LAST}` };
+      const type = (n) => page.fill("textarea", Array.from({ length: n }, (_, i) => `Line ${i + 1} of my answer to it`).join("\n"));
+      const parked = (t) => ({ status: "parked", parkedQuestion: t });
+      const ended = (t) => ({ status: "succeeded", summary: t, ...ends });
+      const cases = {
+        "asks": [short], "asks at its usage limit": [limit],
+        "asks at length": [parked(text.long)], "asks with a list": [parked(text.list)],
+        "asks at length, 1 line typed": [parked(text.long), {}, () => type(1)],
+        "asks at length, 8 lines typed": [parked(text.long), {}, () => type(8)],
+        "asks with a list, 5 lines typed": [parked(text.list), {}, () => type(5)],
+        "asks something else at length, 5 lines typed": [short, {}, async () => { await type(5); await set(parked(text.long)); }],
+        "answered elsewhere at length, 8 lines typed": [short, {}, async () => { await type(8); await set({}, { doing: text.long }); }],
+        "finishes at length, 8 lines typed": [short, {}, async () => { await type(8); await set(ended(text.long), { doing: text.long }); }],
+        "asks at length, 8 lines typed, refused": [parked(text.long), {}, async () => { await type(8); how.refuse = true; await page.click("button[aria-label=Send]"); await page.waitForTimeout(1200); }],
+        "doing a lot": [{}, { doing: text.long }],
+        "waits for its seat, doing a lot": [{ status: "queued" }, { doing: text.long, waiting: { code: "seat-unknown", machine: "dell", seat: "claude-sub" } }],
+        "a pause refused, doing a lot": [{}, { doing: text.long }, async () => { how.refuse = true; await page.locator("main button:has-text('Pause')").click({ timeout: 3000 }); await page.waitForTimeout(1500); }],
+        "the stop question, doing a lot": [{}, { doing: text.long }, async () => { await page.locator("main button:has-text('Stop')").click({ timeout: 3000 }); await page.waitForTimeout(400); }],
+        "the stop question, then it finishes at length": [{}, {}, async () => { await page.locator("main button:has-text('Stop')").click(); await page.waitForTimeout(700); await set(ended(text.long), { doing: text.long }); }],
+        "finishes at length": [{}, {}, () => set(ended(text.long), { doing: text.long })],
+        "fails at length": [{}, {}, () => set({ status: "failed", error: { code: "internal", message: text.long, retryable: false }, ...ends }, { doing: text.long })],
+        "a long goal, asks": [{ ...short, goal: `${FIRST} ${fill(1024)} ${LAST}` }],
+        "a very long goal, asks at its usage limit": [{ ...limit, goal: `${FIRST} ${fill(1300).repeat(3)} ${LAST}` }],
+        "a long goal, running": [{ goal: `${FIRST} ${fill(1024)} ${LAST}` }],
+      };
+      // Every place the page can be scrolled to: is each button whole there, and what a tap hits; is each line of text to be read?
+      const look = () => page.evaluate(([FIRST, LAST]) => {
+        const region = document.querySelector(".nova-page"), bad = [];
+        const clear = (r, el) => {
+          const p = region.getBoundingClientRect();
+          if (r.top < p.top - 0.5 || r.bottom > p.bottom + 0.5) return false;
+          return [[0.5, 0.5], [0.05, 0.1], [0.95, 0.9], [0.05, 0.9], [0.95, 0.1]].every(([x, y]) => el.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)));
+        };
+        const was = region.scrollTop;
+        const ever = (rect, el) => { for (let y = 0; ; y += 8) { region.scrollTop = y; if (clear(rect(), el)) return true; if (y > region.scrollHeight) return false; } };
+        for (const [sel, name] of [["[id^=run-][id$=-stop]", "Stop"], ["[id^=run-][id$=-toggle]", "Pause"]]) {
+          const el = region.querySelector(sel);
+          if (el ? !ever(() => el.getBoundingClientRect(), el) : name === "Stop") bad.push(`${name} can't be reached`);
+        }
+        for (const el of region.querySelectorAll(".nova-notice button, .nova-confirm button")) if (!ever(() => el.getBoundingClientRect(), el)) bad.push(`${el.textContent} can't be reached`);
+        const lines = (words) => {
+          const out = [], w = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+          while (w.nextNode()) { const i = w.currentNode.data.indexOf(words); if (i >= 0) out.push([w.currentNode, i]); }
+          return out;
+        };
+        const whole = [...lines(FIRST), ...lines(LAST)].length > 0;
+        for (const words of whole ? [FIRST, LAST] : []) {
+          const seen = lines(words).some(([n, i]) => { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + words.length); return ever(() => r.getClientRects()[0], n.parentElement); });
+          if (!seen) bad.push(`"${words}" can't be read`);
+        }
+        region.scrollTop = was;
+        if (region.clientHeight < 64) bad.push(`the page has ${region.clientHeight}px`);
+        return bad;
+      }, [FIRST, LAST]);
+      // A page opened on a run that asks: its question, or the button to it, is in view.
+      const asked = () => page.evaluate(() => {
+        const p = document.querySelector(".nova-page").getBoundingClientRect();
+        const within = (r) => r && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
+        const q = document.querySelector("section[aria-label='It asks'] p");
+        const line = q && (() => { const r = document.createRange(); r.selectNodeContents(q); return r.getClientRects()[0]; })();
+        const b = [...document.querySelectorAll(".nova-page button")].find((x) => x.textContent === "Read the question");
+        return within(line) ? "ok" : b && within(b.getBoundingClientRect()) ? "button" : "no";
+      });
+      for (const [w, h] of [...sizes, [390, 664], [375, 667], [390, 420], [360, 360]]) {
+        await page.setViewportSize({ width: w, height: h });
+        for (const [name, [start, view, flow]] of Object.entries(cases)) {
+          await show(start, view);
+          await open(`#activity/${id}`);
+          const bad = [];
+          try {
+            const there = await page.evaluate(() => {
+              const p = document.querySelector(".nova-page").getBoundingClientRect(), r = document.querySelector("[id^=run-][id$=-stop]")?.getBoundingClientRect();
+              return r && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
+            });
+            if (!there) bad.push("Stop is not in view on opening");
+            if (start.status === "parked") {
+              const q = await asked();
+              if (q === "no") bad.push("the question is not in view");
+              if (q === "button") {
+                await page.click("text=Read the question");
+                await page.waitForTimeout(200);
+                const top = await page.evaluate(() => { const p = document.querySelector(".nova-page").getBoundingClientRect(), r = document.querySelector("section[aria-label='It asks']").getBoundingClientRect(); return r.top >= p.top - 0.5 && r.top < p.bottom - 24; });
+                if (!top) bad.push("Read the question does not show it");
+                await page.evaluate(() => { document.querySelector(".nova-page").scrollTop = 0; });
+              }
+            }
+            await flow?.();
+            bad.push(...(await look()));
+          } catch (e) {
+            bad.push(String(e).split("\n")[0]);
+          }
+          if (bad.length > 0) result.activityFailures++;
+          result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} reach: ${name}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
+          await forget();
+        }
+        // An action that failed, or may have: said in the header, whole, without scrolling or moving anything; and the way to why.
+        for (const [action, start] of [["stop", {}], ["pause", {}], ["resume", paused]]) {
+          for (const away of [false, true]) {
+            await show(start, { doing: text.long });
+            await open(`#activity/${id}`);
+            const bad = [];
+            try {
+              how.lost = true;
+              how.away = away;
+              const at = () => page.evaluate(() => ["[id^=run-][id$=-stop]", ".nova-page"].map((q) => JSON.stringify(document.querySelector(q).getBoundingClientRect())).join());
+              const before = await at();
+              await page.locator(`main button:has-text('${action === "stop" ? "Stop" : action === "pause" ? "Pause" : "Resume"}')`).first().click();
+              if (action === "stop") await page.click("text=Stop for good");
+              await page.waitForTimeout(2000);
+              if ((await at()) !== before) bad.push("something moved");
+              bad.push(...(await page.evaluate((want) => {
+                const el = document.querySelector(".nova-header h1 [role=status]"), h = el?.closest("h1"), r = h?.getBoundingClientRect();
+                if (!el || !new RegExp(want, "i").test(el.textContent)) return [`the header says "${el?.textContent}"`];
+                return [h.scrollWidth > h.clientWidth ? `"${el.textContent}" is cut short` : "", r.top < 0 || r.bottom > innerHeight || !h.contains(document.elementFromPoint(r.left + 4, r.top + r.height / 2)) ? "the header is not in view" : ""].filter(Boolean);
+              }, away ? "not confirmed" : { stop: "not stopped", pause: "not paused", resume: "not resumed" }[action])));
+              await page.locator(".nova-header button:has-text('Why')").click({ timeout: 2000 });
+              await page.waitForTimeout(200);
+              const why = await page.evaluate(() => { const p = document.querySelector(".nova-page").getBoundingClientRect(), n = [...document.querySelectorAll(".nova-page .nova-notice")].pop()?.getBoundingClientRect(); return n && n.top >= p.top - 0.5 && n.top < p.bottom - 16; });
+              if (!why) bad.push("Why does not show why");
+            } catch (e) {
+              bad.push(String(e).split("\n")[0]);
+            }
+            if (bad.length > 0) result.activityFailures++;
+            result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} a ${action} ${away ? "not yet known" : "that failed"}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
+            await forget();
+          }
+        }
+      }
+    }
+    if (!chat) return result;
+  }
+
   for (const theme of run(3) ? ["light", "dark"] : []) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     for (const [w, h] of [[1440, 900], [390, 844], [844, 390], [667, 375]]) {

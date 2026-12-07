@@ -2,10 +2,12 @@
 // sending and deleting. Everything it shows is rendered by screens.tsx from
 // design-system components.
 
-import { MessageSquare } from "lucide-react";
+import { Activity, MessageSquare } from "lucide-react";
 import { AppShell, clearDrafts, clearNotSent, SessionList, StatusText, unsentDrafts } from "@nova/design-system";
 import type { Destination, SendResult, Status } from "@nova/design-system";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { needAnswer, needAnswerWords } from "./activity.ts";
+import { ActivityView, RunPage } from "./activity-screens.tsx";
 import type { HubClient, HubProblem } from "./api.ts";
 import { problemOf } from "./api.ts";
 import { cleanToken } from "./auth.ts";
@@ -13,11 +15,15 @@ import type { TokenStore } from "./auth.ts";
 import { ChatSessions } from "./chat-sessions.ts";
 import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
 import { busyCause, newSendId, SIGNED_OUT } from "./send.ts";
+import { useActivity } from "./use-activity.ts";
 import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups, withBusy } from "./view.ts";
 import type { Health, Pick, Seat, Session } from "./wire.ts";
 
-/** Only Chat exists so far. More destinations arrive with their screens (at most five). */
-const destinations: Destination[] = [{ id: "chat", label: "Chat", icon: MessageSquare }];
+/** More destinations arrive with their screens (at most five). `waiting`: runs that need the owner's answer. */
+const destinationsWith = (waiting: number): Destination[] => [
+  { id: "chat", label: "Chat", icon: MessageSquare },
+  { id: "activity", label: "Activity", icon: Activity, ...(waiting > 0 ? { badge: { count: waiting, label: needAnswerWords(waiting) } } : {}) },
+];
 
 /** How often the session list, seat status and hub health are refreshed. */
 const REFRESH_MS = 10_000;
@@ -26,7 +32,7 @@ const WAITING_MS = 3000;
 /** How soon a question that failed is asked again. */
 const RETRY_MS = 3000;
 
-export type Route = { name: "sessions" } | { name: "new" } | { name: "session"; id: string } | { name: "seat"; id: string };
+export type Route = { name: "sessions" } | { name: "new" } | { name: "session"; id: string } | { name: "seat"; id: string } | { name: "activity" } | { name: "run"; id: string };
 
 export function parseRoute(hash: string): Route {
   let parts: string[];
@@ -36,6 +42,7 @@ export function parseRoute(hash: string): Route {
     return { name: "sessions" }; // Not an address the console makes.
   }
   if (parts[0] === "new") return { name: "new" };
+  if (parts[0] === "activity") return parts[1] ? { name: "run", id: parts[1] } : { name: "activity" };
   if (parts[0] === "session" && parts[1]) return parts[2] === "seat" ? { name: "seat", id: parts[1] } : { name: "session", id: parts[1] };
   return { name: "sessions" };
 }
@@ -50,6 +57,10 @@ export function routeHash(r: Route): string {
       return `#session/${encodeURIComponent(r.id)}`;
     case "seat":
       return `#session/${encodeURIComponent(r.id)}/seat`;
+    case "activity":
+      return "#activity";
+    case "run":
+      return `#activity/${encodeURIComponent(r.id)}`;
   }
 }
 
@@ -396,6 +407,10 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   useEffect(() => {
     if (hub.problem) onProblem(hub.problem);
   }, [hub.problem, onProblem]);
+  const onActivity = route.name === "activity" || route.name === "run";
+  const activity = useActivity(client, auth.signedIn, onActivity, answered, onProblem);
+  // Counted only while it is known: a badge is never a guess.
+  const waitingForOwner = activity.state.problem || activity.tooOld ? 0 : needAnswer(activity.state.views ?? []);
   const openId = route.name === "session" || route.name === "seat" ? route.id : null;
   const offline = hub.problem?.kind === "offline";
   const session = useSession(client, auth.signedIn && route.name === "session" ? route.id : null, answered, refresh, onProblem);
@@ -425,6 +440,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   }, [route.name, auth.signedIn]);
   const signOut = () => {
     session.forget();
+    activity.store.forget();
     clearDrafts();
     auth.signOut();
   };
@@ -436,7 +452,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   }, [seats]);
   const groups = useMemo(() => sessionGroups(hub.sessions ?? [], seats, { live: session.live, offline }), [hub.sessions, seats, session.live, offline]);
   const loadingList = hub.sessions === null && hub.problem === null;
-  const footer = auth.signedIn ? hubFooter(hub) : { status: "idle" as Status, words: "Hub · not signed in" };
+  const footer = auth.signedIn ? hubFooter(activity.state.problem?.kind === "offline" ? { ...hub, problem: activity.state.problem } : hub) : { status: "idle" as Status, words: "Hub · not signed in" };
   const seatOf = (s: Session | null) => (s && s.seatId !== undefined ? seats.find((x) => x.id === s.seatId) : undefined);
   // Known only once the hub answered: the seats it shows this device, none with a model connected.
   const noSeatConnected = hub.sessions !== null && hub.problem === null && !anySeatConnected(hub.seats);
@@ -457,6 +473,22 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onSubmit={() => void auth.submit()}
       />
     );
+  } else if (onActivity) {
+    const common = {
+      state: activity.state,
+      tooOld: activity.tooOld,
+      seats: hub.seats,
+      onOpen: (id: string) => go({ name: "run", id }),
+      onControl: activity.store.control,
+      onDismiss: activity.store.dismiss,
+      onRetry: () => void activity.store.refresh(),
+    };
+    main =
+      route.name === "run" ? (
+        <RunPage key={route.id} {...common} id={route.id} answers={activity.store} onBack={() => go({ name: "activity" })} />
+      ) : (
+        <ActivityView {...common} />
+      );
   } else if (route.name === "new") {
     main = (
       <NewSessionView
@@ -545,9 +577,9 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
 
   return (
     <AppShell
-      destinations={destinations}
-      active="chat"
-      onNavigate={() => go({ name: "sessions" })}
+      destinations={destinationsWith(waitingForOwner)}
+      active={onActivity ? "activity" : "chat"}
+      onNavigate={(id) => go({ name: id === "activity" ? "activity" : "sessions" })}
       sidebar={<SessionList groups={groups} selectedId={openId ?? undefined} empty={sidebarEmpty} onOpen={open} fit={{ allHref: "#sessions", onAll: () => go({ name: "sessions" }) }} />}
       footer={
         <StatusText dot status={footer.status}>

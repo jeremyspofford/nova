@@ -7,8 +7,8 @@
 // `Content-Type: application/json` (the hub answers 415 otherwise). The
 // token comes from the sign-in screen (auth.ts); the hub never hands it out.
 
-import { readChatStream } from "./sse.ts";
-import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Session, SessionsList, WireError } from "./wire.ts";
+import { readChatStream, readEvents } from "./sse.ts";
+import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Run, RunAction, RunView, Session, SessionsList, WireError } from "./wire.ts";
 
 /** Why a request did not give an answer, as the console needs to show it. */
 export type HubProblem =
@@ -48,7 +48,7 @@ export interface HubClientOptions {
   /** The same for a message being sent, until its reply stream opens (the hub opens it once the message is stored). Default 30 s. */
   sendMs?: number;
   /**
-   * How long a reply stream may be silent before its connection counts as
+   * How long a stream (a reply, the events) may be silent before its connection counts as
    * dead. Default 50 s. A model may think for far longer than that; the hub
    * sends a keep-alive comment every 15 s meanwhile (core/hub/chat-routes.ts).
    */
@@ -129,6 +129,20 @@ export interface HubClient {
   deleteMessage(sessionId: string, messageId: string): Promise<void>;
   /** Stops the reply being written to that message. Resolves once the hub has said what became of it ("finished": it was whole before the stop came). */
   stopReply(sessionId: string, messageId: string): Promise<{ state: string }>;
+  /**
+   * Every background run this device may see. Rejects when the answer is not
+   * such a list: a run this console could not read is never left out quietly.
+   */
+  agents(): Promise<RunView[]>;
+  agent(id: string): Promise<RunView>;
+  controlAgent(id: string, action: RunAction): Promise<Run>;
+  answerAgent(id: string, answer: string): Promise<Run>;
+  /**
+   * Yields "open" once connected, then "change" for every agent event (they
+   * hold no content: ask agents() again). Ends or rejects when the stream
+   * does, also when nothing (not even a keep-alive) came for quietMs.
+   */
+  agentEvents(signal: AbortSignal): AsyncIterable<"open" | "change">;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -139,6 +153,16 @@ async function readBody(res: Response): Promise<unknown> {
   } catch {
     return undefined;
   }
+}
+
+const NOT_READABLE: WireError = { code: "upstream-error", message: "The hub's answer about background work could not be read.", retryable: true };
+const isRun = (v: unknown): v is Run =>
+  isRecord(v) && ["id", "status", "goal", "createdAt", "updatedAt"].every((k) => typeof v[k] === "string") && isRecord(v["budget"]);
+const isRunView = (v: unknown): v is RunView => isRecord(v) && isRun(v["run"]) && typeof v["elapsedMs"] === "number" && typeof v["doing"] === "string";
+/** The value, if it reads as it should; otherwise an error that says nothing about what the hub did. */
+function readable<T>(v: unknown, is: (v: unknown) => v is T): T {
+  if (!is(v)) throw new HubRequestError({ kind: "error", status: 200, error: NOT_READABLE });
+  return v;
 }
 
 /** Turns a non-2xx response into the problem it describes. */
@@ -205,6 +229,7 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     });
   }
   const answerMs = options.answerMs ?? 20_000;
+  const quietMs = options.quietMs ?? 50_000;
   /** call, its answer read by `read`; given up after answerMs unless the caller has its own signal. */
   function answered<T>(path: string, init: RequestInit | undefined, read: (res: Response) => Promise<T>, token?: string): Promise<T> {
     if (init?.signal) return call(path, init, token).then(read);
@@ -238,12 +263,34 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     async send(id, text, sendId) {
       const res = await bounded(options.sendMs ?? 30_000, (signal) => call(`/api/sessions/${enc(id)}/messages`, { method: "POST", body: JSON.stringify({ text, ...(sendId !== undefined ? { sendId } : {}) }), headers: { accept: "text/event-stream" }, signal }));
       if (!res.body) throw new HubRequestError({ ...NO_CONFIRMATION, status: res.status });
-      return guardStream(notSilent(res.body, options.quietMs ?? 50_000));
+      return guardStream(notSilent(res.body, quietMs));
     },
     async deleteMessage(id, mid) {
       await answered(`/api/sessions/${enc(id)}/messages/${enc(mid)}`, { method: "DELETE" }, async () => {});
     },
     stopReply: (id, mid) => json<{ state: string }>(`/api/sessions/${enc(id)}/messages/${enc(mid)}/stop`, { method: "POST" }),
+    async agents() {
+      const r = await json<unknown>("/api/agents");
+      return readable(isRecord(r) ? r["agents"] : undefined, (v): v is RunView[] => Array.isArray(v) && v.every(isRunView));
+    },
+    agent: async (id) => readable(await json<unknown>(`/api/agents/${enc(id)}`), isRunView),
+    controlAgent: async (id, action) => readable(await json<unknown>(`/api/agents/${enc(id)}/${action}`, { method: "POST" }), isRun),
+    answerAgent: async (id, answer) =>
+      readable(await json<unknown>(`/api/agents/${enc(id)}/answer`, { method: "POST", body: JSON.stringify({ answer }) }), isRun),
+    async *agentEvents(signal) {
+      const inner = new AbortController();
+      const abort = () => inner.abort();
+      signal.addEventListener("abort", abort);
+      try {
+        const res = await bounded(answerMs, () => call("/api/events?types=agent.*", { headers: { accept: "text/event-stream" }, signal: inner.signal }));
+        yield "open";
+        if (!res.body) return;
+        for await (const e of readEvents(notSilent(res.body, quietMs))) if (e.event.startsWith("agent.")) yield "change";
+      } finally {
+        signal.removeEventListener("abort", abort);
+        inner.abort();
+      }
+    },
   };
 }
 

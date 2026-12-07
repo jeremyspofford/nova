@@ -523,3 +523,58 @@ hub-offline-send, chat-unconfirmed, new-session-offline,
 new-session-lost-unsure; because times are local: chat-usage-limited; and chat-replying-elsewhere, whose
 seat is busy. New: chat-busy, seat-busy and new-session-busy (the seat on
 another session's message), and chat-reply-deleted.
+
+## Activity (2026-12-06, after review 4)
+
+All gates on the production build in headed Chromium, against real hubs.
+Gates 1-7 (chat): 229 ok, 0 failed, with a paired novad stopped (no seat
+connected); CLS 0 and INP 16 ms. Gates 8-11, against an agent runtime with
+scripted workers: 550 ok, 0 failed.
+- 8 layout: six views at ten sizes, 1440x1200 to 568x320: at most one scroll
+  region, nothing past the edge, the answer field whole. 44px targets wherever
+  the phone layout shows. A phone on its side (844x390) gets the desktop
+  layout; there Pause, Resume, Stop and the stop question are 44px on a touch
+  screen. The answer field's Send, shared with chat, and the navigation are
+  not, and neither is checked.
+- 9 contrast, light and dark, phone and desktop: lowest 5.55:1 (the badge).
+- 10 CLS 0 and INP at most 16 ms: live updates, a run paused and a family
+  stopped from elsewhere, the hub going away, the owner's own pause and stop,
+  an answer typed. Before rows held their place, a stopped family of three
+  measured CLS 0.354 on a phone.
+- 10, a run's page while the run changes: 17 cases at 390x844, 375x667,
+  1440x900 and 568x320. The run asks (also at its usage limit, also at
+  length), is answered here or elsewhere, asks something else, finishes, fails,
+  is paused, preempted, refused a pause, waits for its seat, is stopped with
+  the stop question open; the hub goes away. CLS 0 in every case, and Stop
+  keeps its place. Before review 2, up to 0.547 on a phone.
+- 10, the list: a stop question whose run ends, and a pause refused late, move
+  no row.
+- 11 reach: 21 cases of a run's page (long questions, progress, results, drafts
+  and refusals) at 14 sizes, two of them as small as with a keyboard open: Stop
+  and Pause can be brought whole into view, and the first and last lines of the
+  text read, and Stop is in view on opening, however long the goal. With review
+  2's dock, 82 of 266 failed.
+- 11, a stop, pause or resume that failed, or may have, at the same sizes: the
+  header says so, whole, nothing moves, and "Why" goes to the reason.
+- The event stream stayed open through 75 quiet seconds (the hub's
+  keep-alives), against the client's 50 s limit. Dev build, before review 1.
+
+Screenshots (`shoot-activity.js`). Real hub and runtime, scripted workers (the
+runs are made up for the pictures; their states are the runtime's own):
+activity, activity-finished, activity-stop-confirm, activity-paced,
+activity-empty (hub:agents-demo), activity-signed-out, and every `run-*` not
+named `simulated`: running, coordinator, question, usage limit, paused by the
+owner, preempted, seat resting, succeeded, failed at its budget, stopped.
+
+Simulated with `page.route` (`*-simulated-*`): loading, runtime absent (404),
+error (503), hub away (cold and with a last known list), not the owner (403),
+a pause, a stop and an answer whose outcome is unknown, a stop that failed, a lost answer that most likely
+arrived, an answer refused, a run that stopped waiting or asked something else
+while an answer was typed, a run that ended (Sort) or started (New) while the
+list was open.
+
+Every chat scene above, review 6's and the follow-ups' included, was retaken with the Activity destination showing, on
+the production build: the same states, on new hubs through a proxy that drops
+connections. In hub-offline-*, chat-unconfirmed-* and seat-hub-unreachable the
+hub runs and the proxy (or, for hub-offline-cold, the browser) refuses to reach
+it.

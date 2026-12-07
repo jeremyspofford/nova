@@ -135,3 +135,52 @@ export type ChatStreamEvent =
   | { type: "reply"; message: ChatMessage }
   /** stopped: no failure, someone stopped the reply. */
   | { type: "error"; error: WireError; stopped?: true };
+
+// ---- Background runs (contracts/ports/agent-runtime.port.ts RunView, contracts/schemas/run)
+
+export type RunStatus = "queued" | "running" | "paused" | "parked" | "succeeded" | "failed" | "cancelled";
+
+export interface Run {
+  id: string;
+  kind: "subagent" | "worker" | "scheduled" | "idle";
+  status: RunStatus;
+  goal: string;
+  /** The coordinator run, for a subagent. */
+  parentRunId?: string;
+  spawnedBy: { kind: "session" | "schedule" | "proactive-loop" | "run"; ref: string };
+  namespace: string;
+  budget: { limitCents: number; spentCents: number };
+  machine?: string;
+  seat?: string;
+  checkpointRef?: string;
+  summary?: string;
+  error?: WireError;
+  parkedQuestion?: string;
+  progress?: string;
+  pauseReason?: "owner" | "preempted" | "paced";
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface RunWaiting {
+  /** A RunWaitCode; a string here, since a newer hub may know more. */
+  code: string;
+  machine?: string;
+  seat?: string;
+  provider?: string;
+  worker?: string;
+  until?: string;
+}
+
+export interface RunView {
+  run: Run;
+  worker: string;
+  doing: string;
+  /** Since the run was created, when the hub answered (to its end, for a finished run). */
+  elapsedMs: number;
+  spentCents: number;
+  waiting?: RunWaiting;
+}
+
+export type RunAction = "pause" | "resume" | "stop";
