@@ -1,249 +1,264 @@
 package recovery
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
-const goodStatus = `{
-  "updatedAt": "2026-12-06T08:31:00Z",
-  "engine": "ready",
-  "schedule": { "backupAt": "03:00", "proofAt": "03:30", "timeZone": "America/New_York" },
-  "nextBackupAt": "2026-12-07T08:00:00Z",
-  "nextProofAt": "2026-12-07T08:30:00Z",
-  "snapshots": 14,
-  "latestSnapshot": { "id": "3f9a1c0e5b7d2a4f", "time": "2026-12-06T08:00:04Z" },
-  "lastBackup": { "startedAt": "2026-12-06T08:00:00Z", "finishedAt": "2026-12-06T08:00:09Z", "outcome": "ok", "trigger": "scheduled",
-                  "snapshotId": "3f9a1c0e5b7d2a4f", "files": 412, "bytes": 2202010, "changedDuringBackup": 1, "removedSnapshots": 1 },
-  "lastProof": { "startedAt": "2026-12-06T08:30:00Z", "finishedAt": "2026-12-06T08:30:05Z", "outcome": "passed", "snapshotId": "3f9a1c0e5b7d2a4f",
-                 "checkedFiles": 411, "mismatched": 0, "missing": 0, "skippedChanged": 1 }
-}`
-
-func write(t *testing.T, text string) string {
-	t.Helper()
-	f := filepath.Join(t.TempDir(), "backup-status.json")
-	if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return f
+func request(method, path, host, from, to string) *http.Request {
+	r := httptest.NewRequest(method, path, nil)
+	r.Host, r.RemoteAddr = host, from
+	return r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(net.TCPAddrFromAddrPort(netip.MustParseAddrPort(to)))))
 }
 
-func get(t *testing.T, p *Page) (*httptest.ResponseRecorder, string) {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/recovery", nil))
-	return rec, rec.Body.String()
+func serve(p *Page, r *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, r)
+	return w
 }
 
-var now = func() time.Time { return time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC) }
-
-func TestHealthyBackupsInPlainWords(t *testing.T) {
-	rec, body := get(t, &Page{StatusFile: write(t, goodStatus), Hub: func() Hub { return Hub{State: "answering", LastTry: now().Add(-10 * time.Second)} }, Now: now})
-	if rec.Code != 200 {
-		t.Fatalf("status %d", rec.Code)
-	}
-	for _, want := range []string{
-		"Answering",
-		"Sun 6 Dec, 03:00 (4 hours ago)", // in the schedule's time zone
-		"412 files, 2.1 MB",
-		"Passed Sun 6 Dec, 03:30 (4 hours ago)",
-		"all 411 files came back exactly as they were",
-		"14 backups",
-		"backup Mon 7 Dec, 03:00, restore-proof Mon 7 Dec, 03:30",
-		"npm run hub:restore -- --config &lt;your hub config&gt; --list",
-		"Deletions and unpairings made after a backup are carried over: a restore reads the deletion records of every newer backup and stops if one cannot be read",
+func TestWhoIsAnswered(t *testing.T) {
+	p := &Page{Names: func() []string { return []string{"beelink.example.headscale.net", "beelink", ""} }}
+	const lo, loTo, ts4, ts4To = "127.0.0.1:5000", "127.0.0.1:7310", "100.101.102.103:5000", "100.99.1.2:7310"
+	self, _ := os.Hostname()
+	for _, c := range []struct {
+		host, from, to string
+		want           int
+	}{
+		{"127.0.0.1:7310", lo, loTo, 200},
+		{"localhost:7310", lo, loTo, 200},
+		{"[::1]:7310", "[::1]:5000", "[::1]:7310", 200},
+		{"100.99.1.2:7310", ts4, ts4To, 200},
+		{"[fd7a:115c:a1e0::5]:7310", "[fd7a:115c:a1e0::9]:5000", "[fd7a:115c:a1e0::5]:7310", 200},
+		{"Beelink.tail1234.ts.net.:7310", ts4, ts4To, 200},
+		{"beelink:7310", ts4, ts4To, 200},
+		{"beelink.example.headscale.net", ts4, ts4To, 200},
+		{self, lo, loTo, 200},
+		{"100.99.1.2:7310", "[::ffff:100.101.102.103]:5000", "[::ffff:100.99.1.2]:7310", 200},
+		// A web page that pointed its own name here.
+		{"evil.example:7310", lo, loTo, 421},
+		{"evilts.net", lo, loTo, 421},
+		{"localhost.evil.example", lo, loTo, 421},
+		{"", lo, loTo, 421},
+		{"192.168.1.5:7310", lo, loTo, 421},
+		// The LAN or the internet, whatever novad listens on and whatever the Host says.
+		{"192.168.1.5:7310", "192.168.1.9:5000", "192.168.1.5:7310", 403},
+		{"localhost:7310", "192.168.1.9:5000", "192.168.1.5:7310", 403},
+		{"100.99.1.2:7310", "192.168.1.9:5000", ts4To, 403},
+		{"100.99.1.2:7310", ts4, "192.168.1.5:7310", 403},
+		{"100.99.1.2:7310", "8.8.8.8:5000", ts4To, 403},
+		{"100.99.1.2:7310", "100.128.0.1:5000", ts4To, 403},
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page lacks %q", want)
+		if got := serve(p, request("GET", "/recovery", c.host, c.from, c.to)).Code; got != c.want {
+			t.Errorf("Host %q, from %s to %s: %d, want %d", c.host, c.from, c.to, got, c.want)
 		}
 	}
-	if strings.Contains(body, `class="nova-notice"`) {
-		t.Error("a healthy page shows a notice")
+	if got := serve(p, httptest.NewRequest("GET", "/recovery", nil)).Code; got != 403 {
+		t.Errorf("a connection whose end is not known: %d", got)
+	}
+	for listen, want := range map[string]bool{"127.0.0.1:0": true, "localhost:7310": true, "[::1]:7310": true, "100.99.1.2:7310": true, "0.0.0.0:7310": false, ":7310": false, "[::]:7310": false, "192.168.1.5:7310": false, "example.com:7310": false, "7310": false} {
+		if CheckListen(listen) != want {
+			t.Errorf("--listen %s: %v", listen, !want)
+		}
+	}
+}
+
+func TestOnlyReads(t *testing.T) {
+	p := &Page{}
+	get := func(method, path string) *httptest.ResponseRecorder {
+		return serve(p, request(method, path, "localhost", "127.0.0.1:5000", "127.0.0.1:7310"))
+	}
+	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH", "OPTIONS"} {
+		if w := get(m, "/recovery"); w.Code != 405 || w.Header().Get("Allow") != "GET, HEAD" || w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("%s: %d %v", m, w.Code, w.Header())
+		}
+	}
+	if w := get("GET", "/recovery/x"); w.Code != 404 {
+		t.Error(w.Code)
+	}
+	for _, w := range []*httptest.ResponseRecorder{get("GET", "/recovery"), get("HEAD", "/recovery")} {
+		h := w.Header()
+		if w.Code != 200 || !strings.HasPrefix(h.Get("Content-Security-Policy"), "default-src 'none'") || h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cross-Origin-Resource-Policy") != "same-origin" || h.Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("%d %v", w.Code, h)
+		}
+	}
+	body := get("GET", "/recovery").Body.String()
+	for _, bad := range []string{"<script", "http://", "https://", "url(", "@import", "<form", "<a "} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the page has %q", bad)
+		}
 	}
 	if !strings.Contains(body, "--nova-color-canvas") || !strings.Contains(body, ".nova-status-text") {
-		t.Error("the design system's tokens and component styles are not inlined")
+		t.Error("the design system's styles are not inlined")
 	}
-	h := rec.Header()
-	if !strings.HasPrefix(h.Get("Content-Security-Policy"), "default-src 'none'") || h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" {
-		t.Errorf("headers: %v", h)
-	}
-	if strings.Contains(body, "<script") || strings.Contains(body, "http://") || strings.Contains(body, "https://") {
-		t.Error("the page loads or runs something")
+	if s := NewServer(nil); s.ReadTimeout == 0 || s.WriteTimeout == 0 || s.IdleTimeout == 0 || s.ReadHeaderTimeout == 0 || s.MaxHeaderBytes == 0 {
+		t.Error("a server without limits")
 	}
 }
 
-func TestHubDownIsSaidFirst(t *testing.T) {
-	_, body := get(t, &Page{StatusFile: write(t, goodStatus), Hub: func() Hub { return Hub{State: "not-answering", LastTry: now().Add(-2 * time.Minute)} }, Now: now})
-	if !strings.Contains(body, `data-tone="critical"`) || !strings.Contains(body, "The hub is not answering. If it does not come back, the steps below put its data back from the last backup.") {
-		t.Error("hub down is not said")
-	}
-	if !strings.Contains(body, "Not answering") || !strings.Contains(body, "last asked Sun 6 Dec, 07:58 (2 minutes ago)") {
-		t.Error("hub row")
-	}
-}
-
-func TestFailuresAreSaid(t *testing.T) {
-	failed := strings.Replace(goodStatus, `"outcome": "passed"`, `"outcome": "failed", "code": "mismatch"`, 1)
-	failed = strings.Replace(failed, `"mismatched": 0, "missing": 0`, `"mismatched": 2, "missing": 1`, 1)
-	_, body := get(t, &Page{StatusFile: write(t, failed), Now: now})
-	for _, want := range []string{"3 files did not come back as they were", "The last restore-proof failed", "Not checked"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page lacks %q", want)
-		}
-	}
-	missing := strings.Replace(goodStatus, `"engine": "ready"`, `"engine": "missing"`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, missing), Now: now})
-	if !strings.Contains(body, "no backup engine is installed, so nothing is being backed up") {
-		t.Error("engine missing is not said")
-	}
-	stale := func() time.Time { return now().Add(48 * time.Hour) }
-	_, body = get(t, &Page{StatusFile: write(t, goodStatus), Now: stale})
-	if !strings.Contains(body, "The last backup is more than a day old.") {
-		t.Error("a stale backup is not said")
-	}
-}
-
-func TestNoStatusAndBadStatus(t *testing.T) {
-	_, body := get(t, &Page{Now: now})
-	if !strings.Contains(body, "This machine was not told where the hub") {
-		t.Error("not told")
-	}
-	_, body = get(t, &Page{StatusFile: filepath.Join(t.TempDir(), "none.json"), Now: now})
-	if !strings.Contains(body, "There is no backup status here yet") {
-		t.Error("no status file")
-	}
-	// A field the schema does not have (it could carry a path or text) is refused, not shown.
-	leaky := strings.Replace(goodStatus, `"engine": "ready",`, `"engine": "ready", "repository": "/mnt/secret-place",`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, leaky), Now: now})
-	if strings.Contains(body, "secret-place") || !strings.Contains(body, "not in the format this novad knows") {
-		t.Error("an unknown field was shown or not refused")
-	}
-	badCode := strings.Replace(goodStatus, `"trigger": "scheduled"`, `"trigger": "scheduled", "code": "<b>my PIN 1234</b>"`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, badCode), Now: now})
-	if strings.Contains(body, "1234") {
-		t.Error("a code outside the identifier pattern was shown")
-	}
-}
-
-func TestOnlyGetRecovery(t *testing.T) {
-	p := &Page{Now: now}
-	for _, r := range []*http.Request{httptest.NewRequest(http.MethodPost, "/recovery", nil), httptest.NewRequest(http.MethodGet, "/recovery/x", nil)} {
-		rec := httptest.NewRecorder()
-		p.ServeHTTP(rec, r)
-		if rec.Code != 404 {
-			t.Errorf("%s %s: %d", r.Method, r.URL.Path, rec.Code)
-		}
-	}
-}
-
-// Review 1 of #26 added fields to the status: the page reads and says them.
-const reviewStatus = `{
-  "updatedAt": "2026-12-06T08:31:00Z",
-  "engine": "ready",
-  "schedule": { "backupAt": "03:00", "proofAt": "03:30", "timeZone": "America/New_York" },
-  "snapshots": 14,
-  "latestSnapshot": { "id": "3f9a1c0e5b7d2a4f", "time": "2026-12-06T08:00:04Z" },
-  "lastBackup": { "startedAt": "2026-12-06T08:00:00Z", "finishedAt": "2026-12-06T08:00:09Z", "outcome": "ok", "trigger": "scheduled",
-                  "snapshotId": "3f9a1c0e5b7d2a4f", "files": 412, "bytes": 2202010, "links": 1 },
-  "lastProof": { "startedAt": "2026-12-03T08:30:00Z", "finishedAt": "2026-12-03T08:30:05Z", "outcome": "passed", "snapshotId": "0a0a0a0a", "checkedFiles": 400 },
-  "provenSnapshot": { "id": "0a0a0a0a", "time": "2026-12-03T08:00:04Z", "provenAt": "2026-12-03T08:30:05Z" },
-  "unprovenSnapshots": 3,
-  "proofStaleAt": "2026-12-05T08:30:05Z",
-  "replacedFolders": [ { "source": "memory", "since": "2026-12-01T10:00:00Z" }, { "source": "chat", "since": "2026-12-01T10:00:00Z" } ]
-}`
-
-func TestNewStatusFieldsAreSaid(t *testing.T) {
-	_, body := get(t, &Page{StatusFile: write(t, reviewStatus), Now: now})
-	for _, want := range []string{
-		"Overdue: no restore-proof has passed since Thu 3 Dec, 03:30 (3 days ago)",
-		"3 newer backups not proven yet",
-		"2 folders replaced by a restore are kept",
-		"oldest since Tue 1 Dec, 05:00 (5 days ago)",
-		"deleting a memory or a message does not reach them",
-		"npm run hub:restore -- --config &lt;your hub config&gt; --remove-replaced",
-		"1 symbolic link in the backed-up folders",
+func TestTheFileIsNotTrusted(t *testing.T) {
+	// Text anywhere the schema allows only ids, codes and times: refused, never shown.
+	for name, change := range map[string]func(o obj){
+		"code":     func(o obj) { o["lastBackup"].(obj)["code"] = "<b>my PIN 1234</b>" },
+		"engine":   func(o obj) { o["engine"] = "/mnt/1234" },
+		"zone":     func(o obj) { o["schedule"].(obj)["timeZone"] = "../../1234" },
+		"snapshot": func(o obj) { o["latestSnapshot"].(obj)["id"] = "1234/../x" },
+		"leftover": func(o obj) { o["leftovers"] = []string{"/home/1234"} },
+		"unread":   func(o obj) { o["lastRestore"] = obj{"at": ts(0), "outcome": "ok", "unreadFolders": []string{"1234 x"}} },
+		"state":    func(o obj) { o["repository"].(obj)["state"] = "1234" },
+		"config":   func(o obj) { o["lastRestore"] = obj{"at": ts(0), "outcome": "ok", "hubConfig": "1234"} },
+		"count":    func(o obj) { o["snapshots"] = -1 },
+		"time":     func(o obj) { o["updatedAt"] = "1234" },
+		"no time":  func(o obj) { delete(o, "updatedAt") },
+		"no count": func(o obj) { delete(o, "snapshots") },
+		"null":     func(o obj) { o["lastBackup"].(obj)["finishedAt"] = nil },
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page lacks %q", want)
+		raw, _ := json.Marshal(with(change))
+		in := Input{Told: true, Now: testNow, Hub: up, Folder: hubRuns}
+		in.Status, in.Err = ReadStatus(write(t, string(raw)))
+		if !errors.Is(in.Err, ErrUnknown) || strings.Contains(draw(t, in), "1234") {
+			t.Errorf("%s: %v", name, in.Err)
 		}
 	}
-	if !strings.Contains(body, `data-tone="critical"`) {
-		t.Error("an overdue proof is not a notice")
+	// A field it does not know is not shown, whatever it holds.
+	raw, _ := json.Marshal(with(func(o obj) {
+		o["note"] = "<img src=x onerror=alert(1)>"
+		o["lastBackup"].(obj)["where"] = "rest:https://u:pw@h"
+	}))
+	s, err := ReadStatus(write(t, string(raw)))
+	if err != nil || !s.Newer {
+		t.Fatal(err)
 	}
-}
+	if body := draw(t, Input{Status: s, Told: true, Now: testNow, Hub: up, Folder: hubRuns}); strings.Contains(body, "onerror") || strings.Contains(body, "rest:") {
+		t.Error("an unknown field is shown")
+	}
+	// Whatever does get as far as the template is escaped.
+	var b bytes.Buffer
+	_ = Render(&b, PageView{Top: &Notice{Text: "<script>1</script>", Command: "<script>2</script>"}, Hub: []Row{{Label: "<script>3</script>", Status: `"><script>4</script>`, Text: "<script>5</script>", Details: []string{"<script>6</script>"}}}})
+	if strings.Contains(b.String(), "<script") {
+		t.Error("not escaped")
+	}
 
-func TestRestoreInProgressOrInterrupted(t *testing.T) {
-	inProgress := strings.Replace(goodStatus, `"snapshots": 14,`, `"snapshots": 14, "restoreInProgress": { "startedAt": "2026-12-06T12:55:00Z", "snapshotId": "3f9a1c0e5b7d2a4f", "pid": 4242 },`, 1)
-	_, body := get(t, &Page{StatusFile: write(t, inProgress), Now: now, PidAlive: func(pid int) bool { return pid == 4242 }})
-	if !strings.Contains(body, "A restore is running (since Sun 6 Dec, 07:55)") || !strings.Contains(body, "In progress") {
-		t.Error("a running restore is not said")
-	}
-	_, body = get(t, &Page{StatusFile: write(t, inProgress), Now: now, PidAlive: func(int) bool { return false }})
-	for _, want := range []string{"A restore was interrupted", "The hub does not start until", "npm run hub:restore -- --config &lt;your hub config&gt; --recover", "Interrupted"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("an interrupted restore: page lacks %q", want)
-		}
-	}
-	rolledBack := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "failed", "code": "interrupted", "snapshotId": "3f9a1c0e5b7d2a4f" }, "lastProof"`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, rolledBack), Now: now})
-	if !strings.Contains(body, "Interrupted, then put back as it was") {
-		t.Error("a recovered restore is not said")
-	}
-	done := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "code": "unverified-files", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "droppedMessages": 2, "removedDevices": 1, "unverified": 3 }, "lastProof"`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, done), Now: now})
-	for _, want := range []string{"1 memory deleted since stays deleted", "2 messages deleted since were left out", "1 machine unpaired since stays unpaired", "3 files restored unchecked (--accept-unverified)"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("a done restore: page lacks %q", want)
-		}
-	}
-}
-
-// Review 2 of #26: the honest restore report, the hard links, the proof's own codes, and
-// what became of the hub config and the SOUL file.
-func TestReview2StatusFieldsAreSaid(t *testing.T) {
-	unread := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "code": "newer-unread", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "droppedMessages": 0, "removedDevices": 0, "newerSnapshots": 3, "unreadNewerSnapshots": 1, "hubConfig": "kept", "soulFile": "put-back" }, "lastProof"`, 1)
-	_, body := get(t, &Page{StatusFile: write(t, unread), Now: now})
-	for _, want := range []string{
-		"1 of 3 newer backups could not be read (--accept-unread-newer)",
-		"anything deleted or unpaired that only it recorded may have come back",
-		"the hub config from that backup was not put back",
-		"the SOUL file from that backup was put back",
+	raw, _ = json.Marshal(healthy())
+	for text, want := range map[string]error{
+		string(raw[:len(raw)/2]):              ErrTorn,
+		"":                                    ErrTorn,
+		string(raw) + "x":                     ErrTorn,
+		"[]":                                  ErrUnknown,
+		"null":                                ErrUnknown,
+		strings.Repeat(" ", MaxStatusBytes+1): ErrUnknown,
+		strings.Repeat("[", 20000):            ErrTorn,
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("a restore with an unread newer backup: page lacks %q", want)
+		if _, err := ReadStatus(write(t, text)); !errors.Is(err, want) {
+			t.Errorf("%.30q: %v, want %v", text, err, want)
 		}
 	}
-	if strings.Contains(body, "stays deleted") {
-		t.Error("the page promises a deletion stays deleted although a newer backup was not read")
+	if _, err := ReadStatus(filepath.Join(t.TempDir(), "none")); !errors.Is(err, ErrNoStatus) {
+		t.Error(err)
 	}
-	full := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "snapshotId": "3f9a1c0e5b7d2a4f", "hiddenMemories": 1, "newerSnapshots": 2, "hubConfig": "same" }, "lastProof"`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, full), Now: now})
-	for _, want := range []string{"deletions read from all 2 newer backups", "1 memory deleted since stays deleted"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("a full restore: page lacks %q", want)
+	if _, err := ReadStatus(t.TempDir()); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("a folder: %v", err)
+	}
+	if os.Getuid() > 0 {
+		f := write(t, string(raw))
+		_ = os.Chmod(f, 0)
+		if _, err := ReadStatus(f); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("no permission: %v", err)
 		}
 	}
-	refused := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "failed", "code": "newer-unread", "snapshotId": "3f9a1c0e5b7d2a4f" }, "lastProof"`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, refused), Now: now})
-	if !strings.Contains(body, "a newer backup could not be read, so something deleted could come back; nothing was changed") || !strings.Contains(body, "--accept-unread-newer") {
-		t.Error("a restore refused for an unread newer backup is not said")
-	}
-	linkProof := strings.Replace(goodStatus, `"outcome": "passed"`, `"outcome": "failed", "code": "symbolic-link"`, 1)
-	linkProof = strings.Replace(linkProof, `"files": 412,`, `"files": 412, "hardLinks": 2,`, 1)
-	linkProof = strings.Replace(linkProof, `"skippedChanged": 1`, `"skippedChanged": 0, "schemaChecked": 1`, 1)
-	_, body = get(t, &Page{StatusFile: write(t, linkProof), Now: now})
-	for _, want := range []string{"the newest backup holds a symbolic link, which a restore refuses", "replace each link in the backed-up folders with the file it points at", "2 hard-linked files"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("proof codes and hard links: page lacks %q", want)
+	// A pipe in its place is not waited for.
+	fifo := filepath.Join(t.TempDir(), "backup-status.json")
+	if exec.Command("mkfifo", fifo).Run() == nil {
+		if _, err := ReadStatus(fifo); !errors.Is(err, ErrUnreadable) {
+			t.Errorf("a pipe: %v", err)
 		}
 	}
-	bad := strings.Replace(goodStatus, `"lastProof"`, `"lastRestore": { "at": "2026-12-06T12:41:00Z", "outcome": "ok", "hubConfig": "elsewhere" }, "lastProof"`, 1)
-	if _, err := ReadStatus(write(t, bad)); err == nil {
-		t.Error("a hubConfig outside put-back|kept|same is accepted")
+	// As many replaced folders as the schema allows.
+	many := make([]obj, 1000)
+	for i := range many {
+		many[i] = obj{"source": "memory", "since": ts(0)}
+	}
+	raw, _ = json.MarshalIndent(with(func(o obj) { o["replacedFolders"] = many }), "", "  ")
+	if _, err := ReadStatus(write(t, string(raw))); err != nil {
+		t.Errorf("%d bytes the schema allows: %v", len(raw), err)
+	}
+}
+
+func TestReadFolder(t *testing.T) {
+	here := thisPlace()
+	me := func() obj {
+		o := obj{"holder": "hub", "pid": os.Getpid(), "token": "t", "startedAt": ts(0)}
+		for k, v := range map[string]*string{"bootId": here.bootID, "machineId": here.machineID, "hostname": here.hostname, "pidNs": here.pidNs, "containerId": here.containerID} {
+			if v != nil {
+				o[k] = *v
+			}
+		}
+		if p := procStart(os.Getpid()); p != "" {
+			o["procStart"] = p
+		}
+		return o
+	}
+	lock := func(change func(o obj)) Folder {
+		dir := t.TempDir()
+		o := me()
+		change(o)
+		raw, _ := json.Marshal(o)
+		_ = os.WriteFile(filepath.Join(dir, "data.lock"), raw, 0o600)
+		return ReadFolder(dir)
+	}
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Skip(err)
+	}
+	check := func(name string, f Folder, wantLock, wantAlive string) {
+		t.Helper()
+		if f.Lock != wantLock || f.Alive != wantAlive {
+			t.Errorf("%s: %s %s", name, f.Lock, f.Alive)
+		}
+	}
+	check("running", lock(func(o obj) {}), "hub", "yes")
+	check("a restore", lock(func(o obj) { o["holder"] = "restore" }), "restore", "yes")
+	check("gone", lock(func(o obj) { o["pid"] = gone.Process.Pid }), "hub", "dead")
+	check("another host", lock(func(o obj) { o["hostname"] = "elsewhere" }), "hub", "unknown")
+	check("a container", lock(func(o obj) { o["containerId"] = strings.Repeat("a", 64) }), "hub", "unknown")
+	if here.bootID != nil {
+		check("pid reused", lock(func(o obj) { o["procStart"] = "1" }), "hub", "dead")
+		if here.machineID != nil {
+			check("restarted", lock(func(o obj) { o["bootId"] = "another" }), "hub", "dead")
+		}
+		check("another machine", lock(func(o obj) { o["bootId"] = "another"; o["machineId"] = "another" }), "hub", "unknown")
+	}
+	check("no holder", lock(func(o obj) { delete(o, "holder") }), "unreadable", "")
+	check("none", ReadFolder(t.TempDir()), "free", "")
+	check("no folder", ReadFolder(filepath.Join(t.TempDir(), "gone")), "free", "")
+
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "restore-in-progress.json"), []byte("{"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "data.lock"), nil, 0o600)
+	if f := ReadFolder(dir); !f.Steps || f.Lock != "unreadable" || f.Stuck {
+		t.Errorf("%+v", f)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "data.lock.takeover-aa"), nil, 0o600)
+	if f := ReadFolder(dir); !f.Stuck {
+		t.Errorf("%+v", f)
+	}
+	if os.Getuid() > 0 {
+		_ = os.Chmod(dir, 0)
+		f := ReadFolder(dir)
+		_ = os.Chmod(dir, 0o700)
+		if f.Lock != "" || f.Steps {
+			t.Errorf("a folder novad may not look into: %+v", f)
+		}
 	}
 }

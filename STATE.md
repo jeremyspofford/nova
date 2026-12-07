@@ -1,8 +1,8 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (backup/restore, review 6 fixes)
+Updated: 2026-12-06 (recovery page, PR #27, up to date with merged #26)
 
-Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8).
+Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c).
 
 ## Current milestone
 
@@ -30,7 +30,7 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   snapshot: tombstones win). Unit tests `tests/backup/backup-core.test.ts`.
 - Cross-tool issue #25: restic adapter for Track B.
 
-- PR #26 (PR 1 above). PR 2 (branch `phase1/recovery-page`, stacked on #26): novad
+- PR #26 (PR 1 above). PR 2 (branch `phase1/recovery-page`, PR #27): novad
   recovery page `apps/novad/internal/recovery/` (`GET /recovery` via `novad run
   --backup-status`, or `novad recovery` with no pairing), strict status decode, CSS
   copies with a drift test, e2e `tests/e2e/recovery-page.test.ts`; screenshots in
@@ -129,9 +129,24 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   stays visible (N2). The restore counts the runs that carry on before it asks (N4). A data folder
   that cannot be looked into is an error in plain words (N5).
 
+### Done (PR #27, recovery page; main 051f06c merged in, no longer stacked)
+
+- Branch `phase1/recovery-page`, worktree `.worktrees/p1-8-backup-restore`.
+- The page reads the status as merged (`repository`, leftovers, returned/hidden memories; the
+  old strict decoder refused every real status after #26), the data lock and the journal of
+  steps, and novad's last heartbeat. Order of problems = the health table. A missing, torn, old
+  or newer status is never shown as fine. One next command per state, always with `--config`;
+  `--accept-*` only in words. States: design note, "The recovery page".
+- Reach: both ends loopback/tailnet, Host check, GET/HEAD only, read limits; `novad recovery`
+  refuses any other `--listen`. D5 stays.
+- Hub (additive): `lastRestore` codes `unverified`, `mismatch`, `put-back-incomplete`.
+- `npm run sync:recovery-css`. 22 states in `docs/plans/screenshots/recovery-page/`.
+- Follow-ups: `/health` and `/probe` of novad have no Host check; the hub's own messages name
+  restore commands without `--config`; a tailnet with custom address ranges is refused.
+
 ### Next
 
-- Review and merge #26, then PR 2.
+- Review and merge #27.
 - Wire the restic adapter when #25 lands; re-run the e2e on it.
 - Owner decision items D1-D6 (design note).
 

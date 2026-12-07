@@ -374,23 +374,66 @@ but `--list` takes the data lock and refuses while a restore is interrupted, exc
 
 ## The recovery page
 
-Served by **novad on the hub machine** (`GET /recovery` on novad's local status address,
-loopback by default, or its tailnet address), so it is there when the hub process is down
-or its data is gone. It reads `<stateDir>/backup-status.json` (schema
-`schemas/backup-status`), which the hub writes after every backup, proof and restore, and
-shows: whether the hub answers, the last backup and its age, the last restore-proof (and
-whether it is overdue: `proofStaleAt`), the snapshots not proven yet, the snapshot count,
-the next scheduled runs, the last restore, a restore in progress or interrupted
-(`restoreInProgress`), the folders a restore replaced that are still kept, and the exact
-steps to start a restore. Ids, times, counts and codes only, the same exposure as novad's `/health`. It is
-read-only: starting a restore stays at the hub machine's shell (D5). No new auth: it is
-reachable on loopback or the tailnet only, like the rest of novad's local port. It is plain
-semantic HTML with the design system's tokens inlined (it must not depend on the console or
-the hub). `novad run --backup-status <file>` serves it beside `/health`; `novad recovery
---backup-status <file>` serves only it and needs no pairing (for a hub machine whose novad
-state is gone too). A status file that does not match the schema exactly (an unknown field,
-a code outside the identifier pattern) is refused, not shown. Screenshots of every state at
-phone and desktop, light and dark: `docs/plans/screenshots/recovery-page/`.
+Served by **novad on the hub machine** (`GET /recovery` on novad's local status address), so
+it is there when the hub process is down or its data is gone. `novad run --backup-status
+<file>` serves it beside `/health`; `novad recovery --backup-status <file>` serves only it and
+needs no pairing (for a hub machine whose novad state is gone too). Plain semantic HTML with
+the design system's tokens and styles inlined (it must not depend on the console or the hub);
+`npm run sync:recovery-css` brings the copies up to date. No script.
+
+**What it goes by.** It asks the hub nothing when it is opened:
+
+- `<stateDir>/backup-status.json`, which the hub writes after every backup, proof and restore;
+- `data.lock` and `restore-in-progress.json` beside it, judged as `core/backup/lock.ts` does
+  (pid, start time, boot, host), so a hub that starts, a restore that runs and one that was cut
+  off are told apart even when nothing could be written to the status file;
+- novad's own last heartbeat to the hub (none with `novad recovery`).
+
+**What it says.** One notice at the top: the one thing to do first. When that is about the hub,
+a backup problem has its own notice under Backups. The order of the backup problems is the
+order of the health table above, worked out from the file and the time alone.
+
+| State | The page says | Next command |
+|---|---|---|
+| Hub answers, backups current | Answering; no notice | - |
+| Hub starting (holds its data for under 3 minutes, no answer yet) | "The hub is starting." | - |
+| Hub hung (holds its data, does not answer) | "The hub is running but does not answer. Stop it ... Do not restore a backup for this" | `npm run hub` |
+| Hub down | "The hub is not running. Start it" | `npm run hub` |
+| A restore runs | "Leave it to finish; then start the hub." | - |
+| A restore was interrupted | "so the hub does not start. Put back what it had moved" | `--recover` |
+| The lock cannot be read or checked | "A lock ... does not say who holds it, so the hub does not start." | `--clear-lock` |
+| Something else answers at the hub's address | "not with the hub's key" | - |
+| No engine | "Nothing is being backed up: ... no backup engine is installed." | - |
+| Repository missing, changed, older | "Is the backup disk connected?" first; starting over only if it is gone for good | `--use-repository` |
+| Repository unreachable, damaged, wrong key | what to check or put back | - |
+| Backup failed, too old, or dated in the future | why, and that anything newer is not backed up | - |
+| Proof failed or overdue | "did not pass its test restore" / "nothing has shown lately that your backups can be restored" | - |
+| Plain copies left behind | where (no path), and to remove them by hand | - |
+| Folders a restore replaced | how many, how old, that deleting does not reach them | `--remove-replaced`, hub stopped |
+| Last restore refused | why, and that nothing changed; `--accept-...` only in words, as the last resort | the restore again |
+| No status file | "Either backups were never set up on this machine, or its data is gone"; restore before starting the hub | the restore |
+| Status file damaged or cut short | "how your backups stand is not known" | - |
+| Status file over 2 hours old while the hub runs | "has not saved how the backups stand since ..." | - |
+| Status file from a newer Nova | "something may be wrong that is not shown here. Update novad" | - |
+
+Only a hub known to run, with a status file less than 2 hours old that this novad knows all of,
+lets any row show as fine. A value outside the format is refused, never shown. Every restore
+command carries `--config HUB_CONFIG`: without it, the development config would be used. To
+tell the owner which waiver could help, a refused restore's status code is now `unverified`
+(`--accept-unverified` would let it through) or `mismatch` (it would not);
+`put-back-incomplete` is a put-back that did not finish.
+
+**Who can see it.** There is no sign-in (it must work when the hub, which holds sign-in, is
+down), so reach is the guard: both ends of a connection must be this machine or the tailnet,
+and the name asked for must be one of this machine's (against DNS rebinding). Anyone on the
+tailnet who can reach novad's port can read: whether the hub runs; the times, counts and sizes
+of backups, tests and restores; whether the backup disk is there; the id of a backup whose
+restore was refused; the kinds of folders left behind. Never content, file names in
+the data, the repository's location, a full path, a key or a token. They can change nothing:
+starting a restore stays at the hub machine's shell (D5). By default novad listens on loopback,
+where only the hub machine itself can read it.
+
+Screenshots at phone and desktop, light and dark: `docs/plans/screenshots/recovery-page/`.
 
 ## Contracts
 

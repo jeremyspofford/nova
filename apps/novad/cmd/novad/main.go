@@ -265,17 +265,25 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 // serveRecovery serves only the recovery page until ctx ends. It needs no
 // pairing and never contacts the hub.
 func serveRecovery(ctx context.Context, listen, statusFile string, logf func(string, ...any)) error {
+	if !recovery.CheckListen(listen) {
+		return fmt.Errorf("recovery page: --listen must be this machine (127.0.0.1:7310) or its tailnet address (100.x.y.z:7310): the page has no sign-in")
+	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return fmt.Errorf("recovery page: %w", err)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/recovery", &recovery.Page{StatusFile: statusFile})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	srv := recovery.NewServer(mux)
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
 	logf("recovery page on http://%s/recovery", ln.Addr())
-	<-ctx.Done()
-	return srv.Close()
+	select {
+	case err := <-failed:
+		return fmt.Errorf("recovery page: %w", err)
+	case <-ctx.Done():
+		return srv.Close()
+	}
 }
 
 func loadPaired(dir string) (*state.State, identity.Key, error) {

@@ -27,6 +27,7 @@
     "hub": "node core/hub/composition-root/main.ts",
     "hub:restore": "node core/hub/composition-root/restore.ts",
     "hub:agents-demo": "node core/hub/composition-root/agents-demo.dev.ts",
+    "sync:recovery-css": "cp packages/design-system/src/styles/tokens.css packages/design-system/src/styles/components.css apps/novad/internal/recovery/",
     "test:novad": "cd apps/novad && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./..."
   },
   "devDependencies": {

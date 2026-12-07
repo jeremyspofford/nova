@@ -249,18 +249,36 @@ novad run --backup-status <backup stateDir>/backup-status.json
 novad recovery --backup-status <backup stateDir>/backup-status.json   # no pairing needed
 ```
 
-`novad recovery` serves only the page; use it when novad's own state is gone
-too. The page shows whether the hub answers, the last backup, the last
-restore-proof, how many backups are kept, the next scheduled runs, the last
-restore, and the exact `npm run hub:restore` steps. It reads only the status
-file (schema `contracts/schemas/backup-status.schema.json`; ids, times, counts
-and codes, refused if it holds anything else) and never contacts the hub. It is
-read-only: a restore starts at the hub machine's shell with the typed word
-`restore`. Same reach as `/health`: loopback by default, or the tailnet address
-given to `--listen`; no new auth. No scripts, no outside requests (strict CSP);
-the design system's tokens and component styles are inlined from copies in
-`internal/recovery/` (`tests/schemas/recovery-css.test.ts` fails when they drift).
-Screenshots: `docs/plans/screenshots/recovery-page/`.
+`novad recovery` serves only the page and does not ask the hub anything; use it
+when novad's own state is gone too, or after the hub unpaired this machine
+(`novad run` ends then, and its page with it).
+
+The page says, in plain words, whether the hub runs and answers, how its backups
+stand, a restore that runs or was interrupted, and the one thing to do next, with
+the command for it. It goes by the hub's status file
+(`contracts/schemas/backup-status.schema.json`), the hub's lock and the restore's
+list of steps beside it, and novad's own last heartbeat; it never waits on the
+hub. A status file that is missing, damaged, cut short, too old or from a newer
+Nova is said, and then nothing is shown as fine: fields this novad does not know
+are left out and the page says to update novad; a value that is not in the format
+is refused, not shown. Every state is listed in the design note.
+
+It is read-only: a restore starts at the hub machine's shell with the typed word
+`restore`. There is no sign-in, so it answers only connections that are from and
+to this machine or the tailnet (403 otherwise), asked for by a name or address of
+this machine (421 otherwise, against DNS rebinding), and only `GET` and `HEAD`
+(405 otherwise). `novad recovery` refuses a `--listen` that is neither loopback nor a
+tailnet address. No scripts, no outside requests (strict CSP).
+
+The design system's tokens and component styles are inlined from copies in
+`internal/recovery/`. After changing the design system, run
+`npm run sync:recovery-css`; `tests/schemas/recovery-css.test.ts` fails when they
+differ. Screenshots: `docs/plans/screenshots/recovery-page/`. To make the pages
+they were taken from:
+
+```sh
+NOVA_RECOVERY_PAGES_DIR=<a folder> go test -count=1 -run TestWritePages ./internal/recovery
+```
 
 ## Development
 

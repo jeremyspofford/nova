@@ -575,7 +575,7 @@ async function restoreLocked(
   let unverified = 0;
   if (!verdict.ok) {
     if (!o.acceptUnverified) {
-      return fail(new NovaUnavailableError(`the snapshot cannot be checked (${verdict.code}): it carries no list of what it holds. Nothing was restored. To restore it anyway, unchecked, run the restore again with --accept-unverified`), snap.id);
+      return fail(new NovaUnavailableError(`the snapshot cannot be checked (${verdict.code}): it carries no list of what it holds. Nothing was restored. To restore it anyway, unchecked, run the restore again with --accept-unverified`), snap.id, "unverified");
     }
     unverified = -1;
   } else {
@@ -583,7 +583,7 @@ async function restoreLocked(
     checkedFiles = c.checked;
     const bad = c.mismatched + c.missing;
     if (bad > 0 && unstable !== undefined) {
-      return fail(new NovaUnavailableError(`${bad} file(s) in the snapshot do not match what was backed up; nothing was restored`), snap.id);
+      return fail(new NovaUnavailableError(`${bad} file(s) in the snapshot do not match what was backed up; nothing was restored`), snap.id, "mismatch");
     }
     if (bad > 0 && !o.acceptUnverified) {
       return fail(
@@ -591,6 +591,7 @@ async function restoreLocked(
           `${bad} file(s) in the snapshot differ from its list of what it holds, and this machine does not know which files changed while that backup ran (the backup state folder is gone). Nothing was restored. If you accept that, run the restore again with --accept-unverified`,
         ),
         snap.id,
+        "unverified",
       );
     }
     unverified = bad;
@@ -684,6 +685,7 @@ async function restoreLocked(
           : `the restored data could not be put in place (${codeOf(e)}); ${odd.map((b) => `${b.source}: ${putBackWords[b.outcome]}`).join("; ")}`,
       ),
       snap.id,
+      odd.length === 0 ? undefined : "put-back-incomplete",
     );
   }
 
