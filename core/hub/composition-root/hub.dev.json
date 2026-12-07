@@ -1,6 +1,7 @@
 {
   "listen": { "host": "127.0.0.1", "port": 7300 },
   "allowedOrigins": ["http://127.0.0.1:5200", "http://localhost:5200"],
+  "console": { "dir": "../../../apps/console/dist" },
   "dataDir": "../../../.tmp/hub-data",
   "runtime": { "kind": "process", "workDir": "../../..", "stopGraceMs": 5000 },
   "health": { "intervalOverrideMs": 2000, "retryBaseMs": 500 },

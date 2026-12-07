@@ -18,11 +18,13 @@ export interface AppShellProps {
   sidebar?: ReactNode;
   /** Quiet footer at the bottom of the desktop sidebar (e.g. hub status). */
   footer?: ReactNode;
+  /** One Notice about the app itself (a newer version is ready), above the primary surface. */
+  notice?: ReactNode;
   /** The one primary surface. */
   children: ReactNode;
 }
 
-export function AppShell({ destinations, active, onNavigate, sidebar, footer, children }: AppShellProps) {
+export function AppShell({ destinations, active, onNavigate, sidebar, footer, notice, children }: AppShellProps) {
   if (destinations.length > 5) {
     throw new Error("AppShell takes at most five destinations (owner rule: no 'More' tab).");
   }
@@ -61,7 +63,10 @@ export function AppShell({ destinations, active, onNavigate, sidebar, footer, ch
         {sidebar ? <div className="nova-sidebar-extra">{sidebar}</div> : <div className="nova-sidebar-extra" />}
         {footer ? <div className="nova-sidebar-footer">{footer}</div> : null}
       </aside>
-      <main className="nova-main">{children}</main>
+      <main className="nova-main">
+        {notice}
+        {children}
+      </main>
       <nav className="nova-tabbar" aria-label="Main">
         {destinations.map((d) => item(d, "tab"))}
       </nav>
