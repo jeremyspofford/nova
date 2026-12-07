@@ -1,10 +1,21 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (LLM gateway)
+Updated: 2026-12-06 (interim phone app)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7).
 
-## Current milestone: the LLM gateway (issue #14)
+## Current milestone: the interim phone app (Phase 1 item 3a)
+
+Branch `phase1/pwa`, worktree `.worktrees/p1-14-pwa`. The hub serves the built console;
+it installs as an app (manifest, icons, service worker, phone layout). Details:
+`apps/console/README.md`, "Served by the hub, and installed"; `tests/browser/pwa.ts`.
+
+- **Blocked on the owner: a sign-in that works from a phone.** The dev token works only on the
+  hub's own machine, by design; nothing else exists. Until then the phone shows
+  "You can't sign in from here yet".
+- Not tried: a real iPhone, a real tailnet.
+
+## Merged milestone: the LLM gateway (#35 MERGED c2c59d7, issue #14)
 
 Branch `phase1/llm-gateway`, worktree `.worktrees/p1-11-gateway`. A local model's reply streams
 into the console and is stored. Moved from Codex to Track A by the owner on 2026-12-06.
@@ -16,7 +27,7 @@ into the console and is stored. Moved from Codex to Track A by the owner on 2026
 - Core: a reply cut at the length limit is stored with `cutShort`, and the console says so.
 - Dev config: the local seat is now `local-gemma` (`gemma4:latest`, installed here).
 
-Next: review, merge, then the interim PWA (Phase 1 item 3a). Seen on the way, not done here:
+Seen on the way, not done here:
 the console shows a reply's Markdown as plain characters; it has no Stop button (leaving the page
 stops a reply after 10 s).
 
@@ -29,7 +40,7 @@ then restic. Normal merge gate. Each PR gets a `cross-tool` issue; Codex's part 
 to audit it after merge. All other Track B work stays with Codex. Plan:
 `docs/spec/15-development-plan-and-builder-prompts.md`, "Track reassignments".
 
-Next for Track A: LLM gateway (in review), then the PWA (item 3a) and restic; Activity view (#30) in review.
+Next for Track A: the phone sign-in once the owner rules, and restic.
 
 ## Recovery page (#27 MERGED 8fdbbaa)
 

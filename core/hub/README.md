@@ -15,6 +15,10 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 Its local seat answers once the model gateway runs: `npm run llm -- start`
 (`adapters/llm-litellm/README.md`).
 
+It also serves the built console at `/`, without signing in, when the config's
+`console.dir` holds one (`console-files.ts`, `apps/console/README.md`). Those files
+hold nothing of the owner's; everything else still needs a sign-in.
+
 ## API
 
 | Route | |
