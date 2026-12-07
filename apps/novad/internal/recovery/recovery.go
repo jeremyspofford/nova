@@ -54,6 +54,7 @@ type Page struct {
 
 	mu     sync.Mutex
 	unheld time.Time // Folder.Unheld
+	seen   time.Time // Folder.Changed then
 }
 
 // NewServer is an HTTP server with limits: what it serves is small and quick.
@@ -199,8 +200,9 @@ func (p *Page) look() Input {
 		p.mu.Lock()
 		if !f.folder.unheld() {
 			p.unheld = time.Time{}
-		} else if p.unheld.IsZero() {
-			p.unheld = in.Now
+		} else if p.unheld.IsZero() || !f.folder.Changed.Equal(p.seen) {
+			// Seen now, or a hub may have run and stopped since it was seen.
+			p.unheld, p.seen = in.Now, f.folder.Changed
 		}
 		in.Folder.Unheld = p.unheld
 		p.mu.Unlock()

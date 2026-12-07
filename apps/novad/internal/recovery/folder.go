@@ -28,6 +28,9 @@ type Folder struct {
 	// Unheld is when this novad first saw that nothing running holds the lock
 	// (zero: something does, or it was not looked at before).
 	Unheld time.Time
+	// Changed is when a file was last made or removed in the folder, which a hub
+	// with backups does whenever it starts, stops or saves its status.
+	Changed time.Time
 	// Since the lock was taken (zero: not known).
 	Since time.Time
 	// Steps: the journal of steps of a restore that has not ended is there.
@@ -56,6 +59,9 @@ func ReadFolder(dir string) Folder {
 	var f Folder
 	if _, err := os.Lstat(filepath.Join(dir, "restore-in-progress.json")); err == nil {
 		f.Steps = true
+	}
+	if st, err := os.Stat(dir); err == nil {
+		f.Changed = st.ModTime()
 	}
 	f.Lock, f.Alive, f.Since, f.PID = readLock(filepath.Join(dir, "data.lock"))
 	if f.Lock == "free" || f.Lock == "" || f.Alive == "yes" {

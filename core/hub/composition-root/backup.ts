@@ -64,13 +64,13 @@ export function hubBackupSources(config: HubConfig): BackupSource[] {
 }
 
 /**
- * Whether the hub is about to start without its data: the memory or chat
- * folder, or the hub's own key, is not there. A first start, or data that was
- * lost or whose disk is not connected. Asked before any store opens: each
- * makes its folder.
+ * Whether the hub is about to start without its data: its own key and the
+ * memory or chat folder are not there. A first start, or data that was lost or
+ * whose disk is not connected. Asked before any store opens: each makes its
+ * folder.
  */
 export function startsEmpty(config: HubConfig): boolean {
-  return [config.memory.root, config.chat.root, join(config.dataDir, "devices", "hub-identity.json")].some((p) => !existsSync(p));
+  return !existsSync(join(config.dataDir, "devices", "hub-identity.json")) && [config.memory.root, config.chat.root].some((p) => !existsSync(p));
 }
 
 const parseJson = (bytes: Buffer): unknown => {

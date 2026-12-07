@@ -35,6 +35,7 @@ type Status struct {
 	Leftovers         []string           `json:"leftovers,omitempty"`
 	RestoreInProgress *RestoreInProgress `json:"restoreInProgress,omitempty"`
 	RestoreOnly       bool               `json:"restoreOnly,omitempty"`
+	DataRestored      bool               `json:"dataRestored,omitempty"`
 	StartedEmpty      *StartedEmpty      `json:"startedEmpty,omitempty"`
 
 	// Newer: the file holds a field this novad does not know (a newer Nova
@@ -42,12 +43,13 @@ type Status struct {
 	Newer bool `json:"-"`
 }
 
-// StartedEmpty: the hub last started without its data; Newest is the newest
-// backup from before that, if there is one.
+// StartedEmpty: the hub runs without its data; Newest is the newest backup of
+// that. Over: the data is back, but the newest backups were made without it.
 type StartedEmpty struct {
 	At      time.Time    `json:"at"`
 	Earlier *int         `json:"earlier,omitempty"`
 	Newest  *SnapshotRef `json:"newest,omitempty"`
+	Over    bool         `json:"over,omitempty"`
 }
 
 type Repository struct {

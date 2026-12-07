@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (recovery page, PR #27, review 1 fixed)
+Updated: 2026-12-06 (recovery page, PR #27, review 2 fixed)
 
 Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c).
 
@@ -17,13 +17,18 @@ Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8)
 - Reach: both ends loopback/tailnet, Host check, GET/HEAD only, read limits; `novad recovery`
   refuses any other `--listen`. D5 stays.
 - Hub (additive): `lastRestore` codes `unverified`, `mismatch`, `put-back-incomplete`.
-- `npm run sync:recovery-css`. 27 states in `docs/plans/screenshots/recovery-page/`.
+- `npm run sync:recovery-css`. 28 states in `docs/plans/screenshots/recovery-page/`.
 - Follow-ups: `/health` and `/probe` of novad have no Host check; the hub's own messages name
   restore commands without `--config`; a tailnet with custom address ranges is refused.
 - Review 1 of #27: after data loss nothing leads to an empty hub. Status 1.1.0 (additive):
   `restoreOnly` (only the restore command wrote it) and `startedEmpty` (the hub started without
   its data; while backups from before are there, health is degraded and retention waits, until
   one is restored or `--use-repository`). The page no longer reloads by itself.
+- Review 2 of #27: whether the hub runs without its data is decided from the hub key in place at
+  each start (`core/backup/empty.ts`, `empty-hub.json`), so a disk that is connected again ends
+  the warning; retention waits a week more. Also: no false "runs without backups" after a hub that ran
+  between two looks, a proxy's 502-504 is a hub that does not answer, `dataRestored`, `--recover`
+  of a finished restore records it, the status is saved during a catch-up backup.
 
 ### Next
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func request(method, path, host, from, to string) *http.Request {
@@ -260,5 +261,32 @@ func TestReadFolder(t *testing.T) {
 		if f.Lock != "" || f.Steps {
 			t.Errorf("a folder novad may not look into: %+v", f)
 		}
+	}
+}
+
+// A hub that ran and stopped between two looks is not one that runs without backups.
+func TestAHubThatRanBetweenTwoLooks(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "backup-status.json")
+	raw, _ := json.Marshal(healthy())
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now, hub := testNow, down
+	p := &Page{StatusFile: file, Now: func() time.Time { return now }, Hub: func() Hub { return hub }}
+	p.look()
+	first := now
+	// It starts, answers a heartbeat and stops; its lock came and went.
+	_ = os.Chtimes(dir, now.Add(time.Minute), now.Add(time.Minute))
+	hub = Hub{State: "answering", LastTry: now.Add(time.Minute)}
+	now = now.Add(70 * time.Second)
+	if in := p.look(); hubNow(in, times{in.Now, time.UTC}).noBackups {
+		t.Error("it is said to run without backups")
+	}
+	// One that does run without them answers again, and nothing changes there.
+	hub.LastTry = now.Add(10 * time.Second)
+	now = now.Add(20 * time.Second)
+	if in := p.look(); !hubNow(in, times{in.Now, time.UTC}).noBackups || !in.Folder.Unheld.After(first) {
+		t.Error("a hub that runs without backups is not said to")
 	}
 }

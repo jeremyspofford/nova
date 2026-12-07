@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyspofford/nova/apps/novad/internal/hubclient"
 	"github.com/jeremyspofford/nova/apps/novad/internal/identity"
+	"github.com/jeremyspofford/nova/apps/novad/internal/mesh"
 	"github.com/jeremyspofford/nova/apps/novad/internal/state"
 )
 
@@ -83,6 +85,24 @@ func TestProbeEndpointSignsOnlyAChallengeShapedValue(t *testing.T) {
 		res.Body.Close()
 		if res.StatusCode != http.StatusBadRequest {
 			t.Fatalf("challenge %q: %d", c, res.StatusCode)
+		}
+	}
+}
+
+type noMesh struct{}
+
+func (noMesh) Status(context.Context) mesh.Status { return mesh.Status{} }
+
+// A proxy in front of the hub (tailscale serve) that cannot reach it is not another program in its place.
+func TestAProxyThatCannotReachTheHub(t *testing.T) {
+	k, _ := identity.NewKey()
+	for code, want := range map[int]string{502: "not-answering", 503: "not-answering", 504: "not-answering", 404: "not-the-hub", 200: "not-the-hub"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+		a := &Agent{StateDir: t.TempDir(), State: &state.State{DeviceID: "dev-aaaaaaaaaa"}, Key: k, Hub: hubclient.New(srv.URL, k.PublicKey()), Mesh: noMesh{}, Log: func(string, ...any) {}}
+		_, _ = a.beat(context.Background())
+		srv.Close()
+		if got := a.hubView().State; got != want {
+			t.Errorf("%d: %s, want %s", code, got, want)
 		}
 	}
 }

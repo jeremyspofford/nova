@@ -1015,6 +1015,28 @@ describe("review 6 (B1): a backup repository that is gone, is another one, or lo
     await s.close();
   });
 
+  it("review 2: a long catch-up backup: the status is still saved meanwhile", async () => {
+    let finish = () => {};
+    const slow = new Promise<void>((r) => (finish = r));
+    let wait = false;
+    const x = await set({ checkMs: { ready: 20, bad: 20 }, engine: (p) => ({ init: () => p.init(), open: () => p.open(), snapshots: () => p.snapshots(), restore: (o: Parameters<BackupPort["restore"]>[0]) => p.restore(o), backup: async (o: Parameters<BackupPort["backup"]>[0]) => (wait && (await slow), p.backup(o)) }) as BackupPort });
+    const s = x.make();
+    await s.start();
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    renameSync(x.f.repoDir, x.away);
+    expect((await s.backupNow("manual")).ok).toBe(false);
+    wait = true;
+    renameSync(x.away, x.f.repoDir);
+    await vi.waitFor(() => expect(onDisk().repository?.state).toBe("ready"));
+    const at = () => (onDisk() as unknown as { updatedAt: string }).updatedAt;
+    await new Promise((r) => setTimeout(r, 200)); // the catch-up backup is running
+    const first = at();
+    await vi.waitFor(() => expect(at() > first).toBe(true));
+    finish();
+    await s.idle();
+    await s.close();
+  });
+
   it("gone while the hub runs: said by itself; back: used again by itself, and the backup it missed is made", async () => {
     const x = await set({ checkMs: { ready: 20, bad: 20 } });
     await history(x);

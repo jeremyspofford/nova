@@ -73,6 +73,7 @@ import { problemWords, SeatRelay } from "../../seats/relay.ts";
 import { DrivenSeatProvider } from "../../seats/driven-provider.ts";
 import { seatDriveValidators } from "@nova/shared/seat-drive-validator";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
+import { hubKeyIn } from "../../backup/empty.ts";
 import { BackupService } from "../../backup/service.ts";
 import { acquireDataLock, type DataLock } from "../../backup/lock.ts";
 import { restoreInterrupted } from "../../backup/restore.ts";
@@ -157,10 +158,10 @@ export async function buildHub(config: HubConfig, options: BuildOptions = {}): P
 
 async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l: string) => void, lock: DataLock | undefined): Promise<Hub> {
   let backup: BackupService | undefined;
+  const beganEmpty = startsEmpty(config);
   if (config.backup) {
     const b = config.backup;
     const soulFile = soulOutsideBackup(config);
-    const empty = startsEmpty(config);
     backup = new BackupService({
       ...(() => {
         const engine = (options.backupEngine ?? installedBackupEngine)(b);
@@ -175,10 +176,8 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
       ...(soulFile ? { soulFile } : {}),
       validateStatus: validateBackupStatus,
       schemaCheck: hubSchemaCheck,
-      startedEmpty: empty,
       log,
     });
-    if (empty) backup.save();
   }
 
   const authLog = (l: string) => log(`hub: auth: ${l}`);
@@ -244,6 +243,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     ...config.devices,
     log: (l) => log(`devices: ${l}`),
   });
+  backup?.hubKey(hubKeyIn(join(config.dataDir, "devices")), beganEmpty);
 
   // Every health change goes to the hub log as well (ids and statuses only).
   bus.subscribe({ namespaces: [config.eventNamespace], types: ["service.*", "device.*"] }, (e) => {

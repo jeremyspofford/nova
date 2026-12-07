@@ -30,6 +30,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { BackupPort, BackupSnapshot } from "@nova/contracts/ports/backup.port";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
+import { readEmpty, writeEmpty } from "../../backup/empty.ts";
 import { findLeftovers, findReplacedFolders, leftoverWords, mountsUnder, prepareStagedTree, removeTree, sourcePlaces, systemMountPoints } from "../../backup/folders.ts";
 import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
 import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
@@ -274,9 +275,10 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
         `Note: ${notTheOne === "changed" ? "this is another backup repository than the one Nova backs up to" : "the backup repository no longer holds the newest backups (it was emptied, or it is an older copy)"}. Is the right backup disk connected? Deletions recorded only in backups that are not here are not known, unless the folders there now hold them.`,
       );
     }
-    const lost = lostData(readStatus(b.stateDir, validateBackupStatus));
+    const status = readStatus(b.stateDir, validateBackupStatus);
+    const lost = lostData(status) ?? (status?.startedEmpty?.newest ? { newest: status.startedEmpty.newest } : undefined);
     if (lost && list.value.indexOf(snap) > list.value.findIndex((s) => s.id === lost.newest.id)) {
-      say(`Note: the hub started without its data, and this backup was made after that: it holds only what the hub has had since. The newest from before is of ${lost.newest.time}: answer no, and add --snapshot ${lost.newest.id}`);
+      say(`Note: the hub started without its data, and this backup was made after that: it holds only what the hub had without it. The newest of its data is of ${lost.newest.time}: answer no, and add --snapshot ${lost.newest.id}`);
     }
     if (runs === undefined) say("Background runs that were not finished in that backup carry on when the hub starts, also those you stopped since; they could not be counted. Stop them again in Activity.");
     else if (runs > 0) say(`${runs} background run(s) that were not finished in that backup carry on when the hub starts, also those you stopped since. Stop them again in Activity.`);
@@ -365,7 +367,7 @@ async function useRepository(engine: BackupPort, stateDir: string, known: Return
   const lost = lostData(readStatus(stateDir, validateBackupStatus));
   if (c.state === "ready" && lost) {
     say(`The hub started without its data, and this repository holds ${lost.earlier} backup(s) from before that, the newest of ${lost.newest.time} (snapshot ${lost.newest.id}).`);
-    say(`If this machine was wiped or its data was lost, restore that one instead: npm run hub:restore -- --snapshot ${lost.newest.id}`);
+    say(`If the disk with its data is not connected, connect it and start the hub again instead. If the data is gone, restore that backup instead: npm run hub:restore -- --snapshot ${lost.newest.id}`);
     say("To keep the hub as it is now: it backs up here as before, and old backups, those too, are removed as your backup settings say (backup.keep).");
     if ((await ask('Type the word "use" to keep the hub as it is now: ')) !== "use") {
       say("Nothing was changed.");
@@ -373,6 +375,7 @@ async function useRepository(engine: BackupPort, stateDir: string, known: Return
     }
     cancel.off();
     const s = readStatus(stateDir, validateBackupStatus)!;
+    writeEmpty(stateDir, undefined);
     delete s.startedEmpty;
     writeStatus(stateDir, { ...s, updatedAt: new Date().toISOString() }, validateBackupStatus);
     say("Done. Start the hub.");
@@ -429,10 +432,18 @@ async function useRepository(engine: BackupPort, stateDir: string, known: Return
     for (const k of ["repository", "lastBackup", "lastProof", "provenSnapshot", "latestSnapshot", "unprovenSnapshots", "proofStaleAt"] as const) delete status[k];
     const newest = c.list.at(-1);
     // The hub started without its data and was not restored since: the backups here from before that may be of what it lost.
-    const empty = status.startedEmpty;
-    const before = empty ? c.list.filter((s) => Date.parse(s.time) < Date.parse(empty.at)) : [];
-    const lastBefore = before.at(-1);
-    if (empty && lastBefore) status.startedEmpty = { at: empty.at, earlier: before.length, newest: { id: lastBefore.id, time: lastBefore.time } };
+    const empty = readEmpty(stateDir);
+    delete status.startedEmpty;
+    if (empty) {
+      const before = empty.backAt === undefined ? c.list.filter((s) => Date.parse(s.time) < Date.parse(empty.at)) : [];
+      const lastBefore = before.at(-1);
+      delete empty.newest;
+      delete empty.earlier; // the hub looks, if none is known
+      if (lastBefore) Object.assign(empty, { earlier: before.length, newest: { id: lastBefore.id, time: lastBefore.time } });
+      else if (empty.backAt === undefined) empty.earlier = 0;
+      writeEmpty(stateDir, empty);
+      if (lastBefore) status.startedEmpty = { at: empty.at, earlier: before.length, newest: empty.newest! };
+    }
     writeStatus(stateDir, { ...status, snapshots: c.list.length, ...(newest ? { latestSnapshot: { id: newest.id, time: newest.time } } : {}), updatedAt: new Date().toISOString() }, validateBackupStatus);
   }
   say("Done. Nova backs up there from now on. Start the hub, and back up now rather than wait for tonight.");

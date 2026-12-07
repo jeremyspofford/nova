@@ -88,6 +88,7 @@ import { checkRepository, knownRepository, rememberRepository } from "./reposito
 import type { SchemaCheck } from "./manifest.ts";
 import { acquireDataLock, type DataLock } from "./lock.ts";
 import { META_FILES, META_SOURCE, engineError, knownUnstable, verifyRestored } from "./service.ts";
+import { hubKeyIn, publishEmpty, readEmpty } from "./empty.ts";
 import { MARKER_FILE, ensureStateDir, readStatus, syncDir, writeDurable, writeStatus, type StatusValidator } from "./state.ts";
 
 export { checkStagedTree } from "./folders.ts";
@@ -320,6 +321,12 @@ function recordRestore(o: { stateDir: string; validateStatus: StatusValidator; s
   }
 }
 
+/** After a restore put data in place: whether it is the hub's, or an empty hub's (empty.ts). */
+function noteDataInPlace(s: BackupStatus, stateDir: string, sources: readonly BackupSource[]): void {
+  if (s.restoreOnly) s.dataRestored = true;
+  publishEmpty(s, readEmpty(stateDir), hubKeyIn(sources.find((x) => x.name === "devices")?.path));
+}
+
 /** Records in the status the plain text that could not be removed, as it is on disk now. */
 function noteLeftovers(s: BackupStatus, stateDir: string, sources: readonly BackupSource[]): void {
   const left = findLeftovers(stateDir, sources);
@@ -424,6 +431,12 @@ export function recoverInterruptedRestore(o: RecoverOptions): Result<{ outcome: 
     recordRestore({ ...o, now, log }, (s) => {
       delete s.restoreInProgress;
       noteLeftovers(s, o.stateDir, o.sources);
+      if (outcome === "finished" && m) {
+        noteDataInPlace(s, o.stateDir, o.sources);
+        // Unless the restore got as far as recording it itself.
+        const r = s.lastRestore;
+        if (r?.outcome !== "ok" || r.snapshotId !== m.snapshotId || r.at < m.startedAt) s.lastRestore = { at: now().toISOString(), outcome: "ok", snapshotId: m.snapshotId };
+      }
       if (outcome === "rolled-back") s.lastRestore = { at: now().toISOString(), outcome: "failed", code: "interrupted", ...(m ? { snapshotId: m.snapshotId } : {}) };
     });
     log(`restore: recovery ${outcome}${sources.length ? ` (${sources.map((x) => `${x.source}: ${x.outcome}`).join(", ")})` : ""}`);
@@ -733,10 +746,7 @@ async function restoreLocked(
   const removedDevices = carried["devices"] ?? 0;
   const unverifiedCount = Math.max(unverified, 0);
   recordRestore(ctx, (s) => {
-    // A hub that started without its data has it back, unless what was restored is a backup it made since.
-    const empty = s.startedEmpty?.newest;
-    const at = empty ? list.value.findIndex((x) => x.id === empty.id) : -1;
-    if (!empty || (at >= 0 ? list.value.indexOf(snap) <= at : snap.time <= empty.time)) delete s.startedEmpty;
+    noteDataInPlace(s, o.stateDir, o.sources);
     s.lastRestore = {
       at: now().toISOString(),
       outcome: "ok",

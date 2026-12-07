@@ -218,6 +218,9 @@ func (a *Agent) beat(ctx context.Context) (time.Duration, error) {
 	res, err := a.Hub.Heartbeat(ctx, a.Key, a.State.DeviceID, r)
 	var he *hubclient.HubError
 	answered := err == nil || errors.As(err, &he) || errors.Is(err, hubclient.ErrUnsignedAnswer)
+	if he != nil && !he.Signed && he.Status >= 502 && he.Status <= 504 {
+		answered = false // a proxy in front of the hub, saying that the hub does not answer it
+	}
 	a.mu.Lock()
 	a.lastHubTry = time.Now()
 	a.hubReachable = answered

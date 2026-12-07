@@ -102,9 +102,13 @@ func states() []state {
 			change(o)
 		})
 	}
+	other := Hub{State: "not-the-hub", LastTry: testNow}
+	dataBack := func(o obj) {
+		o["startedEmpty"] = obj{"at": ts(3 * time.Hour), "earlier": 12, "newest": obj{"id": "77aa10", "time": ts(10 * time.Hour)}, "over": true}
+	}
 	same := func(o obj) {}
 	noneYet := func(o obj) { o["lastRestore"] = obj{"at": ts(time.Minute), "outcome": "failed", "code": "unavailable"} }
-	lostSays := []string{"The hub started without its data on Sun 6 Dec, 05:04 (3 hours ago), and 12 backups from before are there", restoreCmd + " --snapshot 77aa10", "None from before is removed until", "Restore the newest from before"}
+	lostSays := []string{"The hub started without its data on Sun 6 Dec, 05:04 (3 hours ago), and 12 backups from before are there", restoreCmd + " --snapshot 77aa10", "No backup is removed meanwhile", "Restore the newest from before"}
 	lostNever := []string{calm, startIt, "Restore the newest, and"}
 	return []state{
 		// --- the hub
@@ -122,7 +126,10 @@ func states() []state {
 		{name: "hub-hung", shot: true, status: healthy(), hub: down, folder: hubRuns, says: []string{"Running, but not answering", "start it again the way you usually do", "kill -9 4242", "Do not restore a backup for this"}, never: []string{"Not running", `data-status="live"`}},
 		{name: "hub-just-stopped", status: healthy(), hub: up, folder: nothing, says: []string{"Just stopped"}, never: []string{`data-status="live"`, ">Answering<"}},
 		{name: "hub-refuses", status: healthy(), hub: Hub{State: "refused", LastTry: testNow}, folder: hubRuns, says: []string{"Answering, but it refuses this machine"}, never: []string{startIt}},
-		{name: "not-the-hub", status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: nothing, says: []string{"but not with the hub&#39;s key"}, never: []string{`data-status="live"`}},
+		{name: "not-the-hub", status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: nothing, says: []string{"Not running", "Something else answers at its address", startIt}, never: []string{`data-status="live"`}},
+		{name: "not-the-hub-unseen", status: healthy(), hub: other, folder: Folder{}, says: []string{"but not with the hub&#39;s key"}, never: []string{`data-status="live"`}},
+		// A web server or proxy answers where the hub did, on a machine that was wiped.
+		{name: "not-the-hub-wiped", err: ErrNoStatus, hub: other, folder: nothing, says: []string{"before you start the hub"}, never: []string{"Check that the hub is running", startIt}},
 		{name: "answer-is-old", status: healthy(), hub: Hub{State: "answering", LastTry: testNow.Add(-time.Hour)}, folder: Folder{}, says: []string{"Not known"}, never: []string{`data-status="live"`, ">Answering<"}},
 		{name: "restore-running", shot: true, status: with(func(o obj) { o["restoreInProgress"] = obj{"startedAt": ts(9 * time.Minute), "pid": 4242} }), hub: down, folder: Folder{Lock: "restore", Alive: "yes", Since: testNow.Add(-9 * time.Minute)},
 			says: []string{"A restore is running. Leave it to finish", "Stopped for a restore"}, never: []string{"--recover", startIt, "--clear-lock", "--list"}},
@@ -247,8 +254,13 @@ func states() []state {
 		{name: "started-empty-down", status: lost(same), hub: down, folder: nothing, says: lostSays, never: lostNever},
 		{name: "started-empty-hung", status: lost(same), hub: down, folder: hubRuns, says: lostSays, never: append([]string{"Do not restore"}, lostNever...)},
 		// The empty hub made itself a new key.
-		{name: "started-empty-new-key", status: lost(same), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: append([]string{"Running, with another key"}, lostSays...), never: lostNever},
-		{name: "new-key", shot: true, status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: []string{"Most likely it started without its data.", "If its data is gone, restore"}, never: []string{"Do not restore", startIt, `data-status="live"`}},
+		{name: "started-empty-new-key", status: lost(same), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: append([]string{"Running, but another key answers"}, lostSays...), never: lostNever},
+		{name: "new-key", shot: true, status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: []string{"the hub started without its data, or another program answers there", "If its data is gone, restore"}, never: []string{"Do not restore", startIt, `data-status="live"`}},
+		// Its data is back; the newest backups are still the empty hub's.
+		{name: "data-back", shot: true, status: with(dataBack), hub: up, folder: hubRuns, says: []string{"The hub&#39;s data is back, but no backup", restoreCmd + " --snapshot 77aa10", "Answering"}, never: []string{"Is the disk with its data connected?", `data-tone="critical"`}},
+		{name: "data-back-failed", status: with(func(o obj) { dataBack(o); o["lastBackup"].(obj)["outcome"] = "failed" }), hub: up, folder: hubRuns, says: []string{"The last backup failed", restoreCmd + " --snapshot 77aa10"}},
+		{name: "wiped-restored-then-refused", status: obj{"updatedAt": ts(time.Minute), "engine": "ready", "schedule": healthy()["schedule"], "snapshots": 3, "restoreOnly": true, "dataRestored": true, "lastRestore": obj{"at": ts(time.Minute), "outcome": "failed", "code": "unavailable"}}, hub: down, folder: nothing, says: []string{"Your data was restored. Start the hub"}, never: []string{"did not finish", "Put the hub"}},
+		{name: "wiped-restored-then-muddled", status: obj{"updatedAt": ts(time.Minute), "engine": "ready", "schedule": healthy()["schedule"], "snapshots": 3, "restoreOnly": true, "dataRestored": true, "lastRestore": obj{"at": ts(time.Minute), "outcome": "failed", "code": "put-back-incomplete"}}, hub: down, folder: nothing, says: []string{"could not put every folder back"}, never: []string{"Your data was restored"}},
 		{name: "first-start", status: with(func(o obj) { o["startedEmpty"] = obj{"at": ts(time.Hour), "earlier": 0} }), hub: up, folder: hubRuns, says: []string{calm}},
 		{name: "backups-not-set-up-any-more", status: healthy(), hub: Hub{State: "answering", LastTry: testNow.Add(-9 * time.Second)}, folder: Folder{Lock: "free", Unheld: testNow.Add(-time.Minute)}, says: []string{"Answering, without backups", "The hub runs without backups"}, never: []string{"Just stopped", calm, `data-status="live"`}},
 		{name: "just-stopped-torn", raw: "{", hub: up, folder: nothing, says: []string{"Just stopped"}},
@@ -504,6 +516,11 @@ func TestNoBackupRowIsFineOnAStatusThatMayBeWrong(t *testing.T) {
 		s.StartedEmpty = &StartedEmpty{At: testNow, Earlier: &one, Newest: &SnapshotRef{ID: "a", Time: testNow}}
 	}); n != 0 {
 		t.Errorf("a hub without its data: %d rows read as fine", n)
+	}
+	if n := fine(func(s *Status) {
+		s.StartedEmpty = &StartedEmpty{At: testNow, Newest: &SnapshotRef{ID: "a", Time: testNow}, Over: true}
+	}); n != 0 {
+		t.Errorf("data that is back and not backed up: %d rows read as fine", n)
 	}
 	if n := fine(func(s *Status) { s.Newer = true }); n != 0 {
 		t.Errorf("newer: %d rows read as fine", n)

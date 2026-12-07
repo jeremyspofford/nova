@@ -147,7 +147,8 @@ where the repository is.
 | A new repository was made (first start, or a wiped state folder) | a note for 7 days, also while healthy: "a new backup repository was made on ..." | by itself |
 | The last proof failed (damage, a link, a special file, could not run) | degraded: "the last restore-proof failed: ..." | the next proof that passes |
 | Proof overdue | degraded: "no restore-proof has passed for N hours" | 48 hours after the last |
-| The hub started without its data while the repository holds backups from before | degraded, naming the newest of them | at start; restoring one of them, or `--use-repository` |
+| The hub runs without its data while the repository holds backups of it | degraded: is its disk connected? else the newest of them | at start: the data is back; a restore of one of them; or `--use-repository` |
+| The data is back, the newest backups were made without it | degraded, naming the newest of the data | the next backup |
 | Not proven yet | healthy, with a note | the next proof |
 | Clock moved back | degraded: "... dated in the future: the clock was moved back ..." | the next backup and proof, or the clock set right |
 | The status file cannot be saved (state disk full) | degraded: "the backup status file cannot be saved ..." | the next save |
@@ -161,16 +162,37 @@ retention that fails (logged; a disk it fills fails the backup); a hub that is d
 
 ### A hub that starts without its data
 
-A hub whose data is gone starts all the same, empty, on the same repository, and from then on the
-newest backup is the empty hub's. So the hub looks, before any store makes its folder, whether the
-memory folder, the chat folder or its own key is missing, and writes `startedEmpty` to the status
-at once. At its first look at the repository it counts what is there (`earlier`, `newest`). With
-none, it is a first start. With some, health is degraded and names the newest, the recovery page
-says it first, the restore command warns before it restores a later one, and **retention removes
-nothing**: with `keep.last: 5`, five backups made the same day could otherwise remove the last real
-one. So the owner has as long as the backup disk has room. It ends when a backup from before is restored, or
-when the owner runs `--use-repository` and types `use`. Known limit: a data folder that is there but empty (a
-disk's mount point) is seen only when the hub's key is missing with it.
+A hub whose data is gone, or on a disk that is not connected, starts all the same, empty, on the same
+repository, and from then on the newest backup is the empty hub's. Every hub makes its own key with its
+data, so the key in place says whose data is in place (`core/backup/empty.ts`):
+
+- A hub that starts with neither its key nor its memory or chat folder makes a new key. Right then, its
+  fingerprint (of the public part) goes to `empty-hub.json` in the state folder. A start that fails
+  before that (a mount point that cannot be written) leaves no trace.
+- At each start the key in place decides. Listed there: the hub runs without its data, and
+  `startedEmpty` is in the status. Any other key: the data is in place (its disk is back, the folder or
+  `dataDir` was put right, or it was restored), and the warning ends by itself. The list stays, so the
+  same empty hub is known again if the disk goes away once more. A restore decides the same way, so
+  restoring an empty hub's backup does not end it.
+- The first look at the repository counts what is there (`earlier`, `newest`). With none, it is a
+  first start, and nothing is said. Later on, `newest` is the newest backup of the data: each backup made with
+  the data in place moves it on.
+
+While the hub runs without its data, health is degraded: connect the disk and start again; only if the
+data is gone, restore `newest`. The page says so first, and the restore command warns before it restores
+a later one. `--use-repository` and the word `use` keep the hub as it is.
+
+Once the data is back, the repository's newest backups are still the empty hub's until the next backup:
+`startedEmpty.over`. Health and the page say that no backup has been made since, and the page's steps name
+`newest`. What the empty hub collected stays where it was and is not merged in.
+
+**Retention removes nothing** while the hub runs without its data, until the data is backed up again,
+and for a week after it came back: with `keep.last: 5`, five backups made the same day could otherwise
+remove the last real one.
+
+Known limits: only the memory folder (or only the chat folder) gone, with the hub's key in place, is not
+seen, nor is a data folder that is there but empty while the key is; a state folder that is lost while the
+empty hub's data stays forgets which hub was empty.
 
 A restore on a wiped machine writes a status file where none was. It is marked `restoreOnly` until
 a hub starts, and holds only what the restore listed.
@@ -417,8 +439,10 @@ order of the health table above, worked out from the file and the time alone.
 | Hub hung (holds its data, does not answer) | "Stop it, and start it again the way you usually do", how to end its process if it does not end, and not to restore | - |
 | Hub down | check the data's disk first; if the data is gone, restore, do not start ("it would start empty"); otherwise start it the usual way | - |
 | Hub answers without holding its data's lock | "The hub runs without backups" (first "Just stopped", until it answers again) | - |
-| The hub has another key | "Most likely it started without its data": check the disk, or restore | the restore |
-| The hub started without its data, backups from before are there | how many, the newest, and that none is removed meanwhile; first on the page | `--snapshot <the newest from before>` |
+| Another key answers while the hub's lock is held | the hub started without its data, or another program answers: check the disk, or restore | the restore |
+| Something else answers (or a proxy answers 502-504) and no hub runs | as a hub that is not running | none |
+| The hub runs without its data, backups of it are there | is the disk connected? If not, connect it and start again; only if the data is gone, the newest of them | `--snapshot <that one>` |
+| Its data is back, not backed up since | the newest backup of it; not critical | none (the steps name that one) |
 | Wiped machine, a restore failed or was cancelled | "Finish it ... before you start the hub" | the restore |
 | Wiped machine, restored | "Your data was restored. Start the hub" | - |
 | A put-back did not finish | look at the folders before starting the hub | - |

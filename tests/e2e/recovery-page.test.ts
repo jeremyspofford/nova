@@ -7,7 +7,7 @@
 // TypeScript writer; and each command the page names is run.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -305,12 +305,172 @@ describe("after the data is lost, doing exactly what the page says", () => {
       expect(r.code, r.out).toBe(0);
       await m.startHub();
       const up = await until(m.url, "Answering");
-      expect(up).not.toContain("started without its data");
+      expect(up).not.toContain("The hub started without its data");
       await hasItsData();
       expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
       expect((await m.hub!.backup!.health()).message ?? "").not.toContain("started without its data");
     });
   }
+
+  // The disk with the data, away and back: the mount point is what the hub finds meanwhile.
+  const unplug = () => {
+    renameSync(m.dataDir, `${m.dataDir}.disk`);
+    if (existsSync(`${m.dataDir}.under`)) renameSync(`${m.dataDir}.under`, m.dataDir);
+  };
+  const plugIn = () => {
+    if (existsSync(m.dataDir)) renameSync(m.dataDir, `${m.dataDir}.under`);
+    renameSync(`${m.dataDir}.disk`, m.dataDir);
+  };
+  const ids = async () => {
+    const l = await m.engine.snapshots();
+    return l.ok ? l.value.map((s) => s.id) : [];
+  };
+  const health = async () => (await m.hub!.backup!.health()).message ?? "";
+  const backUp = async (n = 1) => {
+    for (let i = 0; i < n; i++) expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
+    return (await ids()).at(-1)!;
+  };
+
+  it("review 2: the disk was not connected and could not be written: the hub never ran, and nothing is said of it", async () => {
+    unplug();
+    mkdirSync(m.dataDir, { mode: 0o500 });
+    await expect(m.startHub()).rejects.toThrow(/EACCES/);
+    plugIn();
+    await m.startHub();
+    expect(await until(m.url, "Answering")).not.toContain("without its data");
+    expect(await health()).not.toContain("without its data");
+    await backUp(2);
+    expect(await ids()).toHaveLength(3); // retention works
+  });
+
+  it("review 2: the disk was not connected, the hub ran empty, and the disk is back: the warning ends, and the newest backup is truly named meanwhile", async () => {
+    const real = (await ids()).at(-1)!;
+    unplug();
+    await m.startHub();
+    expect(await health()).toMatch(/without its data.*connect/);
+    await m.stopHub();
+    const told = await read(m.url);
+    expect(told).toContain("Is the disk with its data connected?");
+    expect(told.indexOf("start the hub again")).toBeLessThan(told.indexOf("--snapshot"));
+    await m.startHub();
+    await backUp(4); // of the empty hub
+    expect(await ids()).toContain(real);
+    await m.stopHub();
+    plugIn();
+    await m.startHub();
+    await hasItsData();
+    const back = await until(m.url, "The hub's data is back");
+    expect(back).not.toContain("Is the disk with its data connected?");
+    expect(back).toContain(`--snapshot ${real}`); // the newest of that data, until the next backup
+    expect(await health()).toContain("no backup has been made since the hub's data came back");
+    expect((await m.run({}, [""])).code).toBe(1); // it runs
+    const own = await backUp();
+    expect(await ids()).toEqual(expect.arrayContaining([real, own])); // retention waits a week
+    expect(await health()).not.toContain("data");
+    const calm = await read(m.url);
+    expect(calm).toContain("Restore the newest, and");
+    expect(calm).not.toMatch(/without its data on|data is back/);
+
+    // The disk goes away again: the same empty hub, and the newest real backup is the one made since.
+    await m.stopHub();
+    unplug();
+    await m.startHub();
+    expect(await until(m.url, "The hub started without its data")).toContain(`--snapshot ${own}`);
+    await m.stopHub();
+    plugIn();
+    await m.startHub();
+    expect(await health()).not.toContain("without its data");
+    await hasItsData();
+  });
+
+  it("review 2: the disk came back while the backups cannot be reached: the old warning does not stay", async () => {
+    unplug();
+    await m.startHub();
+    await backUp();
+    await m.stopHub();
+    plugIn();
+    renameSync(m.repoDir, `${m.repoDir}.away`);
+    await m.startHub();
+    expect(await until(m.url, "Answering")).not.toContain("The hub started without its data");
+    expect(await health()).not.toContain("started without its data");
+  });
+
+  it("review 2: retention goes on a week after the data came back", async () => {
+    unplug();
+    await m.startHub();
+    await backUp();
+    await m.stopHub();
+    plugIn();
+    await m.startHub();
+    await backUp();
+    expect((await ids()).length).toBe(5);
+    await m.stopHub();
+    const file = join(m.stateDir, "empty-hub.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), backAt: new Date(Date.now() - 8 * 86_400_000).toISOString() }));
+    await m.startHub();
+    await backUp();
+    expect((await ids()).length).toBe(3);
+  });
+
+  it("review 2: restoring an empty hub's backup does not end it; restoring one of the data does, also an older one", async () => {
+    loseData();
+    await m.startHub();
+    const emptys = await backUp();
+    const second = await backUp();
+    await m.stopHub();
+    const real = (await ids())[0]!;
+    expect((await m.run({ snapshotId: emptys }, ["restore", ""])).code).toBe(0);
+    expect(await read(m.url)).toContain("The hub started without its data");
+    await m.startHub();
+    expect(await health()).toContain("started without its data");
+    await m.stopHub();
+    expect((await m.run({ snapshotId: real }, ["restore", ""])).code).toBe(0);
+    expect(await read(m.url)).not.toContain("The hub started without its data");
+    await m.startHub();
+    expect(await until(m.url, "The hub's data is back")).not.toContain("The hub started without its data");
+    // Until it is backed up, the command's newest is the empty hub's, and it says so.
+    await m.stopHub();
+    expect((await m.run({}, ["no"])).out).toMatch(/made after that: it holds only what the hub had without it/);
+    await m.startHub();
+    await backUp();
+    expect(await ids()).toEqual(expect.arrayContaining([real, emptys, second]));
+    expect(await health()).not.toContain("without its data");
+  });
+
+  it("review 2: only the hub's key and paired machines gone is not its data gone", async () => {
+    renameSync(join(m.dataDir, "devices"), join(m.dataDir, "devices.lost"));
+    await m.startHub();
+    expect(await health()).not.toContain("without its data");
+    await hasItsData();
+  });
+
+  it("review 2: wiped, restored, then a restore that failed: the data is there", async () => {
+    loseData();
+    loseState();
+    expect((await m.run({}, ["restore", ""])).code).toBe(0);
+    await failedRestore();
+    const text = await read(m.url);
+    expect(text).toContain("Your data was restored. Start the hub");
+    expect(text).not.toContain("did not finish, and no hub");
+  });
+
+  it("review 2: a restore cut off once every folder was in place, and --recover: restored", async () => {
+    loseData();
+    await m.startHub();
+    await m.stopHub();
+    const last = "services"; // the last source: every folder is in place, only the commit is not written
+    const r = await restoreFromBackup({ engine: m.engine, sources: hubBackupSources(m.config), stateDir: m.stateDir, carriers: hubDeletionCarriers(m.config), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "America/New_York" }, validateStatus: validateBackupStatus, crashAt: (step, source) => step === "done" && source === last });
+    expect(r.ok).toBe(false);
+    const marker = join(m.stateDir, "restore-in-progress.json");
+    writeFileSync(marker, JSON.stringify({ ...JSON.parse(readFileSync(marker, "utf8")), committed: true }));
+    const lockFile = join(m.stateDir, "data.lock");
+    writeFileSync(lockFile, JSON.stringify({ ...JSON.parse(readFileSync(lockFile, "utf8")), bootId: "another-boot" }));
+    const back = await m.run({ recover: true });
+    expect(back.out).toContain("had already put every folder in place");
+    const text = await read(m.url);
+    expect(text).toMatch(/Last restore (\[fine\] )?Done/);
+    expect(text).not.toContain("The hub started without its data");
+  });
 
   it("the owner can say the empty hub is meant: --use-repository", async () => {
     loseData();
