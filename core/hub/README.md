@@ -69,8 +69,8 @@ agents, devices and services every night, checks the newest backup by restoring 
 scratch folder (the restore-proof), backs up a minute after a deletion, and reports it all
 as the `backup` component of `/health` and in `<stateDir>/backup-status.json`. The hub
 refuses to start if the key file is readable by group or others or sits inside a
-backed-up folder. No engine is installed in this build yet (restic is Track B's), so a
-hub with `backup` set says "nothing is being backed up".
+backed-up folder. The backups are made by restic; how to turn them on is in
+`adapters/backup-restic/README.md`. Without restic the hub starts, and health says so.
 
 Restore runs with the hub stopped, on the hub machine:
 

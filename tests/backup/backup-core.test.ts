@@ -118,15 +118,15 @@ describe("backup settings", () => {
     const key = join(work, "key");
     writeFileSync(key, "k\n", { mode: 0o644 });
     chmodSync(key, 0o644);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: key }))).toEqual(["backup.passwordFile can be read by group or others: chmod 600 it"]);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: key }))).toEqual(["backup.passwordFile can be read by group or others: chmod 600 it"]);
     chmodSync(key, 0o600);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: key }))).toEqual([]);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: key }))).toEqual([]);
     mkdirSync(join(work, "hub", "memory"), { recursive: true });
     const inside = join(work, "hub", "memory", "key");
     writeFileSync(inside, "k\n", { mode: 0o600 });
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: inside }))).toEqual(['backup.passwordFile is inside the backed-up "memory" folder']);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: join(work, "nope") }))).toEqual(["backup.passwordFile does not exist or cannot be checked"]);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: key, stateDir: join(work, "hub", "chat", "state") }))).toEqual(['backup.stateDir is inside the backed-up "chat" folder']);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: inside }))).toEqual(['backup.passwordFile is inside the backed-up "memory" folder']);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: join(work, "nope") }))).toEqual(["backup.passwordFile does not exist or cannot be checked"]);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: key, stateDir: join(work, "hub", "chat", "state") }))).toEqual(['backup.stateDir is inside the backed-up "chat" folder']);
   });
 });
 
@@ -342,11 +342,11 @@ describe("the restore command without what it needs", () => {
     expect(await run(parseHubConfig({ dataDir: join(work, "hub") }, work))).toMatchObject({ code: 2, out: expect.stringContaining("Backups are not set up") });
   });
 
-  it("no engine installed in this build: says so, restores nothing", async () => {
+  it("restic not where the config says: says so, restores nothing", async () => {
     const key = join(work, "key");
     writeFileSync(key, "k\n", { mode: 0o600 });
-    const r = await run(parseHubConfig({ dataDir: join(work, "hub"), backup: { repository: "/srv/x", passwordFile: key, timeZone: "UTC" } }, work));
-    expect(r).toMatchObject({ code: 2, out: expect.stringContaining("No backup engine is installed in this build yet") });
+    const r = await run(parseHubConfig({ dataDir: join(work, "hub"), backup: { repository: "/srv/x", passwordFile: key, restic: join(work, "no-restic"), timeZone: "UTC" } }, work));
+    expect(r).toMatchObject({ code: 2, out: expect.stringContaining("Nothing was restored: restic, the backup program, is not where backup.restic says") });
   });
 });
 

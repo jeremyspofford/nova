@@ -1,0 +1,320 @@
+// What is the restic adapter's own, beyond the suite (restic.test.ts): how
+// restic is started, what a hang, a lock, damage or a hostile repository
+// does, and which restic is accepted.
+
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { repositoryProblem, ResticBackup } from "@nova/adapter-backup-restic/backup";
+import { findRestic, RESTIC_VERSION } from "@nova/adapter-backup-restic/release";
+import { fastResticFixture, restic, RESTIC } from "./restic-fixture.ts";
+import { readTree } from "./suite.ts";
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+let work: string;
+let n = 0;
+beforeAll(() => {
+  work = mkdtempSync(join(tmpdir(), "nova-restic-own-"));
+});
+afterAll(() => rmSync(work, { recursive: true, force: true }));
+const fresh = (name: string) => join(work, `${name}-${++n}`);
+
+/** A folder with a file in it. */
+function folder(name = "src"): string {
+  const d = fresh(name);
+  mkdirSync(d);
+  writeFileSync(join(d, "a.txt"), "hello\n");
+  return d;
+}
+
+/** A program that stands in for restic. */
+function fake(script: string): string {
+  const f = fresh("fake-restic");
+  writeFileSync(f, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return f;
+}
+
+const key = () => {
+  const f = fresh("key");
+  writeFileSync(f, "THE-PASSWORD\n", { mode: 0o600 });
+  return f;
+};
+
+const code = (r: { ok: boolean; error?: { code: string } }) => (r.ok ? "ok" : r.error!.code);
+
+async function repo() {
+  const f = await fastResticFixture();
+  expect(await f.port.init()).toMatchObject({ ok: true, value: { created: true } });
+  return f;
+}
+
+describe("the restic program", () => {
+  it("is this release or newer; a missing, broken or old one is a sentence, not a crash", () => {
+    expect(findRestic()).toEqual({ path: RESTIC });
+    expect(findRestic(join(work, "nothing"))).toMatchObject({ problem: expect.stringContaining("not where backup.restic says") });
+    expect(findRestic(work)).toMatchObject({ problem: expect.stringContaining("not where backup.restic says") });
+    expect(findRestic(fake("exit 1"))).toMatchObject({ problem: expect.stringContaining("does not run") });
+    expect(findRestic(fake(`echo '{"version":"0.19.1"}'`))).toMatchObject({ problem: expect.stringMatching(/too old \(0\.19\.1; Nova needs 0\.20\.0 or newer\).*npm run restic:install/) });
+    expect(findRestic(fake("echo restic 0.16.4 compiled with go1.21"))).toMatchObject({ problem: expect.stringContaining("too old (0.16.4") });
+    for (const v of ["0.20.0", "0.20.3", "0.21.0", "1.0.0"]) expect(findRestic(fake(`echo '{"version":"${v}"}'`))).toHaveProperty("path");
+    expect(RESTIC_VERSION).toBe("0.20.0");
+  });
+
+  it("keeps the repository in a folder only", () => {
+    expect(repositoryProblem("/mnt/backup/nova")).toBeUndefined();
+    for (const r of ["sftp:me@host:/x", "rest:https://me:SECRET@host/", "backup", "~/backup", ""]) {
+      expect(repositoryProblem(r)).toContain("must be a folder");
+      expect(repositoryProblem(r)).not.toContain("SECRET");
+    }
+  });
+
+  it("gets neither the password nor the location on its command line, and nothing else of the hub's environment", async () => {
+    const seen = fresh("seen");
+    vi.stubEnv("NOVA_OTHER_SECRET", "leaked");
+    vi.stubEnv("RESTIC_PASSWORD", "leaked");
+    const port = new ResticBackup({ restic: fake(`{ echo "ARGS $*"; /usr/bin/env; } >> '${seen}'; exit 1`), repository: "/the/location", passwordFile: key() });
+    await port.init();
+    await port.open();
+    await port.snapshots();
+    await port.backup({ sources: [{ name: "data", path: folder() }], tags: ["manual"] });
+    await port.verify();
+    await port.forget({ last: 2 });
+    vi.unstubAllEnvs();
+    const text = readFileSync(seen, "utf8");
+    expect(text).not.toMatch(/leaked|THE-PASSWORD/);
+    const args = text.split("\n").filter((l) => l.startsWith("ARGS "));
+    expect(args.length).toBeGreaterThanOrEqual(6);
+    expect(args.join("\n")).not.toContain("/the/location");
+    const names = new Set(text.split("\n").filter((l) => !l.startsWith("ARGS ")).map((l) => l.split("=")[0]!));
+    for (const v of ["RESTIC_REPOSITORY", "RESTIC_PASSWORD_FILE", "RESTIC_PROGRESS_FPS", "TZ", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_", ""]) names.delete(v);
+    expect([...names]).toEqual([]);
+  });
+
+  it("that disappears later is an error, not a crash", async () => {
+    const port = new ResticBackup({ restic: join(work, "gone"), repository: "/the/location", passwordFile: key() });
+    expect(code(await port.open())).toBe("unavailable");
+    expect(code(await port.snapshots())).toBe("unavailable");
+    expect((await port.health()).status).toBe("unhealthy");
+  });
+
+  it("that hangs is given up on, also when it ignores being asked to end; while it hangs, nothing waits again", async () => {
+    const port = new ResticBackup({ restic: fake("trap '' TERM; while :; do /bin/sleep 0.1; done"), repository: "/the/location", passwordFile: key(), lookMs: 400, workMs: 400, killAfterMs: 300 });
+    const started = Date.now();
+    expect(code(await port.init())).toBe("timeout");
+    expect(code(await port.open())).toBe("timeout");
+    expect(code(await port.snapshots())).toBe("timeout");
+    expect((await port.health()).status).toBe("unhealthy");
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(code(await port.backup({ sources: [{ name: "data", path: folder() }] }))).toBe("timeout");
+  });
+});
+
+describe("the key file", () => {
+  it("missing or empty is a wrong key, and restic is not run", async () => {
+    const f = await repo();
+    const empty = fresh("empty");
+    writeFileSync(empty, "");
+    for (const passwordFile of [empty, join(work, "no-key")]) {
+      const port = f.make({ passwordFile });
+      expect(code(await port.open())).toBe("permission-denied");
+      expect(code(await port.snapshots())).toBe("permission-denied");
+      expect(code(await port.init())).toBe("permission-denied");
+    }
+  });
+});
+
+describe("what is backed up", () => {
+  it("odd names, in paths, excludes and what is asked back, mean themselves", async () => {
+    const f = await repo();
+    const dir = join(fresh("od[d] *na?me"), "s{r}c $HOME !x");
+    for (const d of ["ke*p", "keep", "dr[o]p", "dro", "-x"]) mkdirSync(join(dir, d), { recursive: true });
+    for (const d of ["ke*p", "keep", "dr[o]p", "dro", "-x"]) writeFileSync(join(dir, d, "f"), d);
+    const s = await f.port.backup({ sources: [{ name: "data", path: dir, exclude: ["dr[o]p", "k*p"] }] });
+    if (!s.ok) throw s.error;
+    const all = fresh("t");
+    expect(await f.port.restore({ snapshotId: s.value.id, target: all })).toMatchObject({ ok: true, value: { files: 4 } });
+    expect(readdirSync(join(all, "data")).sort()).toEqual(["-x", "dro", "ke*p", "keep"]);
+    const one = fresh("t");
+    expect(await f.port.restore({ snapshotId: s.value.id, target: one, paths: ["data/ke*p", "data/-x/f", "data/../x", "data/absent"] })).toMatchObject({ ok: true, value: { files: 2 } });
+    expect([...readTree(one).keys()].sort()).toEqual(["data", "data/-x", "data/-x/f", "data/ke*p", "data/ke*p/f"]);
+  });
+
+  it("folders nobody may write in, on the way and as the source itself, come back as they were", async () => {
+    const f = await repo();
+    const up = fresh("up");
+    const dir = join(up, "src");
+    mkdirSync(join(dir, "empty"), { recursive: true });
+    writeFileSync(join(dir, "a"), "a");
+    for (const d of [join(dir, "empty"), dir, up]) chmodSync(d, 0o555);
+    const other = folder("other");
+    const s = await f.port.backup({ sources: [{ name: "data", path: dir }, { name: "other", path: other }] });
+    chmodSync(up, 0o755);
+    chmodSync(dir, 0o755);
+    if (!s.ok) throw s.error;
+    const t = fresh("t");
+    expect(await f.port.restore({ snapshotId: s.value.id, target: t })).toMatchObject({ ok: true });
+    expect(readdirSync(t).sort()).toEqual(["data", "other"]);
+    expect(statSync(join(t, "data")).mode & 0o777).toBe(0o555);
+    expect(statSync(join(t, "data", "empty")).mode & 0o777).toBe(0o555);
+    chmodSync(join(t, "data"), 0o755);
+  });
+
+  it("a source reached through a link is the folder it leads to; one inside another, or not there, is refused", async () => {
+    const f = await repo();
+    const dir = folder();
+    const link = fresh("link");
+    symlinkSync(work, link);
+    const s = await f.port.backup({ sources: [{ name: "data", path: join(link, dir.slice(work.length + 1)) }] });
+    if (!s.ok) throw s.error;
+    const t = fresh("t");
+    expect(await f.port.restore({ snapshotId: s.value.id, target: t })).toMatchObject({ ok: true, value: { files: 1 } });
+    expect(code(await f.port.backup({ sources: [{ name: "a", path: dir }, { name: "b", path: link }, { name: "c", path: work }] }))).not.toBe("ok");
+    expect(code(await f.port.backup({ sources: [{ name: "a", path: dir }, { name: "c", path: work }] }))).toBe("invalid-input");
+    expect(code(await f.port.backup({ sources: [{ name: "a", path: dir }, { name: "c", path: join(work, "nope") }] }))).toBe("unavailable");
+    const list = await f.port.snapshots();
+    expect(list.ok && list.value.length).toBe(1);
+  });
+
+  it.skipIf(process.getuid!() === 0)("a file that cannot be read fails the backup, and the incomplete snapshot is not kept", async () => {
+    const f = await repo();
+    const dir = folder();
+    writeFileSync(join(dir, "shut"), "x");
+    chmodSync(join(dir, "shut"), 0);
+    expect(code(await f.port.backup({ sources: [{ name: "data", path: dir }] }))).toBe("unavailable");
+    expect(readdirSync(join(f.repoDir, "snapshots"))).toEqual([]);
+    expect(await f.port.verify()).toEqual({ ok: true, value: { ok: true } });
+  });
+
+  it("leaves snapshots alone that Nova did not make", async () => {
+    const f = await repo();
+    const dir = folder();
+    restic(f.repoDir, f.keyFile, ["backup", "-q", dir]);
+    const theirs = readdirSync(join(f.repoDir, "snapshots"));
+    for (let i = 0; i < 2; i++) expect(code(await f.port.backup({ sources: [{ name: "data", path: dir }] }))).toBe("ok");
+    const list = await f.port.snapshots();
+    expect(list.ok && list.value.length).toBe(2);
+    expect(code(await f.port.restore({ snapshotId: theirs[0]!, target: fresh("t") }))).toBe("not-found");
+    const gone = await f.port.forget({});
+    expect(gone.ok && gone.value.removed).toEqual(list.ok && [list.value[0]!.id]);
+    expect(readdirSync(join(f.repoDir, "snapshots"))).toContain(theirs[0]);
+  });
+
+  it("only a whole id names a snapshot", async () => {
+    const f = await repo();
+    const s = await f.port.backup({ sources: [{ name: "data", path: folder() }] });
+    if (!s.ok) throw s.error;
+    for (const id of ["latest", s.value.id.slice(0, 8), "", "--help", `${s.value.id}:/`]) expect(code(await f.port.restore({ snapshotId: id, target: fresh("t") }))).toBe("not-found");
+  });
+});
+
+describe("locks", () => {
+  const backup = (f: Awaited<ReturnType<typeof repo>>) => f.port.backup({ sources: [{ name: "data", path: folder() }] });
+  const locks = (f: { repoDir: string }) => readdirSync(join(f.repoDir, "locks"));
+
+  it("one whose process is gone is removed, and the backup is made", async () => {
+    const f = await repo();
+    const dead = spawn("true");
+    await new Promise((r) => dead.on("exit", r));
+    f.raw().lock({ time: new Date(), hostname: hostname(), pid: dead.pid!, exclusive: true });
+    expect(code(await backup(f))).toBe("ok");
+    expect(locks(f)).toEqual([]);
+  });
+
+  it("one whose number another program has by now is removed", async () => {
+    const f = await repo();
+    f.raw().lock({ time: new Date(Date.now() - 400 * 86_400_000), hostname: hostname(), pid: process.pid, exclusive: true });
+    expect(code(await backup(f))).toBe("ok");
+    expect(locks(f)).toEqual([]);
+  });
+
+  it("one of a process that runs, or of another machine however old, stays: the call is a conflict", async () => {
+    const f = await repo();
+    const live = f.raw().lock({ time: new Date(), hostname: hostname(), pid: process.pid, exclusive: true });
+    const other = f.raw().lock({ time: new Date(Date.now() - 86_400_000), hostname: "another-machine", pid: 2 ** 30, exclusive: true });
+    expect(code(await backup(f))).toBe("conflict");
+    expect(code(await f.port.verify())).toBe("conflict");
+    expect(code(await f.port.forget({ last: 1 }))).toBe("conflict");
+    expect(locks(f).sort()).toEqual([live, other].sort());
+    // Looking takes no lock.
+    expect(code(await f.port.open())).toBe("ok");
+    expect(code(await f.port.snapshots())).toBe("ok");
+  });
+});
+
+describe("a damaged repository", () => {
+  const flip = (file: string) => {
+    const b = readFileSync(file);
+    b[b.length >> 1]! ^= 0xff;
+    chmodSync(file, 0o600);
+    writeFileSync(file, b);
+  };
+  const files = (dir: string) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((x) => join(dir, x)).filter((x) => statSync(x).isFile());
+
+  it.each(["config", "keys", "snapshots", "index", "data", "data away"])("%s: an integrity error where it is read, and verify says so", async (what) => {
+    const f = await repo();
+    const s = await f.port.backup({ sources: [{ name: "data", path: folder() }] });
+    if (!s.ok) throw s.error;
+    const dir = join(f.repoDir, what.split(" ")[0]!);
+    for (const file of statSync(dir).isFile() ? [dir] : files(dir)) {
+      if (what === "data away") renameSync(file, join(f.base, `away-${++n}`));
+      else flip(file);
+    }
+    const r = await f.port.restore({ snapshotId: s.value.id, target: fresh("t") });
+    expect(r).toMatchObject({ ok: false, error: { code: "upstream-error", details: { cause: { summary: "integrity" } } } });
+    expect(await f.port.verify()).toEqual({ ok: true, value: { ok: false } });
+    expect(code(await f.port.open())).toBe(what === "config" || what === "keys" ? "upstream-error" : "ok");
+    expect(code(await f.port.snapshots())).toBe(["config", "keys", "snapshots"].includes(what) ? "upstream-error" : "ok");
+  });
+});
+
+describe("a hostile repository", () => {
+  it("the planted snapshots are ones restic takes: a harmless one restores", async () => {
+    const f = await repo();
+    const id = await f.plantSnapshot([
+      { path: "data", type: "dir" },
+      { path: "data/sub", type: "dir" },
+      { path: "data/sub/a.txt", type: "file", data: "harmless" },
+      { path: "data/link", type: "link", target: "sub" },
+    ]);
+    const t = fresh("t");
+    expect(await f.port.restore({ snapshotId: id, target: t })).toMatchObject({ ok: true, value: { files: 1 } });
+    expect(readFileSync(join(t, "data", "sub", "a.txt"), "utf8")).toBe("harmless");
+  });
+
+  it("every way out of the folder is refused before anything is written", async () => {
+    const f = await repo();
+    const raw = f.raw();
+    const outside = fresh("outside");
+    mkdirSync(outside);
+    const evil = [raw.file("planted", "x")];
+    const data = (...nodes: object[]) => [raw.dir("data", nodes)];
+    const source = (path: string, name = "data") => `nova-src:${name}:${Buffer.from(path).toString("base64url")}`;
+    const cases: Record<string, string> = {
+      "a link, then a folder of its name": raw.snapshot(data(raw.link("x", outside), raw.dir("x", evil))),
+      "a folder, then a link of its name": raw.snapshot(data(raw.dir("x", evil), raw.link("x", outside))),
+      "a link, then a file of its name": raw.snapshot(data(raw.link("x", join(outside, "planted")), raw.file("x", "x"))),
+      "a folder twice, not in a row": raw.snapshot(data(raw.dir("x", evil), raw.file("y", "y"), raw.dir("x", evil))),
+      "a folder called ..": raw.snapshot(data(raw.dir("..", [raw.dir("..", evil)]))),
+      "a file called ..": raw.snapshot(data(raw.file("..", "x"))),
+      "a folder called .": raw.snapshot(data(raw.dir(".", evil))),
+      "a name with slashes": raw.snapshot(data(raw.file("../../planted", "x"))),
+      "no name": raw.snapshot(data(raw.file("", "x"))),
+      "a source that is a link": raw.snapshot([raw.link("data", outside)]),
+      "a file outside the sources": raw.snapshot([raw.dir("data", []), raw.dir("etc", evil)]),
+      "a source that is not a plain path": raw.snapshot(data(...evil), ["nova-backup", source("/data/../../x")]),
+      "a source whose name is a path": raw.snapshot(data(...evil), ["nova-backup", source("/data", "../x")]),
+      "a source twice": raw.snapshot(data(...evil), ["nova-backup", source("/data"), source("/data", "other")]),
+    };
+    for (const [what, id] of Object.entries(cases)) {
+      const t = fresh("t");
+      const r = await f.port.restore({ snapshotId: id, target: t });
+      expect([what, code(r)]).toEqual([what, "upstream-error"]);
+      expect([what, readdirSync(outside), existsSync(t)]).toEqual([what, [], false]);
+    }
+    const list = await f.port.snapshots();
+    expect(list.ok && list.value.length).toBe(Object.keys(cases).length);
+  });
+});

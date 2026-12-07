@@ -8,6 +8,7 @@
     "./*": "./*.ts"
   },
   "dependencies": {
+    "@nova/adapter-backup-restic": "*",
     "@nova/adapter-llm-litellm": "*",
     "@nova/adapter-runtime-process": "*",
     "@nova/contracts": "*",

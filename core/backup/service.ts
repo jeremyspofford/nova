@@ -127,6 +127,8 @@ export function engineError(e: NovaError): NovaError {
 export interface BackupServiceOptions {
   /** The engine. Absent: backups are set up but no engine is installed; nothing is backed up and health says so. */
   engine?: BackupPort;
+  /** Why there is no engine, in plain words (no path, no location): said by health and the log. */
+  noEngine?: string;
   /** The data sources, as they are now. Each folder must be there (the hub makes them all when it starts): a missing one fails the backup, so it is never left out quietly. */
   sources: () => BackupSource[];
   stateDir: string;
@@ -255,7 +257,7 @@ export class BackupService {
       await this.#check();
       this.#watch();
     } else {
-      this.#log("backup: backups are set up but no backup engine is installed; nothing is being backed up");
+      this.#log(`backup: nothing is being backed up: ${this.#o.noEngine ?? "backups are set up but no backup engine is installed"}`);
     }
     this.#schedule();
     this.#save();
@@ -585,7 +587,7 @@ export class BackupService {
     const withNotes = (m: string) => [m, ...notes].join("; ");
     if (s.leftovers) notes.push(leftoverWords(s.leftovers as Leftover[]));
     const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message: withNotes(message) });
-    if (s.engine === "missing") return degraded("backups are set up but no backup engine is installed, so nothing is being backed up");
+    if (s.engine === "missing") return degraded(this.#o.noEngine ? `nothing is being backed up: ${this.#o.noEngine}` : "backups are set up but no backup engine is installed, so nothing is being backed up");
     const made = s.repository?.createdAt;
     if (made && this.#now().getTime() - Date.parse(made) < NEW_REPOSITORY_MS) notes.push(`a new backup repository was made on ${made.slice(0, 10)}; if you had backups before, check that the right backup disk is connected`);
     if (s.repository && s.repository.state !== "ready") return degraded(repositoryWords[s.repository.state]);

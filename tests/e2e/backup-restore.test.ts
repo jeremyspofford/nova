@@ -7,10 +7,9 @@
 // message stay deleted, the journals are intact, and the device's key still
 // works. Then the same with an OLDER snapshot: deletions made after it win.
 //
-// The engine is the test-only reference repository
-// (tests/contract/backup/reference-repo.ts), which passes the backup contract
-// suite; the real engine (restic, adapters/backup-restic/) is Track B's and
-// must pass the same suite.
+// It all runs twice: on the test-only reference repository
+// (tests/contract/backup/reference-repo.ts), and on the real engine, restic
+// (backup-restore-restic.test.ts).
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -28,7 +27,8 @@ import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
 import { parseHubConfig, type HubConfig } from "@nova/core/hub/composition-root/config";
 import { restoreCommand } from "@nova/core/hub/composition-root/restore-command";
 import { countFilesWorker } from "@nova/core/hub/composition-root/count-files-worker.dev";
-import { referenceFixture, type ReferenceBackupRepo } from "../contract/backup/reference-repo.ts";
+import type { BackupPort } from "@nova/contracts/ports/backup.port";
+import { referenceFixture } from "../contract/backup/reference-repo.ts";
 import { readTree } from "../contract/backup/suite.ts";
 import { newTestDevice, report, signedRequest, type TestDevice } from "../contract/device-registry/suite.ts";
 import { ReferenceOpenAiClient } from "../contract/llm-provider/reference-client.ts";
@@ -38,11 +38,16 @@ import { ScriptedUpstream, UPSTREAM_KEY } from "../contract/llm-provider/scripte
 // keeps running and spoils the next one's folders.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
+/** Set by backup-restore-restic.test.ts. */
+const RESTIC = process.env["NOVA_TEST_BACKUP_ENGINE"] === "restic";
+const onRestic = RESTIC ? await import("../contract/backup/restic-fixture.ts") : undefined;
+if (RESTIC) vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
+
 let work: string;
 let dataDir: string;
 let stateDir: string;
 let config: HubConfig;
-let engine: ReferenceBackupRepo;
+let engine: BackupPort;
 let repoDir: string;
 let hub: Hub | undefined;
 let upstream: ScriptedUpstream;
@@ -54,7 +59,7 @@ beforeEach(async () => {
   work = mkdtempSync(join(tmpdir(), "nova-wipe-restore-"));
   dataDir = join(work, "hub");
   stateDir = join(work, "backup-state");
-  const f = await referenceFixture();
+  const f = onRestic ? await onRestic.fastResticFixture() : await referenceFixture();
   engine = f.port;
   repoDir = f.repoDir;
   writeFileSync(join(work, "hub.json"), "{}\n");
@@ -356,11 +361,12 @@ describe("wipe and restore (the MVP exit test, proven by test)", () => {
     await writeMemory("x".repeat(200_000), "big");
     expect((await postJson("/api/backup/run", {})).status).toBe(201);
     // Damage the largest object in the repository.
-    const objects = join(repoDir, "objects");
-    const largest = readdirSync(objects).map((n) => join(objects, n)).sort((x, y) => statSync(y).size - statSync(x).size)[0]!;
+    const objects = join(repoDir, RESTIC ? "data" : "objects");
+    const largest = readdirSync(objects, { recursive: true, encoding: "utf8" }).map((n) => join(objects, n)).filter((f) => statSync(f).isFile()).sort((x, y) => statSync(y).size - statSync(x).size)[0]!;
     const bytes = readFileSync(largest);
     const at = bytes.length >> 1;
     bytes[at] = bytes[at]! ^ 0xff;
+    chmodSync(largest, 0o600);
     writeFileSync(largest, bytes);
     const proof = await json<{ outcome: string; code: string }>(postJson("/api/backup/proof", {}));
     expect(proof).toMatchObject({ outcome: "failed", code: "upstream-error" });
@@ -1837,7 +1843,7 @@ describe("review 6 (B1): the backup repository is gone, on a real hub", () => {
     await snap();
     const s2 = await snap();
     await stopHub();
-    rmSync(join(repoDir, "snapshots", `${s2.snapshotId}.snap`));
+    rmSync(join(repoDir, "snapshots", RESTIC ? s2.snapshotId : `${s2.snapshotId}.snap`));
     const r = await runCommand([""], {});
     expect(r.out).toMatch(/no longer holds the newest backups[\s\S]*Type the word "restore"/);
   });

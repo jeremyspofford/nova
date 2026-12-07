@@ -24,9 +24,11 @@ jobs:
         with:
           go-version-file: apps/novad/go.mod
           cache: false # novad has no dependencies beyond the standard library
+      - name: restic (a pinned release, checked against its sha256)
+        run: npm run restic:install
       - name: Typecheck
         run: npm run typecheck
-      - name: Tests (the novad e2e builds novad with Go)
+      - name: Tests (the novad e2e builds novad with Go; the backup tests run restic)
         run: npm test
       - name: novad (Go) format, vet, tests
         run: npm run test:novad

@@ -37,7 +37,7 @@ import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, p
 import { checkRepository, knownRepository, rememberRepository, repositoryWords } from "../../backup/repository.ts";
 import { engineError, lostData } from "../../backup/service.ts";
 import { readStatus, writeStatus } from "../../backup/state.ts";
-import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, installedBackupEngine, runsThatCarryOn, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
+import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, chosenEngine, installedBackupEngine, runsThatCarryOn, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 import type { HubConfig } from "./config.ts";
 
 export interface RestoreCommandOptions {
@@ -222,9 +222,9 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
     say(`The backup settings have problems:\n  - ${problems.join("\n  - ")}`);
     return 2;
   }
-  const engine = (o.engine ?? installedBackupEngine)(b);
+  const { engine, noEngine } = chosenEngine((o.engine ?? installedBackupEngine)(b));
   if (!engine) {
-    say("No backup engine is installed in this build yet (the restic adapter, adapters/backup-restic/, is coming: issue #25). Nothing was restored.");
+    say(`Nothing was restored: ${noEngine ?? "no backup engine is installed"}.`);
     return 2;
   }
   const readList = async () => {
