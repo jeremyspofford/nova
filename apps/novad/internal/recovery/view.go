@@ -133,7 +133,7 @@ func View(in Input) PageView {
 
 	var backups *Notice
 	if st := in.Status; st != nil {
-		current := hub.running == "yes" && !hub.noBackups && !st.Newer && !statusOld(st, in.Now) && st.UpdatedAt.Sub(in.Now) < clockSlack
+		current := hub.running == "yes" && !hub.noBackups && !hub.otherKey && fromBefore(st) == nil && !st.Newer && !statusOld(st, in.Now) && st.UpdatedAt.Sub(in.Now) < clockSlack
 		v.Backups = backupRows(in, hub, c)
 		if !current {
 			// What the hub last wrote is not what is true now: nothing is shown as fine.
@@ -226,6 +226,7 @@ type hubState struct {
 	mending bool
 	// noBackups: the hub runs without holding its data's lock: backups are not set up.
 	noBackups bool
+	otherKey  bool // the hub that runs is not the one this machine was paired with
 }
 
 // fromBefore is the newest backup from before the hub started without its
@@ -358,7 +359,7 @@ func hubNow(in Input, c times) hubState {
 		s.running = "yes"
 		row("off", "Running", append(since(c, f.Since), "Whether it answers was not checked.")...)
 	case h.State == "not-the-hub" && f.Lock == "hub" && f.Alive == "yes":
-		s.running = "yes"
+		s.running, s.otherKey = "yes", true
 		row("down", "Running, with another key", append(since(c, f.Since), details()...)...)
 		s.notice = &Notice{Tone: "critical", Text: "The hub here is not the one this machine was paired with: its key is another one. Most likely it started without its data. Stop it and check that the disk with its data is connected. If its data is gone, restore a backup with the steps at the end of this page."}
 	case f.Lock == "hub" && f.Alive == "yes" && in.Now.Sub(f.Since) < startingFor && f.Since.Sub(in.Now) < time.Minute:

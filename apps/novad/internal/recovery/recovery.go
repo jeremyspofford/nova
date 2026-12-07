@@ -231,7 +231,7 @@ var page = template.Must(template.New("recovery").Parse(`{{define "command"}}<pr
   p { margin: 0; }
   .recovery-read { white-space: normal; }
   .recovery-read a { color: var(--nova-color-accent-text, var(--nova-color-accent)); display: inline-block; }
-  @media (pointer: coarse) { .recovery-read a { padding: var(--nova-space-3) 0; } }
+  @media (pointer: coarse) { .recovery-read a { display: inline-flex; align-items: center; min-height: 44px; } }
   /* No script and no reload: a page left open says so itself, and stops showing anything as fine. */
   .recovery-old { visibility: hidden; animation: recovery-old 0s 120s forwards; }
   .nova-dot[data-status="live"] { animation: recovery-dot-old 0s 120s forwards; }
@@ -271,7 +271,7 @@ var page = template.Must(template.New("recovery").Parse(`{{define "command"}}<pr
   <div class="nova-header-row">
     <div class="nova-header-text">
       <h1 class="nova-header-title">Recovery</h1>
-      <div class="nova-header-meta recovery-read"><span>As it was {{.Read}}.</span> <span class="recovery-old">That is a while ago.</span> <a href="/recovery">Check again</a></div>
+      <div class="nova-header-meta recovery-read"><span>As it was {{.Read}}.</span> <a href="/recovery">Check again</a> <span class="recovery-old">That is a while ago.</span></div>
     </div>
   </div>
 </header>

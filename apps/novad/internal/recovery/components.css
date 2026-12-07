@@ -175,7 +175,7 @@ html, body {
 .nova-header-actions { flex: none; display: flex; gap: var(--nova-space-2); }
 .nova-header-back { display: none; margin: 0 0 var(--nova-space-1) calc(-1 * var(--nova-space-2)); }
 .nova-header-back[data-desktop] { display: block; }
-.nova-header-back a {
+.nova-back-link {
   display: inline-flex;
   align-items: center;
   gap: var(--nova-space-0-5);
@@ -348,14 +348,35 @@ html, body {
 /* ---------- Messages ---------- */
 
 .nova-message-list {
-  /* Takes the space the header, any notice and the composer leave, and
-     never less than a quarter of the main area: a long draft shrinks the
-     composer's field first (see Composer), never the conversation below
-     this. */
+  /* Takes the space the header and the composer leave (notices are inside
+     it, after the messages), and never less than a quarter of the main
+     area: a long draft is capped and scrolls inside the composer's field. */
   flex: 1 1 0;
   min-height: 25cqh;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+/* Focus lands on the list or a message only after a delete (MessageList): a quiet ring inside the edge. */
+.nova-message-list:focus-visible { outline-offset: -2px; }
+.nova-message:focus-visible { outline-offset: var(--nova-space-1); border-radius: var(--nova-radius-sm); }
+/* "Jump to latest" (MessageList): scrolled up while something new arrived.
+   Sticky at the foot of the conversation's scroll region, taking no room in
+   it (height 0; the button rises above that line): a plain secondary
+   button, pill-shaped, with the strong border (borders over shadows). */
+.nova-jump-latest {
+  position: sticky;
+  bottom: var(--nova-space-3);
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.nova-jump-latest .nova-button {
+  pointer-events: auto;
+  transform: translateY(-100%);
+  border-radius: var(--nova-radius-full);
+  background: var(--nova-color-canvas);
+  border-color: var(--nova-color-border-strong);
 }
 .nova-message-column {
   max-width: var(--nova-layout-reading-width);
@@ -373,7 +394,8 @@ html, body {
   font-size: var(--nova-text-lg-size);
   line-height: var(--nova-text-lg-line);
 }
-.nova-message-body > p { margin: 0; }
+/* Plain text: a single line break is kept (lists, code-like lines); a blank line makes a new paragraph. */
+.nova-message-body > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .nova-message-body > p + p { margin-top: var(--nova-space-3); }
 .nova-message[data-from="owner"] { align-items: flex-end; }
 .nova-message[data-from="owner"] .nova-message-body {
@@ -393,6 +415,48 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 .nova-message[data-from="owner"] .nova-message-time { padding-right: var(--nova-space-1); }
+/* Delete: a quiet text button in the time line. Its hit area is one control
+   (44px on a phone), padded out with negative margins, so it never changes
+   the line's height, and it is
+   always in the layout (faded until hover/focus on pointer devices), so
+   showing it never moves anything. */
+.nova-message-actions { display: inline-flex; gap: var(--nova-space-3); align-items: baseline; }
+/* On the owner's right-aligned messages the control sits before the time, so
+   the time stays under the bubble's edge whether or not Delete is showing. */
+.nova-message[data-from="owner"] .nova-message-actions { order: -1; }
+.nova-message-confirm { color: var(--nova-color-text); }
+.nova-message-action {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--nova-color-text-muted);
+  --nova-hit: calc((var(--nova-size-control) - var(--nova-text-xs-line)) / 2);
+  min-width: var(--nova-size-control);
+  padding: var(--nova-hit) var(--nova-space-1-5);
+  margin: calc(-1 * var(--nova-hit)) calc(-1 * var(--nova-space-1-5));
+  border-radius: var(--nova-radius-sm);
+  cursor: pointer;
+}
+/* Its hover and focus are drawn around the word, not the hit area, which reaches over the message above. */
+.nova-message-action { position: relative; isolation: isolate; }
+.nova-message-action::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--nova-hit) - var(--nova-space-1)) 0;
+  z-index: -1;
+  border-radius: var(--nova-radius-sm);
+}
+.nova-message-action:hover { color: var(--nova-color-text); }
+.nova-message-action:hover::before { background: var(--nova-color-surface-hover); }
+.nova-message-action:focus-visible { outline: none; }
+.nova-message-action:focus-visible::before { outline: 2px solid var(--nova-color-accent); outline-offset: var(--nova-space-0-5); }
+.nova-message-action[data-tone="critical"] { color: var(--nova-color-critical); }
+.nova-message-action:disabled { opacity: 0.5; cursor: default; }
+@media (hover: hover) {
+  .nova-message-actions:not([data-open]) { opacity: 0; transition: opacity var(--nova-motion-fast); }
+  .nova-message:hover .nova-message-actions,
+  .nova-message:focus-within .nova-message-actions { opacity: 1; }
+}
 .nova-message-panel {
   margin: var(--nova-space-1) 0 0;
   width: 100%;
@@ -425,14 +489,15 @@ html, body {
 
 /* ---------- Composer ---------- */
 
-/* The composer is the flexible part of a chat view: when the header, a
-   notice, the conversation's minimum and a long draft do not all fit, the
-   field shrinks (down to one line, then its draft scrolls inside it). Its
-   status lines (the "Queued" or "Not sent" line, the hint) never shrink, so
-   they are always in view above the tab bar. */
+/* The composer keeps its full height at every size (review 2, B2): its
+   field (one line, growing with a draft up to its cap), its status line
+   ("Not sent", "Not confirmed") and its hint are always in view above the
+   tab bar (on a phone the hint gives its row to a status line).
+   Notices never sit between it and the conversation. */
 .nova-composer {
-  flex: 0 1 auto;
-  min-height: 0;
+  /* Never shrinks: notices live in the conversation's scroll region
+     (MessageList, StatePanel), so nothing above can squeeze the field. */
+  flex: none;
   display: flex;
   flex-direction: column;
   max-width: var(--nova-layout-reading-width);
@@ -469,10 +534,8 @@ html, body {
   padding: calc((var(--nova-size-control) - var(--nova-text-lg-line)) / 2) 0;
   field-sizing: content;
   /* A long draft scrolls inside the field (the one allowed inner scroll).
-     It grows to at most 200px or 30% of the main area; past that, or when
-     the view is too short for it (a phone on its side with a notice), it
-     is the field that gives way, stretched to the height the composer has
-     left. */
+     It grows to at most 200px or 30% of the main area; past that, the
+     draft scrolls inside it. */
   min-height: 0;
   max-height: min(200px, 30cqh);
 }
@@ -497,6 +560,81 @@ html, body {
 @media (max-width: 760px) {
   .nova-composer { padding: 0 var(--nova-space-3) var(--nova-space-2); }
   .nova-composer-field { padding-left: var(--nova-space-3); }
+  /* On a phone a status line ("Not sent", "Not confirmed") says what matters
+     now; the hint (seat and namespace) gives it its row, so the composer
+     stays whole above the tab bar with a long draft at its cap and a long
+     refusal (360x640, 568x320; review 3, B4). */
+  .nova-composer-feedback + .nova-composer-hint { display: none; }
+}
+
+/* ---------- Form, Field ---------- */
+
+.nova-form { display: flex; flex-direction: column; gap: var(--nova-space-4); max-width: 480px; }
+.nova-form-actions { display: flex; gap: var(--nova-space-2); padding-top: var(--nova-space-1); }
+.nova-field { display: flex; flex-direction: column; gap: var(--nova-space-1-5); }
+.nova-field-label { font-weight: var(--nova-weight-medium); }
+.nova-field-input {
+  height: var(--nova-size-control);
+  padding: 0 var(--nova-space-3);
+  border: 1px solid var(--nova-color-border-strong);
+  border-radius: var(--nova-radius-lg);
+  background: var(--nova-color-canvas);
+  color: var(--nova-color-text);
+  font: inherit;
+  font-family: var(--nova-font-mono);
+  outline: 0;
+}
+.nova-field-input:focus { border-color: var(--nova-color-accent); }
+.nova-field-input::placeholder { color: var(--nova-color-text-muted); opacity: 1; }
+.nova-field[data-invalid] .nova-field-input { border-color: var(--nova-color-critical); }
+.nova-field-note {
+  margin: 0;
+  font-size: var(--nova-text-sm-size);
+  line-height: var(--nova-text-sm-line);
+  color: var(--nova-color-text-muted);
+}
+.nova-field[data-invalid] .nova-field-note { color: var(--nova-color-critical); }
+
+/* ---------- Choices ---------- */
+
+.nova-choices { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--nova-space-2); }
+.nova-choices-legend { padding: 0; margin: 0 0 var(--nova-space-1); font-weight: var(--nova-weight-medium); }
+.nova-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--nova-space-3);
+  padding: var(--nova-space-3);
+  border: 1px solid var(--nova-color-border);
+  border-radius: var(--nova-radius-lg);
+  cursor: pointer;
+}
+.nova-choice:has(.nova-choice-input:checked) { border-color: var(--nova-color-accent); }
+.nova-choice:has(.nova-choice-input:focus-visible) { outline: 2px solid var(--nova-color-accent); outline-offset: var(--nova-space-0-5); }
+/* 3px down: the radio's centre on the label's first line (16px line, 16px radio, optical nudge). */
+.nova-choice-input { flex: none; margin: 3px 0 0; width: var(--nova-space-4); height: var(--nova-space-4); accent-color: var(--nova-color-accent); }
+.nova-choice-text { display: flex; flex-direction: column; gap: var(--nova-space-0-5); min-width: 0; }
+.nova-choice-label { font-weight: var(--nova-weight-medium); overflow-wrap: anywhere; }
+/* Can't be used now: muted, its reason (the detail) still in full view. Still selectable (see Choices). */
+.nova-choice[data-unavailable] { border-style: dashed; }
+.nova-choice[data-unavailable] .nova-choice-label { color: var(--nova-color-text-muted); }
+.nova-choice-detail { font-size: var(--nova-text-sm-size); line-height: var(--nova-text-sm-line); color: var(--nova-color-text-muted); overflow-wrap: anywhere; }
+
+/* ---------- Facts ---------- */
+
+.nova-facts { margin: 0; display: flex; flex-direction: column; }
+.nova-fact {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: var(--nova-space-4);
+  padding: var(--nova-space-2) 0;
+  border-bottom: 1px solid var(--nova-color-border);
+}
+.nova-fact:last-child { border-bottom: 0; }
+.nova-fact dt { color: var(--nova-color-text-muted); }
+.nova-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .nova-fact { grid-template-columns: minmax(0, 1fr); gap: var(--nova-space-0-5); }
+  .nova-field-input { font-size: var(--nova-text-lg-size); }
 }
 
 /* ---------- Page, Section ---------- */
@@ -511,6 +649,9 @@ html, body {
   gap: var(--nova-space-8);
 }
 .nova-page-column[data-width="reading"] { max-width: var(--nova-layout-reading-width); }
+
+/* Notices about a page: compact cards at its top, part of its one scroll region. */
+.nova-page-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 
 .nova-section-title {
   display: flex;
@@ -654,7 +795,21 @@ html, body {
 .nova-notice[data-tone="critical"] { background: var(--nova-color-critical-soft); }
 .nova-notice[data-tone="critical"] .nova-notice-icon { color: var(--nova-color-critical); }
 .nova-notice-text { flex: 1; min-width: 0; }
-.nova-notice-action { flex: none; }
+.nova-notice-action { flex: none; display: flex; flex-wrap: wrap; gap: var(--nova-space-2); }
+
+/* Notices inside a conversation or a state panel: compact cards in the
+   reading column, part of its one scroll region (never stacked bars above
+   it). */
+.nova-message-notices, .nova-state-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
+.nova-state-notices { align-self: stretch; width: 100%; max-width: var(--nova-layout-reading-width); margin: var(--nova-space-6) auto 0; text-align: left; }
+.nova-state > .nova-state-notices:last-child { margin-bottom: 0; }
+.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page-notices .nova-notice {
+  border: 1px solid var(--nova-color-border);
+  border-radius: var(--nova-radius-md);
+  padding: var(--nova-space-2) var(--nova-space-3);
+  font-size: var(--nova-text-sm-size);
+  line-height: var(--nova-text-sm-line);
+}
 
 @media (max-width: 760px) {
   .nova-notice { padding: var(--nova-space-2) var(--nova-space-4); align-items: flex-start; flex-wrap: wrap; font-size: var(--nova-text-sm-size); line-height: var(--nova-text-sm-line); }

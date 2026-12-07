@@ -1,5 +1,8 @@
-import { ChevronLeft, CircleAlert, CloudOff, Plus, RefreshCw, SquarePen } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { CircleAlert, CloudOff, Plus, RefreshCw, SquarePen } from "lucide-react";
 import {
+  BackLink,
   Button,
   Composer,
   Header,
@@ -30,18 +33,7 @@ function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: stri
   const s = sessionGroups.flatMap((g) => g.sessions.map((x) => ({ ...x, machine: g.machine }))).find((x) => x.id === sessionId);
   return (
     <Header
-      back={
-        <a
-          href="?screen=sessions"
-          onClick={(e) => {
-            e.preventDefault();
-            onBack();
-          }}
-        >
-          <ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
-          Sessions
-        </a>
-      }
+      back={<BackLink href="?screen=sessions" label="Sessions" onClick={onBack} />}
       mark={<Orb state={orb} />}
       title={s?.title ?? "Session"}
       meta={s ? `${s.machine} → ${s.agent} → ${s.project} · ${s.namespace}` : undefined}
@@ -50,10 +42,22 @@ function ChatHeader({ orb, sessionId, onBack }: { orb: OrbState; sessionId: stri
   );
 }
 
-/** Real events from this build (git, GitHub), times in ET on 2026-12-05. */
-function Conversation() {
+/**
+ * Real events from this build (git, GitHub), times in ET on 2026-12-05.
+ * `notices` sit after the messages, in the conversation's one scroll region.
+ */
+function Conversation({ notices }: { notices?: ReactNode }) {
+  // ?incoming=1: a reply arrives a second after opening, so "Jump to latest"
+  // can be seen (scroll up first). The design review screenshots use it.
+  const incoming = new URLSearchParams(location.search).get("incoming") === "1";
+  const [arrived, setArrived] = useState(false);
+  useEffect(() => {
+    if (!incoming) return;
+    const t = setTimeout(() => setArrived(true), 1000);
+    return () => clearTimeout(t);
+  }, [incoming]);
   return (
-    <MessageList>
+    <MessageList notices={notices}>
       <Message from="nova" time="22:22" dateTime="2026-12-05T22:22">
         <p>Committed the design system to phase0/design-system: tokens, components and a gallery, with screenshots of three variants — Graphite, Linen and Deep Field.</p>
       </Message>
@@ -80,6 +84,11 @@ function Conversation() {
       <Message from="nova" time="22:56" dateTime="2026-12-05T22:56">
         <p>Working through the review findings on #3. The repo now has 92 passing tests.</p>
       </Message>
+      {arrived ? (
+        <Message from="nova" time="23:04" dateTime="2026-12-05T23:04">
+          <p>All review findings on #3 are fixed and pushed. CI is green.</p>
+        </Message>
+      ) : null}
     </MessageList>
   );
 }
@@ -147,8 +156,7 @@ export function ChatScreen({
       return (
         <>
           {header("offline")}
-          <Notice icon={CloudOff}>The hub (Beelink) is not answering. Showing saved messages; anything you send is queued on this device until it is back.</Notice>
-          <Conversation />
+          <Conversation notices={<Notice icon={CloudOff}>The hub (Beelink) is not answering. Showing saved messages; anything you send is queued on this device until it is back.</Notice>} />
           {composer("Hub offline — messages are queued on this device", queuedOnDevice)}
         </>
       );
@@ -156,10 +164,13 @@ export function ChatScreen({
       return (
         <>
           {header("idle")}
-          <Notice tone="critical" icon={CircleAlert} action={<Button>Continue with Codex</Button>}>
-            Claude is not responding on the Dell.
-          </Notice>
-          <Conversation />
+          <Conversation
+            notices={
+              <Notice tone="critical" icon={CircleAlert} action={<Button>Continue with Codex</Button>}>
+                Claude is not responding on the Dell.
+              </Notice>
+            }
+          />
           {composer("Claude is not responding — messages wait until it is back", waitingForClaude)}
         </>
       );

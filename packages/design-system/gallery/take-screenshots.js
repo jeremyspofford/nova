@@ -3,7 +3,7 @@
 // server runs: npm run gallery -w @nova/design-system
 async (page) => {
   const base = "http://127.0.0.1:5199/";
-  const out = "/home/jeremy/workspace/nova/.worktrees/p0-2-design-system/packages/design-system/screenshots";
+  const out = "/home/jeremy/workspace/nova/.worktrees/p1-3-console/packages/design-system/screenshots";
   const devices = [["phone", 390, 844], ["desktop", 1440, 900]];
   const themes = ["light", "dark"];
   const written = [];
@@ -22,6 +22,14 @@ async (page) => {
         await shoot(`screen=${screen}`, `graphite/${screen}-${device}-${theme}.png`);
       }
       await shoot("screen=sessions", `graphite/sessions-${device}-${theme}.png`);
+      // BackLink, Field (hint, error, password), Form, Choices (one unavailable) and Facts.
+      await shoot("screen=parts", `graphite/parts-${device}-${theme}.png`);
+      await page.evaluate(() => {
+        const p = document.querySelector(".nova-page");
+        if (p) p.scrollTop = p.scrollHeight;
+      });
+      await page.screenshot({ path: `${out}/graphite/parts-end-${device}-${theme}.png` });
+      written.push(`graphite/parts-end-${device}-${theme}.png`);
       for (const screen of ["chat", "sessions", "home"]) {
         for (const state of ["loading", "empty", "error", "hub-offline", "service-down"]) {
           await shoot(`screen=${screen}&state=${state}`, `states/${screen}-${state}-${device}-${theme}.png`);
@@ -42,6 +50,22 @@ async (page) => {
       await page.waitForSelector(".nova-composer-feedback");
       await page.screenshot({ path: `${out}/states/chat-not-sent-${device}-${theme}.png` });
       written.push(`states/chat-not-sent-${device}-${theme}.png`);
+    }
+  }
+
+  // Review 3: scrolled up while a reply arrives: "Jump to latest" at the conversation's foot.
+  // The gallery's conversation fits a 1440x900 window, so the desktop shot is 1440x600 (it must scroll).
+  for (const [device, width, height] of [["phone", 390, 844], ["desktop600", 1440, 600]]) {
+    await page.setViewportSize({ width, height });
+    for (const theme of themes) {
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.goto(`${base}?screen=chat&incoming=1`);
+      await page.waitForLoadState("networkidle");
+      await page.locator(".nova-message-list").hover();
+      await page.mouse.wheel(0, -5000);
+      await page.waitForSelector(".nova-jump-latest button");
+      await page.screenshot({ path: `${out}/states/chat-jump-latest-${device}-${theme}.png` });
+      written.push(`states/chat-jump-latest-${device}-${theme}.png`);
     }
   }
 

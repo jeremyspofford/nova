@@ -1,10 +1,217 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (recovery page, PR #27, up to date with merged #26)
+Updated: 2026-12-06 (recovery page, PR #27, review 1 fixed)
 
-Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c).
 
-## Current milestone
+## Current milestone: recovery page (PR #27)
+
+### Done (PR #27, recovery page; main 051f06c merged in, no longer stacked)
+
+- Branch `phase1/recovery-page`, worktree `.worktrees/p1-8-backup-restore`.
+- The page reads the status as merged (`repository`, leftovers, returned/hidden memories; the
+  old strict decoder refused every real status after #26), the data lock and the journal of
+  steps, and novad's last heartbeat. Order of problems = the health table. A missing, torn, old
+  or newer status is never shown as fine. One next command per state, always with `--config`;
+  `--accept-*` only in words. States: design note, "The recovery page".
+- Reach: both ends loopback/tailnet, Host check, GET/HEAD only, read limits; `novad recovery`
+  refuses any other `--listen`. D5 stays.
+- Hub (additive): `lastRestore` codes `unverified`, `mismatch`, `put-back-incomplete`.
+- `npm run sync:recovery-css`. 27 states in `docs/plans/screenshots/recovery-page/`.
+- Follow-ups: `/health` and `/probe` of novad have no Host check; the hub's own messages name
+  restore commands without `--config`; a tailnet with custom address ranges is refused.
+- Review 1 of #27: after data loss nothing leads to an empty hub. Status 1.1.0 (additive):
+  `restoreOnly` (only the restore command wrote it) and `startedEmpty` (the hub started without
+  its data; while backups from before are there, health is degraded and retention waits, until
+  one is restored or `--use-repository`). The page no longer reloads by itself.
+
+### Next
+
+- Review and merge #27.
+- Wire the restic adapter when #25 lands; re-run the e2e on it.
+- Owner decision items D1-D6 (design note).
+
+## Console (#8 MERGED e1c9a1b)
+
+Phase 1 item 3, part B — the console (chat UI). Branch `phase1/console`, PR #8,
+base `main` (since #7 merged), worktree `.worktrees/p1-3-console`.
+
+Status (2026-12-06): origin/main at 672094a (#5, #6, #7) merged in (a4d09bc, no
+conflicts). Console adapted to the chat API as merged:
+- `GET /api/sessions` is `{ sessions, unreadable, unreadableIds? }`: an
+  "N sessions couldn't be read" notice (ids for the owner), never a silent gap.
+- No seat connected (today's normal state: no LLM adapter, subscription seats
+  never connected): said on Sessions (empty), Start a session (before and on
+  the 503, fields kept) and in an open chat before sending.
+- Seat moves (`seat-changed`): the hub's reason as a notice; a hidden move names
+  no seat. Seat page: a session moves on its own at a usage limit.
+- Hidden seats (`seatHidden`, absent seat fields, `hidden-seat` author): "A seat
+  you can't see", grouped under "Machines you can't see", nothing named.
+- Seat location changed (conflict) and local-only refusals: the hub's words,
+  with "Start a new session". Unreadable message file (503): a designed error.
+- The send path is `src/send.ts`: sent only once the hub stored the message;
+  every refusal before that (401/403/409/429/503, offline, stream cut) is
+  "Not sent" with the text kept in the field; after storing, the text is the
+  saved message, marked "Saved · nothing answered". `src/test/draft-dom.test.ts`
+  drives the real Composer through each case.
+- Screenshots regenerated (new scenes included) and gates re-run: `apps/console/screenshots/`, `perf.md`.
+
+Main 4c9f393 (#22 seat driving) merged in (8f03ac6; STATE.md conflict only, both
+sides kept). Checked live: a seat a paired novad drives (fake Claude Code CLI)
+shows "Ready", its reply streams in and is stored; the picker's new
+not-connected reasons ("its machine beelink is offline", "no paired machine
+named dell offers it") show on Start a session and the seat page.
+
+Main 25578e8 (#23 seat-driving hardening) merged in (8a5d30c; STATE.md conflict
+only, both sides kept).
+
+Review 6 (2026-12-06): why a message got no reply is said in the past, by the
+hub and novad's relay (it is kept and read later); what stops the seat now is
+said from the seat's state (`seatTrouble`, screens.tsx; `busy` on `/api/seats`).
+Also: Sessions' notices in its scroll region, a message without a `sendId` reads
+as replying, signing out during a Send keeps nothing. Left with the owner: an
+unwatched reply ends after 10 s.
+
+Review 5 (2026-12-06), all findings fixed. The rule now: the hub is the truth,
+every screen asks again at every refresh the hub answers, and what is kept
+here ends with the hub's answer (apps/console/README.md, "The hub is the truth").
+- Hub: the message list says of each unanswered owner message whether a reply
+  is running or none is coming, and why (`reply`; B1, B4); `POST /api/sessions`
+  takes `startId` (one Start, one session); a new Send ends the same author's
+  reply in that session that nobody is listening to any more (N4). Additive,
+  no contract module changed. novad says a turn it stopped has ended at once,
+  so the next one isn't refused as busy.
+- Console: a failed reply stays with its own message (B1); a delete or a Start
+  whose answer was lost is asked about (B2); picks are re-asked (B3); a reply
+  no stream here brings is polled for (B4); N1, N2, N3, N5-N8.
+- The fake CLI can be slow: `[[think:<ms>]]`, `[[slow:<ms>]]`.
+- Tests: `apps/console/src/test/review5.test.ts`, `tests/e2e/chat-send-id.test.ts`,
+  `apps/novad/internal/seats/review5_test.go`,
+  `packages/design-system/src/test/review5-dom.test.ts`.
+
+Review 4 (2026-12-06), all findings fixed (N6 left: flaky test outside the diff):
+- Hub (PR #8 now changes it): `POST /api/sessions/:id/messages` takes an
+  optional `sendId`; a repeat never stores or runs twice (core/chat/turn.ts,
+  service.ts "One Send, one message", store.ts `.sends/`), survives a restart
+  and a deleted message; replies record `inReplyTo`; reply streams carry
+  keep-alives. No contract module changed (chat shapes are not contracts yet).
+- Console: `src/chat-sessions.ts` keeps every session's state whatever is on
+  screen and settles an unsettled Send before another goes out (B1, B2, N4);
+  a Send is recognised by its id (B3, N2); requests and silent streams are
+  bounded (N3); Composer ignores its own edits (N1); Start a session's notices
+  are in its scroll region (N5, gate 7 in check-gates.js).
+- Tests: `tests/e2e/chat-send-id.test.ts`, `apps/console/src/test/review4.test.ts`.
+
+Review 3 (2026-12-06), all findings fixed (73868a3 onward):
+- B1: a send the hub may have stored stays unsettled per session (App.tsx
+  `useSession`); any refresh the hub answers (the browser's online event
+  starts one) re-fetches the open session and settles it: saved (with its
+  stored reply) and out of the field via the design system's new
+  `settleSend`, or "Not sent", text kept. The same words sent again first ask
+  the hub, then warn "this may already be saved — check first"; Send again
+  sends anyway. `src/test/review3.test.ts` drives the reviewer's exact steps.
+- B2: after a 502, an empty 200 or a cut after owner-message, the reply
+  stored after the owner's message is shown; "no reply stored yet" only when
+  the list shows none (re-checked when the hub answers again); "couldn't
+  tell whether a reply came" when it can't be asked.
+- B3: a new owner message brings MessageList to the bottom and it follows
+  again; scrolled up while content arrives, a "Jump to latest" button.
+  Gate 4 sends from a scrolled-up position: 20/20 (10/20 fail pre-fix).
+- B4: "Not confirmed" copy cut to two lines, details in a conversation
+  notice; on a phone a status line takes the hint's row. Gate 5 adds
+  568x320, status-line/hint checks and long-draft combos: 120/120 (4/120
+  fail pre-fix, the reviewer's case).
+- N5 StatePanel `takeFocus`; N6 BackLink leaves modified clicks; N7
+  aria-busy on the streaming message; N8 Choices ids from useId + index;
+  N9 tokens, "machine not known"; N10 screenshots: local-only refusal,
+  usage-limited reply (novad + fake CLI), refused delete (EACCES), field
+  errors, unconfirmed and settled, hub-offline-send at 568x320; gallery
+  Jump to latest.
+
+Review 2 (2026-12-06), all findings fixed (62475f5..c6c4f5d):
+- B1: "Not sent" only when proven (a 4xx the hub answers before storing:
+  400/401/403/404/409/413/415/429, or a connection refused before sending).
+  Anything else (reset, 5xx, proxy 502/504, a 200 that never confirmed, a cut
+  stream) asks the hub for the messages; can't ask: "Not confirmed — it may
+  have been saved" (new Composer result `{ unconfirmed }`), text kept.
+- B2: chat notices live in the conversation's scroll region (`notices` on
+  MessageList/StatePanel); the composer is `flex: none`. Gate 5 in
+  check-gates.js (composer whole, every notice combination, 9 sizes): 63/63
+  (5/63 fail on the old code).
+- B3: `.nova-message-body > p` is pre-wrap; gate 6. B4: Delete focus
+  (confirm, back after Keep, next message or the list after a delete).
+- N1: desktop-send INP 16 ms headed (Xvfb), 1128 ms headless = presentation
+  delay only (headless frame scheduling), in perf.md. N2/N3: Choices
+  aria-labelledby/-describedby, unavailable muted and still selectable.
+  N5: CSP meta (csp.ts). N6/N8: 136 screenshots, new real scenes, simulated
+  ones `*-simulated-*` with a caption. N7: gallery Parts screen; before-after
+  removed. N9 deferred: SessionList has no keyboard switching yet (doc 18).
+
+Review 1 (2026-12-06), all findings fixed:
+- B1: MessageList stops following the bottom only when the reader scrolls up
+  (scrollTop went down), never because a scroll event was read after the next
+  layout change (that left the saved message 99px under the phone composer);
+  the pre-send "not connected" notice stays through the send.
+- B2: Composer shows Dictate only with `onDictate`; the console passes none.
+- B3: Start a session has the seat override (new design-system `Choices`):
+  Let Nova pick (the picker's choice and reason) or any visible seat, each
+  with status and the hub's reason; a picked seat re-queries `seat=`, a
+  refused one can't be started; POST sends `seat`. Seat page copy now true.
+- 4: a stream cut before `owner-message` re-fetches the messages; a new stored
+  owner message with the text is shown "Saved · nothing answered".
+- 5: a 401 "Not sent" carries cause "signed-out"; signing in clears it
+  (`clearNotSent`), text kept. 6: Delete/Keep named after their message.
+  7: `BackLink` in the design system.
+- Gates widened (desktop 600/768/900/1200 high, 360x640, 844x390, 667x375,
+  placeholder contrast, follow-after-send) and re-run; screenshots (104)
+  regenerated; design-system screenshots regenerated (no mic).
+
+### Done earlier in this milestone
+
+- Sign-in screen for the hub's dev token (sessionStorage, this tab; a later 401
+  returns to it with why); Bearer + JSON content type on every request; vite
+  proxy rewrites Host; `hub.dev.json` allows the console's dev origins.
+- `apps/console/` (`@nova/console`): Vite + React, only design-system
+  components. Sessions grouped machine → agent → project (10 s refresh), chat
+  with the SSE reply stream, seat page, start a session (picker's seat + reason
+  first), delete in place. Designed states: loading, empty, hub offline (cold
+  and last known list), signed out, no seat.
+- Design system additions: `Field` (incl. password), `Form`, `Facts`,
+  `Message.onDelete`, `MessageList` follow-bottom, `SessionRowData.statusLabel`.
+
+### Next
+
+- Review 6 fixes pushed; next: fresh-context re-review (spec-19 gate), then merge #8.
+- Activity view (closes Phase 1 item 4; reads `GET /api/agents`).
+- Streaming text measured live once a provider adapter exists (none yet).
+
+### Owner questions from this milestone (#8) (conservative reading in code)
+
+1. No API lists the namespaces the caller may use, so "Start a session" takes a
+   typed namespace (pre-filled from the newest session) and the hub refuses ones
+   outside scope. A `GET /api/me` (namespaces) would make it a choice.
+2. Machines are shown by their seat ids' machine names (`beelink`, `dell`): there
+   is no machine registry or presence (novad) yet. Machine status words are
+   derived from seats ("1 seat connected" / "No seat connected"), not presence.
+3. Sessions have no title; a row shows seat label, project and namespace.
+4. A reply failure is not stored by the hub (only a content-free journal line),
+   so after a reload the "no seat" notice is gone and the owner's message shows
+   without "nothing answered". Persisting that fact would need a hub change.
+5. Only one destination (Chat) exists, so the phone tab bar has one tab. Other
+   destinations arrive with their screens.
+6. (Closed in review 1: Start a session has the seat override.)
+7. Wire shapes (session, seat, pick, events) are restated in
+   `apps/console/src/wire.ts` because they are TS types in core, not contract
+   schemas (part A, owner question 7 below). They should become schemas.
+8. Sending while the hub is offline does not queue on the device (the gallery's
+   copy suggested queueing); the console says "Not sent" and keeps the draft.
+9. Draft after a stored-but-unanswered send (no seat, usage limit with nowhere
+   to move, location conflict, stream cut after storing): the field is
+   emptied, because the text is the saved message shown above ("Saved ·
+   nothing answered"); keeping it in the field too would invite a duplicate.
+   Every refusal before storing keeps the text in the field.
+
+## Merged: backup/restore (#26, 051f06c)
 
 Backup/restore (Phase 1 item 5): restic is the engine (Track B), Nova builds the
 restore-proof flow and the recovery page; wipe-and-restore proven by test. Branch
@@ -129,27 +336,6 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   stays visible (N2). The restore counts the runs that carry on before it asks (N4). A data folder
   that cannot be looked into is an error in plain words (N5).
 
-### Done (PR #27, recovery page; main 051f06c merged in, no longer stacked)
-
-- Branch `phase1/recovery-page`, worktree `.worktrees/p1-8-backup-restore`.
-- The page reads the status as merged (`repository`, leftovers, returned/hidden memories; the
-  old strict decoder refused every real status after #26), the data lock and the journal of
-  steps, and novad's last heartbeat. Order of problems = the health table. A missing, torn, old
-  or newer status is never shown as fine. One next command per state, always with `--config`;
-  `--accept-*` only in words. States: design note, "The recovery page".
-- Reach: both ends loopback/tailnet, Host check, GET/HEAD only, read limits; `novad recovery`
-  refuses any other `--listen`. D5 stays.
-- Hub (additive): `lastRestore` codes `unverified`, `mismatch`, `put-back-incomplete`.
-- `npm run sync:recovery-css`. 22 states in `docs/plans/screenshots/recovery-page/`.
-- Follow-ups: `/health` and `/probe` of novad have no Host check; the hub's own messages name
-  restore commands without `--config`; a tailnet with custom address ranges is refused.
-
-### Next
-
-- Review and merge #27.
-- Wire the restic adapter when #25 lands; re-run the e2e on it.
-- Owner decision items D1-D6 (design note).
-
 ## Previous milestone: seat driving hardening (#23 MERGED 25578e8)
 
 Seat driving hardening (review 2 of #22, follow-up PR). Branch
@@ -196,7 +382,8 @@ Tests: `apps/novad/internal/seats/review2_test.go`, two cases in
 - PR review; owner's manual check with the real CLI (PR body).
 - Then: Codex and Gemini drivers, runtime seat client (#20 item 3), herdr host (D1).
 
-## Previous milestone: seat driving (#22 MERGED 4c9f393)
+
+## Merged milestone: seat driving (#22 MERGED 4c9f393)
 
 Phase 1 item 3, part B — seat driving: subscription seats (Claude Code CLI
 first) driven on the owner's machines through novad, replies streamed into
@@ -256,89 +443,20 @@ main 672094a), worktree `.worktrees/p1-6-seat-driving`. Design:
 - Owner's manual check with the real CLI (PR body); re-review; then Codex and Gemini drivers, the
   runtime seat client (#20 item 3), a herdr host (D1), local CLI seats (D3).
 
-## Previous milestone: chat core (#7 MERGED 672094a)
 
-Phase 1 item 3, part A — chat core + seat picker (no UI; the console is a later
-step). Branch `phase1/chat-core` (PR #7, base `main`: #5 and #6 merged), worktree
-`.worktrees/p1-3-chat`.
+## Previous milestone (part A): chat core, MERGED
 
-Status (2026-12-06): origin/main at 0af57ac (#6 background agent runtime) merged
-in: agents and chat sit side by side in the hub (routes: `/api/agents` and
-`/api/seats` + `/api/sessions`, helpers in `core/hub/http.ts`; config: `agents`
-and `chat`/`seats`/`namespaces`; components and /health list agents, chat,
-seats, memory, devices). `agents.seats` (runtime scheduling slots) and top-level
-`seats` (the chat seat registry) are separate settings for now.
+Phase 1 item 3, part A — chat core + seat picker. PR #7 (`phase1/chat-core`)
+MERGED to main as 672094a (2026-12-06) after review rounds 1-4. The full record
+(each review's fixes and test counts) is in STATE.md at 672094a. In short: LLM
+provider port with required `placement` (local-only rules incl. LiteLLM
+no-fallback), seat picker (connectivity, visibility per caller), chat sessions
+and messages as files with a content-free journal, sticky `localOnly` +
+recorded `seatLocation`, usage-limit moves (`seat-changed`), seat fields
+redacted for readers who cannot see the seat, `unreadable` session count.
+Track B: the LiteLLM adapter must implement `placement` (port "Placement").
 
-Status (2026-12-06): main (487ebce: #5, #16, #18) merged in; chat adapted to the
-merged memory API (YAML frontmatter ExtraKeys for message files; namespace refusal
-403); chat store temp files fixed (named by ids, removed on failure, `.tmp/` emptied
-at open, a deleted message's temp copies swept, fsync file + rename + fsync folder,
-codes-only errors/logs). Review 1 fixed (local-only children withheld from cloud
-seats incl. SOUL; picker knows connectivity, subscription seats not connected yet,
-no pretend seat; deletion journals its actor, journal-entry 1.1.0 adds optional
-`actor`; user principal 403 on DELETE; SOUL log codes-only; /api/seats scoped for
-non-owners; listMessages fails on non-ENOENT read errors). Tests in
-`tests/e2e/chat-review1.test.ts`. Review 2 fixed (2026-12-06): picker given only
-the seats the caller can see (no reason/list/saved seatReason names a hidden
-seat; neutral reason for readers who can't see them); sticky session `localOnly`
-+ recorded `seatLocation` (location change refused, local turns withheld from
-cloud seats); LLMProviderPort `placement: "local-only" | "any"` (required; core
-checks models() before and usage.model after; suite case + broken variants);
-usage-limit migration per spec 13 #10 (`seat-changed` event, session records
-new seat and why, local-only sessions move only to local seats); store:
-session.json validated at open, journal-first create/append, file-first
-delete with retried line, list fails on readdir/parse errors; clamped
-retry-after, stream always ends with one final event; query values validated
-and not echoed; SOUL id "soul" + realpath; CRLF round-trips; ADR 0001 dated
-note. Tests in `tests/e2e/chat-review2.test.ts` (25) and
-`tests/contract/llm-provider/broken-variants.test.ts` (4). `npm run ci` twice
-(1221 passed, 10 skipped) and `check:contracts-semver origin/main` green.
-Review 3 fixed (2026-12-06): BLOCKING local-only fallback: the port now requires
-every local-only request to carry the gateway's per-request no-fallback /
-no-retry instruction (LiteLLM `disable_fallbacks: true` + `num_retries: 0`) and
-the model name's deployments to be all local (read from `/v1/model/info` before
-each local-only request, else install-time check); ScriptedUpstream routes like
-LiteLLM (deployments, load balancing, retries, fallbacks, `calls` record) and the
-suite fails on any recorded call to a non-local deployment; new suite case for a
-cloud deployment load-balanced under the local name; 3 new broken variants.
-Seat fields redacted for readers who cannot see the seat (session, messages,
-stream; `seatHidden`, `hidden-seat` author); `unreadable` count (+ ids for the
-owner) on GET /api/sessions; journal role/actor from the principal; SOUL opened
-once, namespace from /proc/self/fd (O_NOFOLLOW+inode fallback), hard links
-withheld from cloud seats (`soul-hardlinked`); seat labels <= 64 plain chars,
-reasons list <= 8 seats and stored seatReason clipped to 2000; sessions keep
-`task` + `pinnedMachine` and moves use them; unknown session ids echoed only when
-valid. Tests in `tests/e2e/chat-review3.test.ts` (10) + suite/broken variants.
-`npm run ci` twice (1235 passed, 10 skipped), semver green. Ready for review 4.
-Track B: LiteLLM adapter must implement `placement` incl. the review 3 rules
-(port "Placement" section). #7 adds no event types: `events/base-events` stays at main's 2.0.0;
-the 3.0.0 clash is between #6 and main only (#6 takes 3.0.0 when it merges).
-
-### Done in this milestone
-
-- Contract: `ports/llm-provider.port` 1.0.0 (models, complete, stream as an async
-  iterable of text deltas ending in exactly one done|error event, usage per call
-  with cost in cents when the gateway reports it; taxonomy errors only:
-  rate-limited with retryAfterMs, budget-exceeded from the gateway).
-- Suite: `tests/contract/llm-provider/` (scripted OpenAI/LiteLLM-shaped upstream
-  inside the test; a test-only reference client proves it passable). First real
-  adapter `adapters/llm-litellm/` is Track B's.
-- `core/seats/`: seat model, registry (availability, usage limits that lift by
-  themselves, local-only namespaces inherited downward), picker with plain-words
-  reasons, override refusal, budget/pacing rules, config parser.
-- `core/chat/`: sessions fixed to machine/seat/project/namespace, one Markdown file
-  per message, content-free journal lines (`message.appended` with ref,
-  `message.deleted` by id, `message.reply-failed`), real deletion; ChatService
-  (honest "no model seat is connected yet", local-only re-checked at post time,
-  rate limit marks the seat usage-limited and the session migrates to another
-  allowed seat, per spec 13 #10 since review 2).
-- `core/context/assemble.ts`: SOUL + recent window + memory slices in a token
-  budget, with a report of what was included/left out and why.
-- Hub: `/api/seats`, `/api/sessions...` (SSE replies), config `chat`, `seats`,
-  `namespaces`; composition root wires NO provider (none exists yet).
-- Live demo done (session, honest no-seat error, seat reasons, delete + grep).
-
-### Owner questions from this milestone (conservative reading in code)
+### Owner questions from part A (#7) (conservative reading in code)
 
 1. Session fixed to its seat vs "on a usage-limit hit, work migrates": chat does
    NOT auto-move a session; it reports the limit and names the seat that could take
@@ -421,9 +539,12 @@ review fixes) follows "Merged to main".
   per-namespace ids, YAML frontmatter, `.links`/`.deleting`/`.tombstones/<key>`).
 - #6 phase1/agent-runtime — 0af57ac (background agent runtime, base-events
   3.0.0, schemas/run 2.0.0, ADRs 0002/0003, `/api/agents`).
-- #7 phase1/chat-core — 672094a (LLM provider port, seat picker, chat sessions).
-- #22 phase1/seat-driving — 4c9f393 (novad drives Claude Code headless; hub
-  relay `core/seats/relay.ts`; seat-drive schema, seat-driver port).
+- #7 phase1/chat-core — 672094a (LLM provider port, seat picker, chat
+  sessions; `/api/seats`, `/api/sessions`).
+- #22 phase1/seat-driving — 4c9f393 (subscription seats driven through
+  novad into chat; `ports/seat-driver.port`, `schemas/seat-drive`).
+- #23 phase1/seat-driving-hardening — 25578e8 (review 2 of #22: reads
+  outside the project blocked, usage-limit marks from the bound machine only).
 
 ### #5 memory files: done
 
@@ -605,14 +726,13 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 
 ## Open PRs (stack)
 
-- #1-#7, #13, #16, #18: MERGED.
-- phase1/seat-driving -> main: seat driving (this milestone).
-- #8 phase1/console (on #7, merges #3). Console chat UI.
+- #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8): MERGED.
+- #8 phase1/console -> main (main 25578e8 merged in). Console chat UI; review 3 fixed, ready for review 4.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next
 
-1. Merge #3 and #4 under the spec-19 gate (CI green + clean fresh-context reviewer), then #5-#8 in stack order: after each merge, merge main into the next branch and retarget its PR to main.
+1. Merge #8 under the spec-19 gate (CI green + clean fresh-context reviewer + screenshots).
 2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik
    (declare `idpUnreachable` in the harness). PR #4 review fixes (2026-12-06): dev token sign-in,
    browser guards, process-group reaping, Service Manager contract suite, `exited` state.

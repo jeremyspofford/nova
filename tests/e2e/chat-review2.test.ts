@@ -430,7 +430,7 @@ describe("review 2, finding 4: a usage-limited seat hands the session on and the
     const last = ev.at(-1);
     expect(last?.type === "error" && last.error.code).toBe("rate-limited");
     expect(last?.type === "error" && last.error.message).toMatch(/usage limit/);
-    expect(last?.type === "error" && last.error.message).toMatch(/no other seat can take/i);
+    expect(last?.type === "error" && last.error.message).toMatch(/no other seat could take/i);
     expect(chatBodies()).toEqual([]);
   });
 });

@@ -289,6 +289,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     connected: (s) => (s.kind === "subscription" ? seatRelay.isConnected(s.id) : provided(s) !== undefined),
     whyNotConnected: (s) => (s.kind === "subscription" ? seatRelay.whyNotConnected(s.id) : undefined),
     reportedAvailability,
+    busy: (s) => seatRelay.isBusy(s.id),
   });
   seatsRef = seats;
   const chatStore = await ChatStore.open({ root: config.chat.root, validateJournal: validateJournalEntry, log: (l) => log(l) });

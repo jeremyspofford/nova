@@ -248,7 +248,7 @@ func states() []state {
 		{name: "started-empty-hung", status: lost(same), hub: down, folder: hubRuns, says: lostSays, never: append([]string{"Do not restore"}, lostNever...)},
 		// The empty hub made itself a new key.
 		{name: "started-empty-new-key", status: lost(same), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: append([]string{"Running, with another key"}, lostSays...), never: lostNever},
-		{name: "new-key", shot: true, status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: []string{"Most likely it started without its data.", "If its data is gone, restore"}, never: []string{"Do not restore", startIt}},
+		{name: "new-key", shot: true, status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: []string{"Most likely it started without its data.", "If its data is gone, restore"}, never: []string{"Do not restore", startIt, `data-status="live"`}},
 		{name: "first-start", status: with(func(o obj) { o["startedEmpty"] = obj{"at": ts(time.Hour), "earlier": 0} }), hub: up, folder: hubRuns, says: []string{calm}},
 		{name: "backups-not-set-up-any-more", status: healthy(), hub: Hub{State: "answering", LastTry: testNow.Add(-9 * time.Second)}, folder: Folder{Lock: "free", Unheld: testNow.Add(-time.Minute)}, says: []string{"Answering, without backups", "The hub runs without backups"}, never: []string{"Just stopped", calm, `data-status="live"`}},
 		{name: "just-stopped-torn", raw: "{", hub: up, folder: nothing, says: []string{"Just stopped"}},
@@ -498,6 +498,12 @@ func TestNoBackupRowIsFineOnAStatusThatMayBeWrong(t *testing.T) {
 	}
 	if fine(func(*Status) {}) == 0 {
 		t.Fatal("a healthy status shows nothing as fine")
+	}
+	if n := fine(func(s *Status) {
+		one := 1
+		s.StartedEmpty = &StartedEmpty{At: testNow, Earlier: &one, Newest: &SnapshotRef{ID: "a", Time: testNow}}
+	}); n != 0 {
+		t.Errorf("a hub without its data: %d rows read as fine", n)
 	}
 	if n := fine(func(s *Status) { s.Newer = true }); n != 0 {
 		t.Errorf("newer: %d rows read as fine", n)

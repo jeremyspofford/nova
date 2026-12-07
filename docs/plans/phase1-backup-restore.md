@@ -147,6 +147,7 @@ where the repository is.
 | A new repository was made (first start, or a wiped state folder) | a note for 7 days, also while healthy: "a new backup repository was made on ..." | by itself |
 | The last proof failed (damage, a link, a special file, could not run) | degraded: "the last restore-proof failed: ..." | the next proof that passes |
 | Proof overdue | degraded: "no restore-proof has passed for N hours" | 48 hours after the last |
+| The hub started without its data while the repository holds backups from before | degraded, naming the newest of them | at start; restoring one of them, or `--use-repository` |
 | Not proven yet | healthy, with a note | the next proof |
 | Clock moved back | degraded: "... dated in the future: the clock was moved back ..." | the next backup and proof, or the clock set right |
 | The status file cannot be saved (state disk full) | degraded: "the backup status file cannot be saved ..." | the next save |
@@ -157,6 +158,22 @@ where the repository is.
 Not seen by health: damage in an older snapshot, until `verify()` is scheduled (Deferred);
 retention that fails (logged; a disk it fills fails the backup); a hub that is down altogether
 (the recovery page).
+
+### A hub that starts without its data
+
+A hub whose data is gone starts all the same, empty, on the same repository, and from then on the
+newest backup is the empty hub's. So the hub looks, before any store makes its folder, whether the
+memory folder, the chat folder or its own key is missing, and writes `startedEmpty` to the status
+at once. At its first look at the repository it counts what is there (`earlier`, `newest`). With
+none, it is a first start. With some, health is degraded and names the newest, the recovery page
+says it first, the restore command warns before it restores a later one, and **retention removes
+nothing**: with `keep.last: 5`, five backups made the same day could otherwise remove the last real
+one. So the owner has as long as the backup disk has room. It ends when a backup from before is restored, or
+when the owner runs `--use-repository` and types `use`. Known limit: a data folder that is there but empty (a
+disk's mount point) is seen only when the hub's key is missing with it.
+
+A restore on a wiped machine writes a status file where none was. It is marked `restoreOnly` until
+a hub starts, and holds only what the restore listed.
 
 ### The repository is never replaced by itself
 
@@ -397,21 +414,28 @@ order of the health table above, worked out from the file and the time alone.
 |---|---|---|
 | Hub answers, backups current | Answering; no notice | - |
 | Hub starting (holds its data for under 3 minutes, no answer yet) | "The hub is starting." | - |
-| Hub hung (holds its data, does not answer) | "The hub is running but does not answer. Stop it ... Do not restore a backup for this" | `npm run hub` |
-| Hub down | "The hub is not running. Start it" | `npm run hub` |
+| Hub hung (holds its data, does not answer) | "Stop it, and start it again the way you usually do", how to end its process if it does not end, and not to restore | - |
+| Hub down | check the data's disk first; if the data is gone, restore, do not start ("it would start empty"); otherwise start it the usual way | - |
+| Hub answers without holding its data's lock | "The hub runs without backups" (first "Just stopped", until it answers again) | - |
+| The hub has another key | "Most likely it started without its data": check the disk, or restore | the restore |
+| The hub started without its data, backups from before are there | how many, the newest, and that none is removed meanwhile; first on the page | `--snapshot <the newest from before>` |
+| Wiped machine, a restore failed or was cancelled | "Finish it ... before you start the hub" | the restore |
+| Wiped machine, restored | "Your data was restored. Start the hub" | - |
+| A put-back did not finish | look at the folders before starting the hub | - |
 | A restore runs | "Leave it to finish; then start the hub." | - |
 | A restore was interrupted | "so the hub does not start. Put back what it had moved" | `--recover` |
 | The lock cannot be read or checked | "A lock ... does not say who holds it, so the hub does not start." | `--clear-lock` |
 | Something else answers at the hub's address | "not with the hub's key" | - |
 | No engine | "Nothing is being backed up: ... no backup engine is installed." | - |
-| Repository missing, changed, older | "Is the backup disk connected?" first; starting over only if it is gone for good | `--use-repository` |
+| Repository missing | "Is the backup disk connected?" first; starting over only if it is gone for good | `--use-repository` |
+| Repository changed or older | is it the right disk? If so (a wiped hub that started without it), restore first, then take it up | `--use-repository` |
 | Repository unreachable, damaged, wrong key | what to check or put back | - |
 | Backup failed, too old, or dated in the future | why, and that anything newer is not backed up | - |
 | Proof failed or overdue | "did not pass its test restore" / "nothing has shown lately that your backups can be restored" | - |
 | Plain copies left behind | where (no path), and to remove them by hand | - |
 | Folders a restore replaced | how many, how old, that deleting does not reach them | `--remove-replaced`, hub stopped |
 | Last restore refused | why, and that nothing changed; `--accept-...` only in words, as the last resort | the restore again |
-| No status file | "Either backups were never set up on this machine, or its data is gone"; restore before starting the hub | the restore |
+| No status file | never set up, or a disk not connected, or the data is gone: check the disk, then restore before starting the hub | the restore |
 | Status file damaged or cut short | "how your backups stand is not known" | - |
 | Status file over 2 hours old while the hub runs | "has not saved how the backups stand since ..." | - |
 | Status file from a newer Nova | "something may be wrong that is not shown here. Update novad" | - |
@@ -423,12 +447,17 @@ tell the owner which waiver could help, a refused restore's status code is now `
 (`--accept-unverified` would let it through) or `mismatch` (it would not);
 `put-back-incomplete` is a put-back that did not finish.
 
+It never prints a command to start the hub: today's hub needs options the page cannot know, and
+"the way you usually do" has them. It does not reload by itself (that loses the place and the
+selected command); it says when it was read and has a "Check again" link. After two minutes
+open it says that was a while ago and no dot shows as fine any more (a CSS timer, no script).
+
 **Who can see it.** There is no sign-in (it must work when the hub, which holds sign-in, is
 down), so reach is the guard: both ends of a connection must be this machine or the tailnet,
 and the name asked for must be one of this machine's (against DNS rebinding). Anyone on the
-tailnet who can reach novad's port can read: whether the hub runs; the times, counts and sizes
+tailnet who can reach novad's port can read: whether the hub runs and its process id when it hangs; the times, counts and sizes
 of backups, tests and restores; whether the backup disk is there; the id of a backup whose
-restore was refused; the kinds of folders left behind. Never content, file names in
+restore was refused, or that should be restored; the kinds of folders left behind. Never content, file names in
 the data, the repository's location, a full path, a key or a token. They can change nothing:
 starting a restore stays at the hub machine's shell (D5). By default novad listens on loopback,
 where only the hub machine itself can read it.

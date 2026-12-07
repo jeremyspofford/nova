@@ -1,0 +1,141 @@
+# @nova/console
+
+Nova's console: chat in sessions grouped machine → agent → project, with the
+seat each session runs on and why it was picked. It talks to the hub only over
+HTTP (`src/api.ts`; routes in `core/hub/README.md`) and is assembled only from
+`@nova/design-system` components (no styles of its own; `src/test/assembly.test.ts`).
+
+## Run it against a local hub
+
+Two terminals, from the repo root:
+
+```sh
+npm run hub -- --dev-auth          # the hub on 127.0.0.1:7300; DEV ONLY: prints a sign-in token
+npm run dev -w @nova/console       # the console on http://127.0.0.1:5200/
+```
+
+Open the console and paste the token the hub printed (it is also in
+`dev-auth-token` in the hub's data folder) on the sign-in screen. The hub
+makes a new token each time it starts; the console then shows the sign-in
+screen again, saying why. The token is kept in this tab only
+(sessionStorage) and is sent only to the hub, as `Authorization: Bearer`.
+The hub never hands the token to a page.
+
+The console's dev server proxies `/api` and `/health` to the hub
+(`vite.config.ts`; `NOVA_HUB=http://host:port` for another hub), rewriting
+Host to the hub's address. The browser's Origin is passed through, so the
+console's dev origins are in the hub's `allowedOrigins`
+(`core/hub/composition-root/hub.dev.json`). Every request with a body is
+`Content-Type: application/json`.
+
+## What it shows
+
+- **Sessions**: grouped by machine, newest first; each row is the seat, the
+  project and the namespace, with a status dot in plain words (seat not
+  connected, at its usage limit until 14:00, replying). Refreshed every 10 s.
+- **Chat**: messages with a time on every one, no avatars. Sending posts to
+  the hub and reads the reply's server-sent events (`src/sse.ts`). The owner's
+  message shows once the hub has stored it and stays whatever happens to the
+  reply. Why it got no reply (no seat connected, usage limit, connection cut)
+  is a quiet notice saying what happened then, in the hub's words, and once the
+  seat can take a message again, to send it again. What keeps the seat from
+  answering now is another notice, taken from the seat's state, never from
+  those words. Notices sit after
+  the last message, inside the conversation's scroll region, so however many
+  there are the composer keeps its full height. Message text is plain text:
+  a single line break is kept, a blank line starts a paragraph. A seat that a
+  machine's novad drives (#22) streams its reply in as it is written.
+- **Seat page** (one tap from the chat, a page, never a popover): why the seat
+  was picked, what the seat is, and what Nova would pick now.
+- **Start a session**: namespace and project; the picker's seat and reason
+  are shown before starting.
+- **Delete** a message: asks in place ("Delete for good?"), then removes the
+  message's file on the hub. Keyboard focus follows: the confirming Delete,
+  back to Delete after Keep, the next message (or the list) after a delete.
+- **Sending**: a message is sent once the hub has stored it. The console
+  does not queue: if the hub refuses, the message field says "Not sent" with
+  the reason and keeps the text; if it can't be known whether the hub stored
+  it, the field says "Not confirmed" (it may already be saved) and keeps it. Each session keeps its
+  own draft (switching sessions or reloading the tab keeps it).
+- **States**: sign in (with why, when a kept token stopped working),
+  loading, empty, hub offline (with and without a last known list), errors
+  in the hub's words.
+- **Chat API states** (core/hub/README.md):
+  - no seat connected (today's normal state): said on Sessions, on Start a
+    session (before starting, and on the hub's 503, with the fields kept) and
+    in an open chat before sending;
+  - some sessions couldn't be read: a count (with ids for the owner), never a
+    silent gap; a message file that can't be read: a designed error;
+  - the seat moved (usage limit): the hub's reason, or, when the seats are
+    hidden from this device, a notice that names neither;
+  - a hidden seat: "A seat you can't see", no seat, machine or model named;
+  - the seat's location changed (conflict) or a local-only refusal: the hub's
+    words with "Start a new session".
+- **The text survives every failure** (`src/send.ts`): "Not sent" only when
+  nothing can have been stored: a 4xx the hub answers before storing (400,
+  401, 403, 404, 409, 413, 415, 429) or a connection refused before the
+  request went out. After anything else (a connection that broke after the
+  request went out, a 5xx from the hub or a proxy, a 200 that never
+  confirmed, a cut stream) the console asks the hub for the messages: stored,
+  it is shown as the saved message; not there, "Not sent"; the hub can't be
+  asked, "Not confirmed — it may already be saved" (the details in a notice
+  in the conversation). The text stays in the field unless it was stored.
+  Stored, then the hub said nothing answered: the text is the saved message,
+  marked "Saved · nothing answered".
+- **Settling later** (review 3): a send or a reply the hub couldn't be asked
+  about stays unsettled for its session. When the hub answers again (any
+  refresh it answers; the browser's online event starts one), the open
+  session's messages are asked for: the send is shown as saved (with its
+  reply, if one was stored) and leaves the field ("Saved — the hub had
+  stored it ..."), or "Not sent" with the text kept. Any Send before that
+  settles the earlier one first: if it had been saved, it is shown and other
+  words stay in the field until Send is pressed again; if the hub still can't
+  be asked, nothing goes out. A reload of the tab keeps it unsettled.
+- **One Send, one message** (review 4): each Send carries an id (`sendId`,
+  `core/hub/README.md`). The hub stores and answers it once, also when the
+  browser silently repeats the POST, and gives the id back in the message
+  list, so whether a Send was stored is known by its id, never by its words.
+- **Sessions outlive the screen** (`src/chat-sessions.ts`): replies, failures
+  and unsettled sends are kept per session while the app runs, whatever is on
+  screen; the hub's list is merged in, never put in their place.
+- **A connection that hangs**: a request without an answer for 20 s (a send:
+  30 s), or a reply stream silent for 50 s, counts as the hub not answering.
+  The hub sends a keep-alive every 15 s, so a model that thinks for minutes is
+  not cut off.
+- **Replies after a cut**: the stored reply is shown when the hub's list has
+  one after the owner's message (a proxy's 502 after the full stream, an
+  empty 200, a stream cut after the message was stored). "No reply stored
+  yet" only when the list shows none; when the hub can't be asked, "couldn't
+  tell whether a reply came", settled when it is back.
+- **Scrolling**: sending brings the conversation to its newest message;
+  scrolled up while something new arrives, "Jump to latest" takes you down.
+- **The hub is the truth** (review 5): what a screen shows is asked for again
+  at every refresh the hub answers (every 10 s while the tab is visible, when
+  it becomes visible, when the network is back, after a Send), and what was on
+  screen stays until the answer: the session list, the seats, the open
+  session's messages, the picker's answer on Start a session and the seat page.
+  While the hub writes a reply that no stream here brings (after a reload, a
+  cut, or a send from another tab) the open session is asked for every 3 s.
+  Kept here only: a Send, Start or delete whose answer was lost, a reply
+  streaming in, typed text. Each ends with the hub's answer.
+- **A message without a reply** says what the hub says about it (`reply` in
+  its list): "Saved · replying", "Saved · nothing answered", "Saved · no
+  reply". The part of a reply that streamed in before it broke off stays under
+  its own message; only the newest message's failure is also a notice.
+- **Delete and Start**: "Not deleted" and "Not started" only when the hub's
+  list says so. A lost answer is asked about; until the hub can be asked, it
+  "isn't known". Start carries an id (`startId`), so it is done once.
+- **Signing out** deletes unsent text from this tab, and says so first. Being
+  signed out by the hub (401) keeps it.
+- **Content Security Policy** (`csp.ts`, a meta tag in `index.html`):
+  `default-src 'self'`, `connect-src 'self'` (the hub is reached through this
+  origin), no inline script; only the dev server allows inline styles.
+
+## Screenshots and gates
+
+`screenshots/<scene>-<phone|desktop>-<light|dark>.png`, of the real app on a
+real dev hub (`scripts/shoot.js` through the Playwright MCP). A scene whose
+state is simulated with `page.route` is named `<scene>-simulated-...` and
+carries a "Simulated" caption. Gate numbers
+(one scroll container, CLS, INP, text contrast): `screenshots/perf.md`, from
+`scripts/check-gates.js`.
