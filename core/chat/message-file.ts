@@ -10,6 +10,8 @@
 //   createdAt: 2026-12-06T10:00:00.000Z
 //   seat: claude-sub                                     (agent messages)
 //   seatLocation: cloud                                  (agent messages: where the seat ran)
+//   sendId: 3f6c...                                      (the id the client made for this Send, if any)
+//   inReplyTo: msg-...                                   (agent messages: the message it answers)
 //   eol: crlf                                            (only when the text's line ends are all CRLF)
 //   usage: {"model":"...","inputTokens":120,"outputTokens":48,"costCents":0.4}
 //   ---
@@ -48,6 +50,8 @@ export function serializeMessage(m: Omit<ChatMessageRecord, "path">): string {
   if (m.seatId !== undefined) extra.push(["seat", m.seatId]);
   if (m.seatLocation !== undefined) extra.push(["seatLocation", m.seatLocation]);
   if (m.usage !== undefined) extra.push(["usage", m.usage]);
+  if (m.sendId !== undefined) extra.push(["sendId", m.sendId]);
+  if (m.inReplyTo !== undefined) extra.push(["inReplyTo", m.inReplyTo]);
   if (crlf) extra.push(["eol", "crlf"]);
   return serializeMemoryFile({ id: m.id, provenance: m.provenance, body: crlf ? m.text.replace(/\r\n/g, "\n") : m.text, extra });
 }
@@ -65,6 +69,8 @@ export function parseMessage(text: string, path: string): { ok: true; message: C
   const usage = fields.get("usage");
   const seat = fields.get("seat");
   const seatLocation = fields.get("seatLocation");
+  const sendId = fields.get("sendId");
+  const inReplyTo = fields.get("inReplyTo");
   const body = fields.get("eol") === "crlf" ? f.file.body.replace(/\n/g, "\r\n") : f.file.body;
   return {
     ok: true,
@@ -78,6 +84,8 @@ export function parseMessage(text: string, path: string): { ok: true; message: C
       ...(typeof seat === "string" && seat !== "" ? { seatId: seat } : {}),
       ...(seatLocation === "local" || seatLocation === "cloud" ? { seatLocation } : {}),
       ...(usage !== null && typeof usage === "object" && !Array.isArray(usage) ? { usage: usage as LlmUsage } : {}),
+      ...(typeof sendId === "string" && sendId !== "" ? { sendId } : {}),
+      ...(typeof inReplyTo === "string" && inReplyTo !== "" ? { inReplyTo } : {}),
       path,
     },
   };

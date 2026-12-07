@@ -478,7 +478,7 @@ export function createHubServer(options: HubServerOptions): Server {
     }
     if (parts[0] === "api" && parts[1] === "memory" && options.memory) return memoryRoute(req, res, url, parts.slice(2), method, principal, options.memory);
     if (parts[0] === "api" && options.chat) {
-      const chat: ChatRoutesOptions = { ...options.chat, maxBodyBytes: maxBody, log, ...(options.onDeleted ? { onDeleted: options.onDeleted } : {}) };
+      const chat: ChatRoutesOptions = { ...options.chat, maxBodyBytes: maxBody, keepAliveMs, log, ...(options.onDeleted ? { onDeleted: options.onDeleted } : {}) };
       if (parts[1] === "seats" && parts.length === 2 && method === "GET") return seatsRoute(res, url, principal, chat);
       if (parts[1] === "sessions") return sessionsRoute(req, res, parts.slice(2), method, principal, chat);
     }

@@ -13,8 +13,9 @@ export interface SessionRowData {
   namespace: string;
   status: Status;
   /**
-   * The dot's words when the status word would claim too much, e.g. "State
-   * unknown" while the hub is not answering (shown with status "off").
+   * The dot's words when the status word would not be true: "State unknown"
+   * while the hub is not answering (shown with status "off"), "Seat not
+   * connected" when no provider answers for the seat.
    */
   statusLabel?: string;
   /** Quiet right-hand metadata: "now", "22:47". */

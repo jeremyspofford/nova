@@ -17,17 +17,30 @@
 //                                                namespace is unknown counts for the owner only), and the
 //                                                owner also gets their ids. A reader who cannot see a
 //                                                session's seat gets no seat fields (seatHidden: true)
-//   POST   /api/sessions                         body { namespace, project, machine?, seat?, task? }
-//                                                -> 201 { session, pick }
+//   POST   /api/sessions                         body { namespace, project, machine?, seat?, task?, startId? }
+//                                                -> 201 { session, pick }. startId: the client's own id
+//                                                for this Start (as sendId below); a repeat gets
+//                                                the session the first one made
 //   GET    /api/sessions/:id                     one session (its seatReason as the caller may see it:
 //                                                a reason naming a seat the caller cannot see is
 //                                                replaced by a neutral one)
 //   GET    /api/sessions/:id/messages            its messages, oldest first (seat, model and machine
-//                                                fields left out for a reader who cannot see the seat)
-//   POST   /api/sessions/:id/messages            body { text }; the owner's message is stored, then
-//                                                the reply streams as server-sent events:
+//                                                fields left out for a reader who cannot see the seat).
+//                                                An owner message without a stored reply says what
+//                                                became of it: reply { state: "running" } or
+//                                                { state: "none", error? } (why, while the hub
+//                                                remembers, for its sender and the owner)
+//   POST   /api/sessions/:id/messages            body { text, sendId? }; the owner's message is stored,
+//                                                then the reply streams as server-sent events (with
+//                                                keep-alive comments while it is quiet):
 //                                                  owner-message, seat-changed?, seat, context, text*,
 //                                                  then reply | error (always exactly one of them)
+//                                                sendId: the client's own id for this Send (16-64 of
+//                                                A-Za-z0-9_-). A repeat with the same id is never stored
+//                                                or run twice: it joins the running reply, or gets the
+//                                                stored one; 409 for other text under the id, or when the
+//                                                message was deleted since. Messages in the list carry it
+//                                                back, to whoever sent them only
 //   DELETE /api/sessions/:id/messages/:mid       real deletion of one message; the same principals
 //                                                as posting (a "user" principal is 403, like memory
 //                                                DELETE); the journal records who deleted, by id
@@ -40,9 +53,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { NovaInvalidInputError, NovaPermissionDeniedError, NovaUnavailableError } from "@nova/contracts/errors/errors";
 import type { Principal } from "@nova/contracts/ports/request-auth.port";
-import type { ChatEventView, ChatService } from "../chat/service.ts";
+import { SEND_ID, type ChatEventView, type ChatService } from "../chat/service.ts";
 import type { SeatViewer } from "../seats/seat.ts";
 import type { ChatStore } from "../chat/store.ts";
+import type { ChatMessageRecord } from "../chat/types.ts";
 import type { SeatRegistry } from "../seats/registry.ts";
 import { actorOf, readJson, send, sendError } from "./http.ts";
 
@@ -51,6 +65,8 @@ export interface ChatRoutesOptions {
   store: ChatStore;
   seats: SeatRegistry;
   maxBodyBytes: number;
+  /** Interval of keep-alive comments in a reply stream. Default 15 s. */
+  keepAliveMs?: number;
   log: (line: string) => void;
   /** Called after a message was deleted (backups back up soon after). */
   onDeleted?: () => void;
@@ -76,7 +92,7 @@ export function seatsRoute(res: ServerResponse, url: URL, principal: Principal, 
   // The owner sees every seat; any other principal only those usable in at least one of its namespaces.
   const shown = o.seats.status().filter((s) => o.seats.canSee(viewer, s.seat));
   const ids = new Set(shown.map((s) => s.seat.id));
-  const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected }));
+  const seats = shown.map((s) => ({ ...s.seat, availability: s.availability, isDefault: s.isDefault, connected: s.connected, busy: s.busy }));
   const defaultSeat = o.seats.defaultSeatId !== undefined && ids.has(o.seats.defaultSeatId) ? o.seats.defaultSeatId : null;
   const namespace = q.get("namespace");
   if (namespace === null) return send(res, 200, { defaultSeat, seats, pick: null, note: "add ?namespace= (and optionally task, machine, seat) to see which seat Nova would pick and why" });
@@ -115,11 +131,12 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     }
     if (rest.length === 0 && method === "POST") {
       const actor = actorOf(principal);
-      const b = object(await readJson(req, o.maxBodyBytes), ["namespace", "project", "machine", "seat", "task"]);
+      const b = object(await readJson(req, o.maxBodyBytes), ["namespace", "project", "machine", "seat", "task", "startId"]);
       const issues: { path: string; message: string }[] = [];
       if (typeof b["namespace"] !== "string" || !NAMESPACE.test(b["namespace"])) issues.push({ path: "/namespace", message: "must be a namespace, e.g. personal" });
       if (typeof b["project"] !== "string" || !IDENTIFIER.test(b["project"])) issues.push({ path: "/project", message: 'must be an identifier, e.g. "general"' });
       for (const k of ["machine", "seat", "task"]) if (b[k] !== undefined && (typeof b[k] !== "string" || !IDENTIFIER.test(b[k] as string))) issues.push({ path: `/${k}`, message: "must be an identifier" });
+      if (b["startId"] !== undefined && (typeof b["startId"] !== "string" || !SEND_ID.test(b["startId"]))) issues.push({ path: "/startId", message: "must be 16 to 64 letters, digits, - or _" });
       if (issues.length > 0) return sendError(res, new NovaInvalidInputError("the session request is not valid", issues));
       const r = await o.chat.createSession(scope, actor, {
         namespace: b["namespace"] as string,
@@ -127,6 +144,7 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
         ...(b["machine"] !== undefined ? { machine: b["machine"] as string } : {}),
         ...(b["seat"] !== undefined ? { seat: b["seat"] as string } : {}),
         ...(b["task"] !== undefined ? { task: b["task"] as string } : {}),
+        ...(b["startId"] !== undefined ? { startId: b["startId"] as string } : {}),
       });
       if (!r.ok) return sendError(res, r.error);
       o.log(`${principal.id} started session ${r.value.session.id} on ${r.value.session.seatId} in ${r.value.session.namespace}`);
@@ -138,17 +156,26 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     if (!s.ok) return sendError(res, s.error);
     if (rest.length === 1 && method === "GET") return send(res, 200, o.chat.present(s.value, viewer));
     if (rest.length === 2 && rest[1] === "messages" && method === "GET") {
+      const running = o.chat.sendsRunning();
       const r = await o.store.listMessages(s.value);
-      return r.ok ? send(res, 200, { messages: r.value.map((m) => o.chat.presentMessage(s.value, m, viewer)) }) : sendError(res, r.error);
+      if (!r.ok) return sendError(res, r.error);
+      const states = o.chat.replyStates(r.value, running, principal);
+      return send(res, 200, {
+        messages: r.value.map((m) => {
+          const st = states.get(m.id);
+          const reply = st?.state === "none" ? { state: st.state, ...(st.error ? { error: st.error.toWire() } : {}) } : st;
+          return { ...o.chat.presentMessage(s.value, ownSendId(m, principal), viewer), ...(reply ? { reply } : {}) };
+        }),
+      });
     }
     if (rest.length === 2 && rest[1] === "messages" && method === "POST") {
       const actor = actorOf(principal);
-      const b = object(await readJson(req, o.maxBodyBytes), ["text"]);
+      const b = object(await readJson(req, o.maxBodyBytes), ["text", "sendId"]);
       const ac = new AbortController();
       res.on("close", () => {
         if (!res.writableFinished) ac.abort();
       });
-      const r = await o.chat.post(scope, actor, id, b["text"], ac.signal);
+      const r = await o.chat.post(scope, actor, id, b["text"], ac.signal, b["sendId"]);
       if (!r.ok) return sendError(res, r.error);
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -159,6 +186,8 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       // The headers are sent: whatever happens now, the stream ends with exactly one final event.
       // (ChatService already guarantees that; this is the backstop for a throw outside it.)
       let ended = false;
+      const ping = setInterval(() => res.write(": keep-alive\n\n"), o.keepAliveMs ?? 15_000);
+      res.on("close", () => clearInterval(ping));
       try {
         for await (const e of r.value) {
           writeEvent(res, o.chat.presentEvent(s.value, e, viewer));
@@ -168,6 +197,7 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
         // Logged by nothing but its fact: an error's message can hold a path or text.
         o.log(`${principal.id}: the reply stream in session ${id} failed unexpectedly`);
       } finally {
+        clearInterval(ping);
         if (!ended) writeEvent(res, { type: "error", error: new NovaUnavailableError("The reply failed unexpectedly. Your message is saved.") });
         res.end();
       }
@@ -187,6 +217,13 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
     if (e instanceof NovaInvalidInputError) return sendError(res, e);
     throw e;
   }
+}
+
+/** The message as this principal may read it: a Send's id is its sender's own. */
+function ownSendId(m: ChatMessageRecord, p: Principal): ChatMessageRecord {
+  if (m.sendId === undefined || (m.provenance.author.kind === p.kind && m.provenance.author.id === p.id)) return m;
+  const { sendId: _s, ...rest } = m;
+  return rest;
 }
 
 function writeEvent(res: ServerResponse, e: ChatEventView): void {

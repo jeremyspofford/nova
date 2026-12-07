@@ -30,6 +30,8 @@ export interface SeatRegistryOptions {
    * the registry's own marks; undefined: nothing to add.
    */
   reportedAvailability?: (seat: Seat) => SeatAvailability | undefined;
+  /** Whether the seat is on a turn now, and so takes no other. */
+  busy?: (seat: Seat) => boolean;
   now?: () => Date;
 }
 
@@ -38,6 +40,7 @@ export interface SeatStatus {
   availability: SeatAvailability;
   isDefault: boolean;
   connected: boolean;
+  busy: boolean;
 }
 
 export class SeatRegistry {
@@ -48,6 +51,7 @@ export class SeatRegistry {
   readonly #offline = new Map<string, { reason: string; until?: string }>();
   readonly #now: () => Date;
   readonly #connected: (seat: Seat) => boolean;
+  readonly #busy: ((seat: Seat) => boolean) | undefined;
   readonly #why: ((seat: Seat) => string | undefined) | undefined;
   readonly #reported: ((seat: Seat) => SeatAvailability | undefined) | undefined;
 
@@ -64,6 +68,7 @@ export class SeatRegistry {
     for (const [id, until] of Object.entries(options.usageLimitedUntil ?? {})) this.#limited.set(id, until);
     this.#now = options.now ?? (() => new Date());
     this.#connected = options.connected;
+    this.#busy = options.busy;
     this.#why = options.whyNotConnected;
     this.#reported = options.reportedAvailability;
   }
@@ -154,7 +159,7 @@ export class SeatRegistry {
   }
 
   status(): SeatStatus[] {
-    return this.#seats.map((s) => ({ seat: structuredClone(s), availability: this.availability(s.id), isDefault: s.id === this.#default, connected: this.isConnected(s.id) }));
+    return this.#seats.map((s) => ({ seat: structuredClone(s), availability: this.availability(s.id), isDefault: s.id === this.#default, connected: this.isConnected(s.id), busy: this.#busy?.(structuredClone(s)) ?? false }));
   }
 
   /** The pick in the request's viewer's view: the picker is given only the seats that viewer may see. */

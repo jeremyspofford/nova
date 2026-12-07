@@ -3,14 +3,22 @@
 // screenshots, through review.
 export { AppShell } from "./components/AppShell.tsx";
 export type { AppShellProps, Destination } from "./components/AppShell.tsx";
+export { BackLink } from "./components/BackLink.tsx";
+export type { BackLinkProps } from "./components/BackLink.tsx";
 export { Button } from "./components/Button.tsx";
 export type { ButtonProps, ButtonVariant } from "./components/Button.tsx";
 export { Composer } from "./components/Composer.tsx";
-export { afterAccepted, trySend } from "./components/Composer.tsx";
+export { afterAccepted, clearDrafts, clearNotSent, settleSend, trySend, unsentDrafts } from "./components/Composer.tsx";
+export { Choices } from "./components/Choices.tsx";
+export type { ChoiceOption, ChoicesProps } from "./components/Choices.tsx";
 export type { ComposerProps, SendHandler, SendOutcome, SendResult } from "./components/Composer.tsx";
+export { Facts } from "./components/Facts.tsx";
+export type { Fact } from "./components/Facts.tsx";
+export { Field, Form } from "./components/Form.tsx";
+export type { FieldProps, FormProps } from "./components/Form.tsx";
 export { Header } from "./components/Header.tsx";
 export type { HeaderProps } from "./components/Header.tsx";
-export { Message, MessageList } from "./components/Message.tsx";
+export { isAtBottom, Message, MessageList } from "./components/Message.tsx";
 export type { MessageProps } from "./components/Message.tsx";
 export { Orb } from "./components/Orb.tsx";
 export type { OrbProps, OrbState } from "./components/Orb.tsx";

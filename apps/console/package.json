@@ -1,0 +1,21 @@
+{
+  "name": "@nova/console",
+  "private": true,
+  "type": "module",
+  "description": "Nova's console: chat with sessions per machine/agent/project. Talks to the hub only over HTTP; screens are assembled only from @nova/design-system.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@nova/design-system": "*",
+    "lucide-react": "1.88.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
+  }
+}
