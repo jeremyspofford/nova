@@ -511,3 +511,15 @@ the scroll region: sessions-unreadable, hub-offline-sessions, sign-out-unsent;
 and, with real words from the fake CLI ($FAKE_CLAUDE_REPLY): chat-reply-cut,
 chat-replying-elsewhere, chat-delete-refused, chat-delete-unsure. New:
 chat-failed-ready, a message sent while the seat was busy, the seat free again.
+
+## Follow-ups (#32)
+
+Gates re-run the same way: 229 ok, 0 failed; CLS 0, INP 16 ms.
+
+Regenerated on a real hub and novad with the fake Claude Code CLI: chat-earlier-saved,
+chat-driven-streaming and chat-driven-replied, with real words; because the
+hub being down makes the seat's state unknown: hub-offline-chat,
+hub-offline-send, chat-unconfirmed, new-session-offline,
+new-session-lost-unsure; because times are local: chat-usage-limited; and chat-replying-elsewhere, whose
+seat is busy. New: chat-busy, seat-busy and new-session-busy (the seat on
+another session's message), and chat-reply-deleted.

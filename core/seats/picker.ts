@@ -46,6 +46,8 @@ export interface PickContext {
   connected: (seat: Seat) => boolean;
   /** Why a seat is not connected, in plain words, when more is known than "not connected yet". */
   whyNotConnected?: (seat: Seat) => string | undefined;
+  /** Whether the seat is on a turn now. Said in the reasons; it stops no pick (it is free again soon). */
+  busy?: (seat: Seat) => boolean;
 }
 
 /** "2027-01-01 09:30 UTC" */
@@ -101,6 +103,8 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
   const usable = (s: Seat) => blocks.get(s.id) === undefined && fits(s, req.task.kind);
   const byId = (id: string | undefined) => ctx.seats.find((s) => s.id === id);
   const defaultSeat = byId(ctx.defaultSeatId);
+  const busy = (s: Seat) => ctx.busy?.(s) === true;
+  const busyNow = (s: Seat) => (busy(s) && req.kept !== true ? " It is busy answering a message right now." : "");
 
   let chosen: Seat | null = null;
   let why = "";
@@ -115,14 +119,14 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
     } else {
       chosen = asked;
       const note = fits(asked, req.task.kind) ? "" : ` It is not set up for ${kindWords}; using it because you asked.`;
-      why = `${asked.label} on ${asked.machine}: you chose it.${note}`;
-      override = { seatId: asked.id, honoured: true, reason: `You chose ${asked.label}.${note}` };
+      why = `${asked.label} on ${asked.machine}: you chose it.${note}${busyNow(asked)}`;
+      override = { seatId: asked.id, honoured: true, reason: `You chose ${asked.label}.${note}${busyNow(asked)}` };
     }
   }
 
   if (chosen === null && defaultSeat && usable(defaultSeat)) {
     chosen = defaultSeat;
-    why = `${defaultSeat.label} on ${defaultSeat.machine}: it is your Default Seat and it is free to take this.`;
+    why = `${defaultSeat.label} on ${defaultSeat.machine}: it is your Default Seat${busy(defaultSeat) ? "" : " and it is free to take this"}.${busyNow(defaultSeat)}`;
   }
 
   if (chosen === null) {
@@ -138,7 +142,7 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
           : blocks.get(defaultSeat.id) !== undefined
             ? `Your Default Seat ${defaultSeat.label} can't take this: ${blocks.get(defaultSeat.id)}`
             : `Your Default Seat ${defaultSeat.label} is not set up for ${kindWords}`;
-      why = `${next.label} on ${next.machine}: ${defaultWhy ? `${defaultWhy}. ` : ""}${next.label} is the first seat in your order that can.`;
+      why = `${next.label} on ${next.machine}: ${defaultWhy ? `${defaultWhy}. ` : ""}${next.label} is the first seat in your order that can.${busyNow(next)}`;
     }
   }
 
@@ -147,7 +151,7 @@ export function pickSeat(ctx: PickContext, req: PickRequest): PickResult {
     const block = blocks.get(s.id);
     if (block !== undefined) return { seatId: s.id, verdict: "skipped", reason: `Skipped: ${block}.` };
     if (!fits(s, req.task.kind)) return { seatId: s.id, verdict: "skipped", reason: `Skipped: it is not set up for ${kindWords}.` };
-    return { seatId: s.id, verdict: "eligible", reason: "Could take this; another seat comes first." };
+    return { seatId: s.id, verdict: "eligible", reason: `Could take this; another seat comes first.${busyNow(s)}` };
   });
 
   let reason: string;

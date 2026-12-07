@@ -124,6 +124,12 @@ describe("subscription seat driving: hub + novad + a fake Claude CLI", () => {
   const cliLog = () => join(work, "fake-cli.log");
   let sessionId = "";
   let novad: ChildProcessWithoutNullStreams;
+  const runNovad = () => {
+    novad = spawn(novadBin, ["run", "--state-dir", stateDir(), "--mesh", "loopback-dev", "--listen", "off"], { stdio: ["pipe", "pipe", "pipe"] });
+    procs.push(novad);
+    novad.stdout.on("data", (d: Buffer) => (novadOut += d.toString()));
+    novad.stderr.on("data", (d: Buffer) => (novadErr += d.toString()));
+  };
 
   it("before any machine drives them, the seats are not connected and the picker says why", async () => {
     const rows = await seatRows();
@@ -152,10 +158,7 @@ describe("subscription seat driving: hub + novad + a fake Claude CLI", () => {
       ],
     };
     writeFileSync(join(stateDir(), "seats.json"), JSON.stringify(seats), { mode: 0o600 });
-    novad = spawn(novadBin, ["run", "--state-dir", stateDir(), "--mesh", "loopback-dev", "--listen", "off"], { stdio: ["pipe", "pipe", "pipe"] });
-    procs.push(novad);
-    novad.stdout.on("data", (d: Buffer) => (novadOut += d.toString()));
-    novad.stderr.on("data", (d: Buffer) => (novadErr += d.toString()));
+    runNovad();
     await waitFor("both seats connected", async () => (await seatRows()).every((r) => r.connected && r.availability.state === "available"), 15_000, 50);
     const pick = (await json("/api/seats?namespace=personal")).body["pick"] as { seatId: string; reason: string };
     expect(pick.seatId).toBe("claude-sub");
@@ -226,6 +229,32 @@ describe("subscription seat driving: hub + novad + a fake Claude CLI", () => {
     // The CLI's reset time (chat re-marks it from retryAfterMs, so allow a few milliseconds).
     expect(Math.abs(new Date(limited.availability.until!).getTime() - RESETS_AT * 1000)).toBeLessThan(1000);
     expect(hubLog.some((l) => l.includes("claude-sub is usage-limited until"))).toBe(true);
+  }, 30_000);
+
+  it("novad killed mid-reply and restarted before its machine reads offline: the reply ends and the seat is free (#32)", async () => {
+    const busy = async () => ((await json("/api/seats")).body["seats"] as { id: string; busy: boolean }[]).find((s) => s.id === "claude-b")!.busy;
+    const res = await fetch(new URL(`/api/sessions/${sessionId}/messages`, hub.url()), {
+      method: "POST",
+      headers: { authorization: `Bearer ${hub.devToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ text: "[[slow:60000]] tell me a long story" }),
+    });
+    let seen = "";
+    const reading = (async () => {
+      for await (const chunk of res.body!) seen += Buffer.from(chunk).toString();
+    })();
+    await waitFor("the reply to begin", () => seen.includes("event: text"), 10_000, 20);
+    expect(await busy()).toBe(true);
+    const polled = new Promise<void>((r) => novad.on("exit", () => r()));
+    novad.kill("SIGKILL");
+    await polled;
+    runNovad();
+    await reading;
+    const last = sse(seen).at(-1)!;
+    expect(last[0]).toBe("error");
+    expect((last[1]["error"] as { message: string }).message).toContain("novad on the seat's machine was restarted");
+    expect(await busy()).toBe(false);
+    const again = sse((await api(`/api/sessions/${sessionId}/messages`, { method: "POST", body: { text: "and now a short one" } })).text);
+    expect(again.at(-1)![0]).toBe("reply");
   }, 30_000);
 
   it("the owner's text never reaches a log line, novad's output or a command line", () => {

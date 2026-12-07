@@ -45,6 +45,13 @@ console's dev origins are in the hub's `allowedOrigins`
   there are the composer keeps its full height. Message text is plain text:
   a single line break is kept, a blank line starts a paragraph. A seat that a
   machine's novad drives (#22) streams its reply in as it is written.
+- **A busy seat**: says "Busy answering a message" wherever a seat's state is
+  shown ("Replying" under the session's own reply). Send first asks the hub;
+  if the seat is busy then, nothing goes out (the hub would save the message
+  and nothing would answer it) and the text stays in the field: "Not sent".
+  The screen's last word never keeps a Send back, nor does a hub that doesn't
+  say within 3 s. While the hub is down, a seat's state is "Unknown".
+- **Times** in the hub's words (UTC there) are shown in this device's time.
 - **Seat page** (one tap from the chat, a page, never a popover): why the seat
   was picked, what the seat is, and what Nova would pick now.
 - **Start a session**: namespace and project; the picker's seat and reason
@@ -120,7 +127,7 @@ console's dev origins are in the hub's `allowedOrigins`
   streaming in, typed text. Each ends with the hub's answer.
 - **A message without a reply** says what the hub says about it (`reply` in
   its list): "Saved · replying", "Saved · nothing answered", "Saved · no
-  reply". The part of a reply that streamed in before it broke off stays under
+  reply", "Reply deleted". The part of a reply that streamed in before it broke off stays under
   its own message; only the newest message's failure is also a notice.
 - **Delete and Start**: "Not deleted" and "Not started" only when the hub's
   list says so. A lost answer is asked about; until the hub can be asked, it

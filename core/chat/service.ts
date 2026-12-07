@@ -118,8 +118,13 @@ export interface CreateSessionInput {
   startId?: string;
 }
 
-/** What became of the reply to an owner message that has none stored. `error`: why there is none, if the hub still knows. */
-export type ReplyState = { state: "running" } | { state: "none"; error?: NovaError };
+/**
+ * What became of the reply to an owner message that has none stored. `unheard`:
+ * nobody is connected to it, so a new message of the same sender in the session
+ * ends it. `error`: why there is none, if the hub still knows. deleted: there
+ * was one, and it was deleted.
+ */
+export type ReplyState = { state: "running"; unheard?: true } | { state: "none"; error?: NovaError } | { state: "deleted" };
 
 /** The session fields that name its seat. Left out for a reader who cannot see that seat. */
 type SeatFields = "seatId" | "agent" | "account" | "machine" | "pinnedMachine";
@@ -192,6 +197,8 @@ export class ChatService {
   readonly #o: ChatServiceOptions;
   /** The Sends with an id being stored or answered now, by who, where and which. */
   readonly #turns = new Map<string, Promise<Result<Turn>>>();
+  /** The running turns of those Sends, by the owner message's id. */
+  readonly #running = new Map<string, Turn>();
   /** Why the latest failed replies failed, by the owner message's id. */
   readonly #failures = new Map<string, NovaError>();
   /** The owner messages being answered now, with an id or not. */
@@ -233,6 +240,7 @@ export class ChatService {
       viewer: viewerOf(scope, author),
       ...(input.machine ? { machine: input.machine } : {}),
       ...(input.seat ? { override: input.seat } : {}),
+      kept: true,
     });
     // The pick's reason already names every seat it skipped and why (only seats this caller can see); errors carry no free-form details.
     if (!pick.chosen) return err(new NovaUnavailableError(pick.reason));
@@ -290,8 +298,9 @@ export class ChatService {
    * What became of the reply to each owner message in `messages` that has none,
    * by message id. `before`: sendsRunning() as it was before the list was read.
    * Why a reply failed is told to whoever sent the message, and to the owner.
+   * `deleted`: the messages whose reply was deleted (ChatStore.repliesDeleted).
    */
-  replyStates(messages: readonly ChatMessageRecord[], before: ReadonlySet<string>, reader: { kind: string; id: string }): Map<string, ReplyState> {
+  replyStates(messages: readonly ChatMessageRecord[], before: ReadonlySet<string>, reader: { kind: string; id: string }, deleted: ReadonlySet<string> = new Set()): Map<string, ReplyState> {
     const answered = new Set<string>();
     let last: string | undefined;
     for (const m of messages) {
@@ -304,12 +313,17 @@ export class ChatService {
     for (const m of messages) {
       if (m.role !== "owner" || answered.has(m.id)) continue;
       const author = m.provenance.author;
+      const own = reader.kind === author.kind && reader.id === author.id;
       const key = m.sendId !== undefined ? sendKey(m.sessionId, author, m.sendId) : undefined;
       if (before.has(m.id) || this.#answering.has(m.id) || (key !== undefined && (before.has(key) || this.#turns.has(key)))) {
-        out.set(m.id, { state: "running" });
+        out.set(m.id, { state: "running", ...(own && this.#running.get(m.id)?.abandoned ? { unheard: true } : {}) });
         continue;
       }
-      const error = reader.kind === "owner" || (reader.kind === author.kind && reader.id === author.id) ? this.#failures.get(m.id) : undefined;
+      if (deleted.has(m.id)) {
+        out.set(m.id, { state: "deleted" });
+        continue;
+      }
+      const error = reader.kind === "owner" || own ? this.#failures.get(m.id) : undefined;
       out.set(m.id, { state: "none", ...(error ? { error } : {}) });
     }
     return out;
@@ -426,6 +440,7 @@ export class ChatService {
     const owner = await this.#o.store.append(session, { role: "owner", text, author, sendId });
     if (!owner.ok) return owner;
     const turn = new Turn(text, owner.value.id, grace);
+    this.#running.set(owner.value.id, turn);
     const reply = this.#reply(session, owner.value, history.value, viewer, turn.signal, () => this.#endAbandoned(session, author, sendKey(session.id, author, sendId)));
     const remember = (e: ChatEvent) => {
       if (e.type !== "error") return;
@@ -443,7 +458,10 @@ export class ChatService {
           }
         })(),
       )
-      .finally(ended);
+      .finally(() => {
+        this.#running.delete(owner.value.id);
+        ended();
+      });
     return ok(turn);
   }
 
@@ -483,12 +501,15 @@ export class ChatService {
     for (let attempt = 0; attempt <= seats.list().length; attempt++) {
       const seat = seats.get(session.seatId);
       if (!seat) {
-        yield await fail(new NovaUnavailableError(`This session's seat "${session.seatId}" was no longer registered when this was sent, so nothing answered. Your message is saved.`));
+        yield await fail(new NovaUnavailableError(`This session's seat${viewer.owner ? ` "${session.seatId}"` : ""} was no longer registered when this was sent, so nothing answered. Your message is saved.`));
         return;
       }
       state.seatId = seat.id;
       // What the poster may read about this seat: its own name, or a neutral one when the poster cannot see it.
       const shown = this.#shown(viewer, seat);
+      const hidden = !this.#sees(viewer, seat.id);
+      // Its provider's own words may name it, its model or its service.
+      const said = (e: NovaError) => (hidden ? new NovaUnavailableError("This session's seat could not answer. Your message is saved.") : e);
 
       // Privacy, sticky: a namespace set local-only after the session was made marks it now.
       if (!session.localOnly && seats.isLocalOnly(session.namespace)) {
@@ -544,13 +565,13 @@ export class ChatService {
       if (placement === "local-only") {
         const ms = await provider.models();
         if (!ms.ok) {
-          yield await fail(ms.error);
+          yield await fail(said(ms.error));
           return;
         }
         localModels = new Set(ms.value.filter((m) => m.local === true).map((m) => m.id));
         if (!localModels.has(model)) {
           yield await fail(
-            new NovaPermissionDeniedError(`${shown.label}'s model ${model} was not one its provider reported as local, and this work could only go to a local model, so nothing was sent. Your message is saved.`, { reason: "permission" }),
+            new NovaPermissionDeniedError(`${shown.label}'s model${hidden ? "" : ` ${model}`} was not one its provider reported as local, and this work could only go to a local model, so nothing was sent. Your message is saved.`, { reason: "permission" }),
           );
           return;
         }
@@ -605,7 +626,7 @@ export class ChatService {
           yield moved.value.event;
           continue;
         }
-        yield await fail(stream.error);
+        yield await fail(said(stream.error));
         return;
       }
       let text = "";
@@ -626,7 +647,7 @@ export class ChatService {
             yield await fail(moved.ok ? this.#limitedError(shown, "hit its usage limit part-way through this reply, which was not saved; the session then moved to another seat", moved.value.session) : moved.error);
             return;
           }
-          yield await fail(e.error);
+          yield await fail(said(e.error));
           return;
         } else {
           if (localModels !== undefined && !localModels.has(e.usage.model)) {
@@ -703,7 +724,7 @@ export class ChatService {
 
   /** The pick for a seat to take over this session: its own task kind and machine limit, the viewer's view, local seats only for a localOnly session. */
   #movePick(session: ChatSession, viewer: SeatViewer): PickRequest {
-    return { task: { kind: session.task, pace: "interactive" }, namespace: session.namespace, viewer, localOnly: session.localOnly, ...(session.pinnedMachine ? { machine: session.pinnedMachine } : {}) };
+    return { task: { kind: session.task, pace: "interactive" }, namespace: session.namespace, viewer, localOnly: session.localOnly, kept: true, ...(session.pinnedMachine ? { machine: session.pinnedMachine } : {}) };
   }
 
   #now(): Date {

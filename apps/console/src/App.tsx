@@ -12,8 +12,8 @@ import { cleanToken } from "./auth.ts";
 import type { TokenStore } from "./auth.ts";
 import { ChatSessions } from "./chat-sessions.ts";
 import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
-import { newSendId, SIGNED_OUT } from "./send.ts";
-import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups } from "./view.ts";
+import { busyCause, newSendId, SIGNED_OUT } from "./send.ts";
+import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups, withBusy } from "./view.ts";
 import type { Health, Pick, Seat, Session } from "./wire.ts";
 
 /** Only Chat exists so far. More destinations arrive with their screens (at most five). */
@@ -428,10 +428,15 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
     auth.signOut();
   };
 
-  const groups = useMemo(() => sessionGroups(hub.sessions ?? [], hub.seats, { live: session.live, offline }), [hub.sessions, hub.seats, session.live, offline]);
+  const seats = useMemo(() => withBusy(hub.seats, hub.sessions ?? [], session.live), [hub.seats, hub.sessions, session.live]);
+  // A Send kept back because its seat was busy: not any more.
+  useEffect(() => {
+    for (const s of seats) if (!s.busy) clearNotSent(busyCause(s.id));
+  }, [seats]);
+  const groups = useMemo(() => sessionGroups(hub.sessions ?? [], seats, { live: session.live, offline }), [hub.sessions, seats, session.live, offline]);
   const loadingList = hub.sessions === null && hub.problem === null;
   const footer = auth.signedIn ? hubFooter(hub) : { status: "idle" as Status, words: "Hub · not signed in" };
-  const seatOf = (s: Session | null) => (s && s.seatId !== undefined ? hub.seats.find((x) => x.id === s.seatId) : undefined);
+  const seatOf = (s: Session | null) => (s && s.seatId !== undefined ? seats.find((x) => x.id === s.seatId) : undefined);
   // Known only once the hub answered: the seats it shows this device, none with a model connected.
   const noSeatConnected = hub.sessions !== null && hub.problem === null && !anySeatConnected(hub.seats);
   const open = (id: string) => go({ name: "session", id });
@@ -461,7 +466,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         namespaceError={create.fieldErrors.namespace}
         projectError={create.fieldErrors.project}
         pick={create.pick}
-        seats={hub.seats}
+        seats={seats}
         seatChoice={create.seatChoice}
         onSeatChoice={create.setSeatChoice}
         seatPick={create.seatPick}
@@ -470,6 +475,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         submitting={create.submitting}
         noSeatConnected={noSeatConnected}
         onSubmit={async () => {
+          if (create.submitting) return;
           const s = await create.submit();
           if (s) add(s);
           void refresh();
@@ -484,7 +490,7 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
       <ChatView
         session={openSession}
         seat={seatOf(openSession)}
-        seats={hub.seats}
+        seats={seats}
         conversation={session.conv}
         loading={session.loading || seeking}
         loadProblem={session.loadProblem ?? (openSession === null ? (hub.problem ?? notFound) : null)}
@@ -507,7 +513,8 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
       <SeatView
         session={openSession}
         seat={seatOf(openSession)}
-        seats={hub.seats}
+        seats={seats}
+        hubOffline={offline}
         pickNow={pickNow.pick}
         pickProblem={openSession ? pickNow.problem : (hub.problem ?? notFound)}
         loading={seeking}

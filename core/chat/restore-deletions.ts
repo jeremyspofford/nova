@@ -6,7 +6,8 @@
 // restored chat tree goes live, for every such line in newer knowledge (the
 // .journal/ of every newer snapshot, then the chat folder being replaced, if
 // it is still there):
-//   - the message's file is removed from the restored tree, and
+//   - the message's file is removed from the restored tree (a reply's leaves
+//     the store's mark that the message it answered had one), and
 //   - the line itself is carried into the restored journal (ids only, as it
 //     was), so the deletion is in the next backup too, and a later restore
 //     of this same older snapshot still knows it.
@@ -14,10 +15,12 @@
 // without following links (lstat, O_NOFOLLOW): the newer folder is the
 // owner's and may hold anything.
 
-import { lstat, rm } from "node:fs/promises";
+import { lstat, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { JournalEntry } from "@nova/contracts/schemas/journal-entry";
 import { carryJournalLines, readJournalEntries, scanJournal, type JournalValidator } from "../memory/journal.ts";
+import { parseMessage } from "./message-file.ts";
+import { markReplyDeleted } from "./store.ts";
 
 /** What under the chat root holds its deletion records, relative to it. */
 export const CHAT_DELETION_PATHS = [".journal"] as const;
@@ -53,6 +56,8 @@ async function carryFrom(newerRoot: string, stagedRoot: string, validateJournal:
     const file = join(dir, `${d.messageId}.md`);
     const st = await lstat(file).catch(() => undefined);
     if (st && !st.isDirectory()) {
+      const m = st.isFile() ? parseMessage(await readFile(file, "utf8").catch(() => ""), file) : undefined;
+      if (m?.ok) await markReplyDeleted(dir, m.message).catch(() => {}); // what matters is that it goes
       await rm(file, { force: true });
       dropped++;
     }
