@@ -30,10 +30,11 @@ export type SeatOffer = {
     until?: never;
     problem: "cli-missing" | "not-signed-in" | "cli-failed" | "unsupported-agent" | "cli-unsupported" | "cli-unsafe";
 };
-/** novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. instance: an id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted. */
+/** novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. */
 export interface SeatPollRequest {
     offers: SeatOffer[];
     running: TurnId[];
+    /** An id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted. */
     instance?: string;
 }
 /** What the hub asks of novad. start-turn: run one turn of the seat in the project, with the prompt on the CLI's standard input. A start is sent again until novad lists the turn as running or sends an event for it; novad ignores a turn id it has seen. stop-turn: stop that turn if it runs. */
@@ -193,7 +194,7 @@ export declare const seatDriveSchema: {
         };
         readonly SeatPollRequest: {
             readonly title: "SeatPollRequest";
-            readonly description: "novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. instance: an id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted.";
+            readonly description: "novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now.";
             readonly type: "object";
             readonly additionalProperties: false;
             readonly required: readonly ["offers", "running"];
@@ -213,6 +214,7 @@ export declare const seatDriveSchema: {
                     };
                 };
                 readonly instance: {
+                    readonly description: "An id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted.";
                     readonly type: "string";
                     readonly minLength: 16;
                     readonly maxLength: 64;

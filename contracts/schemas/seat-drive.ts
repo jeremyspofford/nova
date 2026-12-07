@@ -36,10 +36,11 @@ export type SeatOffer = {
   problem: "cli-missing" | "not-signed-in" | "cli-failed" | "unsupported-agent" | "cli-unsupported" | "cli-unsafe";
 };
 
-/** novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. instance: an id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted. */
+/** novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. */
 export interface SeatPollRequest {
   offers: SeatOffer[];
   running: TurnId[];
+  /** An id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted. */
   instance?: string;
 }
 
@@ -230,7 +231,7 @@ export const seatDriveSchema = {
     },
     "SeatPollRequest": {
       "title": "SeatPollRequest",
-      "description": "novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now. instance: an id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted.",
+      "description": "novad's poll (POST /api/device/seats/poll, signed): the seats it offers and the turns it is running now.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -253,6 +254,7 @@ export const seatDriveSchema = {
           }
         },
         "instance": {
+          "description": "An id novad makes when it starts. A new one tells the hub novad was restarted: the turns of the one before are gone, with any event it had not posted.",
           "type": "string",
           "minLength": 16,
           "maxLength": 64,

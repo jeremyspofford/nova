@@ -629,8 +629,8 @@ export function seatOptions(p: { pick: Pick | null; seats: readonly Seat[]; seat
     value: "",
     label: "Let Nova pick",
     // The picker's reason names the seat it chose ("Qwen (local) on dell: ..."); only a reason that doesn't is prefixed.
-    detail: p.pick ? localTimes(p.pick.seatId && !p.pick.reason.startsWith(named(p.pick.seatId)) ? `${named(p.pick.seatId)}. ${p.pick.reason}` : p.pick.reason, now) : "Type a namespace to see which seat Nova would pick and why.",
-    ...(p.pick && !p.pick.seatId ? { unavailable: true } : {}),
+    detail: p.offline ? "Nova says which seat, and why, once the hub answers." : p.pick ? localTimes(p.pick.seatId && !p.pick.reason.startsWith(named(p.pick.seatId)) ? `${named(p.pick.seatId)}. ${p.pick.reason}` : p.pick.reason, now) : "Type a namespace to see which seat Nova would pick and why.",
+    ...(p.pick && !p.pick.seatId && !p.offline ? { unavailable: true } : {}),
   };
   return [
     auto,
@@ -638,7 +638,7 @@ export function seatOptions(p: { pick: Pick | null; seats: readonly Seat[]; seat
       const considered = p.pick?.considered.find((c) => c.seatId === s.id);
       const refused = p.seatChoice === s.id && p.seatPick?.override?.honoured === false ? localTimes(p.seatPick.override.reason, now) : undefined;
       const skipped = considered?.verdict === "skipped" ? skippedWords(considered.reason, now) : undefined;
-      const why = refused ?? skipped;
+      const why = p.offline ? undefined : (refused ?? skipped);
       return {
         value: s.id,
         label: `${s.label} on ${s.machine}`,
@@ -659,7 +659,11 @@ export function NewSessionView(p: NewSessionViewProps) {
   const shown = choosing ? p.seatPick : p.pick;
   const chosen = shown?.seatId ? seatOf(shown.seatId) : undefined;
   let facts: Fact[];
-  if (choosing) {
+  if (offline) {
+    // Why the hub picked a seat ("it is free to take this") was about then.
+    const seat = choosing ? seatOf(p.seatChoice) : undefined;
+    facts = [...(seat ? [{ label: "You chose", value: `${seat.label} on ${seat.machine}` }] : []), { label: "Now", value: seatState(undefined, undefined, true).words }];
+  } else if (choosing) {
     const seat = seatOf(p.seatChoice);
     facts = !p.seatPick
       ? [{ label: "Asking the hub", value: `Checking whether ${seat?.label ?? p.seatChoice} can take this session.` }]
@@ -667,7 +671,7 @@ export function NewSessionView(p: NewSessionViewProps) {
         ? [
             { label: "You chose", value: chosen ? `${chosen.label} on ${chosen.machine}` : labelOf(p.seatChoice) },
             { label: "Why", value: localTimes(p.seatPick.reason) },
-            ...(chosen ? [{ label: "Now", value: seatState(chosen, undefined, offline).words }] : []),
+            ...(chosen ? [{ label: "Now", value: seatState(chosen).words }] : []),
           ]
         : [
             { label: "Can't start on this seat", value: localTimes(p.seatPick.override?.reason ?? p.seatPick.reason) },
@@ -678,7 +682,7 @@ export function NewSessionView(p: NewSessionViewProps) {
       ? [
           { label: "Nova would pick", value: chosen ? `${chosen.label} on ${chosen.machine}` : p.pick.seatId ? labelOf(p.pick.seatId) : "No seat can take it" },
           { label: "Why", value: localTimes(p.pick.reason) },
-          ...(chosen ? [{ label: "Now", value: seatState(chosen, undefined, offline).words }] : []),
+          ...(chosen ? [{ label: "Now", value: seatState(chosen).words }] : []),
         ]
       : [{ label: "Nova would pick", value: "Type a namespace to see which seat and why." }];
   }

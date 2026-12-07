@@ -222,6 +222,19 @@ describe("3: while the hub is down, the seat's condition is not known", () => {
   });
 });
 
+describe("3: Start a session, opened before the hub went down", () => {
+  it("no longer says why the hub would pick a seat", async () => {
+    await open("#new");
+    await act(async () => new Promise((r) => setTimeout(r, 250)));
+    await ticks();
+    expect(page()).toContain(PICK.reason);
+    down = true;
+    await refresh();
+    expect(page()).toContain("Unknown: the hub is not answering");
+    expect(page()).not.toContain(PICK.reason);
+  });
+});
+
 describe("4: a reply the owner deleted", () => {
   const reply: ChatMessage = { ...ownerMessage, id: "m-r", role: "agent", text: "An answer", inReplyTo: ownerMessage.id, createdAt: "2026-12-06T05:22:00.000Z" };
   it("its message says the reply was deleted: at once, and as the hub's list says it", async () => {
