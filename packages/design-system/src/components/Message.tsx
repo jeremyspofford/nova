@@ -95,6 +95,8 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
   );
 }
 
+const MAX_SAID = 3000;
+
 export function Message({ from, time, dateTime, children, panel, note, onDelete, busy = false, elsewhere = false }: MessageProps) {
   const bodyId = useId();
   const body = useRef<HTMLDivElement>(null);
@@ -107,7 +109,9 @@ export function Message({ from, time, dateTime, children, panel, note, onDelete,
     if (!whole || !body.current) return;
     const copy = body.current.cloneNode(true) as HTMLElement;
     for (const b of copy.querySelectorAll("button")) b.remove();
-    setSaid(`${copy.textContent} ${note ?? ""}`);
+    const text = copy.textContent;
+    // A very long one is begun; the rest is in the message.
+    setSaid(`${text.length > MAX_SAID ? `${text.slice(0, MAX_SAID)}…` : text} ${note ?? ""}`);
     const t = setTimeout(() => setSaid(""), 5000);
     return () => clearTimeout(t);
   }, [whole]);

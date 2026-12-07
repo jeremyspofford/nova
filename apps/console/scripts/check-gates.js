@@ -74,17 +74,28 @@
 //    question, or the button that goes to it. A stop, pause or resume that
 //    failed, or may have, is said in the header without scrolling, and leads
 //    to why. Simulated with page.route.
-// opts.only: the gate numbers to run (e.g. [4, 5]); 1-7 (the chat's) when left out.
+// 12. Formatted replies (the list simulated with page.route), at 320x640,
+//    390x844, 667x375 and 1440x900, light and dark: a hostile reply (HTML,
+//    script links, images) and one with wide code and a wide table. Nothing is
+//    asked of any other address, no element of its own making appears, the
+//    page never scrolls sideways (the code and the table do, inside
+//    themselves), text contrast >= 4.5:1.
+// 13. Stop (the hub's stream simulated in the page): a double click on Send
+//    sends once and stops nothing; Stop is whole, at least 44px on phones, and
+//    Send does not move when it comes or goes; with 1500 messages and a long
+//    reply streaming in, typing and pressing Stop INP <= 200ms; pressed twice
+//    it asks the hub once, and the draft stays.
+// opts.only: the gate numbers to run (e.g. [4, 5]); the chat's (1-7, 12, 13) when left out.
 // opts.base: the console's address, when it is not the dev server's.
 async (page, opts = {}) => {
-  const only = opts.only ?? [1, 2, 3, 4, 5, 6, 7];
+  const only = opts.only ?? [1, 2, 3, 4, 5, 6, 7, 12, 13];
   const run = (n) => only.includes(n);
   const base = opts.base ?? "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
   const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
   if (!token) throw new Error("sign in on the console in this tab first");
   const get = (u) => page.evaluate(async ([u, t]) => (await fetch(u, { headers: { authorization: `Bearer ${t}` } })).json(), [u, token]);
-  const chat = only.some((n) => n <= 7);
+  const chat = only.some((n) => n <= 7 || n >= 12);
   const sessions = !chat ? [] : (await get(`${base}api/sessions`)).sessions;
   if (chat && sessions.length < 2) throw new Error("start at least two sessions first");
   const counts = [];
@@ -93,7 +104,7 @@ async (page, opts = {}) => {
   const other = sessions.find((s) => s.id !== withMessages.id);
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
   const initial = new Set(!chat ? [] : (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [], activity: [], activityFailures: 0 };
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [], replies: [], stop: [], activity: [], activityFailures: 0 };
   const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375], [568, 320]];
 
   const views = !chat ? {} : { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
@@ -780,6 +791,139 @@ async (page, opts = {}) => {
     });
     await page.unrouteAll({ behavior: "ignoreErrors" });
     result.newSession.push(`${after === before && n.inside && n.inView ? "ok  " : "FAIL"} ${w}x${h}: the form has ${after}px (${before}px without the notice), notice ${n.height}px, ${n.inside ? "inside the scroll region" : "OUTSIDE the scroll region"}, ${n.inView ? "in view" : "NOT IN VIEW"}`);
+  }
+
+  // ---- 12. Formatted replies.
+  const message = (i, role, text, extra = {}) => ({ id: `msg-gate-${i}`, sessionId: withMessages.id, role, text, createdAt: new Date(Date.now() - 3600000 + i * 1000).toISOString(), ...extra });
+  const HOSTILE = [
+    "# Title <img src=https://gate-evil.test/1.png onerror=\"document.title='broken'\">",
+    "<script>document.title='broken'</script><iframe src=https://gate-evil.test/2></iframe><style>@import 'https://gate-evil.test/3'</style>",
+    "![a](https://gate-evil.test/4.png) [![b](https://gate-evil.test/5.svg)](https://gate-evil.test/6) ![c][d] [e](javascript:document.title='broken') https://gate-evil.test/7",
+    "[d]: https://gate-evil.test/8.png",
+    `A ${"longword".repeat(80)}`,
+  ].join("\n\n");
+  const WIDE = `## A plan\n\nFirst **this**, then \`that\`:\n\n1. one\n2. two\n\n\`\`\`sh\n${"restic backup --tag nova ".repeat(12)}\n\`\`\`\n\n|${" Column heading |".repeat(9)}\n|${"--|".repeat(9)}\n|${" a value |".repeat(9)}\n\n> Quoted, with a [link](https://example.com/).`;
+  for (const [w, h] of run(12) ? [[320, 640], [390, 844], [667, 375], [1440, 900]] : []) {
+    for (const theme of ["light", "dark"]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      const list = [message(1, "owner", "**Show** me"), message(2, "agent", HOSTILE, { inReplyTo: "msg-gate-1" }), message(3, "owner", "And the plan?"), message(4, "agent", WIDE, { inReplyTo: "msg-gate-3" })];
+      await page.route("**/api/sessions/*/messages", (r) => (r.request().method() === "GET" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ messages: list }) }) : r.continue()));
+      const asked = [];
+      const watch = (r) => new URL(r.url()).origin !== new URL(base).origin && !r.url().startsWith("data:") && asked.push(r.url());
+      page.on("request", watch);
+      await page.goto(base + views.chat);
+      await page.reload();
+      await page.waitForTimeout(1200);
+      const c = await lowestContrast();
+      const r = await page.evaluate(() => {
+        const l = document.querySelector(".nova-message-list");
+        const inner = [...document.querySelectorAll(".nova-reply-code pre, .nova-reply-table")];
+        return {
+          sideways: document.documentElement.scrollWidth - innerWidth + (l.scrollWidth - l.clientWidth),
+          wide: inner.filter((e) => e.scrollWidth > e.clientWidth).length,
+          past: inner.some((e) => e.getBoundingClientRect().right > innerWidth),
+          odd: l.querySelectorAll("img, script, iframe, style, object, embed, a:not([href^='http']), .nova-reply svg").length,
+          strong: l.querySelectorAll(".nova-reply strong").length,
+          title: document.title,
+        };
+      });
+      page.off("request", watch);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      const ok = r.sideways <= 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5;
+      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}")`);
+    }
+  }
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+
+  // ---- 13. Stop.
+  if (run(13)) {
+    const s13 = await page.context().newPage();
+    await s13.addInitScript(
+      ([token, sid]) => {
+        sessionStorage.setItem("nova-hub-token", token);
+        const real = window.fetch.bind(window);
+        const g = (window.__gate = { posts: 0, stops: 0, events: {} });
+        new PerformanceObserver((l) => {
+          for (const e of l.getEntries()) if (e.interactionId) g.events[e.interactionId] = Math.max(g.events[e.interactionId] ?? 0, e.duration);
+        }).observe({ type: "event", buffered: true, durationThreshold: 16 });
+        const at = (i) => new Date(Date.now() - 7200000 + i * 1000).toISOString();
+        const list = [];
+        for (let i = 0; i < 750; i++) {
+          list.push({ id: `o${i}`, sessionId: sid, role: "owner", text: `Question ${i}`, createdAt: at(2 * i) });
+          list.push({ id: `a${i}`, sessionId: sid, role: "agent", inReplyTo: `o${i}`, text: `Answer **${i}**\n\n- one\n- two\n\n| a | b |\n|--|--|\n| 1 | 2 |`, createdAt: at(2 * i + 1) });
+        }
+        const json = (b) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+        const piece = "Some **words** and `code` in a sentence of the reply.\n\n- one thing\n- another\n\n```sh\nrestic backup\n```\n\n";
+        window.fetch = async (url, init = {}) => {
+          const path = String(url);
+          if (/\/api\/seats/.test(path)) {
+            const b = await (await real(url, init)).json();
+            return json({ ...b, seats: b.seats.map((x) => ({ ...x, connected: true, availability: { state: "available" } })) });
+          }
+          if (/\/stop$/.test(path)) {
+            g.stops++;
+            await new Promise((r) => setTimeout(r, 300));
+            g.end();
+            return json({ state: "stopped" });
+          }
+          if (!/\/messages$/.test(path)) return real(url, init);
+          if ((init.method ?? "GET") === "GET") return json({ messages: list });
+          g.posts++;
+          const own = { id: `sent${g.posts}`, sessionId: sid, role: "owner", text: JSON.parse(init.body).text, sendId: JSON.parse(init.body).sendId, createdAt: new Date().toISOString() };
+          list.push(own);
+          const enc = new TextEncoder();
+          return new Response(
+            new ReadableStream({
+              start(c) {
+                const say = (e, d) => c.enqueue(enc.encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`));
+                say("owner-message", { message: own });
+                let n = 0;
+                const timer = setInterval(() => {
+                  // First a lot at once (a reply already long), then as a fast model writes.
+                  say("text", { text: n++ === 0 ? piece.repeat(500) : piece.slice((n * 8) % piece.length, ((n * 8) % piece.length) + 8) });
+                }, 10);
+                g.end = () => {
+                  clearInterval(timer);
+                  own.reply = { state: "stopped" };
+                  say("error", { error: { code: "unavailable", message: "Stopped.", retryable: true }, stopped: true });
+                  c.close();
+                };
+              },
+            }),
+            { status: 200 },
+          );
+        };
+      },
+      [token, withMessages.id],
+    );
+    for (const [w, h] of [[390, 844], [320, 640], [667, 375], [1440, 900]]) {
+      await s13.setViewportSize({ width: w, height: h });
+      await s13.goto("about:blank");
+      await s13.goto(base + views.chat);
+      await s13.locator(".nova-message").nth(1499).waitFor();
+      await s13.waitForTimeout(800);
+      const box = (name) => s13.getByRole("button", { name }).boundingBox();
+      await s13.fill("textarea[name=message]", "Go on");
+      const before = await box("Send");
+      await s13.getByRole("button", { name: "Send" }).dblclick();
+      await s13.waitForTimeout(1500);
+      const during = await box("Send");
+      const stop = await box("Stop the reply");
+      const early = await s13.evaluate(() => ({ posts: window.__gate.posts, stops: window.__gate.stops }));
+      await s13.evaluate(() => (window.__gate.events = {}));
+      await s13.click("textarea[name=message]");
+      await s13.keyboard.type("my next message", { delay: 60 });
+      await s13.getByRole("button", { name: "Stop the reply" }).dblclick();
+      await s13.waitForTimeout(1500);
+      const r = await s13.evaluate(() => ({ stops: window.__gate.stops, inp: Math.max(0, ...Object.values(window.__gate.events)), draft: document.querySelector("textarea[name=message]").value, said: document.body.innerText.includes("Stopped · not saved, gone on reload"), left: document.querySelectorAll('button[aria-label^="Stop"]').length }));
+      const after = await box("Send");
+      const still = [during, after].every((b) => b && b.x === before.x && b.y === before.y);
+      const whole = stop && stop.x >= 0 && stop.x + stop.width <= before.x && stop.y + stop.height <= h && (w > 700 || (stop.width >= 44 && stop.height >= 44));
+      const ok = early.posts === 1 && early.stops === 0 && r.stops === 1 && still && whole && r.inp <= 200 && r.draft === "my next message" && r.said && r.left === 0;
+      result.stop.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}: ${early.posts} sent and ${early.stops} stopped by a double click on Send, Send ${still ? "stays" : "MOVES"}, Stop ${stop ? `${Math.round(stop.width)}x${Math.round(stop.height)}${whole ? "" : " NOT WHOLE"}` : "MISSING"}, ${r.stops} stop asked by a double click, INP ${Math.round(r.inp)}ms, draft "${r.draft}", ${r.said ? "said" : "NOT SAID"}`);
+    }
+    await s13.close();
   }
 
   if (!run(2)) {
