@@ -963,8 +963,10 @@ html:has(.nova-shell), html:has(.nova-shell) body { overflow: hidden; overscroll
    height (390x500): the frame gives the content more room. The tab bar is
    compact (icon beside label, still a 44px target), the back link sits in
    the header's row, the header's meta stays on one line, a notice keeps its
-   action on the same row, and the composer's bottom padding is smaller. */
-@media (max-width: 760px) and (max-height: 520px) {
+   action on the same row, and the composer's bottom padding is smaller. A
+   modern phone on its side is wider than the phone layout (852x393): it is
+   known by its height and the finger. */
+@media (max-width: 760px) and (max-height: 520px), (pointer: coarse) and (max-height: 520px) {
   .nova-tabbar { height: calc(var(--nova-size-control) + env(safe-area-inset-bottom, 0px)); }
   .nova-tab { flex-direction: row; gap: var(--nova-space-1-5); }
   /* Icon and label side by side: the badge goes after the label. */
@@ -984,6 +986,14 @@ html:has(.nova-shell), html:has(.nova-shell) body { overflow: hidden; overscroll
   .nova-composer { padding-bottom: var(--nova-space-1); }
   .nova-composer-feedback, .nova-composer-hint { margin-top: var(--nova-space-1); }
   .nova-composer-field { padding-top: var(--nova-space-1-5); padding-bottom: var(--nova-space-1-5); min-height: calc(var(--nova-size-control) + 2 * var(--nova-space-1-5) + 2px); }
+  /* With the keyboard up as well, some 165px are left: the header's title and the whole field stay,
+     the quiet lines and the app's own notice wait until it closes. */
+  [data-nova-keyboard] .nova-state { padding-top: 0; padding-bottom: 0; }
+  [data-nova-keyboard] .nova-header-meta, [data-nova-keyboard] .nova-composer-hint, [data-nova-keyboard] .nova-main > .nova-notice { display: none; }
+}
+/* On a wide one the back link is not shown: the header keeps the page's side margins. */
+@media (min-width: 761px) and (pointer: coarse) and (max-height: 520px) {
+  .nova-header { padding-left: var(--nova-space-6); padding-right: var(--nova-space-6); }
 }
 /* iOS zooms the page into a field whose text is under 16px, also on a phone on its side. */
 @media (pointer: coarse) {

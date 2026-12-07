@@ -42,6 +42,11 @@ The built console can be installed (`pwa.ts`, the interim phone app, spec 15 ite
 - **Updates**: each build is a new worker; it checks every file's hash, takes over
   and deletes the old copy. The app looks at each opening, each time it comes to
   the front and hourly, then offers "Reload" (`src/app-update.ts`).
+- **If the worker ever goes wrong**: `npm run build -w @nova/console -- --mode remove-worker`,
+  and start the hub again. Each phone that then opens Nova (close it fully and open
+  it twice) drops its copy and loads from the hub; the next ordinary build brings
+  the worker back. A hub started without a built console is not that switch: it
+  answers 401 for `/sw.js`, so phones keep the app they have until one is built.
 - **Icons**: `public/icons/`, the owner's artwork (`packages/design-system/scripts/app-icons.py`).
 - **Away from the hub's machine nobody can sign in yet.** The only sign-in is the
   dev token, which the hub takes only from its own machine and never through a

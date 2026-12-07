@@ -14,6 +14,8 @@ it installs as an app (manifest, icons, service worker, phone layout). Details:
   hub's own machine, by design; nothing else exists. Until then the phone shows
   "You can't sign in from here yet".
 - Not tried: a real iPhone, a real tailnet.
+- Review 1 of #39: with the keyboard up, pressing Send moved it from under the finger (`phone.ts`: only the
+  visible window moves the shell, never the focus); landscape with the keyboard; a way to remove the worker.
 
 ## Merged milestone: the LLM gateway (#35 MERGED c2c59d7, issue #14)
 

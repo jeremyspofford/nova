@@ -59,15 +59,23 @@ export function serviceWorker(source: string, shell: Record<string, string>): st
   return source.replace("self.__SHELL__", () => list).replace("self.__VERSION__", () => JSON.stringify(version));
 }
 
+/** `vite build --mode remove-worker`: a worker that removes itself and its copy from every phone (service-worker-remove.js). */
+const REMOVE = "remove-worker";
+
 export function installable(): Plugin {
+  let remove = false;
   return {
     name: "nova-installable",
     apply: "build",
+    configResolved: (config) => {
+      remove = config.mode === REMOVE;
+    },
     transformIndexHtml: () => HEAD,
     writeBundle(options) {
       const dist = options.dir!;
       writeFileSync(join(dist, "manifest.webmanifest"), `${JSON.stringify(MANIFEST, null, 2)}\n`);
-      writeFileSync(join(dist, "sw.js"), serviceWorker(readFileSync(join(import.meta.dirname, "service-worker.js"), "utf8"), shellOf(dist)));
+      const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
+      writeFileSync(join(dist, "sw.js"), remove ? source("service-worker-remove.js") : serviceWorker(source("service-worker.js"), shellOf(dist)));
     },
   };
 }

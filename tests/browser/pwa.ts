@@ -8,6 +8,7 @@
 //     mcr.microsoft.com/playwright:v1.65.0-noble npx -y playwright@1.65.0 run-server --port 39310 --host 0.0.0.0
 //   PLAYWRIGHT=<folder with node_modules/playwright-core 1.65.0> node tests/browser/pwa.ts
 //
+// --shots takes the screenshots too; --landscape only those of a phone on its side.
 // The replies in the screenshots are a local model's (Ollama, gemma4). What is
 // emulated: the phone. The installed window is an iPhone 15 Pro's (393x852)
 // less its status bar (59), drawn 393x793; the home indicator's inset is
@@ -19,12 +20,15 @@ import dns from "node:dns";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ok as ok_ } from "@nova/contracts/errors/result";
+import type { ChatStreamEvent, LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { ReferenceOpenAiClient } from "../contract/llm-provider/reference-client.ts";
 
 const repo = join(import.meta.dirname, "../..");
-const shots = join(repo, "apps/console/screenshots");
+/** Where screenshots go. */
+const out = process.env["SHOTS"] ?? join(repo, "apps/console/screenshots");
 // The browsers' names are looked up here (exposeNetwork); nova.localhost is this machine too.
 const { lookup } = dns.promises;
 dns.promises.lookup = ((name: string, options: Any) => lookup(name === "nova.localhost" ? "127.0.0.1" : name, options)) as typeof lookup;
@@ -44,15 +48,33 @@ let hub: Hub | undefined;
 /** A build of the console; `mark` makes one that differs. */
 function useBuild(mark?: string): void {
   rmSync(dist, { recursive: true, force: true });
-  cpSync(join(repo, "apps/console/dist"), dist, { recursive: true });
+  cpSync(process.env["DIST"] ?? join(repo, "apps/console/dist"), dist, { recursive: true });
   if (!mark) return;
   const index = join(dist, "index.html");
   writeFileSync(index, readFileSync(index, "utf8").replace("<title>", `<meta name="build" content="${mark}"><title>`));
   writeFileSync(join(dist, "sw.js"), serviceWorker(readFileSync(join(repo, "apps/console/service-worker.js"), "utf8"), shellOf(dist)));
 }
 
+const USAGE = { model: "gemma4:latest", inputTokens: 1, outputTokens: 1 };
+/** Whether the hub's seat is the real local model. */
+let real = false;
+
 async function startHub(): Promise<void> {
-  const local = new ReferenceOpenAiClient({ baseUrl: "http://127.0.0.1:11434", apiKey: "none", localModels: ["gemma4:latest"], fault: "skip-deployment-check" });
+  const ollama = new ReferenceOpenAiClient({ baseUrl: "http://127.0.0.1:11434", apiKey: "none", localModels: ["gemma4:latest"], fault: "skip-deployment-check" });
+  // The checks need a reply, not a model: these words, as a model would stream them. Screenshots get a real one's.
+  const scripted: LlmProviderPort = {
+    models: async () => ok_([{ id: "gemma4:latest", local: true }]),
+    complete: async () => ok_({ text: "Good morning to you too.", finishReason: "stop", usage: USAGE }),
+    stream: async () =>
+      ok_(
+        (async function* (): AsyncGenerator<ChatStreamEvent> {
+          for (const text of ["Good ", "morning ", "to you too."]) yield { type: "text", text };
+          yield { type: "done", finishReason: "stop", usage: USAGE };
+        })(),
+      ),
+    health: async () => ({ status: "healthy", checkedAt: new Date().toISOString() }),
+  };
+  const local = real ? ollama : scripted;
   hub = await buildHub(
     parseHubConfig(
       {
@@ -113,6 +135,7 @@ async function startChat(text: string): Promise<string> {
 
 async function checkEngine(name: string, browser: Any): Promise<void> {
   console.log(name, browser.version());
+  real = false;
   useBuild();
   await startHub();
   const id = await startChat("");
@@ -133,7 +156,7 @@ async function checkEngine(name: string, browser: Any): Promise<void> {
   await page.locator('.nova-message:not([data-from="owner"]):not([aria-busy="true"])').first().waitFor({ timeout: 120_000 });
   await page.waitForTimeout(500);
   await checkLayout(page, "chat");
-  ok("signed in, sent a message, a local model's reply streamed in; every screen fits the phone");
+  ok("signed in, sent a message, a reply streamed in; every screen fits the phone");
 
   const kept = await page.evaluate(async () => {
     const all: string[] = [];
@@ -193,9 +216,71 @@ async function checkEngine(name: string, browser: Any): Promise<void> {
     assert.deepEqual({ header: seen.header, composer: seen.composer, tabs: seen.tabs }, { header: 0, composer: 0, tabs: 0 });
     assert.ok(seen.list > 150, `conversation ${seen.list}px`);
   }
-  await t.evaluate(() => (document.activeElement as HTMLElement).blur());
+  // Real taps, with the keyboard up: pressing a button takes the focus from the field, and nothing may move under the finger.
+  let posts = 0;
+  t.on("request", (r: Any) => r.method() === "POST" && r.url().endsWith("/messages") && posts++);
+  await t.evaluate(() => {
+    Object.assign(window.visualViewport!, { offsetTop: 0 });
+    window.visualViewport!.dispatchEvent(new Event("scroll"));
+  });
+  await t.locator("textarea").pressSequentially("Say good evening in five words.");
+  await t.tap('button[aria-label="Send"]');
+  await t.locator(".nova-message", { hasText: "Say good evening" }).first().waitFor();
+  assert.equal(posts, 1);
+  await t.locator('.nova-message:not([data-from="owner"]):not([aria-busy="true"])').nth(1).waitFor({ timeout: 120_000 });
+  await t.locator("textarea").focus();
+  await t.getByRole("link", { name: "Sessions" }).first().tap();
+  await t.getByRole("heading", { name: "Sessions" }).waitFor();
+  await t.goto(`${BASE}#session/${id}`);
+  await t.evaluate(() => {
+    Object.assign(window.visualViewport!, { height: 793, offsetTop: 0 });
+    window.visualViewport!.dispatchEvent(new Event("resize"));
+  });
   await checkLayout(t, "keyboard closed again");
-  ok("keyboard (stand-in): header and field stay in what can be seen, and all is back when it closes");
+  ok("with the keyboard up (stand-in): one tap on Send sends once, and the way back works");
+
+  // A phone on its side with the keyboard up: what little is left holds the whole field, in an empty session and a long one.
+  const empty = await startChat("");
+  for (const [width, height, visible] of [[852, 393, 185], [667, 375, 165]] as const) {
+    await t.setViewportSize({ width, height });
+    for (const [what, sid] of [["empty", empty], ["messages", id]] as const) {
+      await t.goto(`${BASE}#session/${sid}`);
+      await t.locator(what === "empty" ? ".nova-state" : ".nova-message").first().waitFor();
+      for (const draft of ["", "One\nTwo\nThree\nFour\nFive\nSix"]) {
+        await t.fill("textarea", draft);
+        const seen = await t.evaluate(async (h: number) => {
+          Object.assign(window.visualViewport!, { width: innerWidth, height: h, offsetTop: 0 });
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+          const box = (q: string) => document.querySelector(q)!.getBoundingClientRect();
+          return { field: box(".nova-composer").bottom, send: box('button[aria-label="Send"]').bottom, header: box(".nova-header").top, room: box(".nova-message-list, .nova-state").height, touch: matchMedia("(pointer: coarse)").matches };
+        }, visible);
+        assert.ok(seen.touch && seen.header >= 0 && seen.field <= visible && seen.send <= visible && seen.room >= 25, `${width}x${height}, ${visible} visible, ${what}, draft ${draft.length}: ${JSON.stringify(seen)}`);
+      }
+      await t.fill("textarea", "");
+    }
+  }
+  ok("on its side with the keyboard up (stand-in): the whole message field shows");
+
+  // Last: the way out (service-worker-remove.js).
+  writeFileSync(join(dist, "sw.js"), readFileSync(join(repo, "apps/console/service-worker-remove.js")));
+  await stopHub();
+  await startHub();
+  const last = await context.newPage();
+  await last.goto(BASE);
+  await last.evaluate(async () => {
+    const r = await navigator.serviceWorker.getRegistration();
+    await r?.update().catch(() => {});
+    while ((await caches.keys()).length > 0) await new Promise((done) => setTimeout(done, 100));
+  });
+  for (const p of context.pages()) await p.close();
+  const fresh = await context.newPage();
+  await fresh.goto(BASE);
+  await fresh.locator("input[name=token]").waitFor();
+  await fresh.reload();
+  await fresh.locator("input[name=token]").waitFor();
+  assert.deepEqual(await fresh.evaluate(async () => [await caches.keys(), navigator.serviceWorker.controller === null]), [[], true]);
+  ok("the way out: a hub with the remove-worker build rids the browser of the worker and its copy, and Nova still opens");
 
   assert.deepEqual(errors, []);
   await context.close();
@@ -203,8 +288,38 @@ async function checkEngine(name: string, browser: Any): Promise<void> {
   await stopHub();
 }
 
+/** A phone on its side, as it is and with the keyboard up (only what can be seen then), in an empty session. */
+async function takeLandscape(browser: Any): Promise<void> {
+  useBuild();
+  await startHub();
+  const id = await startChat("");
+  for (const theme of THEMES) {
+    const context = await browser.newContext({ ...PHONE, viewport: { width: 852, height: 393 }, colorScheme: theme });
+    await context.addInitScript(() => {
+      const vv = Object.assign(new EventTarget(), { height: 393, width: 852, offsetTop: 0, offsetLeft: 0, scale: 1 });
+      Object.defineProperty(window, "visualViewport", { value: vv });
+    });
+    const page = await context.newPage();
+    await signIn(page);
+    await page.goto(`${BASE}#session/${id}`);
+    await page.locator(".nova-state").waitFor();
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: join(out, `installed-empty-webkit-landscape-${theme}.png`) });
+    await page.locator("textarea").focus();
+    await page.evaluate(() => {
+      Object.assign(window.visualViewport!, { height: 185 });
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(out, `installed-empty-keyboard-webkit-landscape-${theme}.png`), clip: { x: 0, y: 0, width: 852, height: 185 } });
+    await context.close();
+  }
+  await stopHub();
+}
+
 async function takeShots(engine: string, browser: Any): Promise<void> {
   useBuild();
+  real = true;
   await startHub();
   const id = await startChat("I'm away for a week from Friday. In two short plain sentences, what should I not forget at home?");
   for (const [device, options] of [["phone", PHONE], ["desktop", { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" }]] as const) {
@@ -219,7 +334,7 @@ async function takeShots(engine: string, browser: Any): Promise<void> {
       }
       const shot = async (scene: string) => {
         await page.waitForTimeout(700);
-        await page.screenshot({ path: join(shots, `installed-${scene}${engine === "webkit" ? "-webkit" : ""}-${device}-${theme}.png`) });
+        await page.screenshot({ path: join(out, `installed-${scene}${engine === "webkit" ? "-webkit" : ""}-${device}-${theme}.png`) });
       };
       await page.goto(BASE);
       await settled(page);
@@ -261,6 +376,11 @@ const connect = (engine: Any, name: string) => engine.connect(process.env["PLAYW
 try {
   for (const [name, engine] of [["webkit", webkit], ["chromium", chromium]] as const) {
     const browser = await connect(engine, name);
+    if (process.argv.includes("--landscape")) {
+      if (name === "webkit") await takeLandscape(browser);
+      await browser.close();
+      continue;
+    }
     await checkEngine(name, browser);
     if (process.argv.includes("--shots")) await takeShots(name, browser);
     await browser.close();
