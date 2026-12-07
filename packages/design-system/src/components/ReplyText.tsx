@@ -1,0 +1,379 @@
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { children, destination, entity, findUrls, parse, saysWhere, settleEnd } from "../reply/parse.ts";
+import type { Node } from "../reply/parse.ts";
+
+export interface ReplyTextProps {
+  /** The reply, as the model wrote it. */
+  text: string;
+  /** More of it is coming. */
+  streaming?: boolean;
+}
+
+/**
+ * A reply as formatted text: paragraphs, headings, lists, quotes, bold,
+ * italic, code (with Copy), tables and links. Anything else shows as written.
+ * For Nova's replies only; the owner's messages stay as typed.
+ *
+ * The text is a model's, and a model can be tricked by what it reads: no HTML,
+ * no image, nothing that loads by itself. An image is a link to it. A link is
+ * http(s), opens a new tab that learns nothing of this one, and says the site
+ * it goes to whenever its own words do not.
+ *
+ * While it streams, only its last block is read again (the ones before can't
+ * change any more), what is not known yet waits (reply/parse.ts, settleEnd),
+ * and text is added to what is there, so a selection in it stays.
+ */
+export const ReplyText = memo(function ReplyText({ text, streaming = false }: ReplyTextProps) {
+  const blocks = useRef<Blocks>(null);
+  blocks.current ??= new Blocks();
+  return <div className="nova-reply">{blocks.current.read(text, streaming)}</div>;
+});
+
+/** Quotes and lists inside each other, at most; deeper ones are plain text. */
+const MAX_DEPTH = 8;
+
+/** Characters in a block still being written that make it a very long one. */
+const LONG_BLOCK = 10_000;
+
+/** A reply's blocks, kept from one piece of it to the next. */
+class Blocks {
+  #text = "";
+  /** The blocks before `#from`, which nothing that follows can change. */
+  #settled: ReactNode[] = [];
+  #from = 0;
+  /** It streamed here, so its text is kept in nodes that grow. */
+  #grows = false;
+  #drawn: ReactNode[] = [];
+  #next = 0;
+
+  read(text: string, streaming: boolean): ReactNode[] {
+    if (!text.startsWith(this.#text)) {
+      this.#settled = [];
+      this.#from = 0;
+    } else if (streaming && text.length < this.#next) return this.#drawn;
+    this.#drawn = this.#read(text, streaming);
+    // One very long list or table is drawn again only once it is a good bit longer, so that all of them together cost no more than a few.
+    const last = text.length - this.#from;
+    this.#next = last > LONG_BLOCK ? text.length + last / 20 : 0;
+    return this.#drawn;
+  }
+
+  #read(text: string, streaming: boolean): ReactNode[] {
+    this.#text = text;
+    this.#grows ||= streaming;
+    const rest = text.slice(this.#from);
+    const shown = streaming ? settleEnd(rest) : rest;
+    const tree = parse(shown);
+    if (!tree) return [...this.#settled, <Plain key={this.#settled.length} text={shown} />];
+    const top = children(tree.topNode);
+    const out = [...this.#settled];
+    const draw = new Draw(shown, this.#grows);
+    for (const n of top) out.push(draw.block(n, out.length, 0));
+    if (streaming && top.length > 1) {
+      this.#settled = out.slice(0, -1);
+      this.#from += shown.lastIndexOf("\n", top.at(-1)!.from - 1) + 1;
+    }
+    return out;
+  }
+}
+
+function Plain({ text }: { text: string }) {
+  return (
+    <p>
+      <Grow text={text} />
+    </p>
+  );
+}
+
+/** Text that grows at its end. Added to in place: replacing it would drop the reader's selection. */
+function Grow({ text, block = false }: { text: string; block?: boolean }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [first] = useState(text);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const node = el.firstChild as Text | null;
+    if (!node || el.childNodes.length > 1) el.textContent = text;
+    else if (node.data !== text) {
+      if (text.startsWith(node.data)) node.appendData(text.slice(node.data.length));
+      else if (node.data.startsWith(text)) node.deleteData(text.length, node.data.length - text.length);
+      else node.data = text;
+    }
+  }, [text]);
+  return (
+    <span ref={ref} className={block ? "nova-code-lines" : undefined}>
+      {first}
+    </span>
+  );
+}
+
+const MARKS = new Set(["EmphasisMark", "HeaderMark", "QuoteMark", "ListMark", "CodeMark"]);
+
+/** Draws one piece of text's parsed nodes. */
+class Draw {
+  readonly #src: string;
+  readonly #grows: boolean;
+  constructor(src: string, grows: boolean) {
+    this.#src = src;
+    this.#grows = grows;
+  }
+
+  #of(n: Node): string {
+    return this.#src.slice(n.from, n.to);
+  }
+
+  block(n: Node, key: number, depth: number): ReactNode {
+    if (depth > MAX_DEPTH) return <p key={key}>{this.#of(n)}</p>;
+    const inner = () => children(n).filter((c) => !MARKS.has(c.name)).map((c, i) => this.block(c, i, depth + 1));
+    switch (n.name) {
+      case "Paragraph":
+        return <p key={key}>{this.inline(n)}</p>;
+      case "BulletList":
+        return <ul key={key}>{inner()}</ul>;
+      case "OrderedList": {
+        const first = parseInt(this.#src.slice(n.from, n.from + 10), 10);
+        return (
+          <ol key={key} start={Number.isNaN(first) ? 1 : first}>
+            {inner()}
+          </ol>
+        );
+      }
+      case "ListItem":
+        return <li key={key}>{inner()}</li>;
+      case "Blockquote":
+        return <blockquote key={key}>{inner()}</blockquote>;
+      case "HorizontalRule":
+        return <hr key={key} />;
+      case "FencedCode":
+      case "CodeBlock": {
+        const info = n.getChild("CodeInfo");
+        const code = n.getChildren("CodeText").map((c) => this.#of(c)).join("");
+        return <Code key={key} lang={info ? this.#of(info) : ""} code={code.endsWith("\n") ? code.slice(0, -1) : code} grows={this.#grows} />;
+      }
+      case "Table":
+        return this.#table(n, key);
+    }
+    if (n.name.startsWith("ATXHeading")) {
+      const level = Number(n.name.slice(-1));
+      // Under the page's own headings.
+      const H = (["h3", "h3", "h4", "h5", "h6", "h6"] as const)[level - 1]!;
+      return (
+        <H key={key} data-level={level <= 2 ? "high" : undefined}>
+          {this.inline(n)}
+        </H>
+      );
+    }
+    return <p key={key}>{this.#of(n)}</p>;
+  }
+
+  #table(n: Node, key: number): ReactNode {
+    const cells = (row: Node) => {
+      // An empty cell has no node of its own: counted by the bars between them.
+      const out: (Node | null)[] = [];
+      let cell: Node | null = null;
+      children(row).forEach((c, i) => {
+        if (c.name === "TableCell") cell = c;
+        else {
+          if (i > 0) out.push(cell);
+          cell = null;
+        }
+      });
+      if (cell) out.push(cell);
+      return out;
+    };
+    const head = n.getChild("TableHeader");
+    const line = n.getChild("TableDelimiter");
+    const align = (line ? this.#of(line) : "")
+      .split("|")
+      .map((c) => c.trim())
+      .filter((c) => c !== "")
+      .map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "end") : undefined));
+    return (
+      <div key={key} className="nova-reply-table" role="region" aria-label="Table" tabIndex={0}>
+        <table>
+          <thead>
+            <tr>
+              {head ? cells(head).map((c, i) => <th key={i} scope="col" data-align={align[i]}>{c ? this.inline(c) : null}</th>) : null}
+            </tr>
+          </thead>
+          <tbody>
+            {n.getChildren("TableRow").map((r, j) => (
+              <tr key={j}>
+                {cells(r).map((c, i) => (
+                  <td key={i} data-align={align[i]}>{c ? this.inline(c) : null}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  /** The formatted text of a node, or of the part `from`-`to` of it. */
+  inline(n: Node, from = n.from, to = n.to, links = true, depth = 0): ReactNode[] {
+    const out: ReactNode[] = [];
+    // Neighbouring pieces of text are one, so that it can grow.
+    let said = "";
+    const flush = () => {
+      if (said === "") return;
+      for (const piece of links ? linked(said) : [said]) out.push(typeof piece === "string" ? this.#grows ? <Grow key={out.length} text={piece} /> : piece : <Link key={out.length} to={piece.url}>{piece.url}</Link>);
+      said = "";
+    };
+    let pos = from;
+    const until = (end: number) => {
+      // A line's indent and quote marks are not part of what it says.
+      if (end > pos) said += this.#src.slice(pos, end).replace(/\n[ \t]+/g, "\n");
+    };
+    for (const c of children(n)) {
+      if (c.from < from || c.to > to) continue;
+      until(c.from);
+      pos = c.to;
+      const add = (node: ReactNode) => {
+        flush();
+        out.push(node);
+      };
+      const key = `n${out.length + 1}`;
+      if (c.name === "QuoteMark") {
+        while (pos < to && this.#src[pos] === " ") pos++;
+      } else if (c.name === "HeaderMark") {
+        if (c.from === from) while (pos < to && (this.#src[pos] === " " || this.#src[pos] === "\t")) pos++;
+        else said = said.trimEnd();
+      } else if (MARKS.has(c.name)) continue;
+      else if (c.name === "Escape") said += this.#src[c.from + 1] ?? "";
+      else if (c.name === "Entity") said += entity(this.#of(c));
+      else if (c.name === "HardBreak") {
+        said += "\n";
+        while (pos < to && (this.#src[pos] === " " || this.#src[pos] === "\t")) pos++;
+      } else if (depth < 20 && c.name === "Emphasis") add(<em key={key}>{this.inline(c, c.from, c.to, links, depth + 1)}</em>);
+      else if (depth < 20 && c.name === "StrongEmphasis") add(<strong key={key}>{this.inline(c, c.from, c.to, links, depth + 1)}</strong>);
+      else if (c.name === "InlineCode") {
+        let code = this.#src.slice(c.firstChild!.to, c.lastChild!.from).replace(/\n[ \t]*/g, " ");
+        if (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") code = code.slice(1, -1);
+        if (n.name === "TableCell") code = code.replaceAll("\\|", "|");
+        add(<code key={key}>{this.#grows ? <Grow text={code} /> : code}</code>);
+      } else if ((c.name === "Link" || c.name === "Image") && c.getChild("URL")) {
+        const marks = c.getChildren("LinkMark");
+        const [a, b] = [marks[0]!.to, marks[1]!.from];
+        let url = this.#of(c.getChild("URL")!);
+        if (url.startsWith("<")) url = url.slice(1, -1);
+        url = url.replace(/\\([!-/:-@[-`{-~])/g, "$1").replaceAll("&amp;", "&");
+        const words = this.#src.slice(a, b);
+        const label = words.trim() === "" ? [c.name === "Image" ? "Image" : url] : c.name === "Image" ? [`Image: ${words}`] : this.inline(c, a, b, false, depth + 1);
+        const where = links ? destination(url) : null;
+        if (!where) {
+          flush();
+          // Not a web address: what it says, and where it would have gone, as text.
+          out.push(<bdi key={key}>{label}</bdi>, ` (${url})`);
+        } else add(<Link key={key} to={url} words={c.name === "Image" ? "" : words}>{label}</Link>);
+      } else if (c.name === "Link" || c.name === "Image") {
+        // Brackets that are no link.
+        if (depth < 20 && c.name === "Link" && c.firstChild && c.lastChild) {
+          const marks = c.getChildren("LinkMark");
+          said += "[";
+          add(<span key={key}>{this.inline(c, marks[0]!.to, marks[1]!.from, links, depth + 1)}</span>);
+          said += this.#src.slice(marks[1]!.from, c.to);
+        } else said += this.#of(c);
+      } else said += this.#of(c);
+    }
+    until(to);
+    flush();
+    return out;
+  }
+}
+
+/** Plain text with its web addresses taken out. */
+function linked(text: string): (string | { url: string })[] {
+  const out: (string | { url: string })[] = [];
+  let pos = 0;
+  for (const u of findUrls(text)) {
+    const url = text.slice(u.from, u.to);
+    if (!destination(url)) continue;
+    if (u.from > pos) out.push(text.slice(pos, u.from));
+    out.push({ url });
+    pos = u.to;
+  }
+  if (pos < text.length) out.push(text.slice(pos));
+  return out;
+}
+
+/** A link out. `words`: its own, when they are not the address. */
+function Link({ to, words = to, children }: { to: string; words?: string; children: ReactNode }) {
+  const where = destination(to);
+  if (!where) return children;
+  return (
+    <>
+      <a className="nova-reply-link" href={where.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={where.href}>
+        <bdi>{children}</bdi>
+      </a>
+      {saysWhere(words, where) ? null : <span className="nova-reply-host"> ({where.host})</span>}
+    </>
+  );
+}
+
+/** Lines of code kept together: as more arrive, only the last of these is drawn again. */
+const LINES = 40;
+
+function Code({ lang, code, grows }: { lang: string; code: string; grows: boolean }) {
+  const name = /^[\w+#.-]{1,24}/.exec(lang)?.[0] ?? "";
+  const lines = code.split("\n");
+  const parts: string[] = [];
+  for (let i = 0; i < lines.length; i += LINES) parts.push(lines.slice(i, i + LINES).join("\n") + (i + LINES < lines.length ? "\n" : ""));
+  return (
+    <figure className="nova-reply-code">
+      <figcaption>
+        <span>{name || "Code"}</span>
+        <Copy text={code} />
+      </figcaption>
+      <pre tabIndex={0} aria-label={name ? `Code, ${name}` : "Code"}>
+        <code>{parts.map((p, i) => (grows ? <Grow key={i} text={p} block /> : <span key={i} className="nova-code-lines">{p}</span>))}</code>
+      </pre>
+    </figure>
+  );
+}
+
+function Copy({ text }: { text: string }) {
+  const [said, setSaid] = useState<"Copy" | "Copied" | "Couldn't copy">("Copy");
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (said === "Copy") return;
+    const t = setTimeout(() => setSaid("Copy"), 2000);
+    return () => clearTimeout(t);
+  }, [said]);
+  return (
+    <button
+      ref={button}
+      type="button"
+      className="nova-message-action"
+      aria-label={said === "Copy" ? "Copy code" : said}
+      onClick={async () => {
+        const ok = await copy(text, button.current!);
+        setSaid(ok ? "Copied" : "Couldn't copy");
+      }}
+    >
+      {said}
+    </button>
+  );
+}
+
+async function copy(text: string, from: HTMLElement): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Not on a page served over plain http: the older way.
+  }
+  const field = document.createElement("textarea");
+  field.className = "nova-unseen";
+  field.value = text;
+  from.parentElement!.append(field);
+  try {
+    field.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    from.focus({ preventScroll: true });
+  }
+}

@@ -41,10 +41,12 @@ interface Kept {
   loading: boolean;
   /** Why the last fetch of the list failed. */
   loadProblem: HubProblem | null;
-  /** A delete that was refused, or whose answer was lost, until the hub's list says what happened. */
+  /** A delete or a stop that was refused, or whose answer was lost, until the hub's list says what happened. */
   actionProblem: ActionProblem | null;
+  /** The message whose reply is being stopped. */
+  stopping: string | null;
 }
-const nothing: Kept = { state: emptySession, loaded: false, loading: false, loadProblem: null, actionProblem: null };
+const nothing: Kept = { state: emptySession, loaded: false, loading: false, loadProblem: null, actionProblem: null, stopping: null };
 
 export interface SessionView {
   conv: Conversation;
@@ -52,11 +54,25 @@ export interface SessionView {
   loadProblem: HubProblem | null;
   actionProblem: ActionProblem | null;
   unconfirmedSend: boolean;
+  /** Whether there is a reply to stop (or a Send that takes long), and whether that was asked for. */
+  stop: "none" | "can" | "stopping";
+}
+
+/** A Send on its way: Stop, until the hub has stored it. */
+interface Sending {
+  /** It takes long enough to offer Stop. */
+  slow: boolean;
+  stopped: boolean;
+  stop: () => void;
 }
 
 const STORED = "nova-sends";
 /** How long a Send waits for the hub to say whether its seat is busy. */
 const ASK_MS = 3000;
+/** How long a Send takes before Stop is offered for it. */
+const SLOW_MS = 1000;
+/** A reply's text is drawn at most this often. */
+const DRAW_MS = 80;
 
 function storedAttempts(): Map<string, Attempt> {
   try {
@@ -67,6 +83,8 @@ function storedAttempts(): Map<string, Attempt> {
     return new Map();
   }
 }
+
+const STOPPED_FIRST: SendResult = { notSent: "you stopped it before it went out. Your text is still here." };
 
 export class ChatSessions {
   /** The stream of a send ended, however it ended. */
@@ -85,6 +103,10 @@ export class ChatSessions {
   /** Who is signed in, counted: what was asked for before a sign-out is not kept after it. */
   #reader = 0;
   readonly #streams = new Map<string, number>();
+  readonly #sending = new Map<string, Sending>();
+  /** Set while a reply's text waits to be drawn (or was, just now). */
+  #drawing: ReturnType<typeof setTimeout> | null = null;
+  #undrawn = false;
   readonly #listeners = new Set<() => void>();
   #version = 0;
 
@@ -101,8 +123,11 @@ export class ChatSessions {
   /** What the session shows. */
   view(id: string | null): SessionView {
     const k = this.#get(id ?? "");
+    const conv = conversationOf(k.state);
+    const sending = this.#sending.get(id ?? "");
     return {
-      conv: conversationOf(k.state),
+      conv,
+      stop: conv.replying ? (k.stopping === conv.replying ? "stopping" : "can") : sending?.stopped ? "stopping" : sending?.slow ? "can" : "none",
       loading: k.loading && !k.loaded,
       // The hub being down hides nothing already here; an error about the session itself does.
       loadProblem: k.loaded && k.loadProblem?.kind !== "error" ? null : k.loadProblem,
@@ -148,8 +173,27 @@ export class ChatSessions {
     return [...this.#attempts.values()].some((a) => a.state !== "absent");
   }
 
-  /** "sent" once the hub has stored the message; otherwise why not, and the Composer keeps the text. Nothing is queued (send.ts). */
+  /** Sends, with Stop: before the request went out nothing is sent; after, the reply is stopped as soon as its message is known. */
   async send(id: string, text: string): Promise<SendResult> {
+    let stop!: () => void;
+    const pressed = new Promise<void>((r) => (stop = r));
+    const s: Sending = { slow: false, stopped: false, stop: () => ((s.stopped = true), stop()) };
+    this.#sending.set(id, s);
+    const timer = setTimeout(() => {
+      s.slow = true;
+      this.#changed();
+    }, SLOW_MS);
+    try {
+      return await this.#send(id, text, s, pressed.then(() => null));
+    } finally {
+      clearTimeout(timer);
+      if (this.#sending.get(id) === s) this.#sending.delete(id);
+      this.#changed();
+    }
+  }
+
+  /** "sent" once the hub has stored the message; otherwise why not, and the Composer keeps the text. Nothing is queued (send.ts). */
+  async #send(id: string, text: string, sending: Sending, pressed: Promise<null>): Promise<SendResult> {
     const reader = this.#reader;
     const mine = () => reader === this.#reader;
     const earlier = this.#attempts.get(id);
@@ -158,7 +202,9 @@ export class ChatSessions {
       const same = earlier.text.trim() === text.trim();
       let saved: boolean;
       try {
-        saved = storedSend(await this.#fetch(id), earlier.sendId) !== undefined;
+        const list = await Promise.race([this.#fetch(id), pressed]);
+        if (!list) return STOPPED_FIRST;
+        saved = storedSend(list, earlier.sendId) !== undefined;
       } catch (e) {
         this.onProblem(problemOf(e));
         return same ? { unconfirmed: STILL_UNCONFIRMED } : { notSent: EARLIER_UNSETTLED };
@@ -169,8 +215,9 @@ export class ChatSessions {
       if (saved) this.afterSend();
       if (saved) return same ? { saved: SAVED_AFTER_ALL } : { notSent: EARLIER_SAVED };
     }
-    const busy = await this.#busySeat(id);
+    const busy = await Promise.race([this.#busySeat(id), pressed]);
     if (!mine()) return { notSent: "signed out." };
+    if (sending.stopped) return STOPPED_FIRST;
     if (busy) {
       this.afterSend();
       return { notSent: `${busy.label} is busy answering a message. Send it when that's done.`, cause: busyCause(busy.id) };
@@ -180,7 +227,11 @@ export class ChatSessions {
     this.#attempt(id, { sendId, text, state: "sending" });
     return sendMessage(this.#client, id, text, {
       sendId,
-      onEvent: (e) => mine() && this.#event(id, sendId, e),
+      onEvent: (e) => {
+        if (!mine()) return;
+        this.#event(id, sendId, e);
+        if (e.type === "owner-message" && sending.stopped) void this.#stopReply(id, e.message.id);
+      },
       onFate: (fate) => {
         // Only while it is still this Send: a later one has its own fate.
         if (mine() && this.#attempts.get(id)?.sendId === sendId) this.#attempt(id, fate === "unsettled" || fate === "absent" ? { sendId, text, state: fate } : null);
@@ -236,12 +287,47 @@ export class ChatSessions {
     }
   }
 
+  /** Stops the reply being written in this session: the one shown now, whatever comes after it. */
+  async stop(id: string): Promise<void> {
+    const reply = conversationOf(this.#get(id).state).replying;
+    if (reply) return this.#stopReply(id, reply);
+    const s = this.#sending.get(id);
+    if (!s?.slow || s.stopped) return;
+    s.stop();
+    this.#changed();
+  }
+
+  async #stopReply(id: string, messageId: string): Promise<void> {
+    if (this.#get(id).stopping === messageId) return;
+    const reader = this.#reader;
+    this.#set(id, { stopping: messageId, actionProblem: null });
+    const failed = (p: HubProblem, unsure = false) => reader === this.#reader && this.#set(id, { actionProblem: { action: "stop", messageId, problem: p, ...(unsure ? { unsure } : {}) } });
+    let lost: HubProblem | null = null;
+    try {
+      await this.#client.stopReply(id, messageId);
+    } catch (e) {
+      lost = problemOf(e);
+      if (reader === this.#reader) this.onProblem(lost);
+    }
+    try {
+      // Whatever it said, the hub's list says what became of the reply.
+      const list = await this.#fetch(id);
+      if (lost && list.some((m) => m.id === messageId && m.reply?.state === "running")) failed(lost);
+    } catch {
+      if (lost) failed(lost, lost.kind !== "signed-out" && !(lost.kind === "error" && lost.status >= 400 && lost.status < 500));
+    } finally {
+      if (reader === this.#reader && this.#get(id).stopping === messageId) this.#set(id, { stopping: null });
+      if (reader === this.#reader) this.afterSend();
+    }
+  }
+
   /** The owner signed out: nothing read or written so far is kept for whoever signs in next. */
   forget = (): void => {
     this.#reader++;
     this.#kept = new Map();
     this.#attempts.clear();
     this.#streams.clear();
+    this.#sending.clear();
     this.live = new Set();
     try {
       sessionStorage.removeItem(STORED);
@@ -274,9 +360,9 @@ export class ChatSessions {
       // Nothing new: nothing is drawn again.
       if (!k.loaded || k.loadProblem || JSON.stringify([state.messages, state.turns]) !== JSON.stringify([k.state.messages, k.state.turns])) this.#set(id, { state, loaded: true, loadProblem: null });
     }
-    // A delete that failed before this was asked: the message being gone ends it, the message being there says it was not deleted.
+    // A stop, or a delete, that failed before this was asked. A stop: the reply no longer being written ends it. A delete: the message being gone ends it, the message being there says it was not deleted.
     if (actionProblem && this.#get(id).actionProblem === actionProblem) {
-      if (!messages.some((m) => m.id === actionProblem.messageId)) this.#set(id, { actionProblem: null });
+      if (!messages.some((m) => m.id === actionProblem.messageId && (actionProblem.action === "delete" || m.reply?.state === "running"))) this.#set(id, { actionProblem: null });
       else if (actionProblem.unsure) this.#set(id, { actionProblem: { ...actionProblem, unsure: false } });
     }
     // A list asked for before the Send ended says nothing about it.
@@ -298,7 +384,21 @@ export class ChatSessions {
   }
 
   #event(id: string, turn: string, e: ChatStreamEvent): void {
-    this.#set(id, { state: turnEvent(this.#get(id).state, turn, e) });
+    const state = turnEvent(this.#get(id).state, turn, e);
+    if (e.type !== "text") return this.#set(id, { state });
+    // A reply may come in hundreds of pieces a second, and each draws the session again.
+    this.#kept.set(id, { ...this.#get(id), state });
+    if (this.#drawing !== null) this.#undrawn = true;
+    else this.#drawText();
+  }
+
+  #drawText(): void {
+    this.#undrawn = false;
+    this.#changed();
+    this.#drawing = setTimeout(() => {
+      this.#drawing = null;
+      if (this.#undrawn) this.#drawText();
+    }, DRAW_MS);
   }
 
   #stream(id: string, by: 1 | -1): void {

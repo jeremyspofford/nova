@@ -20,12 +20,13 @@ import {
   Notice,
   Orb,
   Page,
+  ReplyText,
   Section,
   SessionList,
   StatePanel,
 } from "@nova/design-system";
 import type { ChoiceOption, Fact, OrbState, SendHandler, SessionGroupData } from "@nova/design-system";
-import { Fragment } from "react";
+import { memo } from "react";
 import type { ReactNode } from "react";
 import type { HubProblem } from "./api.ts";
 import type { Aside, Conversation } from "./conversation.ts";
@@ -222,12 +223,15 @@ export interface ChatViewProps {
   loadProblem: HubProblem | null;
   /** The hub stopped answering (from the regular refresh). */
   hubOffline: boolean;
-  /** Why the last delete did not happen. (A send that did not happen is said under the message field, with the text kept.) */
+  /** Why the last delete or stop did not happen. (A send that did not happen is said under the message field, with the text kept.) */
   actionProblem: ActionProblem | null;
   /** The last send may have been stored, and the hub can't be asked yet (review 3, B1): said in the conversation, in full. */
   unconfirmedSend?: boolean;
   onSend: SendHandler;
   onDelete: (messageId: string) => Promise<unknown>;
+  /** Stops the reply being written; undefined when there is none. */
+  onStop?: (() => void) | undefined;
+  stopping?: boolean;
   onBack: () => void;
   onNew: () => void;
   onSeat: () => void;
@@ -236,14 +240,20 @@ export interface ChatViewProps {
 }
 
 export interface ActionProblem {
-  action: "delete";
+  action: "delete" | "stop";
   messageId: string;
   problem: HubProblem;
-  /** The hub's answer was lost and it can't be asked: the message may be gone. */
+  /** The hub's answer was lost and it can't be asked: the message may be gone, the reply stopped. */
   unsure?: boolean;
 }
 
-export function actionProblemWords({ problem: p, unsure }: ActionProblem): string {
+export function actionProblemWords({ action, problem: p, unsure }: ActionProblem): string {
+  if (action === "stop") {
+    if (unsure) return "The hub isn't answering, so it isn't known whether the reply stopped. Nova checks when the hub is back.";
+    if (p.kind === "offline") return "Not stopped: the connection to the hub broke first. You can press Stop again.";
+    if (p.kind === "signed-out") return `Not stopped: the hub didn't let this device in. ${sentence(p.message)}`;
+    return `Not stopped: ${p.error.message}`;
+  }
   if (unsure) return "The hub isn't answering, so it isn't known whether the message was deleted. Nova checks when the hub is back.";
   if (p.kind === "offline") return "Not deleted: the connection to the hub broke first. The message is still saved.";
   if (p.kind === "signed-out") return `Not deleted: the hub didn't let this device in. ${sentence(p.message)}`;
@@ -307,6 +317,7 @@ export function failureNote(e: WireError): string {
 export function asideNote(a: Aside, offline: boolean): string {
   if (a.state === "running") return offline ? "Saved · reply not known yet" : "Saved · replying";
   if (a.state === "deleted") return "Reply deleted";
+  if (a.state === "stopped") return "Saved · reply stopped";
   return a.error ? failureNote(a.error) : "Saved · no reply";
 }
 
@@ -376,7 +387,7 @@ export function ChatView(p: ChatViewProps) {
   }
   const c = p.conversation;
   // Its own reply keeps its seat busy: said as that.
-  const state = c.working && !p.hubOffline ? "Replying" : sessionSeatState(s, p.seat, now, p.hubOffline).words;
+  const state = p.stopping ? "Stopping" : c.working && !p.hubOffline ? "Replying" : sessionSeatState(s, p.seat, now, p.hubOffline).words;
   const failedId = c.failure?.ownerMessageId ?? null;
   // Said before anything is sent, rather than let the first message find out; and for as long as it holds.
   const trouble = p.hubOffline ? null : seatTrouble(s, p.seat, p.seats, now);
@@ -435,59 +446,83 @@ export function ChatView(p: ChatViewProps) {
       {header}
       {hasContent ? (
         <MessageList key={s.id} notices={notices}>
-          {c.messages.map((m) => {
-            const aside = c.asides?.get(m.id);
-            const note = aside ? asideNote(aside, p.hubOffline) : m.id === failedId && c.failure ? failureNote(c.failure.error) : m.cutShort ? "Cut short · reached its longest reply" : undefined;
-            return (
-              <Fragment key={m.id}>
-                <Message
-                  from={m.role === "owner" ? "owner" : "nova"}
-                  time={clock(m.createdAt, now)}
-                  dateTime={m.createdAt}
-                  {...(note !== undefined ? { note } : {})}
-                  elsewhere={m.role === "owner" && c.sentHere !== undefined && !c.sentHere.has(m.id)}
-                  onDelete={() => p.onDelete(m.id)}
-                >
-                  <Paragraphs text={m.text} />
-                </Message>
-                {aside?.partial ? (
-                  <Message from="nova" time={clock(aside.partial.at, now)} dateTime={aside.partial.at} note={partialNote(aside)}>
-                    <Paragraphs text={aside.partial.text} />
-                  </Message>
-                ) : null}
-              </Fragment>
-            );
-          })}
-          {c.streaming ? (
-            <Message from="nova" time={clock(now.toISOString(), now)} note="Replying" busy>
-              <Paragraphs text={c.streaming} />
-            </Message>
-          ) : null}
-          {c.partial ? (
-            <Message from="nova" time={clock(c.partial.at, now)} dateTime={c.partial.at} note="Stopped part-way · not saved">
-              <Paragraphs text={c.partial.text} />
-            </Message>
-          ) : null}
+          {rowsOf(c, p.hubOffline, now).map((r) => (
+            <Row {...r} key={r.key} onDelete={p.onDelete} />
+          ))}
         </MessageList>
       ) : (
         <StatePanel kind="empty" icon={SquarePen} title="No messages yet" body={`Write below. ${where} answers in this session.`} notices={notices} takeFocus />
       )}
-      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${trouble?.go === "new" && p.seat ? "Can't answer in this session" : state}`} onSend={p.onSend} draftKey={draftKeyOf(s.id)} />
+      <Composer placeholder={hidden ? "Message this session" : `Message ${seatLabel}`} hint={`${where} · ${s.namespace} · ${trouble?.go === "new" && p.seat ? "Can't answer in this session" : state}`} onSend={p.onSend} onStop={p.onStop} stopping={p.stopping ?? false} draftKey={draftKeyOf(s.id)} />
     </>
   );
 }
 
+interface RowProps {
+  text: string;
+  from: "owner" | "nova";
+  time: string;
+  dateTime?: string | undefined;
+  note?: string | undefined;
+  busy?: boolean;
+  elsewhere?: boolean;
+  /** The stored message to delete. */
+  messageId?: string;
+}
+
+/**
+ * The conversation's messages, in order. A reply keeps its key from its first
+ * word to being stored (or cut off), so finishing does not draw it anew: the
+ * reader's place and selection in it stay.
+ */
+function rowsOf(c: Conversation, offline: boolean, now: Date): (RowProps & { key: string })[] {
+  const rows: (RowProps & { key: string })[] = [];
+  const keys = new Set<string>();
+  const add = (key: string, row: RowProps) => {
+    keys.add(key);
+    rows.push({ ...row, key });
+  };
+  const failedId = c.failure?.ownerMessageId ?? null;
+  for (const m of c.messages) {
+    const aside = c.asides?.get(m.id);
+    const reply = m.inReplyTo !== undefined ? `reply:${m.inReplyTo}` : m.id;
+    add(keys.has(reply) ? m.id : reply, {
+      text: m.text,
+      from: m.role === "owner" ? "owner" : "nova",
+      time: clock(m.createdAt, now),
+      dateTime: m.createdAt,
+      note: aside ? asideNote(aside, offline) : m.id === failedId && c.failure ? failureNote(c.failure.error) : m.cutShort ? "Cut short · reached its longest reply" : undefined,
+      elsewhere: m.role === "owner" && c.sentHere !== undefined && !c.sentHere.has(m.id),
+      messageId: m.id,
+    });
+    if (aside?.partial) add(`reply:${m.id}`, { text: aside.partial.text, from: "nova", time: clock(aside.partial.at, now), dateTime: aside.partial.at, note: partialNote(aside) });
+  }
+  if (c.streaming) add(`reply:${c.streamingOf ?? ""}`, { text: c.streaming, from: "nova", time: clock(now.toISOString(), now), note: "Replying", busy: true });
+  if (c.partial) add("partial", { text: c.partial.text, from: "nova", time: clock(c.partial.at, now), dateTime: c.partial.at, note: "Stopped part-way · not saved" });
+  return rows;
+}
+
+/** One message. Drawn again only when something about it changed: a long session is not redrawn for each word of a reply. */
+const Row = memo(function Row({ text, from, time, dateTime, note, busy = false, elsewhere = false, messageId, onDelete }: RowProps & { onDelete: (messageId: string) => Promise<unknown> }) {
+  return (
+    <Message from={from} time={time} {...(dateTime !== undefined ? { dateTime } : {})} {...(note !== undefined ? { note } : {})} busy={busy} elsewhere={elsewhere} {...(messageId !== undefined ? { onDelete: () => onDelete(messageId) } : {})}>
+      {from === "owner" ? <Paragraphs text={text} /> : <ReplyText text={text} streaming={busy} />}
+    </Message>
+  );
+});
+
 /** The note under the part of a reply that streamed in here before its connection broke, or it failed. */
 function partialNote(a: Aside): string {
+  if (a.state === "stopped") return "Stopped · not saved, gone on reload";
   if (a.state === "running") return "Cut off here · the hub is still replying";
   return a.error?.details?.["reply"] !== undefined ? "Cut off here" : "Stopped part-way · not saved";
 }
 
 /**
- * Message text as plain-text paragraphs: blank lines split them; a single line
+ * The owner's message as typed, in plain-text paragraphs: blank lines split them; a single line
  * break stays inside its paragraph and shows (the design system's
  * `.nova-message-body > p` keeps white space), so lists and code-like lines
- * read as written. Never HTML or markdown.
+ * read as written. Never HTML or markdown (Nova's replies: ReplyText).
  */
 function Paragraphs({ text }: { text: string }) {
   const parts = text.split(/\n(?:[ \t]*\n)+/);

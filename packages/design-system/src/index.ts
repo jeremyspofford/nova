@@ -26,6 +26,8 @@ export { isAtBottom, Message, MessageList } from "./components/Message.tsx";
 export type { MessageProps } from "./components/Message.tsx";
 export { Orb } from "./components/Orb.tsx";
 export type { OrbProps, OrbState } from "./components/Orb.tsx";
+export { ReplyText } from "./components/ReplyText.tsx";
+export type { ReplyTextProps } from "./components/ReplyText.tsx";
 export { Actions, Page, Prose, Section } from "./components/Section.tsx";
 export { recentSessions, SessionList, SessionRow } from "./components/SessionList.tsx";
 export type { SessionGroupData, SessionListProps, SessionRowData, SessionRowProps } from "./components/SessionList.tsx";

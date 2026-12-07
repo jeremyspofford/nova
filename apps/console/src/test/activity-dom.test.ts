@@ -48,6 +48,7 @@ class FakeHub {
       createSession: () => Promise.reject(new Error("not used")),
       messages: async () => [],
       deleteMessage: async () => {},
+      stopReply: async () => ({ state: "none" }),
       send: () => Promise.reject(new Error("not used")),
       agents: async () => (hub.lists++, read(), structuredClone(hub.runs)),
       agent: async (id) => (read(), structuredClone(hub.runs.find((v) => v.run.id === id)!)),

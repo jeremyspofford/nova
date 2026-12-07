@@ -106,6 +106,8 @@ afterEach(() => {
 });
 
 const tick = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+/** A reply's text is drawn at most every 80 ms. */
+const drawn = () => act(async () => new Promise((r) => setTimeout(r, 120)));
 const ticks = async (n = 8) => {
   for (let i = 0; i < n; i++) await tick();
 };
@@ -191,7 +193,7 @@ describe("B1: leaving the chat keeps what is known about the reply", () => {
       expect(busy()).toBe("Once upon a time ");
       expect(orb()).toBe("working");
       wire.say("text", { text: "there was" });
-      await ticks();
+      await drawn();
       expect(busy()).toBe("Once upon a time there was");
       const reply = store("agent", "Once upon a time there was an end.", { inReplyTo: msg.id });
       wire.say("reply", { message: reply });
@@ -316,7 +318,7 @@ describe("B1: leaving the chat keeps what is known about the reply", () => {
     second.wire.end();
     await ticks();
     first.wire.say("text", { text: "a time" });
-    await ticks();
+    await drawn();
     expect(busy()).toBe("Once upon a time");
     expect(page()).toContain(BUSY.message);
     expect(page()).not.toContain("Stopped part-way");

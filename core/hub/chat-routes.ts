@@ -31,8 +31,10 @@
 //                                                (unheard, to its sender: nobody is connected to it,
 //                                                so a new message of theirs here ends it),
 //                                                { state: "none", error? } (why, while the hub
-//                                                remembers, for its sender and the owner) or
-//                                                { state: "deleted" } (the reply was deleted)
+//                                                remembers, for its sender and the owner),
+//                                                { state: "stopped" } (someone stopped it; until the
+//                                                hub restarts) or { state: "deleted" } (the reply was
+//                                                deleted)
 //   POST   /api/sessions/:id/messages            body { text, sendId? }; the owner's message is stored,
 //                                                then the reply streams as server-sent events (with
 //                                                keep-alive comments while it is quiet):
@@ -44,6 +46,15 @@
 //                                                stored one; 409 for other text under the id, or when the
 //                                                message was deleted since. Messages in the list carry it
 //                                                back, to whoever sent them only
+//                                                An error that is no failure but a stop (below) says
+//                                                stopped: true beside it
+//   POST   /api/sessions/:id/messages/:mid/stop  stops the reply being written to that message, at its
+//                                                source, and waits for it to have ended (5 s at most);
+//                                                no body; the same principals as posting
+//                                                -> { state }: "stopped" (nothing of it is stored; also
+//                                                when asked again), "finished" (it was stored whole
+//                                                first), "none" (no reply was being written) or
+//                                                "stopping" (told to, not ended yet)
 //   DELETE /api/sessions/:id/messages/:mid       real deletion of one message; the same principals
 //                                                as posting (a "user" principal is 403, like memory
 //                                                DELETE); the journal records who deleted, by id
@@ -206,6 +217,12 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       }
       return;
     }
+    if (rest.length === 4 && rest[1] === "messages" && rest[3] === "stop" && method === "POST") {
+      actorOf(principal); // the same principals as posting
+      const r = await o.chat.stopReply(s.value, rest[2]!);
+      if (r.ok && r.value.state !== "none") o.log(`${principal.id} asked to stop the reply to message ${rest[2]} in session ${id}: ${r.value.state}`);
+      return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
+    }
     if (rest.length === 3 && rest[1] === "messages" && method === "DELETE") {
       const actor = actorOf(principal); // the same principals as posting; a "user" is refused (403) before anything is removed
       const r = await o.store.deleteMessage(s.value, rest[2]!, actor);
@@ -230,6 +247,6 @@ function ownSendId(m: ChatMessageRecord, p: Principal): ChatMessageRecord {
 }
 
 function writeEvent(res: ServerResponse, e: ChatEventView): void {
-  const data = e.type === "error" ? { error: e.error.toWire() } : (({ type: _t, ...rest }) => rest)(e);
+  const data = e.type === "error" ? { error: e.error.toWire(), ...(e.stopped ? { stopped: true } : {}) } : (({ type: _t, ...rest }) => rest)(e);
   res.write(`event: ${e.type}\ndata: ${JSON.stringify(data)}\n\n`);
 }

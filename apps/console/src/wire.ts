@@ -64,8 +64,8 @@ export interface ChatMessage {
   cutShort?: boolean;
   /** For a reply: the message it answers. */
   inReplyTo?: string;
-  /** For an owner message with no stored reply, in the hub's list: whether one is being written now (unheard: nobody is connected to it, so a new message here ends it), none is coming (and why, while the hub remembers), or it was deleted. */
-  reply?: { state: "running"; unheard?: true } | { state: "none"; error?: WireError } | { state: "deleted" };
+  /** For an owner message with no stored reply, in the hub's list: whether one is being written now (unheard: nobody is connected to it, so a new message here ends it), none is coming (and why, while the hub remembers), it was stopped, or it was deleted. */
+  reply?: { state: "running"; unheard?: true } | { state: "none"; error?: WireError } | { state: "stopped" } | { state: "deleted" };
 }
 
 export type Availability =
@@ -133,7 +133,8 @@ export type ChatStreamEvent =
   | { type: "context"; report: unknown }
   | { type: "text"; text: string }
   | { type: "reply"; message: ChatMessage }
-  | { type: "error"; error: WireError };
+  /** stopped: no failure, someone stopped the reply. */
+  | { type: "error"; error: WireError; stopped?: true };
 
 // ---- Background runs (contracts/ports/agent-runtime.port.ts RunView, contracts/schemas/run)
 

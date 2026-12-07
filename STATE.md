@@ -1,10 +1,23 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (LLM gateway)
+Updated: 2026-12-06 (formatted replies, Stop)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7).
 
-## Current milestone: the LLM gateway (issue #14)
+## Current milestone: formatted replies, and Stop
+
+Branch `phase1/console-replies`, worktree `.worktrees/p1-12-replies`.
+
+- Nova's replies as formatted text: the design system's `ReplyText` (parser: `@lezer/markdown`,
+  pinned; README says why). Never HTML, nothing in a reply is loaded. Adds 74 KB (25 KB gzipped) of JS.
+- Stop: `POST /api/sessions/:id/messages/:mid/stop` (additive), `message.reply-stopped` in the
+  journal. The part already written stays on screen until a reload and is never stored. That a
+  reply was stopped is in the hub's memory: after a hub restart it reads "no reply".
+- `apps/console/scripts/check-gates.js`: gates 12 (hostile and wide replies) and 13 (Stop).
+
+Next: review, merge.
+
+## Merged milestone: the LLM gateway (issue #14, #35 MERGED c2c59d7)
 
 Branch `phase1/llm-gateway`, worktree `.worktrees/p1-11-gateway`. A local model's reply streams
 into the console and is stored. Moved from Codex to Track A by the owner on 2026-12-06.
@@ -16,9 +29,7 @@ into the console and is stored. Moved from Codex to Track A by the owner on 2026
 - Core: a reply cut at the length limit is stored with `cutShort`, and the console says so.
 - Dev config: the local seat is now `local-gemma` (`gemma4:latest`, installed here).
 
-Next: review, merge, then the interim PWA (Phase 1 item 3a). Seen on the way, not done here:
-the console shows a reply's Markdown as plain characters; it has no Stop button (leaving the page
-stops a reply after 10 s).
+Next: the interim PWA (Phase 1 item 3a).
 
 ## Track reassignment (owner, 2026-12-06): for both builder sessions
 

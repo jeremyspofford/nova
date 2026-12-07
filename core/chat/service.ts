@@ -58,6 +58,11 @@
 // session stops it sooner: a seat takes one turn at a time, and the message
 // just sent must not lose its answer to a reply nobody is waiting for.
 //
+// Stopping a reply (stopReply) names the message it answers, so it can never
+// stop a later one. The work ends at its source (the turn's signal), what had
+// been written is not stored, and the journal notes "message.reply-stopped".
+// A reply already being stored when the stop comes is whole: it is kept.
+//
 // Why a reply failed is kept and shown long after, so its words say what
 // happened when the message was sent, never how things are now: that is the
 // seat's state, which the client asks for (/api/seats).
@@ -70,7 +75,7 @@
 // it with an "error" event and a "message.reply-failed" line, and the seat in
 // use is marked offline for a few minutes.
 
-import { NovaConflictError, NovaInvalidInputError, NovaPermissionDeniedError, NovaRateLimitedError, NovaUnavailableError, NovaUpstreamError, type NovaError } from "@nova/contracts/errors/errors";
+import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaPermissionDeniedError, NovaRateLimitedError, NovaUnavailableError, NovaUpstreamError, type NovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { LlmPlacement, LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import type { MemoryPort } from "@nova/contracts/ports/memory.port";
@@ -121,10 +126,10 @@ export interface CreateSessionInput {
 /**
  * What became of the reply to an owner message that has none stored. `unheard`:
  * nobody is connected to it, so a new message of the same sender in the session
- * ends it. `error`: why there is none, if the hub still knows. deleted: there
- * was one, and it was deleted.
+ * ends it. `error`: why there is none, if the hub still knows. stopped: someone
+ * stopped it (known until the hub restarts). deleted: there was one, and it was deleted.
  */
-export type ReplyState = { state: "running"; unheard?: true } | { state: "none"; error?: NovaError } | { state: "deleted" };
+export type ReplyState = { state: "running"; unheard?: true } | { state: "none"; error?: NovaError } | { state: "stopped" } | { state: "deleted" };
 
 /** The session fields that name its seat. Left out for a reader who cannot see that seat. */
 type SeatFields = "seatId" | "agent" | "account" | "machine" | "pinnedMachine";
@@ -163,7 +168,8 @@ export type ChatEvent =
   | { type: "context"; report: ContextReport }
   | { type: "text"; text: string }
   | { type: "reply"; message: ChatMessageRecord }
-  | { type: "error"; error: NovaError };
+  /** stopped: not a failure, someone stopped the reply (stopReply). */
+  | { type: "error"; error: NovaError; stopped?: true };
 
 /** A stream event as the API shows it (ChatService.presentEvent). */
 export type ChatEventView =
@@ -191,6 +197,65 @@ const FAILURES_KEPT = 200;
 const STARTS_KEPT = 200;
 /** How long a new message waits for an abandoned reply to stop. */
 const STOP_WAIT_MS = 5000;
+const STOPPED = "The reply was stopped, and the part already written was not saved. Your message is saved.";
+/**
+ * What became of stopping a reply. finished: the whole reply was stored before
+ * the stop came. none: no reply was being written, none is stored. stopping:
+ * it was told to stop and has not ended yet.
+ */
+export type StopState = "stopped" | "finished" | "none" | "stopping";
+
+/** One reply being written. */
+interface Answering {
+  sessionId: string;
+  stop: AbortController;
+  seatId?: string;
+  /** Its last event is in. */
+  ended: boolean;
+  /** That event is the stored reply. */
+  replied: boolean;
+  over: Promise<void>;
+}
+
+/** The promise, or undefined as soon as the signal aborts, whatever becomes of the promise. */
+async function unless<T>(signal: AbortSignal, p: Promise<T>): Promise<T | undefined> {
+  let gone = () => {};
+  try {
+    return await Promise.race([p, new Promise<undefined>((r) => (signal.aborted ? r(undefined) : signal.addEventListener("abort", (gone = () => r(undefined)), { once: true })))]);
+  } finally {
+    signal.removeEventListener("abort", gone);
+    p.catch(() => {});
+  }
+}
+
+/** The same events, until the signal aborts: nothing that comes after counts, and a source that does not end by itself is not waited for. */
+async function* untilAborted<T>(events: AsyncIterable<T>, signal: AbortSignal): AsyncGenerator<T> {
+  const it = events[Symbol.asyncIterator]();
+  let done = false;
+  try {
+    for (;;) {
+      const r = await unless(signal, it.next());
+      if (!r || signal.aborted) return;
+      if (r.done) {
+        done = true;
+        return;
+      }
+      yield r.value;
+    }
+  } finally {
+    if (!done) {
+      const closing = Promise.resolve(it.return?.()).catch(() => {});
+      if (!signal.aborted) await closing;
+    }
+  }
+}
+
+/** Adds to a set that keeps only the newest. */
+function remember(set: Set<string>, id: string): void {
+  set.add(id);
+  if (set.size > FAILURES_KEPT) set.delete(set.values().next().value!);
+}
+
 const sendKey = (sessionId: string, author: Actor, sendId: string) => JSON.stringify([sessionId, author.kind, author.id, sendId]);
 
 export class ChatService {
@@ -201,8 +266,10 @@ export class ChatService {
   readonly #running = new Map<string, Turn>();
   /** Why the latest failed replies failed, by the owner message's id. */
   readonly #failures = new Map<string, NovaError>();
-  /** The owner messages being answered now, with an id or not. */
-  readonly #answering = new Set<string>();
+  /** The owner messages whose reply was stopped. */
+  readonly #stopped = new Set<string>();
+  /** The replies being written now, by the owner message's id (a Send with an id or not). */
+  readonly #answering = new Map<string, Answering>();
   /** Starts with an id, by who and which. */
   readonly #starts = new Map<string, { asked: string; made: Promise<Result<{ session: ChatSession; pick: PickResult }>> }>();
   constructor(options: ChatServiceOptions) {
@@ -291,7 +358,7 @@ export class ChatService {
 
   /** The Sends and messages being answered now. Asked for before the list of messages, so a reply stored in between is never missed (replyStates). */
   sendsRunning(): ReadonlySet<string> {
-    return new Set([...this.#turns.keys(), ...this.#answering]);
+    return new Set([...this.#turns.keys(), ...this.#answering.keys()]);
   }
 
   /**
@@ -323,10 +390,33 @@ export class ChatService {
         out.set(m.id, { state: "deleted" });
         continue;
       }
+      if (this.#stopped.has(m.id)) {
+        out.set(m.id, { state: "stopped" });
+        continue;
+      }
       const error = reader.kind === "owner" || own ? this.#failures.get(m.id) : undefined;
       out.set(m.id, { state: "none", ...(error ? { error } : {}) });
     }
     return out;
+  }
+
+  /** Stops the reply to this message of the session, if one is being written, and waits for it to have ended. */
+  async stopReply(session: ChatSession, messageId: string): Promise<Result<{ state: StopState }>> {
+    const a = this.#answering.get(messageId);
+    if (a && a.sessionId === session.id) {
+      if (!a.ended) a.stop.abort();
+      // Its turn, too: what the list says of it next must be what is answered here.
+      const over = Promise.all([a.over, this.#running.get(messageId)?.ended]);
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([over, new Promise<void>((r) => (timer = setTimeout(r, STOP_WAIT_MS)))]);
+      clearTimeout(timer);
+      if (!a.ended) return ok({ state: "stopping" });
+    }
+    const l = await this.#o.store.listMessages(session);
+    if (!l.ok) return l;
+    if (a?.replied || l.value.some((m) => m.role === "agent" && m.inReplyTo === messageId)) return ok({ state: "finished" });
+    if (this.#stopped.has(messageId) && (a || l.value.some((m) => m.id === messageId))) return ok({ state: "stopped" });
+    return l.value.some((m) => m.id === messageId && m.role === "owner") ? ok({ state: "none" }) : err(new NovaNotFoundError("no message with that id to reply to in this session"));
   }
 
   /** Stops the author's replies in this session that nobody listens to any more, and waits for them to have stopped. */
@@ -427,7 +517,7 @@ export class ChatService {
       const reply = history.value.find((m) => m.role === "agent" && m.inReplyTo === before.id);
       const last: ChatEvent = reply
         ? { type: "reply", message: reply }
-        : { type: "error", error: this.#failures.get(before.id) ?? new NovaUnavailableError("This message was already saved, and no reply to it was stored. Nova does not run the same message twice.") };
+        : { type: "error", error: this.#failures.get(before.id) ?? new NovaUnavailableError("This message was already saved, and no reply to it was stored. Nova does not run the same message twice."), ...(this.#stopped.has(before.id) ? { stopped: true as const } : {}) };
       const turn = new Turn(text, before.id, grace);
       void turn.run(
         (async function* (): AsyncGenerator<ChatEvent> {
@@ -442,7 +532,7 @@ export class ChatService {
     const turn = new Turn(text, owner.value.id, grace);
     this.#running.set(owner.value.id, turn);
     const reply = this.#reply(session, owner.value, history.value, viewer, turn.signal, () => this.#endAbandoned(session, author, sendKey(session.id, author, sendId)));
-    const remember = (e: ChatEvent) => {
+    const keep = (e: ChatEvent) => {
       if (e.type !== "error") return;
       this.#failures.set(owner.value.id, e.error);
       if (this.#failures.size > FAILURES_KEPT) this.#failures.delete(this.#failures.keys().next().value!);
@@ -452,8 +542,8 @@ export class ChatService {
         (async function* () {
           for await (const event of reply) {
             // Stopped here on purpose: that is the reason, not what the seat said about being stopped.
-            const e: ChatEvent = event.type === "error" && turn.stopped ? { type: "error", error: turn.stopped } : event;
-            remember(e);
+            const e: ChatEvent = event.type === "error" && turn.stopped && !event.stopped ? { type: "error", error: turn.stopped } : event;
+            keep(e);
             yield e;
           }
         })(),
@@ -467,38 +557,57 @@ export class ChatService {
 
   /** Wraps the reply so it always ends with exactly one "reply" or "error" event, whatever is thrown. */
   async *#reply(session: ChatSession, owner: ChatMessageRecord, history: ChatMessageRecord[], viewer: SeatViewer, signal: AbortSignal | undefined, ready: () => Promise<void>): AsyncGenerator<ChatEvent> {
-    const state: { seatId?: string; ended: boolean } = { ended: false };
-    this.#answering.add(owner.id);
+    let over = () => {};
+    const a: Answering = { sessionId: session.id, stop: new AbortController(), ended: false, replied: false, over: new Promise((r) => (over = r)) };
+    this.#answering.set(owner.id, a);
+    const stopped = (): ChatEvent => {
+      remember(this.#stopped, owner.id);
+      return { type: "error", error: new NovaUnavailableError(STOPPED), stopped: true };
+    };
+    const either = signal ? AbortSignal.any([signal, a.stop.signal]) : a.stop.signal;
     try {
-      for await (const e of this.#replyInner(session, owner, history, viewer, signal, state, ready)) {
-        if (e.type === "reply" || e.type === "error") state.ended = true;
-        yield e;
-        if (state.ended) return;
+      for await (const e of this.#replyInner(session, owner, history, viewer, either, a, ready)) {
+        if (e.type === "reply" || e.type === "error") a.ended = true;
+        a.replied = e.type === "reply";
+        yield e.type === "error" && a.stop.signal.aborted ? stopped() : e;
+        if (a.ended) return;
       }
-      if (!state.ended) yield await this.#fail(session, new NovaUnavailableError("The reply ended without an answer. Your message is saved."));
+      if (!a.ended) yield await this.#fail(session, new NovaUnavailableError("The reply ended without an answer. Your message is saved."));
     } catch (e) {
-      if (state.ended) return;
+      if (a.ended) return;
+      if (a.stop.signal.aborted) {
+        await this.#fail(session, new NovaUnavailableError(STOPPED), "message.reply-stopped");
+        yield stopped();
+        return;
+      }
       const code = errorCode(e);
-      if (state.seatId !== undefined) this.#o.seats.markOffline(state.seatId, `its last reply failed unexpectedly (${code})`, new Date(this.#now().getTime() + UNEXPECTED_FAILURE_MS));
+      if (a.seatId !== undefined) this.#o.seats.markOffline(a.seatId, `its last reply failed unexpectedly (${code})`, new Date(this.#now().getTime() + UNEXPECTED_FAILURE_MS));
       yield await this.#fail(session, new NovaUnavailableError(`The reply failed unexpectedly (${code}). Your message is saved; the seat was left out for a few minutes after it.`));
     } finally {
+      a.ended = true;
       this.#answering.delete(owner.id);
+      over();
     }
   }
 
-  async #fail(session: ChatSession, error: NovaError): Promise<ChatEvent> {
-    await this.#o.store.note(session, "system", "message.reply-failed").catch(() => undefined);
+  async #fail(session: ChatSession, error: NovaError, kind = "message.reply-failed"): Promise<ChatEvent> {
+    await this.#o.store.note(session, "system", kind).catch(() => undefined);
     return { type: "error", error };
   }
 
-  async *#replyInner(start: ChatSession, owner: ChatMessageRecord, history: ChatMessageRecord[], viewer: SeatViewer, signal: AbortSignal | undefined, state: { seatId?: string }, ready: () => Promise<void>): AsyncGenerator<ChatEvent> {
+  async *#replyInner(start: ChatSession, owner: ChatMessageRecord, history: ChatMessageRecord[], viewer: SeatViewer, signal: AbortSignal, state: Answering, ready: () => Promise<void>): AsyncGenerator<ChatEvent> {
     yield { type: "owner-message", message: owner };
-    await ready();
+    await unless(signal, ready());
     let session = start;
     const seats = this.#o.seats;
-    const fail = (error: NovaError) => this.#fail(session, error);
+    const fail = (error: NovaError) => this.#fail(session, error, state.stop.signal.aborted ? "message.reply-stopped" : undefined);
+    const cancelled = () => fail(new NovaUnavailableError("The reply was stopped before it finished. Your message is saved."));
 
     for (let attempt = 0; attempt <= seats.list().length; attempt++) {
+      if (signal.aborted) {
+        yield await cancelled();
+        return;
+      }
       const seat = seats.get(session.seatId);
       if (!seat) {
         yield await fail(new NovaUnavailableError(`This session's seat${viewer.owner ? ` "${session.seatId}"` : ""} was no longer registered when this was sent, so nothing answered. Your message is saved.`));
@@ -563,7 +672,11 @@ export class ChatService {
       const placement: LlmPlacement = seat.location === "local" || session.localOnly ? "local-only" : "any";
       let localModels: Set<string> | undefined;
       if (placement === "local-only") {
-        const ms = await provider.models();
+        const ms = await unless(signal, provider.models());
+        if (!ms) {
+          yield await cancelled();
+          return;
+        }
         if (!ms.ok) {
           yield await fail(said(ms.error));
           return;
@@ -580,7 +693,7 @@ export class ChatService {
 
       const soul = this.#o.soul ? await this.#o.soul() : undefined;
       const cloud = seat.location === "cloud";
-      const ctx = await assembleContext({
+      const assembled = assembleContext({
         ...(soul ? { soul } : {}),
         history: history.map((m) => ({ id: m.id, role: m.role, text: m.text, ...(m.role === "agent" ? { from: m.seatLocation ?? ("local" as const) } : {}) })),
         message: { id: owner.id, text: owner.text },
@@ -590,6 +703,11 @@ export class ChatService {
         ...(this.#o.contextBudgetTokens !== undefined ? { budgetTokens: this.#o.contextBudgetTokens } : {}),
         ...(this.#o.recentMessages !== undefined ? { recentMessages: this.#o.recentMessages } : {}),
       });
+      const ctx = await unless(signal, assembled);
+      if (!ctx) {
+        yield await cancelled();
+        return;
+      }
       if (!ctx.ok) {
         yield await fail(ctx.error);
         return;
@@ -608,13 +726,20 @@ export class ChatService {
       }
       yield { type: "context", report: ctx.value.report };
 
-      const stream = await provider.stream({
+      const opening = provider.stream({
         model,
         placement,
         messages: ctx.value.messages,
         attribution: { seatId: seat.id, sessionId: session.id, namespace: session.namespace, project: session.project, pace: "interactive" },
-        ...(signal ? { signal } : {}),
+        signal,
       });
+      const stream = await unless(signal, opening);
+      if (!stream || signal.aborted) {
+        // Opened after all: closed again.
+        void opening.then((r) => (r.ok ? r.value[Symbol.asyncIterator]().return?.() : undefined)).catch(() => {});
+        yield await cancelled();
+        return;
+      }
       if (!stream.ok) {
         if (stream.error instanceof NovaRateLimitedError) {
           const moved = await this.#rateLimited(session, shown, stream.error, viewer);
@@ -631,7 +756,7 @@ export class ChatService {
       }
       let text = "";
       let next: { session: ChatSession } | undefined;
-      for await (const e of stream.value) {
+      for await (const e of untilAborted(stream.value, signal)) {
         if (e.type === "text") {
           text += e.text;
           yield { type: "text", text: e.text };
@@ -662,6 +787,10 @@ export class ChatService {
           yield reply.ok ? { type: "reply", message: reply.value } : await fail(reply.error);
           return;
         }
+      }
+      if (signal.aborted) {
+        yield await cancelled();
+        return;
       }
       if (next) {
         session = next.session;

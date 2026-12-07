@@ -30,6 +30,9 @@ describe("the console's CSP (review 2, N5)", () => {
     expect(d["script-src"]).toEqual(["'self'"]);
     expect({ ...d, "style-src": undefined }).toEqual({ ...directives(CSP), "style-src": undefined });
   });
+  it("a link in a reply is not looked up until it is pressed", () => {
+    expect(html).toContain('<meta http-equiv="x-dns-prefetch-control" content="off" />');
+  });
   it("index.html has no inline script", () => {
     for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
       expect(m[1]).toMatch(/\bsrc=/);
