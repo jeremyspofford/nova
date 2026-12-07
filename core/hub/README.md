@@ -12,6 +12,9 @@ npm run hub -- --config <file> # another config; see composition-root/config.ts
 Dev config: `composition-root/hub.dev.json` (listens on 127.0.0.1:7300, data
 in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 
+Its local seat answers once the model gateway runs: `npm run llm -- start`
+(`adapters/llm-litellm/README.md`).
+
 ## API
 
 | Route | |

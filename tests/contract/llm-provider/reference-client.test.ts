@@ -1,5 +1,5 @@
 // Runs the LLM provider contract suite against the test-only reference
-// client, proving the suite is passable. adapters/llm-litellm/ (Track B)
+// client, proving the suite is passable. adapters/llm-litellm/
 // wires itself into the same suite the same way.
 
 import { ReferenceOpenAiClient } from "./reference-client.ts";

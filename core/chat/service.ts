@@ -231,7 +231,7 @@ export class ChatService {
     if (!inScope(input.namespace, scope)) {
       return err(new NovaPermissionDeniedError(`namespace "${input.namespace}" is outside what you may reach`, { reason: "namespace", namespace: input.namespace }));
     }
-    // Budget: not passed. No gateway reports the budget caps yet (#23, Track B's adapter); the
+    // Budget: not passed. No gateway reports the budget caps yet (#23: it serves local models only); the
     // picker skips its budget rules when the budget is absent, and the gateway enforces the caps either way.
     const task = input.task ?? "chat";
     const pick = this.#o.seats.pick({
@@ -658,7 +658,7 @@ export class ChatService {
             );
             return;
           }
-          const reply = await this.#o.store.append(session, { role: "agent", text, author: { kind: "agent", id: seat.id }, seatId: seat.id, seatLocation: seat.location, usage: e.usage, inReplyTo: owner.id });
+          const reply = await this.#o.store.append(session, { role: "agent", text, author: { kind: "agent", id: seat.id }, seatId: seat.id, seatLocation: seat.location, usage: e.usage, ...(e.finishReason === "length" ? { cutShort: true as const } : {}), inReplyTo: owner.id });
           yield reply.ok ? { type: "reply", message: reply.value } : await fail(reply.error);
           return;
         }

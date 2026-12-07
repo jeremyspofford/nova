@@ -24,12 +24,17 @@
         "usageLimitedUntil": "2027-01-01T00:00:00Z"
       },
       {
-        "id": "local-qwen", "label": "Qwen (local)", "kind": "local",
+        "id": "local-gemma", "label": "Gemma (local)", "kind": "local",
         "agent": "ollama", "machine": "dell", "account": "local",
-        "models": ["qwen3-14b"], "capabilities": ["chat"],
+        "models": ["gemma4"], "capabilities": ["chat"],
         "costClass": "cheap", "location": "local"
       }
     ]
+  },
+  "llm": {
+    "kind": "litellm",
+    "url": "http://127.0.0.1:7410",
+    "models": [{ "id": "gemma4", "ollama": "gemma4:latest" }]
   },
   "namespaces": { "personal/health": { "localOnly": true } }
 }

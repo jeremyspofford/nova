@@ -437,7 +437,7 @@ export function ChatView(p: ChatViewProps) {
         <MessageList key={s.id} notices={notices}>
           {c.messages.map((m) => {
             const aside = c.asides?.get(m.id);
-            const note = aside ? asideNote(aside, p.hubOffline) : m.id === failedId && c.failure ? failureNote(c.failure.error) : undefined;
+            const note = aside ? asideNote(aside, p.hubOffline) : m.id === failedId && c.failure ? failureNote(c.failure.error) : m.cutShort ? "Cut short · reached its longest reply" : undefined;
             return (
               <Fragment key={m.id}>
                 <Message

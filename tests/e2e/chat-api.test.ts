@@ -25,13 +25,14 @@ const devSeats = loadHubConfig(join(import.meta.dirname, "../../core/hub/composi
 
 /** A provider for every seat while `up` (the hub still counts subscription seats as not connected). */
 const connectedProviders = () => {
-  const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["qwen3-14b"] });
+  const client = new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["gemma4"] });
   return (): LlmProviderPort | undefined => (up ? client : undefined);
 };
 
 /** `providers` null: no provider handed in, as in this build. */
 async function startHub(devAuth = true, providers: (() => LlmProviderPort | undefined) | null = connectedProviders()): Promise<Hub> {
   const raw = JSON.parse(readFileSync(join(import.meta.dirname, "../../core/hub/composition-root/hub.dev.json"), "utf8")) as Record<string, unknown>;
+  delete raw["llm"]; // tests reach no real gateway
   const config = parseHubConfig({ ...raw, listen: { host: "127.0.0.1", port: 0 }, dataDir, memory: { device: "beelink" } }, process.cwd());
   hub = await buildHub(config, { devAuth, version: "0.1.0-test", log: () => {}, ...(providers ? { providers } : {}) });
   await hub.listen();
@@ -114,7 +115,7 @@ describe("hub chat API", () => {
     const body = (await created.json()) as { error: { code: string; message: string } };
     expect(body.error.code).toBe("unavailable");
     expect(body.error.message).toBe(
-      "No model seat is connected yet, so nothing can answer. Claude (subscription): it is not connected: no paired machine named beelink offers it. Codex (subscription): it is not connected: no paired machine named dell offers it. Qwen (local): it is not connected yet.",
+      "No model seat is connected yet, so nothing can answer. Claude (subscription): it is not connected: no paired machine named beelink offers it. Codex (subscription): it is not connected: no paired machine named dell offers it. Gemma (local): it is not connected yet.",
     );
     const seats = (await (await api("/api/seats?namespace=personal")).json()) as { seats: { connected: boolean }[]; pick: { seatId: string | null } };
     expect(seats.seats.map((s) => s.connected)).toEqual([false, false, false]);
@@ -127,8 +128,8 @@ describe("hub chat API", () => {
     const created = await postJson("/api/sessions", { namespace: "personal", project: "general" });
     expect(created.status).toBe(201);
     const { session, pick } = (await created.json()) as { session: { id: string; seatId: string; machine: string }; pick: { reason: string } };
-    expect(session).toMatchObject({ seatId: "local-qwen", machine: "dell" });
-    expect(pick.reason).toBe("Qwen (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it. Qwen (local) is the first seat in your order that can.");
+    expect(session).toMatchObject({ seatId: "local-gemma", machine: "dell" });
+    expect(pick.reason).toBe("Gemma (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it. Gemma (local) is the first seat in your order that can.");
     up = false; // the connection goes away before the message is posted
 
     const posted = await postJson(`/api/sessions/${session.id}/messages`, { text: "Remind me: the Dell is node 8950-chat-api." });
@@ -138,7 +139,7 @@ describe("hub chat API", () => {
     expect(events.map(([e]) => e)).toEqual(["owner-message", "error"]);
     const error = events[1]![1]["error"] as { code: string; message: string };
     expect(error.code).toBe("unavailable");
-    expect(error.message).toBe("When this was sent, the hub had no connection to Qwen (local), a local model seat on dell, so nothing answered. Your message is saved.");
+    expect(error.message).toBe("When this was sent, the hub had no connection to Gemma (local), a local model seat on dell, so nothing answered. Your message is saved.");
     expect(upstream.requests).toEqual([]);
 
     const messages = (await (await api(`/api/sessions/${session.id}/messages`)).json()) as { messages: { id: string; role: string; text: string }[] };
@@ -160,22 +161,22 @@ describe("hub chat API", () => {
     expect(all.seats.map((s) => [s.id, s.availability.state, s.connected])).toEqual([
       ["claude-sub", "available", false],
       ["codex-sub", "usage-limited", false],
-      ["local-qwen", "available", true],
+      ["local-gemma", "available", true],
     ]);
 
     const health = (await (await api("/api/seats?namespace=personal/health&seat=claude-sub")).json()) as { pick: { seatId: string; reason: string; override: { honoured: boolean }; considered: { seatId: string; reason: string }[]; localOnly: boolean } };
-    expect(health.pick.seatId).toBe("local-qwen");
+    expect(health.pick.seatId).toBe("local-gemma");
     expect(health.pick.localOnly).toBe(true);
     expect(health.pick.override.honoured).toBe(false);
     expect(health.pick.reason).toBe(
-      "You asked for Claude (subscription), but personal/health is set local-only and Claude (subscription) runs in the cloud; a local-only namespace never goes to a cloud seat. Using Qwen (local) instead. Qwen (local) on dell: Qwen (local) is the first seat in your order that can.",
+      "You asked for Claude (subscription), but personal/health is set local-only and Claude (subscription) runs in the cloud; a local-only namespace never goes to a cloud seat. Using Gemma (local) instead. Gemma (local) on dell: Gemma (local) is the first seat in your order that can.",
     );
     expect(health.pick.considered.find((c) => c.seatId === "codex-sub")?.reason).toContain("local-only");
 
     const codex = (await (await api("/api/seats?namespace=personal&seat=codex-sub")).json()) as { pick: { seatId: string; reason: string } };
-    expect(codex.pick.seatId).toBe("local-qwen");
+    expect(codex.pick.seatId).toBe("local-gemma");
     expect(codex.pick.reason).toBe(
-      "You asked for Codex (subscription), but it is not connected: no paired machine named dell offers it. Using Qwen (local) instead. Qwen (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it. Qwen (local) is the first seat in your order that can.",
+      "You asked for Codex (subscription), but it is not connected: no paired machine named dell offers it. Using Gemma (local) instead. Gemma (local) on dell: Your Default Seat Claude (subscription) can't take this: it is not connected: no paired machine named beelink offers it. Gemma (local) is the first seat in your order that can.",
     );
 
     // Signed in, not allowed: a namespace outside the principal's is 403 (main's rule since #5).

@@ -20,11 +20,12 @@
 //                       grep index (vector and Graphiti indexes join the indexes map)
 //   seats            -> core/seats SeatRegistry from config.seats / config.namespaces
 //   chat             -> core/chat ChatStore on config.chat.root + ChatService
-//   LLM providers    -> NONE yet. No LLMProviderPort adapter exists in this build
-//                       (adapters/llm-litellm/ is Track B's); every seat resolves to
-//                       "not connected", the picker picks none, and chat says so
-//                       honestly, never with a made-up reply. The adapter is wired
-//                       here, from config (BuildOptions.providers hands one in until then).
+//   LLM providers    -> adapters/llm-litellm (LiteLlmProvider) when config.llm is set: it
+//                       serves the local seats whose model it lists, and says when the
+//                       gateway or Ollama is down (the seat is offline until it is back).
+//                       Without it no local or API seat is connected, and chat says so
+//                       honestly, never with a made-up reply. No cloud model is reachable.
+//                       (BuildOptions.providers: tests hand in their own.)
 //   seat driving     -> core/seats SeatRelay (SeatDriverPort): subscription seats are run by
 //                       the novad of the paired machine whose name is the seat's machine,
 //                       over its signed /api/device/seats/* routes; validators from
@@ -45,6 +46,9 @@ import { mkdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { ProcessRuntime } from "@nova/adapter-runtime-process/process-runtime";
+import { MODEL_SERVER } from "@nova/adapter-llm-litellm/gateway-settings";
+import { readKeyFile } from "@nova/adapter-llm-litellm/key";
+import { LiteLlmProvider } from "@nova/adapter-llm-litellm/provider";
 import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
@@ -96,8 +100,8 @@ export interface BuildOptions {
    */
   onDevToken?: (token: string, file: string) => void;
   /**
-   * The LLM provider for a seat, until an adapter is wired here from config.
-   * Absent: no seat is connected. Tests hand in the reference client.
+   * The LLM provider for a seat, instead of the one config.llm sets up. Tests
+   * hand in the reference client.
    */
   providers?: ProviderResolver;
   /** The backup engine for config.backup. Default: the installed one (none yet). Tests hand in the reference repository. */
@@ -260,8 +264,12 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
   });
   log(`hub: memory at ${config.memory.root} (${(await memory.health()).message})`);
 
-  // No provider adapter exists yet; this is where adapters/llm-litellm/ is wired from config.
-  const provided = options.providers ?? ((_seat: Seat): LlmProviderPort | undefined => undefined);
+  const llmConfig = options.providers ? undefined : config.llm;
+  const llm = llmConfig
+    ? new LiteLlmProvider({ url: llmConfig.url, key: () => readKeyFile(llmConfig.keyFile), ollamaUrl: llmConfig.ollamaUrl, models: llmConfig.models, modelServer: MODEL_SERVER })
+    : undefined;
+  const servedByLlm = (seat: Seat) => seat.kind === "local" && llmConfig?.models.some((m) => m.id === seat.models[0]) === true;
+  const provided = options.providers ?? ((seat: Seat): LlmProviderPort | undefined => (servedByLlm(seat) ? llm : undefined));
   // Subscription seats are agents run by their machine's novad (the relay), never served by an LLM provider.
   let seatsRef: SeatRegistry | undefined;
   const seatRelay = new SeatRelay({
@@ -280,14 +288,17 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
   );
   const providers = (seat: Seat): LlmProviderPort | undefined => (seat.kind === "subscription" ? driven.get(seat.id) : provided(seat));
   const reportedAvailability = (seat: Seat): SeatAvailability | undefined => {
-    if (seat.kind !== "subscription") return undefined;
+    if (seat.kind !== "subscription") {
+      const why = servedByLlm(seat) ? llm?.whyNot(seat.models[0]!) : undefined;
+      return why !== undefined ? { state: "offline", reason: why } : undefined;
+    }
     const st = seatRelay.status(seat.id);
     return st?.state === "unavailable" ? { state: "offline", reason: problemWords(st.problem) } : undefined;
   };
   const seats = new SeatRegistry({
     ...config.seats,
     connected: (s) => (s.kind === "subscription" ? seatRelay.isConnected(s.id) : provided(s) !== undefined),
-    whyNotConnected: (s) => (s.kind === "subscription" ? seatRelay.whyNotConnected(s.id) : undefined),
+    whyNotConnected: (s) => (s.kind === "subscription" ? seatRelay.whyNotConnected(s.id) : llm && s.kind === "local" ? `the hub's model settings do not list ${s.models[0]}` : undefined),
     reportedAvailability,
     busy: (s) => seatRelay.isBusy(s.id),
   });
@@ -329,6 +340,8 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
   });
 
   if (backup) await backup.start();
+  // In the background: the hub starts whether or not the gateway is up.
+  llm?.start();
 
   let address: AddressInfo | undefined;
   return {
@@ -365,6 +378,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
       // Changes in progress finish (an update's health gate is cut short) before
       // the runtime stops everything, so no process starts after close().
       devices.close();
+      llm?.close();
       await manager.close();
       await runtime.close();
       if (devToken !== undefined) rmSync(tokenFile, { force: true });

@@ -60,6 +60,8 @@ export interface ChatMessage {
   provenance?: { author?: { kind: string; id: string } };
   /** The id this console made for the Send (send.ts); the hub shows it only to whoever sent the message. */
   sendId?: string;
+  /** For a reply: it stopped at the longest one the model may write. */
+  cutShort?: boolean;
   /** For a reply: the message it answers. */
   inReplyTo?: string;
   /** For an owner message with no stored reply, in the hub's list: whether one is being written now (unheard: nobody is connected to it, so a new message here ends it), none is coming (and why, while the hub remembers), or it was deleted. */

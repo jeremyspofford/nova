@@ -13,6 +13,7 @@
 //   sendId: 3f6c...                                      (the id the client made for this Send, if any)
 //   inReplyTo: msg-...                                   (agent messages: the message it answers)
 //   eol: crlf                                            (only when the text's line ends are all CRLF)
+//   cutShort: true                                       (agent messages: stopped at the length limit)
 //   usage: {"model":"...","inputTokens":120,"outputTokens":48,"costCents":0.4}
 //   ---
 //
@@ -50,6 +51,7 @@ export function serializeMessage(m: Omit<ChatMessageRecord, "path">): string {
   if (m.seatId !== undefined) extra.push(["seat", m.seatId]);
   if (m.seatLocation !== undefined) extra.push(["seatLocation", m.seatLocation]);
   if (m.usage !== undefined) extra.push(["usage", m.usage]);
+  if (m.cutShort) extra.push(["cutShort", true]);
   if (m.sendId !== undefined) extra.push(["sendId", m.sendId]);
   if (m.inReplyTo !== undefined) extra.push(["inReplyTo", m.inReplyTo]);
   if (crlf) extra.push(["eol", "crlf"]);
@@ -84,6 +86,7 @@ export function parseMessage(text: string, path: string): { ok: true; message: C
       ...(typeof seat === "string" && seat !== "" ? { seatId: seat } : {}),
       ...(seatLocation === "local" || seatLocation === "cloud" ? { seatLocation } : {}),
       ...(usage !== null && typeof usage === "object" && !Array.isArray(usage) ? { usage: usage as LlmUsage } : {}),
+      ...(fields.get("cutShort") === true ? { cutShort: true as const } : {}),
       ...(typeof sendId === "string" && sendId !== "" ? { sendId } : {}),
       ...(typeof inReplyTo === "string" && inReplyTo !== "" ? { inReplyTo } : {}),
       path,
