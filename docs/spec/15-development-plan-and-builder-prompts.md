@@ -1,6 +1,6 @@
 # Nova — Development Plan (MVP → Production) & Builder Starter Prompts
 
-Written 2026-12-05; amended 2026-12-06 (operating model: `19-operating-model-fix.md`; interim PWA: Phase 1 item 3a). Companions: `13-build-vs-integrate-map-v3.md` (v3.2, the spec) and `14-repo-structure-and-contracts.md` (repo structure, ports & adapters).
+Written 2026-12-05; amended 2026-12-06 (operating model: `19-operating-model-fix.md`; interim PWA: Phase 1 item 3a; LLM gateway and restic moved to Track A: "Track reassignments" below). Companions: `13-build-vs-integrate-map-v3.md` (v3.2, the spec) and `14-repo-structure-and-contracts.md` (repo structure, ports & adapters).
 
 ## Who builds what
 
@@ -10,10 +10,14 @@ There are **no pre-existing builder sessions**. The owner starts exactly ONE new
 
 | Seat | Tool | Job |
 | --- | --- | --- |
-| Track A — primary builder | ONE Claude session (Claude Code, on the Dell), started new by the owner; spawns/manages its own subagents | Builds the core: contracts, hub, memory, novad, console, background-agent runtime. Acts as Integrator for Codex PRs: cross-reviews and merges them. |
-| Track B — second builder | ONE Codex session (GPT-6.2 Sol), started new by the owner; spawns/manages its own subagents | Builds the parallel track: adapters/integrations, gateway config, Site Adapter factory, packages. Acts as Integrator for Claude PRs: cross-reviews and merges them. |
+| Track A — primary builder | ONE Claude session (Claude Code, on the Dell), started new by the owner; spawns/manages its own subagents | Builds the core: contracts, hub, memory, novad, console, background-agent runtime. Since 2026-12-06 also the LLM gateway (`adapters/llm-litellm/`) and the restic backup adapter (`adapters/backup-restic/`). Acts as Integrator for Codex PRs: cross-reviews and merges them. |
+| Track B — second builder | ONE Codex session (GPT-6.2 Sol), started new by the owner; spawns/manages its own subagents | Builds the parallel track: adapters/integrations (except the LLM gateway and restic, Track A since 2026-12-06), MCP gateway config, Site Adapter factory, packages. Acts as Integrator for Claude PRs: cross-reviews and merges them. |
 | Reviewer only | Gemini — a fresh chat started by the owner for each review (no standing session) | Design/UX reviews, spec-drift audits ("read the whole repo, find where it drifts from the spec"), research. Never builds a screen it will later grade. |
 | Owner | Jeremy | Starts the two builder sessions, rules on labelled decision items; one-line reactions to screenshots. Nothing else is asked of him. |
+
+### Track reassignments
+
+- **2026-12-06 (owner): the LLM gateway and the restic connection move from Track B to Track A.** Claude builds both and does not wait for Codex on either, because both are on the critical path: the interim PWA (Phase 1 item 3a) waits on the gateway, and real backups (item 5) wait on restic. Order: the gateway first, then restic. Both merge under the normal gate (`19-operating-model-fix.md`). Claude files a `cross-tool` issue for each PR, and Codex audits it after merge. Everything else on Track B stays there. This overrides Paste 1 and Paste 2 below where they conflict.
 
 Mechanics:
 
@@ -39,10 +43,10 @@ Definition of done for every item: works in daily use, tests pass (incl. contrac
 
 1. novad + pairing + Tailscale/Headscale mesh — machines see each other.
 2. Memory as files + journal + retrieval (grep/vector) + Syncthing sync.
-3. Chat console (design-system built) — sessions per machine/agent/project; LiteLLM gateway underneath; Claude/Codex/Gemini/local seats; seat picker that says which seat and why.
+3. Chat console (design-system built) — sessions per machine/agent/project; LiteLLM gateway underneath *(Track A since 2026-12-06)*; Claude/Codex/Gemini/local seats; seat picker that says which seat and why.
    - **3a.** *(Added 2026-12-06, owner amendment.)* Interim phone client for the early build stages: the console ships as an installable PWA. Sequenced right after the LLM gateway lands and a model reply streams into the console. Web app manifest (name; icons from the owner's Nova icon artwork; theme colours from the design-system tokens only). A service worker caches the app shell so it opens fast and shows the designed offline screen when the hub is unreachable. No offline data sync: the hub is the only source of truth. It works installed from Safari on iOS (Add to Home Screen) and is fully usable at phone size; the designed phone layouts and the one-scroll-region rule already apply. The screenshot gate includes the installed-PWA phone view, light and dark. Tailnet only, behind Nova's existing sign-in: no public exposure, no new auth system. Non-goals: background execution, push-notification promises beyond what the platform allows a PWA, on-phone model fallback; those remain native-app territory. This is interim: the native clients in Phase 3 item 2 remain the end state. See `13-build-vs-integrate-map-v3.md`, Amendments.
 4. Background agent runtime — parallel workers, coordinator, limits, Activity view, checkpoint/resume.
-5. Backup/restore (restic) + recovery page — wipe-and-restore proven in this phase, not later.
+5. Backup/restore (restic; *adapter: Track A since 2026-12-06*) + recovery page — wipe-and-restore proven in this phase, not later.
 6. First integrations only: Ollama, SearXNG, Vaultwarden, ntfy.
 
 **MVP exit test:** Nova is in daily use for chat + memory across at least two machines, and a full wipe-and-restore has been demonstrated.

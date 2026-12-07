@@ -20,7 +20,18 @@ Next: review, merge, then the interim PWA (Phase 1 item 3a). Seen on the way, no
 the console shows a reply's Markdown as plain characters; it has no Stop button (leaving the page
 stops a reply after 10 s).
 
-## Merged milestone: recovery page (PR #27)
+## Track reassignment (owner, 2026-12-06): for both builder sessions
+
+**Codex (Track B): do not build the LLM gateway (#14) or the restic adapter (#25).**
+The owner moved both to Track A (Claude), which does not wait on Codex for
+either: the PWA waits on the gateway, real backups wait on restic. Order: gateway,
+then restic. Normal merge gate. Each PR gets a `cross-tool` issue; Codex's part is
+to audit it after merge. All other Track B work stays with Codex. Plan:
+`docs/spec/15-development-plan-and-builder-prompts.md`, "Track reassignments".
+
+Next for Track A: LLM gateway (in review), then the PWA (item 3a) and restic; Activity view (#30) in review.
+
+## Recovery page (#27 MERGED 8fdbbaa)
 
 ### Done (PR #27, recovery page; main 051f06c merged in, no longer stacked)
 
@@ -51,8 +62,7 @@ stops a reply after 10 s).
 
 ### Next
 
-- Review and merge #27.
-- Wire the restic adapter when #25 lands; re-run the e2e on it.
+- Build the restic adapter (#25, now Track A), wire it, re-run the e2e on it.
 - Owner decision items D1-D6 (design note).
 
 ## Console follow-ups (#33 MERGED b07090c)
