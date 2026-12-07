@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll } from "vitest";
+import { afterEach } from "vitest";
 import { ResticBackup, type ResticBackupOptions } from "@nova/adapter-backup-restic/backup";
 import { findRestic } from "@nova/adapter-backup-restic/release";
 import type { BackupFixture, PlantedEntry } from "./suite.ts";
@@ -169,10 +169,10 @@ export interface ResticFixture extends BackupFixture {
   raw(): RawRepository;
 }
 
-/** The folders this test file's fixtures made. */
+/** The folders this test's fixtures made, some 260 in each. Import this module at the top of a test file: later, the hook is not registered. */
 const made: string[] = [];
-afterAll(() => {
-  for (const d of made) rmSync(d, { recursive: true, force: true });
+afterEach(() => {
+  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 export async function resticFixture(): Promise<ResticFixture> {

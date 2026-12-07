@@ -40,6 +40,7 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 /** Set by backup-restore-restic.test.ts. */
 const RESTIC = process.env["NOVA_TEST_BACKUP_ENGINE"] === "restic";
+const onRestic = RESTIC ? await import("../contract/backup/restic-fixture.ts") : undefined;
 if (RESTIC) vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 let work: string;
@@ -58,7 +59,7 @@ beforeEach(async () => {
   work = mkdtempSync(join(tmpdir(), "nova-wipe-restore-"));
   dataDir = join(work, "hub");
   stateDir = join(work, "backup-state");
-  const f = RESTIC ? await (await import("../contract/backup/restic-fixture.ts")).fastResticFixture() : await referenceFixture();
+  const f = onRestic ? await onRestic.fastResticFixture() : await referenceFixture();
   engine = f.port;
   repoDir = f.repoDir;
   writeFileSync(join(work, "hub.json"), "{}\n");
