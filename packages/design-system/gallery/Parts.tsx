@@ -1,9 +1,9 @@
 // Parts: the form and detail components the console's drill-in pages are
-// built from (BackLink, Field, Form, Choices, Facts), each shown in its
+// built from (BackLink, Field, Form, Choices, ReplyText, Facts), each shown in its
 // states. The copy is example copy for the components, about the machines
 // data.ts allows (the Dell and the Beelink); none of it is live state.
 import { useState } from "react";
-import { BackLink, Button, Choices, Facts, Field, Form, Header, Orb, Page, Section } from "../src/index.ts";
+import { BackLink, Button, Choices, Facts, Field, Form, Header, Orb, Message, Page, ReplyText, Composer, Section } from "../src/index.ts";
 import type { ChoiceOption } from "../src/index.ts";
 
 const seatChoices: ChoiceOption[] = [
@@ -18,6 +18,25 @@ const seatChoices: ChoiceOption[] = [
   },
 ];
 
+const reply = `## What is left to move
+
+Two things, **both small**. The [restic manual](https://restic.readthedocs.io/en/stable/) covers the first.
+
+1. Copy the snapshots
+   - not the *cache*
+2. Point \`novad\` at the new folder
+
+| Machine | Disk | Free |
+|:--|--:|--:|
+| Dell XPS 8960 | 2 TB | 1.1 TB |
+| Beelink | 512 GB | 200 GB |
+
+\`\`\`sh
+restic -r /srv/backups copy --from-repo /mnt/old/backups --tag nova --verbose
+\`\`\`
+
+> An image in a reply is a link, never loaded: ![the graph](https://example.com/graph.png)`;
+
 export function PartsScreen({ onBack }: { onBack: () => void }) {
   const [namespace, setNamespace] = useState("personal");
   const [project, setProject] = useState("Nova!");
@@ -25,7 +44,7 @@ export function PartsScreen({ onBack }: { onBack: () => void }) {
   const [seat, setSeat] = useState("");
   return (
     <>
-      <Header back={<BackLink href="?screen=chat" label="Sessions" onClick={onBack} />} backOnDesktop mark={<Orb />} title="Parts" meta="BackLink, Field, Form, Choices and Facts, with example copy" />
+      <Header back={<BackLink href="?screen=chat" label="Sessions" onClick={onBack} />} backOnDesktop mark={<Orb />} title="Parts" meta="BackLink, Field, Form, Choices, ReplyText and Facts, with example copy" />
       <Page width="reading">
         <Section title="Form, Field and Choices">
           <Form
@@ -45,6 +64,12 @@ export function PartsScreen({ onBack }: { onBack: () => void }) {
             <Field label="Sign-in token" name="token" type="password" value={token} onChange={setToken} placeholder="Paste the token the hub printed" />
             <Choices legend="Which seat answers" name="seat" value={seat} options={seatChoices} onChange={setSeat} />
           </Form>
+        </Section>
+        <Section title="ReplyText, and Composer with Stop">
+          <Message from="nova" time="09:41">
+            <ReplyText text={reply} />
+          </Message>
+          <Composer placeholder="Message Claude" hint="Claude on Dell XPS 8960 · Replying" onSend={() => "sent"} onStop={() => {}} />
         </Section>
         <Section title="Facts">
           <Facts

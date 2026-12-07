@@ -16,6 +16,7 @@ function files(dir: string, ext: RegExp): string[] {
 
 const sources = [
   ...files("src/components", /\.tsx?$/),
+  ...files("src/reply", /\.ts$/),
   ...files("src/styles", /\.css$/),
   ...files("gallery", /\.(tsx?|html)$/),
 ];
@@ -48,8 +49,8 @@ describe("no slop in component, style and gallery sources", () => {
     }
   });
 
-  it("components.css takes every colour from a token", () => {
-    const css = readFileSync(join(pkg, "src/styles/components.css"), "utf8");
+  it.each(["components.css", "reply.css"])("%s takes every colour from a token", (name) => {
+    const css = readFileSync(join(pkg, "src/styles", name), "utf8");
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i);
     expect(css).not.toMatch(/\b(rgb|rgba|hsl|hsla|oklch)\s*\(/i);
   });

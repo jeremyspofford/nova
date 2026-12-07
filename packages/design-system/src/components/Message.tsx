@@ -24,7 +24,7 @@ export interface MessageProps {
   /**
    * The text is still arriving (a reply streaming in): aria-busy, so a
    * screen reader reading the conversation's log waits for it to finish
-   * instead of re-reading it piece by piece.
+   * instead of re-reading it piece by piece. Once it is whole, it is said once.
    */
   busy?: boolean;
   /** An owner's message sent from another tab or device: its arrival does not scroll the reader, as one sent here does. */
@@ -97,9 +97,28 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
 
 export function Message({ from, time, dateTime, children, panel, note, onDelete, busy = false, elsewhere = false }: MessageProps) {
   const bodyId = useId();
+  const body = useRef<HTMLDivElement>(null);
+  // Text that arrived piece by piece is said once, when it is over, by a status line nobody sees.
+  const [streamed, setStreamed] = useState(busy);
+  const [said, setSaid] = useState("");
+  if (busy && !streamed) setStreamed(true);
+  const whole = streamed && !busy;
+  useEffect(() => {
+    if (!whole || !body.current) return;
+    const copy = body.current.cloneNode(true) as HTMLElement;
+    for (const b of copy.querySelectorAll("button")) b.remove();
+    setSaid(`${copy.textContent} ${note ?? ""}`);
+    const t = setTimeout(() => setSaid(""), 5000);
+    return () => clearTimeout(t);
+  }, [whole]);
   return (
-    <article className="nova-message" data-from={from} data-elsewhere={elsewhere || undefined} tabIndex={-1} aria-busy={busy || undefined}>
-      <div id={bodyId} className="nova-message-body">
+    <article className="nova-message" data-from={from} data-elsewhere={elsewhere || undefined} tabIndex={-1} aria-busy={busy || undefined} aria-live={streamed ? "off" : undefined}>
+      {streamed ? (
+        <span role="status" className="nova-unseen">
+          {said}
+        </span>
+      ) : null}
+      <div ref={body} id={bodyId} className="nova-message-body">
         {children}
       </div>
       {panel ? (

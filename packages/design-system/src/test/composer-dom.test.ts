@@ -515,3 +515,26 @@ describe("Composer controlled draft: value + onDraftChange", () => {
     expect(app.drafts.a).toBe(" world");
   });
 });
+
+describe("Stop", () => {
+  const stopButton = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Stop"]');
+  it("is there only while there is something to stop, never in Send's place, and leaves the draft alone", async () => {
+    let stops = 0;
+    render({ onSend: () => "sent" });
+    expect(stopButton()).toBeNull();
+    const send = sendButton();
+    type("a draft");
+    render({ onSend: () => "sent", onStop: () => void stops++ });
+    expect(sendButton()).toBe(send);
+    expect(stopButton()!.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(stopButton()!.type).toBe("button");
+    await act(async () => stopButton()!.click());
+    expect([stops, field().value]).toEqual([1, "a draft"]);
+    render({ onSend: () => "sent", onStop: () => void stops++, stopping: true });
+    expect([stopButton()!.getAttribute("aria-label"), stopButton()!.getAttribute("aria-disabled"), stopButton()!.disabled]).toEqual(["Stopping the reply", "true", false]);
+    await act(async () => stopButton()!.click());
+    expect(stops).toBe(1);
+    render({ onSend: () => "sent" });
+    expect([stopButton(), field().value]).toEqual([null, "a draft"]);
+  });
+});
