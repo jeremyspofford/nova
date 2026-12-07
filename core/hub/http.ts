@@ -63,6 +63,9 @@ export function parseJson(body: Buffer): unknown {
   }
 }
 
+/** Bodies already read: a signed request's is read to check its signature, before its route reads it. */
+const bodies = new WeakMap<IncomingMessage, Buffer>();
+
 /** The raw body. A non-empty body (or any body when `required`) must be JSON. */
 export async function readBody(req: IncomingMessage, limit: number, required: boolean): Promise<Buffer> {
   const type = req.headers["content-type"];
@@ -71,6 +74,10 @@ export async function readBody(req: IncomingMessage, limit: number, required: bo
   if ((required || announced || chunked) && (type === undefined || !/^application\/json\s*(;|$)/i.test(type))) {
     throw new HttpError(415, new NovaInvalidInputError("request body must be sent with Content-Type: application/json"));
   }
+  const kept = bodies.get(req);
+  if (kept) return kept;
+  // Nothing more to come: left alone, since reading to the end closes the request, which some routes listen for.
+  if (!announced && !chunked) return Buffer.alloc(0);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -78,7 +85,9 @@ export async function readBody(req: IncomingMessage, limit: number, required: bo
     if (size > limit) throw new HttpError(413, new NovaInvalidInputError(`request body is larger than ${limit} bytes`));
     chunks.push(chunk as Buffer);
   }
-  return Buffer.concat(chunks);
+  const body = Buffer.concat(chunks);
+  bodies.set(req, body);
+  return body;
 }
 
 /** Who a principal is, as the author or requester of a memory change. */
