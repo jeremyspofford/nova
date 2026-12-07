@@ -1,10 +1,14 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (console, review 6 fixed)
+Updated: 2026-12-06 (Activity, review 2 fixed)
 
-Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c, merged in here).
+Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #8 (e1c9a1b).
 
 ## Current milestone
+
+The Activity view, PR #30 ("Activity view" below).
+
+## Merged milestone: the console (#8 MERGED e1c9a1b)
 
 Phase 1 item 3, part B — the console (chat UI). Branch `phase1/console`, PR #8,
 base `main` (since #7 merged), worktree `.worktrees/p1-3-console`.
@@ -184,7 +188,7 @@ Review 1 (2026-12-06), all findings fixed:
    nothing answered"); keeping it in the field too would invite a duplicate.
    Every refusal before storing keeps the text in the field.
 
-## Activity view (Phase 1 item 4, rest): branch `phase1/activity`, stacked on #8
+## Activity view (Phase 1 item 4, rest): branch `phase1/activity`, PR #30, base `main`
 
 Worktree `.worktrees/p1-9-activity`. Built: console Activity list and run page
 (`apps/console/README.md` "Activity"), design-system ActivityList, ConfirmBar,
@@ -197,7 +201,7 @@ are the coordinator's to file.
 Review 2: B1 (coming back sorts), B2 (the run page holds still: controls first, a
 dock for the rest), N1, N2, N3, N5 fixed. N4 left: no field of the run changes only on parking.
 
-Next: a fresh review; after #8 merges, change the PR's base to main.
+origin/main e1c9a1b (#8, #26) merged in. Next: a fresh review.
 
 Owner questions (defaults in code):
 - "Keep paused" on a run Nova paused itself turns it into an owner pause.
@@ -535,6 +539,8 @@ review fixes) follows "Merged to main".
   novad into chat; `ports/seat-driver.port`, `schemas/seat-drive`).
 - #23 phase1/seat-driving-hardening — 25578e8 (review 2 of #22: reads
   outside the project blocked, usage-limit marks from the bound machine only).
+- #26 phase1/backup-restore — 051f06c (backup/restore flow and its proof; `ports/backup.port`).
+- #8 phase1/console — e1c9a1b (console chat UI).
 
 ### #5 memory files: done
 
@@ -717,12 +723,13 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 ## Open PRs (stack)
 
 - #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8): MERGED.
-- #8 phase1/console -> main (main 25578e8 merged in). Console chat UI; review 3 fixed, ready for review 4.
+- #8 (e1c9a1b), #26 (051f06c): MERGED.
+- #30 phase1/activity -> main. Activity view; review 2 fixed, ready for review 3.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next
 
-1. Merge #8 under the spec-19 gate (CI green + clean fresh-context reviewer + screenshots).
+1. Merge #30 under the spec-19 gate (CI green + clean fresh-context reviewer + screenshots).
 2. PR #4: RequestAuthPort suite landed (issue #9 answered); Track B runs it against Authentik
    (declare `idpUnreachable` in the harness). PR #4 review fixes (2026-12-06): dev token sign-in,
    browser guards, process-group reaping, Service Manager contract suite, `exited` state.
