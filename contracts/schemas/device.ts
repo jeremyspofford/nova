@@ -18,6 +18,9 @@ export interface Platform {
   arch: string;
 }
 
+/** machine: a computer running novad; it has none of the owner's powers. phone: the owner's phone; its signed requests are the owner's, until the owner removes it (owner, 2026-12-06). */
+export type DeviceKind = "machine" | "phone";
+
 /** online: the hub heard a signed heartbeat within the offline window. offline: it did not. */
 export type Presence = "online" | "offline";
 
@@ -79,6 +82,8 @@ export interface DeviceRecord {
   fingerprint: KeyFingerprint;
   pairedAt: Timestamp;
   platform: Platform;
+  /** What it is; left out, a machine. Set by the pairing the owner started, never by the device's word. */
+  kind?: DeviceKind;
   /** Computed when read, from lastSeenAt and the offline window: never a cached value. */
   presence: Presence;
   /** When the hub last heard from the device (a signed heartbeat). Absent until the first one. */
@@ -165,6 +170,10 @@ export const deviceSchema = {
     "platform": {
       "$ref": "#/$defs/Platform"
     },
+    "kind": {
+      "description": "What it is; left out, a machine. Set by the pairing the owner started, never by the device's word.",
+      "$ref": "#/$defs/DeviceKind"
+    },
     "presence": {
       "description": "Computed when read, from lastSeenAt and the offline window: never a cached value.",
       "$ref": "#/$defs/Presence"
@@ -183,6 +192,15 @@ export const deviceSchema = {
     }
   },
   "$defs": {
+    "DeviceKind": {
+      "title": "DeviceKind",
+      "description": "machine: a computer running novad; it has none of the owner's powers. phone: the owner's phone; its signed requests are the owner's, until the owner removes it (owner, 2026-12-06).",
+      "type": "string",
+      "enum": [
+        "machine",
+        "phone"
+      ]
+    },
     "DeviceName": {
       "title": "DeviceName",
       "description": "The name the owner knows the machine by, e.g. 'Dell XPS' or 'work-laptop'. Shown in the console; never put in an event.",

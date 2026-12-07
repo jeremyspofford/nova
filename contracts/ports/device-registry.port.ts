@@ -26,6 +26,22 @@
 //   4. novad polls pairingStatus() (signed with its new key) and learns its
 //      device id. From then on every request it makes is signed.
 //
+// Pairing a phone (owner, 2026-12-06: "Pair my phone"). The same steps, with
+// createPhonePairing() in place of createPairing(); the phone is the installed
+// console (apps/console), and the owner types the code in it. Both screens
+// then show pairingNumber(fingerprint): the phone of its own key, the hub's
+// own machine of the key that claimed. A paired phone's signed requests are
+// the owner's (RequestAuthPort), so:
+//   - the kind (DeviceKind) comes from the pairing the owner started; a claim
+//     of another kind is a wrong code. A machine's key never becomes a phone's.
+//   - one phone pairing at a time: starting one cancels an unfinished one.
+//   - wrong phone codes cancel nothing, so nobody can keep the owner from
+//     pairing by sending them: a code is 40 random bits and lives minutes, and
+//     guessing it only gets a claim the owner still has to confirm. Wrong
+//     machine codes cancel machine pairings only, as before.
+//   - a phone is not a machine: heartbeat() refuses it and it is nobody's peer.
+//   - lastSeenAt is its last signed request.
+//
 // Request signing (every device request after the claim). There is no bearer
 // credential: a captured request cannot be replayed, and nothing reusable
 // ever crosses the network after the one-time code.
@@ -71,8 +87,9 @@
 // - A pairing code is accepted once, before its expiry, and never appears in
 //   a record, an event, an error, health() or a log line. A wrong or spent
 //   code is NovaPermissionDeniedError, the same for every case. After
-//   MAX_FAILED_CLAIMS wrong codes in a row, every pairing still waiting for a
-//   claim is cancelled, so a code cannot be guessed.
+//   MAX_FAILED_CLAIMS wrong codes in a row, every machine pairing still
+//   waiting for a claim is cancelled, so a code cannot be guessed (a phone's:
+//   see above).
 // - Confirmation needs the fingerprint of the claimed key; a different one
 //   cancels the pairing (NovaConflictError).
 // - authenticate() never throws, and gives NovaPermissionDeniedError with the
@@ -151,6 +168,17 @@ export function peerProbeMessage(parts: { deviceId: string; challenge: string })
   return ["nova-peer-probe-v1", parts.deviceId, parts.challenge].join("\n");
 }
 
+/**
+ * What a person compares when pairing a phone, e.g. "482 913": both screens
+ * work it out from the key's fingerprint. Six digits are enough because it
+ * shows only after the hub took a claim: whoever claims with an overheard code
+ * has no number on the owner's phone to aim for.
+ */
+export function pairingNumber(fingerprint: string): string {
+  const n = String(Number.parseInt(fingerprint.replace(/[^0-9a-f]/gi, "").slice(0, 12), 16) % 1_000_000).padStart(6, "0");
+  return `${n.slice(0, 3)} ${n.slice(3)}`;
+}
+
 /** The parts of a signed request's Authorization header. */
 export interface DeviceSignatureHeader {
   keyId: string;
@@ -203,6 +231,8 @@ export interface DeviceRegistryPort {
 
   /** Starts a pairing: a fresh code, valid until the pairing's expiresAt. */
   createPairing(): Promise<Result<NewPairing>>;
+  /** Starts a pairing of the owner's phone, cancelling an unfinished one. A registry without it pairs no phones. */
+  createPhonePairing?(): Promise<Result<NewPairing>>;
   /** Pairings not yet ended (open or claimed), newest first. */
   listPairings(): Promise<Result<Pairing[]>>;
   /** NovaNotFoundError for an unknown pairing. */

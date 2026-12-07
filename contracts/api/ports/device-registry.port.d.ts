@@ -49,6 +49,13 @@ export declare function peerProbeMessage(parts: {
     deviceId: string;
     challenge: string;
 }): string;
+/**
+ * What a person compares when pairing a phone, e.g. "482 913": both screens
+ * work it out from the key's fingerprint. Six digits are enough because it
+ * shows only after the hub took a claim: whoever claims with an overheard code
+ * has no number on the owner's phone to aim for.
+ */
+export declare function pairingNumber(fingerprint: string): string;
 /** The parts of a signed request's Authorization header. */
 export interface DeviceSignatureHeader {
     keyId: string;
@@ -91,6 +98,8 @@ export interface DeviceRegistryPort {
     hubIdentity(): Promise<Result<HubIdentity>>;
     /** Starts a pairing: a fresh code, valid until the pairing's expiresAt. */
     createPairing(): Promise<Result<NewPairing>>;
+    /** Starts a pairing of the owner's phone, cancelling an unfinished one. A registry without it pairs no phones. */
+    createPhonePairing?(): Promise<Result<NewPairing>>;
     /** Pairings not yet ended (open or claimed), newest first. */
     listPairings(): Promise<Result<Pairing[]>>;
     /** NovaNotFoundError for an unknown pairing. */
