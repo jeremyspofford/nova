@@ -196,8 +196,15 @@ export function groupRuns(views: readonly RunView[]): Groups {
   const ids = new Set(views.map((v) => v.run.id));
   const isChild = (v: RunView) => v.run.parentRunId !== undefined && ids.has(v.run.parentRunId);
   const g: Groups = { answer: [], live: [], finished: [] };
+  const families = new Map<string, RunView[]>();
+  for (const v of views) {
+    if (!isChild(v)) continue;
+    const of = families.get(v.run.parentRunId!);
+    if (of) of.push(v);
+    else families.set(v.run.parentRunId!, [v]);
+  }
   for (const view of views.filter((v) => !isChild(v))) {
-    const children = childrenOf(views, view.run.id);
+    const children = childrenOf(families.get(view.run.id) ?? [], view.run.id);
     const best = Math.min(rank(view), ...children.map(rank));
     (best === 0 ? g.answer : best === 1 ? g.live : g.finished).push({ view, children });
   }
@@ -260,9 +267,17 @@ export function holdPlaces(views: readonly RunView[], held: Places | null): { gr
   }
   const seen = new Map([...held.seen, ...byId]);
   const gone = new Set([...seen.keys()].filter((id) => !byId.has(id)));
-  const family = (id: string): Family => ({ view: seen.get(id)!, children: [...held.order.keys()].filter((c) => held.parent.get(c) === id).map((c) => seen.get(c)!) });
+  // In order, as they were put there.
+  const kids = new Map<string, RunView[]>();
+  for (const [c, p] of held.parent) {
+    const of = kids.get(p);
+    if (of) of.push(seen.get(c)!);
+    else kids.set(p, [seen.get(c)!]);
+  }
+  const family = (id: string): Family => ({ view: seen.get(id)!, children: kids.get(id) ?? [] });
   const come = natural.answer.concat(natural.live, natural.finished).flatMap((f) => [f.view, ...f.children]).map((v) => v.run.id);
-  const added = [...held.added, ...come.filter((id) => !held.order.has(id) && !held.added.includes(id))];
+  const already = new Set(held.added);
+  const added = [...held.added, ...come.filter((id) => !held.order.has(id) && !already.has(id))];
   const groups: HeldGroups = { answer: [], live: [], finished: [], added: added.map((id) => ({ view: seen.get(id)!, children: [] })) };
   for (const id of held.order.keys()) {
     const k = held.group.get(id);

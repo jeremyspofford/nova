@@ -159,14 +159,15 @@ spent, with pause, resume, stop and answer. Reference: Things 3.
   A refusal takes the row's own line; the run's page says it in full. On a phone
   a row's line may take a second line, so the rows below shift by that much. The
   view never scrolls or moves the focus by itself.
-- **A run's page holds still**: the goal, Stop and Pause, and a few short facts come
+- **A run's page holds still**: Stop and Pause, the goal, and a few short facts come
   first. All that comes and goes by itself (subagents, then the question, the
   result or what it is doing, then notices) is last, in full, in the page's one
   scroll region. While it asks, "Read the question" beside Stop goes to it.
 - **Pause, resume, stop**: only what the run's state allows. Stop asks first,
   in place, and says how many subagents stop with it. When the answer is lost,
   "not confirmed yet" until the hub's list says what happened. A refusal
-  (403: only the owner) is said on the run's row and page.
+  (403: only the owner) is said on the run's row, and in its page's header, where
+  "Why" goes to the rest; it goes when the run ends.
 - **Answering**: the text leaves the field only once the hub has accepted it.
   Refused: "Not sent". Lost: "Not confirmed", and every list after that is
   checked until the run has moved on; the console then says it most likely has

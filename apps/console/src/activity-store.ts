@@ -19,7 +19,7 @@
 
 import type { SendResult } from "@nova/design-system";
 import { discardDraft, keptDraft, settleSend } from "@nova/design-system";
-import { achieved } from "./activity.ts";
+import { achieved, isFinished } from "./activity.ts";
 import { problemOf } from "./api.ts";
 import type { HubClient, HubProblem } from "./api.ts";
 import { notSentReason, provenNotStored, SIGNED_OUT } from "./send.ts";
@@ -238,11 +238,12 @@ export class ActivityStore {
       if (op.phase !== "unknown") continue;
       ops.delete(id);
       const run = byId.get(id);
-      if (run && !achieved(run, op.action)) notes.set(id, { action: op.action, notDone: op.problem ?? { kind: "offline" } });
+      if (run) notes.set(id, { action: op.action, notDone: op.problem ?? { kind: "offline" } });
     }
     for (const [id, note] of notes) {
       const run = byId.get(id);
-      if (!run || achieved(run, note.action)) notes.delete(id);
+      // Done after all, or the run ended: nothing is left to pause or stop.
+      if (!run || isFinished(run) || achieved(run, note.action)) notes.delete(id);
     }
     for (const [id, lost] of this.#lost) {
       if (this.#answering.has(id)) continue;

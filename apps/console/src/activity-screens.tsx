@@ -55,7 +55,6 @@ const NOT: Record<RunAction, string> = { pause: "Not paused", resume: "Not resum
 export function noteWords(note: ActionNote, run: Run): string {
   const not = NOT[note.action];
   if ("notDone" in note) {
-    if (isFinished(run)) return `${not}: the run had already ended.`;
     const again = allowedActions(run).includes(note.action) ? "Try again." : "The run has changed since.";
     return note.notDone.kind === "error" ? `${not}. The hub said: ${sentence(note.notDone.error.message)} ${again}` : `${not}: the connection broke before the hub did it. ${again}`;
   }
@@ -372,8 +371,16 @@ function useLostFocus(to: (id: string) => void): (id: string) => { onFocus: (e: 
 
 // ---------------------------------------------------------------- One run
 
-/** The run's question (or result), at its page's end. */
+/** At the page's end: the run's question (or result), and why an action failed. Buttons go to them. */
 const QUESTION = "run-question";
+const WHY = "run-why";
+const goTo = (id: string) => {
+  const el = document.getElementById(id);
+  el?.focus({ preventScroll: true });
+  el?.scrollIntoView({ block: "start" });
+};
+const UNSURE: Record<RunAction, string> = { pause: "Pause not confirmed", resume: "Resume not confirmed", stop: "Stop not confirmed" };
+const DONE: Record<RunAction, string> = { pause: "paused", resume: "resumed", stop: "stopped" };
 
 export interface RunPageProps extends ActivityProps {
   id: string;
@@ -388,6 +395,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const [answering, setAnswering] = useState(false);
   /** The run could be stopped while this page was open: its controls keep their place. */
   const live = useRef(false);
+  const order = useRef<string[]>([]);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const stale = staleWords(state, tooOld, now);
   const offline = state.problem?.kind === "offline";
@@ -395,8 +403,13 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   const v = state.views?.find((x) => x.run.id === id);
   const words = v ? runWords(v, seat, now) : null;
   const op = state.ops.get(id);
-  const title = !words ? "Background run" : op ? (op.phase === "sending" ? DOING[op.action] : ASKED[op.action]) : words.short.split(": ")[0];
-  const header = <Header oneLine back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : !op && words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : (kindWords[v!.run.kind] ?? v!.run.kind)} />;
+  const toStop = () => document.getElementById(controlId(id, "stop"))?.focus({ preventScroll: true });
+  const lost = useLostFocus(toStop);
+  // A failed action is said in the header, which is always in view; the page's end says why.
+  const note = v && !op ? state.notes.get(id) : undefined;
+  const unsure = v && op?.phase === "unknown" ? op.action : null;
+  const title = !words ? "Background run" : op ? (op.phase === "sending" ? DOING : UNSURE)[op.action] : note ? NOT[note.action] : words.short.split(": ")[0];
+  const header = <Header oneLine back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={note || unsure ? <Button variant="quiet" {...lost(id)} onClick={() => goTo(WHY)}>Why</Button> : stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : note ? capital(words.short) : !op && words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : (kindWords[v!.run.kind] ?? v!.run.kind)} />;
   const parent = v?.run.parentRunId !== undefined ? state.views?.find((x) => x.run.id === v.run.parentRunId) : undefined;
   const key = answerKey(id);
   const parked = v?.run.status === "parked";
@@ -425,13 +438,6 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   }, [parked]);
   const stoppable = v !== undefined && allowedActions(v.run).includes("stop");
 
-  const toStop = () => document.getElementById(controlId(id, "stop"))?.focus({ preventScroll: true });
-  const lost = useLostFocus(toStop);
-  const toQuestion = () => {
-    const el = document.getElementById(QUESTION);
-    el?.focus({ preventScroll: true });
-    el?.scrollIntoView({ block: "start" });
-  };
 
   const other = instead(state, onRetry);
   if (other || !v || !words) {
@@ -452,17 +458,36 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
     );
   }
   const { run } = v;
-  const note = state.notes.get(id);
   const allowed = allowedActions(run);
   const toggle = allowed.find((a) => a !== "stop");
   if (allowed.length > 0) live.current = true;
   const children = childrenOf(state.views ?? [], id);
+  // Subagents stay where they were; a new one comes last.
+  for (const c of children) if (!order.current.includes(c.run.id)) order.current.push(c.run.id);
+  children.sort((a, b) => order.current.indexOf(a.run.id) - order.current.indexOf(b.run.id));
   const liveChildren = children.filter((c) => !isFinished(c.run)).length;
   const finished = isFinished(run);
   const frozen = stale !== null;
 
   const notices = [
-    note ? <NoteNotice key="note" note={note} run={run} onDismiss={() => onDismiss(id)} /> : null,
+    note || unsure ? (
+      <Section key="why" id={WHY} title="What happened">
+        {note ? (
+          <NoteNotice
+            note={note}
+            run={run}
+            onDismiss={() => {
+              onDismiss(id);
+              toStop();
+            }}
+          />
+        ) : (
+          <Notice icon={CircleHelp} action={<Button icon={RefreshCw} onClick={onRetry}>Try again</Button>}>
+            {`The hub hasn't confirmed it: this run may or may not have been ${DONE[unsure!]}. Nova checks when the hub answers.`}
+          </Notice>
+        )}
+      </Section>
+    ) : null,
     answered && !parked && !draftKept ? (
       <Notice key="answered">Your answer reached the run.</Notice>
     ) : null,
@@ -533,7 +558,6 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
     <>
       {header}
       <Page width="reading">
-        <Prose lead>{run.goal}</Prose>
         {live.current ? (
           <Actions>
             <Button id={controlId(id, "stop")} icon={CircleStop} unavailable={op !== undefined || frozen || !stoppable} onClick={() => setConfirming(true)}>
@@ -544,7 +568,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
                 {actionWords(run, toggle)}
               </Button>
             ) : null}
-            {parked && said ? <Button onClick={toQuestion}>Read the question</Button> : null}
+            {parked && said ? <Button onClick={() => goTo(QUESTION)}>Read the question</Button> : null}
           </Actions>
         ) : null}
         {confirming ? (
@@ -562,6 +586,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
             }}
           />
         ) : null}
+        <Prose lead>{run.goal}</Prose>
         <Facts compact items={facts} />
         {parent ? (
           <Section title="Part of">

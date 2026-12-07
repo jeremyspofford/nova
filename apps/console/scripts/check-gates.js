@@ -71,7 +71,9 @@
 //    drafts and notices, some place it can be scrolled to shows Stop, Pause and
 //    every notice's button whole, as what a tap there hits; and the first and
 //    the last line of the text. A page opened on a run that asks shows the
-//    question, or the button that goes to it. Simulated with page.route.
+//    question, or the button that goes to it. A stop, pause or resume that
+//    failed, or may have, is said in the header without scrolling, and leads
+//    to why. Simulated with page.route.
 // opts.only: the gate numbers to run (e.g. [4, 5]); 1-7 (the chat's) when left out.
 // opts.base: the console's address, when it is not the dev server's.
 async (page, opts = {}) => {
@@ -258,9 +260,10 @@ async (page, opts = {}) => {
     const show = async (start, view = {}) => {
       await page.unrouteAll({ behavior: "ignoreErrors" });
       how = { run: start, view: { doing: "counted 3 of 87 files", ...view } };
-      const list = async (r) => { const res = await r.fetch(); const b = await res.json(); await r.fulfill({ response: res, json: { agents: b.agents.map((v) => (v.run.id === id ? changed(v) : v)) } }); };
+      const list = async (r) => { if (how.away) return r.abort(); const res = await r.fetch(); const b = await res.json(); await r.fulfill({ response: res, json: { agents: b.agents.map((v) => (v.run.id === id ? changed(v) : v)) } }); };
       const one = async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, json: changed(await res.json()) }); };
       const act = async (r) => {
+        if (how.lost) return r.abort("connectionreset");
         await new Promise((ok) => setTimeout(ok, 700));
         if (how.refuse) return r.fulfill({ status: 403, json: { error: { code: "permission-denied", message: "not the owner", retryable: false } } });
         const run = r.request().url().endsWith("/pause") ? paused : {};
@@ -419,7 +422,9 @@ async (page, opts = {}) => {
         "the stop question, then it finishes at length": [{}, {}, async () => { await page.locator("main button:has-text('Stop')").click(); await page.waitForTimeout(700); await set(ended(text.long), { doing: text.long }); }],
         "finishes at length": [{}, {}, () => set(ended(text.long), { doing: text.long })],
         "fails at length": [{}, {}, () => set({ status: "failed", error: { code: "internal", message: text.long, retryable: false }, ...ends }, { doing: text.long })],
-        "a long goal": [{ ...short, goal: `${FIRST} ${fill(600)} ${LAST}` }],
+        "a long goal, asks": [{ ...short, goal: `${FIRST} ${fill(1024)} ${LAST}` }],
+        "a very long goal, asks at its usage limit": [{ ...limit, goal: `${FIRST} ${fill(1300).repeat(3)} ${LAST}` }],
+        "a long goal, running": [{ goal: `${FIRST} ${fill(1024)} ${LAST}` }],
       };
       // Every place the page can be scrolled to: is each button whole there, and what a tap hits; is each line of text to be read?
       const look = () => page.evaluate(([FIRST, LAST]) => {
@@ -466,7 +471,12 @@ async (page, opts = {}) => {
           await open(`#activity/${id}`);
           const bad = [];
           try {
-            if (start.status === "parked" && name !== "a long goal") {
+            const there = await page.evaluate(() => {
+              const p = document.querySelector(".nova-page").getBoundingClientRect(), r = document.querySelector("[id^=run-][id$=-stop]")?.getBoundingClientRect();
+              return r && r.top >= p.top - 0.5 && r.bottom <= p.bottom + 0.5;
+            });
+            if (!there) bad.push("Stop is not in view on opening");
+            if (start.status === "parked") {
               const q = await asked();
               if (q === "no") bad.push("the question is not in view");
               if (q === "button") {
@@ -485,6 +495,38 @@ async (page, opts = {}) => {
           if (bad.length > 0) result.activityFailures++;
           result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} reach: ${name}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
           await forget();
+        }
+        // An action that failed, or may have: said in the header, whole, without scrolling or moving anything; and the way to why.
+        for (const [action, start] of [["stop", {}], ["pause", {}], ["resume", paused]]) {
+          for (const away of [false, true]) {
+            await show(start, { doing: text.long });
+            await open(`#activity/${id}`);
+            const bad = [];
+            try {
+              how.lost = true;
+              how.away = away;
+              const at = () => page.evaluate(() => ["[id^=run-][id$=-stop]", ".nova-page"].map((q) => JSON.stringify(document.querySelector(q).getBoundingClientRect())).join());
+              const before = await at();
+              await page.locator(`main button:has-text('${action === "stop" ? "Stop" : action === "pause" ? "Pause" : "Resume"}')`).first().click();
+              if (action === "stop") await page.click("text=Stop for good");
+              await page.waitForTimeout(2000);
+              if ((await at()) !== before) bad.push("something moved");
+              bad.push(...(await page.evaluate((want) => {
+                const el = document.querySelector(".nova-header h1 [role=status]"), h = el?.closest("h1"), r = h?.getBoundingClientRect();
+                if (!el || !new RegExp(want, "i").test(el.textContent)) return [`the header says "${el?.textContent}"`];
+                return [h.scrollWidth > h.clientWidth ? `"${el.textContent}" is cut short` : "", r.top < 0 || r.bottom > innerHeight || !h.contains(document.elementFromPoint(r.left + 4, r.top + r.height / 2)) ? "the header is not in view" : ""].filter(Boolean);
+              }, away ? "not confirmed" : { stop: "not stopped", pause: "not paused", resume: "not resumed" }[action])));
+              await page.locator(".nova-header button:has-text('Why')").click({ timeout: 2000 });
+              await page.waitForTimeout(200);
+              const why = await page.evaluate(() => { const p = document.querySelector(".nova-page").getBoundingClientRect(), n = [...document.querySelectorAll(".nova-page .nova-notice")].pop()?.getBoundingClientRect(); return n && n.top >= p.top - 0.5 && n.top < p.bottom - 16; });
+              if (!why) bad.push("Why does not show why");
+            } catch (e) {
+              bad.push(String(e).split("\n")[0]);
+            }
+            if (bad.length > 0) result.activityFailures++;
+            result.activity.push(`${bad.length === 0 ? "ok  " : "FAIL"} ${w}x${h} a ${action} ${away ? "not yet known" : "that failed"}${bad.length > 0 ? `: ${bad.join("; ")}` : ""}`);
+            await forget();
+          }
         }
       }
     }

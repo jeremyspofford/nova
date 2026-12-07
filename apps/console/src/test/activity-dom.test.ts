@@ -310,13 +310,13 @@ describe("pause, resume, stop", () => {
   it("409: the run had changed; shows what it is now", async () => {
     hub.runs = [runView(id)];
     hub.onAction = () => {
-      hub.change(id, { status: "succeeded", finishedAt: "2026-12-06T22:00:00Z" });
+      hub.change(id, { status: "parked", parkedQuestion: QUESTION });
       throw new HubRequestError(err(409, "conflict"));
     };
     await open();
     await click("Pause");
     expect(text()).toContain("Not paused: the run had already changed");
-    expect(text()).toContain("Finished");
+    expect(text()).toContain("Needs your answer");
   });
   it("the connection breaks but the hub did it: shown as done, once asked", async () => {
     hub.runs = [runView(id)];
@@ -814,22 +814,28 @@ describe("why it was not paused (N2)", () => {
       throw new HubRequestError(p);
     };
   };
-  it("the run ended meanwhile: says that, not try again", async () => {
-    unknown(OFFLINE, { status: "succeeded", finishedAt: LATER });
-    await open();
-    await click("Pause");
-    expect(text()).toContain("Not paused: the run had already ended");
-    expect(text()).not.toContain("Try again");
-  });
-  it("it ends after that was said: the words follow", async () => {
-    unknown(OFFLINE, {});
-    await open();
-    await click("Pause");
-    expect(text()).toContain("Try again");
-    hub.change(id, { status: "failed", finishedAt: LATER });
-    await pass(POLL_MS + 10);
-    expect(text()).not.toContain("Try again");
-  });
+  for (const action of ["Pause", "Stop"])
+    it(`${action}: a run that ended needs no alarm, whenever it ended (review 4, N1)`, async () => {
+      const go = async () => {
+        await click(action);
+        if (action === "Stop") await click("Stop for good");
+      };
+      unknown(OFFLINE, { status: "succeeded", finishedAt: LATER });
+      await open();
+      await go();
+      expect(text()).toContain("Finished");
+      expect(text()).not.toMatch(/Not (paused|stopped)|didn't work/);
+      hub.change(id, { status: "running", finishedAt: undefined });
+      await pass(POLL_MS + 10);
+      hub.onAction = () => {
+        throw new HubRequestError(OFFLINE);
+      };
+      await go();
+      expect(text()).toContain("1 didn't work");
+      hub.change(id, { status: "failed", finishedAt: LATER });
+      await pass(POLL_MS + 10);
+      expect(text()).not.toMatch(/Not (paused|stopped)|didn't work/);
+    });
   it("the hub said it couldn't: its words, not a broken connection", async () => {
     unknown(err(503, "unavailable", "the run store is read-only"), {});
     await open();
@@ -991,7 +997,7 @@ describe("the run page holds still (review 2, B2)", () => {
   it("controls first; what comes and goes is after everything else", async () => {
     hub.runs = [runView(id, { progress: "counted 1 of 4" })];
     await open(`#activity/${id}`);
-    expect(controls()).toBe(1);
+    expect(controls()).toBe(0);
     const stop = document.getElementById(`run-${id}-stop`)!;
     expect(stop.previousElementSibling).toBeNull();
     const kept = facts().slice(1);
@@ -1164,5 +1170,58 @@ describe("review 3: nothing in the list moves by itself", () => {
     await click("Pause");
     expect(main().querySelector(".nova-activity-line")!.textContent).toContain("Not paused");
     expect(below()).toBe(0);
+  });
+});
+
+describe("review 4: a run's page", () => {
+  const header = () => main().querySelector(".nova-header")!;
+  for (const [action, not] of [["pause", "Not paused"], ["stop", "Not stopped"], ["resume", "Not resumed"]] as const) {
+    const act_ = async () => {
+      await click(action === "stop" ? "Stop" : action === "pause" ? "Pause" : "Resume");
+      if (action === "stop") await click("Stop for good");
+    };
+    const start = async () => {
+      hub.runs = [runView(id, action === "resume" ? { status: "paused", pauseReason: "owner" } : {})];
+      await open(`#activity/${id}`);
+    };
+    it(`B1: a ${action} that was lost is said in the header, announced, and leads to why`, async () => {
+      await start();
+      hub.onAction = () => {
+        throw new HubRequestError(OFFLINE);
+      };
+      await act_();
+      expect(header().querySelector("h1 [role=status]")!.textContent).toBe(not);
+      await click("Why");
+      expect(document.activeElement?.textContent).toContain(`${not}: the connection broke`);
+      await click("Dismiss");
+      expect(text()).not.toContain(not);
+    });
+    it(`B1: a ${action} not yet known too`, async () => {
+      await start();
+      hub.onAction = () => {
+        hub.down = OFFLINE;
+        throw new HubRequestError(OFFLINE);
+      };
+      await act_();
+      expect(header().querySelector("h1 [role=status]")!.textContent).toContain("not confirmed");
+      await click("Why");
+      expect(document.activeElement?.textContent).toContain("may or may not");
+    });
+  }
+  it("N2: its subagents keep their order", async () => {
+    const kid = (k: string, o = {}) => runView(k, { parentRunId: id, kind: "subagent", goal: `Goal of ${k}`, ...o });
+    hub.runs = [runView(id), kid("k1", { createdAt: "2026-12-06T20:00:00.000Z" }), kid("k2", { createdAt: "2026-12-06T20:01:00.000Z" })];
+    await open(`#activity/${id}`);
+    const order = () => [...main().querySelectorAll(".nova-activity-link")].map((e) => e.id.replace("nova-activity-", ""));
+    expect(order()).toEqual(["k1", "k2"]);
+    hub.change("k2", { status: "parked", parkedQuestion: QUESTION });
+    hub.runs.push(kid("k0", { status: "parked", parkedQuestion: QUESTION, createdAt: "2026-12-06T19:00:00.000Z" }));
+    await pass(POLL_MS + 10);
+    expect(order()).toEqual(["k1", "k2", "k0"]);
+  });
+  it("N3: the controls come before the goal, however long", async () => {
+    hub.runs = [parked(id)];
+    await open(`#activity/${id}`);
+    expect(main().querySelector(".nova-page-column")!.firstElementChild!.contains(button("Stop")!)).toBe(true);
   });
 });
