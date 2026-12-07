@@ -14,6 +14,7 @@ export { Composer } from "./components/Composer.tsx";
 export { afterAccepted, clearDrafts, clearNotSent, discardDraft, keptDraft, settleSend, trySend, unsentDrafts } from "./components/Composer.tsx";
 export { ConfirmBar } from "./components/ConfirmBar.tsx";
 export type { ConfirmBarProps } from "./components/ConfirmBar.tsx";
+export { Code } from "./components/Code.tsx";
 export { Choices } from "./components/Choices.tsx";
 export type { ChoiceOption, ChoicesProps } from "./components/Choices.tsx";
 export type { ComposerProps, SendHandler, SendOutcome, SendResult } from "./components/Composer.tsx";

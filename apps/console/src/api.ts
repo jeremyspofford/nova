@@ -6,9 +6,10 @@
 // (the hub answers 401 without it), and every request with a body says
 // `Content-Type: application/json` (the hub answers 415 otherwise). The
 // token comes from the sign-in screen (auth.ts); the hub never hands it out.
+// A paired phone has no token: it signs each request instead (phone.ts).
 
 import { readChatStream, readEvents } from "./sse.ts";
-import type { ChatMessage, ChatStreamEvent, Health, Pick, SeatsResponse, Run, RunAction, RunView, Session, SessionsList, WireError } from "./wire.ts";
+import type { ChatMessage, ChatStreamEvent, Device, Health, Pairing, Pick, SeatsResponse, Run, RunAction, RunView, Session, SessionsList, WireError } from "./wire.ts";
 
 /** Why a request did not give an answer, as the console needs to show it. */
 export type HubProblem =
@@ -38,11 +39,32 @@ export const problemOf = (e: unknown): HubProblem =>
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** Signs requests where there is no token: a paired phone (phone.ts). */
+export interface RequestSigner {
+  /** The Authorization header for this request, good once; null when this device is not paired. */
+  sign(method: string, target: string, body: string): Promise<string | null>;
+  /** The hub refused that signature. `again`: sign it anew; `repeated`: the browser sent it twice, and the hub has the first. */
+  refused(refusal: { reason: string; hubTime?: string }, authorization: string): "again" | "repeated" | "no";
+}
+
+/** The owner's phones, managed at the hub's own machine only (the hub refuses it from anywhere else). */
+export interface PhonesClient {
+  phones(): Promise<Device[]>;
+  /** The code is in this answer only. `addresses`: where a phone opens Nova; none when the hub has no address off this machine. */
+  startPairing(): Promise<{ pairing: Pairing; code: string; addresses: string[] }>;
+  pairing(id: string): Promise<Pairing>;
+  confirmPairing(id: string, fingerprint: string): Promise<void>;
+  cancelPairing(id: string): Promise<void>;
+  removePhone(id: string): Promise<void>;
+}
+
 export interface HubClientOptions {
   /** Prefix for the hub's paths; "" when the page is served next to the hub (or through the dev proxy). */
   base?: string;
   /** The sign-in token, read for every request; null when signed out. */
   token?: () => string | null;
+  /** Used for every request while there is no token. */
+  signer?: RequestSigner | undefined;
   /** How long a request may go without its whole answer before the hub counts as not answering. Default 20 s. */
   answerMs?: number;
   /** The same for a message being sent, until its reply stream opens (the hub opens it once the message is stored). Default 30 s. */
@@ -163,6 +185,13 @@ function readable<T>(v: unknown, is: (v: unknown) => v is T): T {
   return v;
 }
 
+/** Why the hub refused a signed request, if it says. */
+async function refusalOf(res: Response): Promise<{ reason: string; hubTime?: string } | undefined> {
+  const body = await readBody(res.clone());
+  const r = isRecord(body) ? body["refusal"] : undefined;
+  return isRecord(r) && typeof r["reason"] === "string" ? { reason: r["reason"], ...(typeof r["hubTime"] === "string" ? { hubTime: r["hubTime"] } : {}) } : undefined;
+}
+
 /** Turns a non-2xx response into the problem it describes. */
 export async function problemFromResponse(res: Response): Promise<HubProblem> {
   const body = await readBody(res);
@@ -188,10 +217,16 @@ function refusedBeforeSending(e: unknown): boolean {
   return typeof code === "string" && NOT_REACHED_CODES.has(code);
 }
 
-export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}): HubClient {
+export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}): HubClient & PhonesClient {
   const base = options.base ?? "";
-  async function call(path: string, init?: RequestInit, given?: string, alsoOk?: number): Promise<Response> {
+  async function call(path: string, init?: RequestInit, given?: string, alsoOk?: number, again = false): Promise<Response> {
     const token = given ?? options.token?.() ?? null;
+    const method = init?.method ?? "GET";
+    let signature: string | null = null;
+    if (token === null && options.signer) {
+      const url = new URL(base + path, globalThis.location?.href);
+      signature = await options.signer.sign(method, url.pathname + url.search, typeof init?.body === "string" ? init.body : "");
+    }
     let res: Response;
     try {
       res = await fetchImpl(base + path, {
@@ -199,13 +234,24 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
         headers: {
           accept: "application/json",
           ...(init?.body ? { "content-type": "application/json" } : {}),
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(token ? { authorization: `Bearer ${token}` } : signature ? { authorization: signature } : {}),
           ...(init?.headers as Record<string, string> | undefined),
         },
       });
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") throw e;
       throw new HubRequestError(refusedBeforeSending(e) ? { kind: "offline", notReached: true } : { kind: "offline" });
+    }
+    if (res.status === 401 && signature !== null) {
+      const refusal = await refusalOf(res);
+      const next = refusal ? options.signer!.refused(refusal, signature) : "no";
+      if (next !== "no" && !again && (next === "again" || method === "GET")) return call(path, init, given, alsoOk, true);
+      if (next === "repeated") throw new HubRequestError({ kind: "offline" });
+      // Not "signed out" unless the phone was removed: it would sign in with the very same key.
+      if (refusal?.reason !== "unknown-device") {
+        const p = await problemFromResponse(res);
+        throw new HubRequestError({ kind: "error", status: 401, error: { code: "permission-denied", message: p.kind === "signed-out" ? p.message : "The hub did not let this phone in.", retryable: true } });
+      }
     }
     if (!res.ok && res.status !== alsoOk) {
       const p = await problemFromResponse(res);
@@ -274,6 +320,16 @@ export function createHubClient(fetchImpl: Fetch, options: HubClientOptions = {}
     controlAgent: async (id, action) => readable(await json<unknown>(`/api/agents/${enc(id)}/${action}`, { method: "POST" }), isRun),
     answerAgent: async (id, answer) =>
       readable(await json<unknown>(`/api/agents/${enc(id)}/answer`, { method: "POST", body: JSON.stringify({ answer }) }), isRun),
+    async phones() {
+      const r = await json<{ devices?: unknown }>("/api/devices");
+      if (!Array.isArray(r.devices)) throw new HubRequestError({ kind: "error", status: 200, error: NOT_JSON });
+      return (r.devices as Device[]).filter((d) => d.kind === "phone");
+    },
+    startPairing: () => json("/api/pairings", { method: "POST", body: JSON.stringify({ kind: "phone" }) }),
+    pairing: (id) => json<Pairing>(`/api/pairings/${enc(id)}`),
+    confirmPairing: async (id, fingerprint) => void (await json(`/api/pairings/${enc(id)}/confirm`, { method: "POST", body: JSON.stringify({ fingerprint }) })),
+    cancelPairing: async (id) => void (await json(`/api/pairings/${enc(id)}/cancel`, { method: "POST" })),
+    removePhone: async (id) => void (await json(`/api/devices/${enc(id)}/unpair`, { method: "POST" })),
     async *agentEvents(signal) {
       const inner = new AbortController();
       const abort = () => inner.abort();
