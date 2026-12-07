@@ -1,21 +1,22 @@
 // Gallery: renders the reference screens for design review.
-//   ?screen=chat|sessions|home|parts
+//   ?screen=chat|sessions|home|parts|activity
 //   ?state=ready|loading|empty|error|hub-offline|service-down
 //   ?theme=light|dark (omit to follow the system setting)
 // Chat, Home, a session row and "All sessions" navigate in place.
-import { BookOpen, House, MessageSquare, Server, Settings } from "lucide-react";
+import { Activity, BookOpen, House, MessageSquare, Server, Settings } from "lucide-react";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../src/styles/index.css";
 import { AppShell, SessionList, StatusText } from "../src/index.ts";
 import type { Destination, SessionGroupData } from "../src/index.ts";
+import { ActivityScreen } from "./Activity.tsx";
 import { ChatScreen, SessionsScreen } from "./Chat.tsx";
 import { conversationSessionId, hubFooter, hubNotAnswering, lastSeen, sessionGroups } from "./data.ts";
 import { HomeScreen } from "./Home.tsx";
 import { PartsScreen } from "./Parts.tsx";
 
 export type GalleryState = "ready" | "loading" | "empty" | "error" | "hub-offline" | "service-down";
-type Screen = "chat" | "sessions" | "home" | "parts";
+type Screen = "chat" | "sessions" | "home" | "parts" | "activity";
 
 const destinations: Destination[] = [
   { id: "chat", label: "Chat", icon: MessageSquare },
@@ -24,11 +25,13 @@ const destinations: Destination[] = [
   { id: "memory", label: "Memory", icon: BookOpen },
   { id: "settings", label: "Settings", icon: Settings },
 ];
+/** The Activity parts are shown with Activity in the navigation, and a count on it. */
+const activityDestinations: Destination[] = destinations.map((d) => (d.id === "machines" ? { id: "activity", label: "Activity", icon: Activity, badge: { count: 1, label: "1 needs your answer" } } : d));
 
 const params = new URLSearchParams(location.search);
 const screenFromUrl = (): Screen => {
   const s = new URLSearchParams(location.search).get("screen");
-  return s === "sessions" || s === "home" || s === "parts" ? s : "chat";
+  return s === "sessions" || s === "home" || s === "parts" || s === "activity" ? s : "chat";
 };
 const state = (params.get("state") ?? "ready") as GalleryState;
 const theme = params.get("theme");
@@ -107,15 +110,17 @@ function App() {
   );
   return (
     <AppShell
-      destinations={destinations}
-      active={isChat ? "chat" : "home"}
+      destinations={screen === "activity" ? activityDestinations : destinations}
+      active={isChat ? "chat" : screen === "activity" ? "activity" : "home"}
       onNavigate={(id) => {
         if (id === "chat" || id === "home") go(id);
       }}
       sidebar={sidebar}
       footer={footer}
     >
-      {screen === "home" ? (
+      {screen === "activity" ? (
+        <ActivityScreen />
+      ) : screen === "home" ? (
         <HomeScreen state={state} />
       ) : screen === "parts" ? (
         <PartsScreen onBack={() => go("chat")} />

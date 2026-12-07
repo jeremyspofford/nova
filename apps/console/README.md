@@ -138,6 +138,56 @@ console's dev origins are in the hub's `allowedOrigins`
   `default-src 'self'`, `connect-src 'self'` (the hub is reached through this
   origin), no inline script; only the dev server allows inline styles.
 
+## Activity
+
+The second destination (`#activity`; a run's page is `#activity/<runId>`):
+every background run on the hub, what it is doing, how long, what it has
+spent, with pause, resume, stop and answer. Reference: Things 3.
+
+- **Order**: "Needs your answer" (a coordinator's whole family, when any of
+  it waits for the owner), "Now", "Finished" (10, then "Show older").
+  Subagents sit indented under their coordinator. The navigation shows how
+  many runs wait for an answer.
+- **Keeping current** (`src/activity-store.ts`): events hold no content (ADR
+  0001) and progress has no events, so an `agent.*` event, coming back to the
+  tab, and the console's own refresh (10 s; every 4 s on Activity) each fetch
+  the list again.
+  When a refresh fails, or the list is older than 35 s, the header says "Last
+  known" and when, times stop, the controls are off and the badge goes.
+- **Rows hold their place** while the list is open: a run that ends or asks
+  something changes its words where it is, a run the hub no longer lists says
+  so, and a run that starts goes under "New" at the end. The header offers Sort
+  or Show new. Opening the view or coming back to it (the tab, the phone, after
+  35 s without the hub) sorts with the first list asked for since: not while a
+  finger is down, or within half a second of the last touch, key or scroll, or
+  with a stop question open; and for half a second after the rows moved, a tap
+  on one does nothing. A stop question opens under its row and goes only when
+  the owner closes it: if the run ends first it says so and can't be confirmed.
+  A refusal takes the row's own line; the run's page says it in full. On a phone
+  a row's line may take a second line, so the rows below shift by that much. The
+  view never scrolls or moves the focus by itself.
+- **A run's page holds still**: Stop and Pause, the goal, and a few short facts come
+  first. All that comes and goes by itself (subagents, then the question, the
+  result or what it is doing, then notices) is last, in full, in the page's one
+  scroll region. While it asks, "Read the question" beside Stop goes to it.
+- **Pause, resume, stop**: only what the run's state allows. Stop asks first,
+  in place, and says how many subagents stop with it. When the answer is lost,
+  "not confirmed yet" until the hub's list says what happened. A refusal
+  (403: only the owner) is said on the run's row, and in its page's header, where
+  "Why" goes to the rest; it goes when the run ends.
+- **Answering**: the text leaves the field only once the hub has accepted it.
+  Refused: "Not sent". Lost: "Not confirmed", and every list after that is
+  checked until the run has moved on; the console then says it most likely has
+  the answer (while it asks in the same words: that it may not).
+- **An answer belongs to its question**: typed text is kept with the question
+  it was typed under (its words and the run's `updatedAt`). When the run asks
+  something else, the text stays but cannot be sent until "It still fits" or
+  "Discard my text". The hub gives a question no id, and `updatedAt` also
+  changes when a finished subagent's spend is added to its coordinator, so the
+  console sometimes asks when nothing changed. It cannot rule out a question
+  that changes while the answer is on its way.
+- **Signing out** deletes typed answers with the chat's unsent text (above).
+
 ## Screenshots and gates
 
 `screenshots/<scene>-<phone|desktop>-<light|dark>.png`, of the real app on a
@@ -145,4 +195,4 @@ real dev hub (`scripts/shoot.js` through the Playwright MCP). A scene whose
 state is simulated with `page.route` is named `<scene>-simulated-...` and
 carries a "Simulated" caption. Gate numbers
 (one scroll container, CLS, INP, text contrast): `screenshots/perf.md`, from
-`scripts/check-gates.js`.
+`scripts/check-gates.js`. Activity's scenes: `scripts/shoot-activity.js`.

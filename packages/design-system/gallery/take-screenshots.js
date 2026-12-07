@@ -3,7 +3,7 @@
 // server runs: npm run gallery -w @nova/design-system
 async (page) => {
   const base = "http://127.0.0.1:5199/";
-  const out = "/home/jeremy/workspace/nova/.worktrees/p1-3-console/packages/design-system/screenshots";
+  const out = "/home/jeremy/workspace/nova/.worktrees/p1-9-activity/packages/design-system/screenshots";
   const devices = [["phone", 390, 844], ["desktop", 1440, 900]];
   const themes = ["light", "dark"];
   const written = [];
@@ -23,6 +23,8 @@ async (page) => {
       }
       await shoot("screen=sessions", `graphite/sessions-${device}-${theme}.png`);
       // BackLink, Field (hint, error, password), Form, Choices (one unavailable) and Facts.
+      // ActivityList, ConfirmBar, Prose, Actions and the navigation badge.
+      await shoot("screen=activity", `graphite/activity-${device}-${theme}.png`);
       await shoot("screen=parts", `graphite/parts-${device}-${theme}.png`);
       await page.evaluate(() => {
         const p = document.querySelector(".nova-page");

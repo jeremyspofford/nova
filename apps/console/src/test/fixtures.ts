@@ -1,5 +1,6 @@
 // Shapes as the real dev hub sends them (captured from npm run hub -- --dev-auth,
 // core/hub/composition-root/hub.dev.json). Used by the console's tests only.
+import type { HubClient } from "../api.ts";
 import type { ChatMessage, Seat, Session } from "../wire.ts";
 
 export const NO_SEAT =
@@ -64,3 +65,16 @@ export function body(chunks: string[], opts: { failAtEnd?: boolean } = {}): Read
 }
 
 export const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+/** The background-run calls of a fake hub that runs none. */
+export const noRuns: Pick<HubClient, "agents" | "agent" | "controlAgent" | "answerAgent" | "agentEvents"> = {
+  agents: async () => [],
+  agent: () => Promise.reject(new Error("not used")),
+  controlAgent: () => Promise.reject(new Error("not used")),
+  answerAgent: () => Promise.reject(new Error("not used")),
+  // Stays open and quiet until aborted.
+  async *agentEvents(signal) {
+    yield "open";
+    await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+  },
+};
