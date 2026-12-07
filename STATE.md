@@ -1,10 +1,21 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (recovery page, PR #27, review 3 fixed)
+Updated: 2026-12-06 (LLM gateway and restic reassigned to Track A)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #33 (b07090c).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c).
 
-## Current milestone: recovery page (PR #27)
+## Track reassignment (owner, 2026-12-06): for both builder sessions
+
+**Codex (Track B): do not build the LLM gateway (#14) or the restic adapter (#25).**
+The owner moved both to Track A (Claude), which does not wait on Codex for
+either: the PWA waits on the gateway, real backups wait on restic. Order: gateway,
+then restic. Normal merge gate. Each PR gets a `cross-tool` issue; Codex's part is
+to audit it after merge. All other Track B work stays with Codex. Plan:
+`docs/spec/15-development-plan-and-builder-prompts.md`, "Track reassignments".
+
+Next for Track A: LLM gateway, then the PWA (item 3a) and restic; Activity view (#30) in review.
+
+## Recovery page (#27 MERGED 8fdbbaa)
 
 ### Done (PR #27, recovery page; main 051f06c merged in, no longer stacked)
 
@@ -35,8 +46,7 @@ Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8)
 
 ### Next
 
-- Review and merge #27.
-- Wire the restic adapter when #25 lands; re-run the e2e on it.
+- Build the restic adapter (#25, now Track A), wire it, re-run the e2e on it.
 - Owner decision items D1-D6 (design note).
 
 ## Console follow-ups (#33 MERGED b07090c)
