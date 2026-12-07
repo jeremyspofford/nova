@@ -408,6 +408,29 @@ describe("the id on the wire", () => {
     expect((await texts(store, s)).filter((t) => t === TEXT || t === "By hand")).toEqual([]);
   });
 
+  it("#32: a reply the owner deleted: its message says deleted, not none; after a restart too; gone with the message itself", async () => {
+    const { send, url, s } = await serve(new SteppedProvider(true));
+    await (await send({ text: TEXT, sendId: ID })).text();
+    const list = async (u = url) => ((await (await fetch(u)).json()) as { messages: { id: string; role: string; reply?: unknown }[] }).messages;
+    const [mine, reply] = await list();
+    const before = files(root).length;
+    expect((await fetch(`${url}/${reply!.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await list()).map((m) => m.reply)).toEqual([{ state: "deleted" }]);
+    // By id only: nothing of what either message said.
+    expect(files(root).filter((f) => f.includes(".replies-deleted")).map((f) => [f.endsWith(mine!.id), readFileSync(f, "utf8")])).toEqual([[true, ""]]);
+    expect(files(root)).toHaveLength(before);
+
+    const again = await setup();
+    const session = again.store.getSession(SCOPE, s.id);
+    if (!session.ok) throw session.error;
+    const l = await again.store.listMessages(session.value);
+    if (!l.ok) throw l.error;
+    expect([...again.chat.replyStates(l.value, new Set(), OWNER, await again.store.repliesDeleted(session.value)).values()]).toEqual([{ state: "deleted" }]);
+
+    expect((await fetch(`${url}/${mine!.id}`, { method: "DELETE" })).status).toBe(200);
+    expect(files(root).filter((f) => f.includes(".replies-deleted"))).toEqual([]);
+  });
+
   it("N3: a quiet reply stream carries keep-alives, so a client can tell slow from dead", async () => {
     const p = new SteppedProvider();
     const { send } = await serve(p, { keepAliveMs: 10 });
@@ -534,6 +557,21 @@ describe("the list says what became of each message's reply (B1, B4)", () => {
     p.failWith = new NovaUnavailableError("no");
     await collect(await post(chat, s.id, { sendId: undefined }));
     expect(await states(chat, store, s.id)).toEqual([{ state: "none" }]);
+  });
+  it("running with nobody listening says so to its sender: a new message would end it (#32)", async () => {
+    const p = new SteppedProvider();
+    const { chat, store } = await setup(p, 60_000);
+    const s = await newSession(chat);
+    const gone = new AbortController();
+    const first = collect(await post(chat, s.id, { signal: gone.signal }));
+    await waitFor("the turn to start", () => p.turns === 1, 5000, 5);
+    expect(await states(chat, store, s.id)).toEqual([{ state: "running" }]);
+    gone.abort();
+    await first;
+    expect(await states(chat, store, s.id)).toEqual([{ state: "running", unheard: true }]);
+    expect(await states(chat, store, s.id, DEVICE)).toEqual([{ state: "running" }]);
+    p.finish();
+    await waitFor("the turn to end", () => chat.sendsRunning().size === 0, 5000, 5);
   });
   it("stopped because nobody listened: none, and why", async () => {
     const p = new SteppedProvider();

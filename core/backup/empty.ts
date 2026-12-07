@@ -30,6 +30,8 @@ export interface EmptyHub {
   newest?: SnapshotRef;
   /** When the hub first ran with its data again. */
   backAt?: string;
+  /** It was backed up since. */
+  saved?: boolean;
 }
 
 export function readEmpty(stateDir: string): EmptyHub | undefined {
@@ -66,5 +68,5 @@ export function publishEmpty(status: BackupStatus, e: EmptyHub | undefined, hub:
   const found = { at: e.at, earlier: e.earlier, newest: e.newest };
   if (runsEmpty(e, hub)) status.startedEmpty = found;
   // The data is back, but the newest snapshots are the empty hub's.
-  else if (status.latestSnapshot && status.latestSnapshot.id !== e.newest.id) status.startedEmpty = { ...found, over: true };
+  else if (!e.saved && status.latestSnapshot && status.latestSnapshot.id !== e.newest.id) status.startedEmpty = { ...found, over: true };
 }

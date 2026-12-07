@@ -9,6 +9,7 @@ import { createHubClient } from "../api.ts";
 import type { Fetch } from "../api.ts";
 import { applyChatEvent, emptyConversation } from "../conversation.ts";
 import { ChatView, moveWords, NewSessionView, SeatView } from "../screens.tsx";
+import { clock } from "../view.ts";
 import type { Pick } from "../wire.ts";
 import { ownerMessage, seats, session } from "./fixtures.ts";
 
@@ -78,7 +79,7 @@ describe("B3: Start a session offers a seat override", () => {
     const t = text(html);
     for (const s of seats) expect(t).toContain(`${s.label} on ${s.machine}`);
     expect(t).toContain("At its usage limit until");
-    expect(t).toContain("It hit its usage limit and is free again at 2027-01-01 00:00 UTC.");
+    expect(t).toContain(`It hit its usage limit and is free again at ${clock("2027-01-01T00:00:00Z")}.`);
     expect((html.match(/data-unavailable=""/g) ?? []).length).toBe(1);
   });
   it("no seat connected: every seat says so, and is unavailable (Let Nova pick too: it has nothing to pick)", () => {

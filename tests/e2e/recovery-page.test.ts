@@ -110,6 +110,8 @@ async function machine(dir: string) {
     dataDir,
     url: "",
     hub: undefined as Hub | undefined,
+    novad: undefined as ChildProcess | undefined,
+    pair: async () => {},
     config: parseHubConfig(
       { listen: { host: "127.0.0.1", port: 0 }, dataDir, devAuthNamespaces: ["system", "personal"], devices: { heartbeatMs: 200 }, backup: { repository: f.repoDir, passwordFile: f.keyFile, stateDir, afterDeleteMs: 0, timeZone: "America/New_York", keep: { last: 3 } } },
       dir,
@@ -123,7 +125,7 @@ async function machine(dir: string) {
       m.hub = undefined;
     },
     api: async (path: string, method = "POST", body?: unknown) => {
-      const auth = { authorization: `Bearer ${m.hub!.devToken}` };
+      const auth = { authorization: `Bearer ${m.hub!.devToken}`, connection: "close" }; // never a connection to the hub before
       const res = await fetch(new URL(path, m.hub!.url()), { method, ...(body === undefined ? { headers: auth } : { headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) }) });
       return (await res.json()) as Record<string, unknown>;
     },
@@ -139,26 +141,30 @@ async function machine(dir: string) {
   await m.startHub();
   m.config = { ...m.config, listen: { ...m.config.listen, port: Number(new URL(m.hub!.url()).port) } }; // the same address every time it starts
 
-  // Pair this machine's novad, as the owner would.
-  const started = await m.owner("/api/pairings");
-  const [, ...args] = (started["command"] as string).split(" ");
-  const pair = spawn(novadBin, [...args, "--name", "beelink", "--state-dir", join(dir, "novad-state"), "--poll", "100ms"], { stdio: ["pipe", "pipe", "pipe"] });
-  children.push(pair);
-  const ended = new Promise((r) => pair.on("exit", r));
-  pair.stdin.write(`${started["code"] as string}\n`);
-  const fingerprint = await new Promise<string>((resolve, reject) => {
-    let out = "";
-    pair.on("exit", (code) => reject(new Error(`novad pair ended (${code}): ${out}`)));
-    pair.stderr.on("data", (c: Buffer) => (out += c.toString()));
-    pair.stdout.on("data", (c: Buffer) => {
-      const m = /fingerprint reads:\s+([0-9a-f]{4}(?:-[0-9a-f]{4}){7})/.exec((out += c.toString()));
-      if (m) resolve(m[1]!);
+  m.pair = async () => {
+    // Pair this machine's novad, as the owner would.
+    const started = await m.owner("/api/pairings");
+    const [, ...args] = (started["command"] as string).split(" ");
+    const pair = spawn(novadBin, [...args, "--name", "beelink", "--state-dir", join(dir, "novad-state"), "--poll", "100ms"], { stdio: ["pipe", "pipe", "pipe"] });
+    children.push(pair);
+    const ended = new Promise((r) => pair.on("exit", r));
+    pair.stdin.write(`${started["code"] as string}\n`);
+    const fingerprint = await new Promise<string>((resolve, reject) => {
+      let out = "";
+      pair.on("exit", (code) => reject(new Error(`novad pair ended (${code}): ${out}`)));
+      pair.stderr.on("data", (c: Buffer) => (out += c.toString()));
+      pair.stdout.on("data", (c: Buffer) => {
+        const m = /fingerprint reads:\s+([0-9a-f]{4}(?:-[0-9a-f]{4}){7})/.exec((out += c.toString()));
+        if (m) resolve(m[1]!);
+      });
     });
-  });
-  await m.owner(`/api/pairings/${(started["pairing"] as { pairingId: string }).pairingId}/confirm`, { fingerprint });
-  expect(await ended).toBe(0);
-  const on = await novad(["run", "--state-dir", join(dir, "novad-state"), "--mesh", "loopback-dev", "--listen", "127.0.0.1:0", "--backup-status", join(stateDir, "backup-status.json")], /local status on (http:\/\/[^\s]+)\/health/);
-  m.url = `${on[1]!}/recovery`;
+    await m.owner(`/api/pairings/${(started["pairing"] as { pairingId: string }).pairingId}/confirm`, { fingerprint });
+    expect(await ended).toBe(0);
+    const on = await novad(["run", "--state-dir", join(dir, "novad-state"), "--mesh", "loopback-dev", "--listen", "127.0.0.1:0", "--backup-status", join(stateDir, "backup-status.json")], /local status on (http:\/\/[^\s]+)\/health/);
+    m.url = `${on[1]!}/recovery`;
+    m.novad = children.at(-1)!;
+  };
+  await m.pair();
   return m;
 }
 type Machine = Awaited<ReturnType<typeof machine>>;
@@ -484,6 +490,87 @@ describe("after the data is lost, doing exactly what the page says", () => {
     expect(await read(m.url)).not.toContain("started without its data");
     await m.startHub();
     expect((await m.hub!.backup!.health()).message).not.toContain("started without its data");
+    expect(r.out).toContain("novad unpair --forget");
+
+    // Review 3: it has another key than the one this machine was paired with; the way out works.
+    const told = await until(m.url, "another key answers");
+    expect(told).toContain("If you mean to keep this hub");
+    expect(told).toContain("novad unpair --forget");
+    expect(told).toContain("or another program answers");
+    expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
+    expect(await m.owner("/api/backup/proof")).toMatchObject({ outcome: "passed" });
+    const ended = new Promise((done) => m.novad!.on("exit", done));
+    m.novad!.kill();
+    await ended;
+    const un = spawnSync(novadBin, ["unpair", "--forget", "--state-dir", join(m.dataDir, "..", "novad-state")], { encoding: "utf8" });
+    expect(un.status, un.stderr).toBe(0);
+    await m.pair();
+    const fine = await until(m.url, "Answering");
+    expect(fine).not.toContain("[notice]");
+    expect(fine).toContain("[fine] Passed");
+  });
+
+  it("review 3: a wiped hub that started without its backup disk, then restored and --use-repository: it has its data", async () => {
+    loseData();
+    loseState();
+    renameSync(m.repoDir, `${m.repoDir}.away`);
+    await m.startHub();
+    expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
+    await m.stopHub();
+    rmSync(m.repoDir, { recursive: true });
+    renameSync(`${m.repoDir}.away`, m.repoDir);
+    await m.startHub();
+    await m.stopHub();
+    expect((await m.run({}, ["restore", ""])).code).toBe(0);
+    expect((await m.run({ useRepository: true }, ["use"])).code).toBe(0);
+    expect(await read(m.url)).not.toContain("hub started without its data");
+    await m.startHub();
+    expect(await until(m.url, "Answering")).not.toContain("hub started without its data");
+    await hasItsData();
+  });
+
+  it("review 3: a cancelled or failed restore over a damaged status file is not a wiped machine", async () => {
+    const file = join(m.stateDir, "backup-status.json");
+    writeFileSync(file, "{");
+    await cancelledRestore();
+    await failedRestore();
+    const text = await read(m.url);
+    expect(text).toContain("The backup status file is damaged");
+    expect(text).not.toContain("A restore was begun here");
+  });
+
+  it("review 3: another hub's backups in the same repository are not taken for the empty hub's", async () => {
+    unplug();
+    await m.startHub();
+    await backUp();
+    await m.stopHub();
+    plugIn();
+    await m.startHub();
+    expect(await health()).toContain("data came back");
+    await backUp();
+    const other = join(m.dataDir, "..", "other-hub");
+    mkdirSync(other);
+    writeFileSync(join(other, "x"), "x");
+    expect(await m.engine.backup({ sources: [{ name: "memory", path: other }], tags: [] })).toMatchObject({ ok: true });
+    await m.hub!.backup!.snapshots();
+    expect(await health()).not.toContain("data came back");
+    expect(await read(m.url)).not.toContain("The hub's data is back");
+  });
+
+  it("review 3: a clock that was wrong when the data came back does not pause retention for years", async () => {
+    unplug();
+    await m.startHub();
+    await backUp();
+    await m.stopHub();
+    plugIn();
+    await m.startHub();
+    await m.stopHub();
+    const file = join(m.stateDir, "empty-hub.json");
+    const backAt = () => (JSON.parse(readFileSync(file, "utf8")) as { backAt: string }).backAt;
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), backAt: "2099-01-01T00:00:00.000Z" }));
+    await m.startHub();
+    await backUp();
+    expect(Date.parse(backAt())).toBeLessThanOrEqual(Date.now());
   });
 
   it("a wiped hub that started without its backup disk: once the disk is back, its backups are named", async () => {

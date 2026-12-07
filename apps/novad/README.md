@@ -59,6 +59,10 @@ novad run --mesh off              # no mesh on this machine
 key); unpaired on the hub, a running novad stops with exit code 3 and forgets
 its key.
 
+A hub that started over has a new key. To pair with it again: stop `novad run`,
+`novad unpair --forget` (with the same `--state-dir`, if you set one), then
+pair as above.
+
 ## When the hub refuses
 
 Every hub answer to a signed request is signed with the hub key novad pinned

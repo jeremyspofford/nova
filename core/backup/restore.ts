@@ -89,7 +89,7 @@ import type { SchemaCheck } from "./manifest.ts";
 import { acquireDataLock, type DataLock } from "./lock.ts";
 import { META_FILES, META_SOURCE, engineError, knownUnstable, verifyRestored } from "./service.ts";
 import { hubKeyIn, publishEmpty, readEmpty } from "./empty.ts";
-import { MARKER_FILE, ensureStateDir, readStatus, syncDir, writeDurable, writeStatus, type StatusValidator } from "./state.ts";
+import { MARKER_FILE, STATUS_FILE, ensureStateDir, readStatus, syncDir, writeDurable, writeStatus, type StatusValidator } from "./state.ts";
 
 export { checkStagedTree } from "./folders.ts";
 
@@ -310,6 +310,8 @@ function rollBack(m: RestoreMarker, stateDir: string): { source: string; outcome
 
 function recordRestore(o: { stateDir: string; validateStatus: StatusValidator; schedule: BackupSchedule; now: () => Date; log: (l: string) => void }, change: (s: BackupStatus) => void): void {
   const prev = readStatus(o.stateDir, o.validateStatus);
+  // One that cannot be read is left as it is: that it is damaged is all that is known.
+  if (!prev && existsSync(join(o.stateDir, STATUS_FILE))) return o.log("restore: the status file cannot be read; left as it is");
   // No status here: nothing is known of the backups but what the restore finds (restoreOnly).
   const status: BackupStatus = prev ?? { updatedAt: o.now().toISOString(), engine: "ready", schedule: o.schedule, snapshots: 0, restoreOnly: true };
   change(status);

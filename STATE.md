@@ -1,8 +1,8 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (recovery page, PR #27, review 2 fixed)
+Updated: 2026-12-06 (recovery page, PR #27, review 3 fixed)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #33 (b07090c).
 
 ## Current milestone: recovery page (PR #27)
 
@@ -30,13 +30,31 @@ Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8)
   between two looks, a proxy's 502-504 is a hub that does not answer, `dataRestored`, `--recover`
   of a finished restore records it, the status is saved during a catch-up backup.
 
+- Review 3 of #27: a hub kept after it started empty has a new key: the page and
+  `--use-repository` say how to pair again. A damaged status file is left alone by a restore.
+
 ### Next
 
 - Review and merge #27.
 - Wire the restic adapter when #25 lands; re-run the e2e on it.
 - Owner decision items D1-D6 (design note).
 
-## Console (#8 MERGED e1c9a1b)
+## Console follow-ups (#33 MERGED b07090c)
+
+Console follow-ups, issue #32, items 1-4, 6-8 and 10. Branch
+`phase1/console-followups`, worktree `.worktrees/p1-10-console-followups`.
+- 1: a busy seat says so on every screen and in the picker's reasons; a Send
+  first asks the hub, and one for a busy seat stays in the field.
+- 2: the relay ends a turn a restarted novad lost (`SeatPollRequest.instance`,
+  seat-drive 1.1.0). A hub older than novad refuses the new field: upgrade the
+  hub first.
+- 3: while the hub is down, the seat's state is "Unknown" everywhere.
+- 4: "Reply deleted" (an empty marker by message id). 6: local times.
+- 7: focus stays on Start. 8: no hidden seat's model or id in failures.
+- 10: screenshots retaken with real words.
+Next: review, then merge. Left in #32: 5 (touch sizes) and 9.
+
+## Merged milestone: the console (#8 MERGED e1c9a1b)
 
 Phase 1 item 3, part B — the console (chat UI). Branch `phase1/console`, PR #8,
 base `main` (since #7 merged), worktree `.worktrees/p1-3-console`.

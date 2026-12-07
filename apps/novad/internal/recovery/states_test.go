@@ -131,8 +131,11 @@ func states() []state {
 		// A web server or proxy answers where the hub did, on a machine that was wiped.
 		{name: "not-the-hub-wiped", err: ErrNoStatus, hub: other, folder: nothing, says: []string{"before you start the hub"}, never: []string{"Check that the hub is running", startIt}},
 		{name: "answer-is-old", status: healthy(), hub: Hub{State: "answering", LastTry: testNow.Add(-time.Hour)}, folder: Folder{}, says: []string{"Not known"}, never: []string{`data-status="live"`, ">Answering<"}},
-		{name: "restore-running", shot: true, status: with(func(o obj) { o["restoreInProgress"] = obj{"startedAt": ts(9 * time.Minute), "pid": 4242} }), hub: down, folder: Folder{Lock: "restore", Alive: "yes", Since: testNow.Add(-9 * time.Minute)},
+		{name: "restore-running", shot: true, status: with(func(o obj) { o["restoreInProgress"] = obj{"startedAt": ts(9 * time.Minute), "pid": 4242} }), hub: down, folder: Folder{Lock: "restore", Alive: "yes", PID: 4242, Since: testNow.Add(-9 * time.Minute)},
 			says: []string{"A restore is running. Leave it to finish", "Stopped for a restore"}, never: []string{"--recover", startIt, "--clear-lock", "--list"}},
+		// The note of an earlier restore that died.
+		{name: "restore-asking-after-one-died", status: with(func(o obj) { o["restoreInProgress"] = obj{"startedAt": ts(day), "pid": 4141} }), hub: down, folder: Folder{Lock: "restore", Alive: "yes", PID: 4242, Since: testNow}, says: []string{"The restore command is open on the hub machine"}, never: []string{"A restore is running"}},
+		{name: "one-file", status: with(func(o obj) { o["lastProof"].(obj)["checkedFiles"] = 1 }), hub: up, folder: hubRuns, says: []string{"1 file came back as it was."}},
 		{name: "restore-asking", status: healthy(), hub: down, folder: Folder{Lock: "restore", Alive: "yes", Since: testNow}, says: []string{"The restore command is open on the hub machine"}, never: []string{"--recover", startIt}},
 		{name: "restore-interrupted", shot: true, status: with(func(o obj) { o["restoreInProgress"] = obj{"startedAt": ts(9 * time.Minute), "pid": 4242} }), hub: down, folder: Folder{Lock: "restore", Alive: "dead", Steps: true},
 			says: []string{"A restore was interrupted, so the hub does not start.", restoreCmd + " --recover", "Put back the interrupted restore first"}, never: []string{startIt, "--list", "--remove-replaced", "--clear-lock"}},
@@ -255,7 +258,7 @@ func states() []state {
 		{name: "started-empty-hung", status: lost(same), hub: down, folder: hubRuns, says: lostSays, never: append([]string{"Do not restore"}, lostNever...)},
 		// The empty hub made itself a new key.
 		{name: "started-empty-new-key", status: lost(same), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: append([]string{"Running, but another key answers"}, lostSays...), never: lostNever},
-		{name: "new-key", shot: true, status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: []string{"the hub started without its data, or another program answers there", "If its data is gone, restore"}, never: []string{"Do not restore", startIt, `data-status="live"`}},
+		{name: "new-key", shot: true, status: healthy(), hub: Hub{State: "not-the-hub", LastTry: testNow}, folder: hubRuns, says: []string{"or another program answers at its address", "If its data is gone, restore", "If you mean to keep this hub", "novad unpair --forget"}, never: []string{"Do not restore", startIt, `data-status="live"`}},
 		// Its data is back; the newest backups are still the empty hub's.
 		{name: "data-back", shot: true, status: with(dataBack), hub: up, folder: hubRuns, says: []string{"The hub&#39;s data is back, but no backup", restoreCmd + " --snapshot 77aa10", "Answering"}, never: []string{"Is the disk with its data connected?", `data-tone="critical"`}},
 		{name: "data-back-failed", status: with(func(o obj) { dataBack(o); o["lastBackup"].(obj)["outcome"] = "failed" }), hub: up, folder: hubRuns, says: []string{"The last backup failed", restoreCmd + " --snapshot 77aa10"}},
@@ -373,6 +376,9 @@ func TestCommandsAreReal(t *testing.T) {
 		body := draw(t, s.input(t))
 		for _, m := range commandRe.FindAllStringSubmatch(body, -1) {
 			cmd := html.UnescapeString(m[1])
+			if cmd == "novad unpair --forget" {
+				continue // run in tests/e2e/recovery-page.test.ts
+			}
 			if !shape.MatchString(cmd) || strings.Contains(cmd, "--accept") {
 				t.Errorf("%s: command %q", s.name, cmd)
 			}
@@ -388,7 +394,7 @@ func TestCommandsAreReal(t *testing.T) {
 			}
 		}
 		for _, f := range flag.FindAllStringSubmatch(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(body, " "), -1) {
-			if f[1] != "backup-status" && !takes(restore, f[1]) {
+			if f[1] != "backup-status" && f[1] != "forget" && !takes(restore, f[1]) {
 				t.Errorf("%s: no such option --%s", s.name, f[1])
 			}
 			seen[f[1]] = true

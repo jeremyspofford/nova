@@ -180,10 +180,11 @@ data, so the key in place says whose data is in place (`core/backup/empty.ts`):
 
 While the hub runs without its data, health is degraded: connect the disk and start again; only if the
 data is gone, restore `newest`. The page says so first, and the restore command warns before it restores
-a later one. `--use-repository` and the word `use` keep the hub as it is.
+a later one. `--use-repository` and the word `use` keep the hub as it is; its key is new, so each machine
+is then paired again (`novad unpair --forget`, then pair), which the command and the page say.
 
 Once the data is back, the repository's newest backups are still the empty hub's until the next backup:
-`startedEmpty.over`. Health and the page say that no backup has been made since, and the page's steps name
+`startedEmpty.over` (another hub's backups in the same repository do not bring it back). Health and the page say that no backup has been made since, and the page's steps name
 `newest`. What the empty hub collected stays where it was and is not merged in.
 
 **Retention removes nothing** while the hub runs without its data, until the data is backed up again,
@@ -439,7 +440,7 @@ order of the health table above, worked out from the file and the time alone.
 | Hub hung (holds its data, does not answer) | "Stop it, and start it again the way you usually do", how to end its process if it does not end, and not to restore | - |
 | Hub down | check the data's disk first; if the data is gone, restore, do not start ("it would start empty"); otherwise start it the usual way | - |
 | Hub answers without holding its data's lock | "The hub runs without backups" (first "Just stopped", until it answers again) | - |
-| Another key answers while the hub's lock is held | the hub started without its data, or another program answers: check the disk, or restore | the restore |
+| Another key answers while the hub's lock is held | another hub, or another program: check the disk, or restore; if this hub is meant, pair this machine again | `novad unpair --forget` |
 | Something else answers (or a proxy answers 502-504) and no hub runs | as a hub that is not running | none |
 | The hub runs without its data, backups of it are there | is the disk connected? If not, connect it and start again; only if the data is gone, the newest of them | `--snapshot <that one>` |
 | Its data is back, not backed up since | the newest backup of it; not critical | none (the steps name that one) |

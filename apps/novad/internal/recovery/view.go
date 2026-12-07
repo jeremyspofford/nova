@@ -179,7 +179,7 @@ func View(in Input) PageView {
 
 // noteFirstCommand says once, by the first command on the page, where to type it.
 func (v *PageView) noteFirstCommand() {
-	if v.Top != nil && v.Top.Command != "" {
+	if v.Top != nil && strings.HasPrefix(v.Top.Command, restoreCmd) {
 		v.Top.Note = typeNote
 		return
 	}
@@ -321,7 +321,7 @@ func hubNow(in Input, c times) hubState {
 		}
 		s.mending = true
 		s.blocked = "The restore command is already running on the hub machine."
-		if f.Steps || in.Status != nil && in.Status.RestoreInProgress != nil {
+		if f.Steps || in.Status.restoring(f) {
 			s.rows = append(s.rows, Row{Label: "Restore", Status: "attention", Text: "Running", Details: since(c, f.Since)})
 			s.notice = &Notice{Text: "A restore is running. Leave it to finish, then look here again."}
 		} else {
@@ -378,7 +378,7 @@ func hubNow(in Input, c times) hubState {
 	case h.State == "not-the-hub" && f.Lock == "hub" && f.Alive == "yes":
 		s.running, s.otherKey = "yes", true
 		row("down", "Running, but another key answers", append(since(c, f.Since), details()...)...)
-		s.notice = &Notice{Tone: "critical", Text: "What answers at the hub's address does not have the key this machine was paired with: the hub started without its data, or another program answers there. Check that the disk with its data is connected; if it was not, stop the hub, connect it and start the hub again. If its data is gone, restore a backup with the steps at the end of this page."}
+		s.notice = &Notice{Tone: "critical", Text: "The hub here is not the one this machine was paired with, or another program answers at its address. If you did not expect that, check that the disk with the hub's data is connected; if it was not, stop the hub, connect the disk and start the hub again. If its data is gone, restore a backup with the steps at the end of this page. If you mean to keep this hub, pair this machine with it again. Stop novad here, then type:", Command: "novad unpair --forget", After: "Then start a pairing on the hub, as when you first paired this machine, run the command it shows, and start novad again. Do the same on your other machines."}
 	case f.Lock == "hub" && f.Alive == "yes" && in.Now.Sub(f.Since) < startingFor && f.Since.Sub(in.Now) < time.Minute:
 		s.running = "yes"
 		row("attention", "Starting", append(since(c, f.Since), details()...)...)
@@ -409,6 +409,11 @@ func hubNow(in Input, c times) hubState {
 		row("off", "Not checked", "This novad only shows this page; it does not contact the hub.")
 	}
 	return s
+}
+
+// restoring: the note of a running restore is of the one that holds the lock.
+func (st *Status) restoring(f Folder) bool {
+	return st != nil && st.RestoreInProgress != nil && st.RestoreInProgress.PID == f.PID && st.RestoreInProgress.StartedAt.Equal(f.Since)
 }
 
 func since(c times, t time.Time) []string {
@@ -466,7 +471,7 @@ func why(code string) string {
 func proofWhy(p *ProofRun) string {
 	switch p.Code {
 	case "mismatch":
-		return plural(p.Mismatched+p.Missing, "file", "files") + " did not come back as they were."
+		return plural(p.Mismatched+p.Missing, "file did not come back as it was.", "files did not come back as they were.")
 	case "symbolic-link":
 		return "The newest backup holds a symbolic link, which a restore refuses. Replace each link in the hub's data with the file it points at, then back up again."
 	case "special-file":
@@ -592,7 +597,7 @@ func backupRows(in Input, hub hubState, c times) []Row {
 	case p == nil:
 		add(Row{Label: "Test restore", Status: "off", Text: "Not run yet"})
 	default:
-		d := []string{plural(p.CheckedFiles, "file", "files") + " came back as they were."}
+		d := []string{plural(p.CheckedFiles, "file came back as it was.", "files came back as they were.")}
 		if u := st.UnprovenSnapshots; u != nil && *u > 0 {
 			d = append(d, plural(*u, "backup since then is", "backups since then are")+" not tested yet.")
 		}

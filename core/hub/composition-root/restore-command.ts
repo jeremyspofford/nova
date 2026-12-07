@@ -30,7 +30,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { BackupPort, BackupSnapshot } from "@nova/contracts/ports/backup.port";
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
-import { readEmpty, writeEmpty } from "../../backup/empty.ts";
+import { hubKeyIn, readEmpty, runsEmpty, writeEmpty } from "../../backup/empty.ts";
 import { findLeftovers, findReplacedFolders, leftoverWords, mountsUnder, prepareStagedTree, removeTree, sourcePlaces, systemMountPoints } from "../../backup/folders.ts";
 import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
 import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
@@ -237,7 +237,7 @@ async function run(o: RestoreCommandOptions, say: (l: string) => void, ask: (pro
   };
   const known = () => knownRepository(b.stateDir, readStatus(b.stateDir, validateBackupStatus));
 
-  if (o.useRepository) return withLock(o, b.stateDir, schedule, say, (_lock, cancel) => useRepository(engine, b.stateDir, known(), say, ask, cancel));
+  if (o.useRepository) return withLock(o, b.stateDir, schedule, say, (_lock, cancel) => useRepository(engine, b.stateDir, hubKeyIn(sources.find((s) => s.name === "devices")?.path), known(), say, ask, cancel));
 
   if (o.list) {
     const list = await readList();
@@ -362,7 +362,7 @@ async function countRuns(engine: BackupPort, snap: BackupSnapshot, stateDir: str
 }
 
 /** --use-repository: the owner starts over with a new repository, or takes up the one there now. */
-async function useRepository(engine: BackupPort, stateDir: string, known: ReturnType<typeof knownRepository>, say: (l: string) => void, ask: (prompt: string) => Promise<string>, cancel: Cancel): Promise<number> {
+async function useRepository(engine: BackupPort, stateDir: string, hubKey: string | undefined, known: ReturnType<typeof knownRepository>, say: (l: string) => void, ask: (prompt: string) => Promise<string>, cancel: Cancel): Promise<number> {
   let c = await checkRepository(engine, known);
   const lost = lostData(readStatus(stateDir, validateBackupStatus));
   if (c.state === "ready" && lost) {
@@ -378,7 +378,7 @@ async function useRepository(engine: BackupPort, stateDir: string, known: Return
     writeEmpty(stateDir, undefined);
     delete s.startedEmpty;
     writeStatus(stateDir, { ...s, updatedAt: new Date().toISOString() }, validateBackupStatus);
-    say("Done. Start the hub.");
+    say("Done. Start the hub. It has a new key, so pair each machine with it again: on the machine, stop novad and run novad unpair --forget; then start a pairing on the hub, run the command it shows, and start novad.");
     return 0;
   }
   if (c.state === "ready") {
@@ -435,12 +435,13 @@ async function useRepository(engine: BackupPort, stateDir: string, known: Return
     const empty = readEmpty(stateDir);
     delete status.startedEmpty;
     if (empty) {
-      const before = empty.backAt === undefined ? c.list.filter((s) => Date.parse(s.time) < Date.parse(empty.at)) : [];
+      const stillEmpty = runsEmpty(empty, hubKey);
+      const before = stillEmpty ? c.list.filter((s) => Date.parse(s.time) < Date.parse(empty.at)) : [];
       const lastBefore = before.at(-1);
       delete empty.newest;
       delete empty.earlier; // the hub looks, if none is known
       if (lastBefore) Object.assign(empty, { earlier: before.length, newest: { id: lastBefore.id, time: lastBefore.time } });
-      else if (empty.backAt === undefined) empty.earlier = 0;
+      else if (stillEmpty) empty.earlier = 0;
       writeEmpty(stateDir, empty);
       if (lastBefore) status.startedEmpty = { at: empty.at, earlier: before.length, newest: empty.newest! };
     }

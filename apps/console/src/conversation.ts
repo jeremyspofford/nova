@@ -38,8 +38,8 @@ export interface Conversation {
 }
 
 export interface Aside {
-  /** running: the hub is writing the reply, and this console doesn't hear it. none: no reply, and nothing is known of why. */
-  state: "running" | "failed" | "none";
+  /** running: the hub is writing the reply, and this console doesn't hear it. none: no reply, and nothing is known of why. deleted: there was one. */
+  state: "running" | "failed" | "none" | "deleted";
   /** failed: why. */
   error?: WireError;
   /** The part of it that streamed in here. */
@@ -164,9 +164,11 @@ export function mergeList(s: SessionState, list: readonly ChatMessage[], known: 
   return { ...s, messages, turns };
 }
 
-/** After a message is deleted on the hub. A failure about that message goes with it. */
+/** After a message is deleted on the hub. A failure about that message goes with it; the message a deleted reply answered says so. */
 export function removeFrom(s: SessionState, id: string): SessionState {
-  return { messages: s.messages.filter((m) => m.id !== id), turns: s.turns.filter((t) => t.conv.working || t.ownerId !== id), removed: new Set([...s.removed, id]) };
+  const answered = s.messages.find((m) => m.id === id)?.inReplyTo;
+  const messages = s.messages.filter((m) => m.id !== id).map((m) => (m.id === answered ? { ...m, reply: { state: "deleted" as const } } : m));
+  return { messages, turns: s.turns.filter((t) => t.conv.working || t.ownerId !== id), removed: new Set([...s.removed, id]) };
 }
 
 /**
@@ -190,6 +192,10 @@ export function conversationOf(s: SessionState): Conversation {
     if (m.reply?.state === "running") {
       working = true;
       asides.set(m.id, { state: "running", partial });
+      continue;
+    }
+    if (m.reply?.state === "deleted") {
+      asides.set(m.id, { state: "deleted", partial: null });
       continue;
     }
     const seen = t?.failure?.error;

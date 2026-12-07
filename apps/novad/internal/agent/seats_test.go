@@ -235,3 +235,23 @@ func TestTheLongPollBackOffNeedsASigned404(t *testing.T) {
 		t.Fatalf("other: %s", got)
 	}
 }
+
+// #32: every poll of one run carries the same instance id, and another run's differs, so the hub sees a restart.
+func TestPollsSayWhichRunOfNovadTheyAreFrom(t *testing.T) {
+	run := func() (ids []string) {
+		ctx, cancel := context.WithCancel(context.Background())
+		a := &Agent{Log: t.Logf, Seats: &seats.Runner{Config: &seats.Config{}}}
+		a.pollSeats = func(_ context.Context, req seats.PollRequest, _ *seats.PollResponse) error {
+			if ids = append(ids, req.Instance); len(ids) == 2 {
+				cancel()
+			}
+			return nil
+		}
+		a.seatPoll(ctx)
+		return ids
+	}
+	a, b := run(), run()
+	if len(a[0]) < 16 || a[0] != a[1] || a[0] == b[0] {
+		t.Fatalf("%q then %q", a, b)
+	}
+}

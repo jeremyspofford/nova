@@ -235,7 +235,7 @@ html, body {
 .nova-button[data-variant="quiet"] { border-color: transparent; background: transparent; color: var(--nova-color-text-muted); }
 .nova-button[data-variant="quiet"]:hover { background: var(--nova-color-surface-hover); color: var(--nova-color-text); }
 .nova-button[data-icon-only] { width: var(--nova-size-control); padding: 0; }
-.nova-button:disabled { cursor: default; opacity: 0.5; }
+.nova-button:disabled, .nova-button[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 
 /* ---------- StatusText / StatusDot ---------- */
 

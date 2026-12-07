@@ -214,6 +214,7 @@ export class BackupService {
       else if (e!.backAt !== undefined) {
         e!.at = now;
         delete e!.backAt;
+        delete e!.saved;
       }
       this.#saveEmpty();
     }
@@ -234,7 +235,13 @@ export class BackupService {
   #mayForget(): boolean {
     const e = this.#empty;
     if (!e?.newest || !e.earlier) return true;
-    return !runsEmpty(e, this.#hub) && e.backAt !== undefined && this.#now().getTime() - Date.parse(e.backAt) > KEEP_ALL_MS;
+    if (runsEmpty(e, this.#hub) || e.backAt === undefined) return false;
+    const now = this.#now();
+    if (Date.parse(e.backAt) > now.getTime()) {
+      e.backAt = now.toISOString(); // the clock was wrong then: a week from now
+      this.#saveEmpty();
+    }
+    return now.getTime() - Date.parse(e.backAt) > KEEP_ALL_MS;
   }
 
   /** Prepares the state folder and the repository, writes the status, and starts the schedule. */
@@ -458,6 +465,7 @@ export class BackupService {
       if (this.#empty && !runsEmpty(this.#empty, this.#hub)) {
         this.#empty.newest = { id: snap.value.id, time: snap.value.time }; // of the data
         this.#empty.earlier ??= 1;
+        this.#empty.saved = true;
         this.#saveEmpty();
       }
       const after = await buildManifest(sources);

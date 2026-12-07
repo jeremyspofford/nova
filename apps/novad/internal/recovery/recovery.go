@@ -233,11 +233,12 @@ var page = template.Must(template.New("recovery").Parse(`{{define "command"}}<pr
   p { margin: 0; }
   .recovery-read { white-space: normal; }
   .recovery-read a { color: var(--nova-color-accent-text, var(--nova-color-accent)); display: inline-block; }
-  @media (pointer: coarse) { .recovery-read a { display: inline-flex; align-items: center; min-height: 44px; } }
+  /* A 44px touch target that takes no room in the line. */
+  @media (pointer: coarse) { .recovery-read { overflow: visible; } .recovery-read a { display: inline; padding: 15px 0; } }
   /* No script and no reload: a page left open says so itself, and stops showing anything as fine. */
-  .recovery-old { visibility: hidden; animation: recovery-old 0s 120s forwards; }
+  .recovery-old { visibility: hidden; font-size: 0; animation: recovery-old 0s 120s forwards; }
   .nova-dot[data-status="live"] { animation: recovery-dot-old 0s 120s forwards; }
-  @keyframes recovery-old { to { visibility: visible; } }
+  @keyframes recovery-old { to { visibility: visible; font-size: var(--nova-text-sm-size); } }
   @keyframes recovery-dot-old { to { background: transparent; box-shadow: inset 0 0 0 1.5px var(--nova-color-border-strong); } }
   .nova-notice { border: 1px solid var(--nova-color-border); border-radius: var(--nova-radius-md); padding: var(--nova-space-3) var(--nova-space-4); font-size: var(--nova-text-md-size); line-height: var(--nova-text-md-line); }
   .nova-notice-text { display: flex; flex-direction: column; gap: var(--nova-space-2); }
