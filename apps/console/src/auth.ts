@@ -49,6 +49,16 @@ export function createTokenStore(storage: () => Storage | undefined = () => glob
   };
 }
 
+/**
+ * Whether this page is open somewhere else than on the hub's own machine (a
+ * phone on the tailnet). The hub's only sign-in so far is the dev token, and
+ * the hub takes that only from its own machine (core/hub/auth.ts), so a token
+ * is never asked for, or sent, from anywhere else.
+ */
+export function awayFromHub(hostname: string = globalThis.location?.hostname ?? ""): boolean {
+  return !["", "localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+
 /** A pasted token as the hub expects it: no surrounding space, no "Bearer " the owner may have copied along. */
 export function cleanToken(pasted: string): string {
   return pasted.trim().replace(/^bearer\s+/i, "").trim();

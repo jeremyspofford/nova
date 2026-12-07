@@ -2,18 +2,19 @@
 // sending and deleting. Everything it shows is rendered by screens.tsx from
 // design-system components.
 
-import { Activity, MessageSquare } from "lucide-react";
-import { AppShell, clearDrafts, clearNotSent, SessionList, StatusText, unsentDrafts } from "@nova/design-system";
+import { Activity, MessageSquare, RefreshCw } from "lucide-react";
+import { AppShell, Button, clearDrafts, clearNotSent, Notice, SessionList, StatusText, unsentDrafts } from "@nova/design-system";
 import type { Destination, SendResult, Status } from "@nova/design-system";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { needAnswer, needAnswerWords } from "./activity.ts";
 import { ActivityView, RunPage } from "./activity-screens.tsx";
 import type { HubClient, HubProblem } from "./api.ts";
 import { problemOf } from "./api.ts";
-import { cleanToken } from "./auth.ts";
+import type { AppUpdate } from "./app-update.ts";
+import { awayFromHub, cleanToken } from "./auth.ts";
 import type { TokenStore } from "./auth.ts";
 import { ChatSessions } from "./chat-sessions.ts";
-import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
+import { ChatView, NewSessionView, NoHubView, SeatView, SessionsView, SignInElsewhereView, SignInView } from "./screens.tsx";
 import { busyCause, newSendId, SIGNED_OUT } from "./send.ts";
 import { useActivity } from "./use-activity.ts";
 import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups, withBusy } from "./view.ts";
@@ -31,6 +32,8 @@ const REFRESH_MS = 10_000;
 const WAITING_MS = 3000;
 /** How soon a question that failed is asked again. */
 const RETRY_MS = 3000;
+/** How long an app that just opened waits for the hub before it says the hub is not answering. */
+const REACH_MS = 5000;
 
 export type Route = { name: "sessions" } | { name: "new" } | { name: "session"; id: string } | { name: "seat"; id: string } | { name: "activity" } | { name: "run"; id: string };
 
@@ -362,11 +365,31 @@ function useSignIn(client: HubClient, tokens: TokenStore) {
     return () => clearInterval(t);
   }, [client, offline, signedIn]);
 
+  // Opened without a sign-in: whether the hub is there at all, asked until it answers.
+  const [reach, setReach] = useState<"asking" | "no" | "yes">("asking");
+  const look = useCallback(async () => {
+    const late = new Promise<false>((r) => setTimeout(() => r(false), REACH_MS));
+    const answered = client.health().then(
+      () => true,
+      (e: unknown) => problemOf(e).kind !== "offline",
+    );
+    if (await Promise.race([answered, late])) setReach("yes");
+    else setReach((was) => (was === "yes" ? was : "no"));
+  }, [client]);
+  const waiting = !signedIn && reach !== "yes";
+  useEffect(() => {
+    if (!waiting) return;
+    void look();
+    const t = setInterval(() => document.visibilityState === "visible" && void look(), RETRY_MS);
+    return () => clearInterval(t);
+  }, [waiting, look]);
+
   /** Forgets the token. `why` is shown on the sign-in screen. */
   const signOut = useCallback(
     (why?: string) => {
       tokens.clear();
       setReason(why);
+      setReach("yes"); // the sign-in screen: the hub was reached
       setSignedIn(false);
     },
     [tokens],
@@ -380,8 +403,11 @@ function useSignIn(client: HubClient, tokens: TokenStore) {
     [tokens, signOut],
   );
 
-  return { signedIn, draft, setDraft: (v: string) => (setDraft(v), setError(undefined)), error, reason, offline, checking, submit, signOut, onProblem };
+  return { signedIn, reach, look, draft, setDraft: (v: string) => (setDraft(v), setError(undefined)), error, reason, offline, checking, submit, signOut, onProblem };
 }
+
+/** Nothing to subscribe to: an app without a service worker is never told of a newer one. */
+const NEVER = () => () => {};
 
 function useRoute(): [Route, (r: Route) => void] {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
@@ -398,9 +424,10 @@ function useRoute(): [Route, (r: Route) => void] {
   return [route, go];
 }
 
-export function App({ client, tokens }: { client: HubClient; tokens: TokenStore }) {
+export function App({ client, tokens, update }: { client: HubClient; tokens: TokenStore; update?: AppUpdate | undefined }) {
   const [route, go] = useRoute();
   const auth = useSignIn(client, tokens);
+  const newer = useSyncExternalStore(update?.subscribe ?? NEVER, () => update?.ready() ?? false);
   const { hub, refresh, add, answered, asked } = useHub(client, auth.signedIn);
   const { onProblem } = auth;
   useEffect(() => {
@@ -460,7 +487,11 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   const sidebarEmpty = !auth.signedIn ? "Sign in to see sessions" : loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
 
   let main;
-  if (!auth.signedIn) {
+  if (!auth.signedIn && auth.draft === "" && (auth.reach === "no" || (auth.reach === "asking" && awayFromHub()))) {
+    main = <NoHubView asking={auth.reach === "asking"} onRetry={() => void auth.look()} />;
+  } else if (!auth.signedIn && awayFromHub()) {
+    main = <SignInElsewhereView />;
+  } else if (!auth.signedIn) {
     main = (
       <SignInView
         token={auth.draft}
@@ -578,6 +609,13 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
       active={onActivity ? "activity" : "chat"}
       onNavigate={(id) => go({ name: id === "activity" ? "activity" : "sessions" })}
       sidebar={<SessionList groups={groups} selectedId={openId ?? undefined} empty={sidebarEmpty} onOpen={open} fit={{ allHref: "#sessions", onAll: () => go({ name: "sessions" }) }} />}
+      notice={
+        newer ? (
+          <Notice icon={RefreshCw} action={<Button onClick={() => location.reload()}>Reload</Button>}>
+            A newer Nova is ready.
+          </Notice>
+        ) : null
+      }
       footer={
         <StatusText dot status={footer.status}>
           {footer.words}

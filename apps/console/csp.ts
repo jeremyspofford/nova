@@ -3,7 +3,7 @@
 // development the Vite proxy forwards /api and /health to the hub
 // (vite.config.ts, NOVA_HUB), and a deployed console is served next to the
 // hub, so connect-src is 'self'. No inline script, no eval. The mark image
-// may be inlined by the build (data:), as is the empty favicon.
+// may be inlined by the build (data:).
 export const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'";
 

@@ -33,9 +33,16 @@ html, body {
 
 /* ---------- AppShell ---------- */
 
+/* The shell is the window, edge to edge: never a computed height (browsers
+   disagree on the number), and the document behind it cannot scroll. Only
+   while a phone's keyboard covers part of the window does phone.ts move the
+   two edges. Insets keep content clear of the clock, the notch and the home
+   indicator in the installed app; the tab bar has the bottom one. */
+html:has(.nova-shell), html:has(.nova-shell) body { overflow: hidden; overscroll-behavior: none; }
 .nova-shell {
   position: fixed;
-  inset: 0;
+  inset: var(--nova-keyboard-top, 0px) 0 var(--nova-keyboard-bottom, 0px);
+  padding: var(--nova-status-bar, env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   display: grid;
   grid-template-columns: var(--nova-layout-sidebar-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -160,6 +167,11 @@ html, body {
   .nova-tab { position: relative; }
   .nova-tab .nova-badge { position: absolute; top: var(--nova-space-1); left: calc(50% + var(--nova-space-2)); }
   .nova-tab[aria-current="page"] { color: var(--nova-color-accent-text); }
+  /* Typing on a phone: the conversation gets the tab bar's room. */
+  [data-nova-keyboard] .nova-tabbar { display: none; }
+}
+@media (min-width: 761px) {
+  .nova-shell { padding-bottom: env(safe-area-inset-bottom, 0px); }
 }
 
 /* ---------- Header ---------- */
@@ -972,6 +984,10 @@ html, body {
   .nova-composer { padding-bottom: var(--nova-space-1); }
   .nova-composer-feedback, .nova-composer-hint { margin-top: var(--nova-space-1); }
   .nova-composer-field { padding-top: var(--nova-space-1-5); padding-bottom: var(--nova-space-1-5); min-height: calc(var(--nova-size-control) + 2 * var(--nova-space-1-5) + 2px); }
+}
+/* iOS zooms the page into a field whose text is under 16px, also on a phone on its side. */
+@media (pointer: coarse) {
+  .nova-composer textarea, .nova-field-input { font-size: 16px; }
 }
 /* Narrow as well (a phone with its keyboard open): the back link and an action leave the title little room. */
 @media (max-width: 420px) and (max-height: 520px) {

@@ -7,6 +7,7 @@
 //                                                 // loopback the hub answers to
 //   "allowedOrigins": ["http://localhost:5173"],  // optional: browser origins (the console's)
 //                                                 // that may call the API
+//   "console": { "dir": "../../../apps/console/dist" },   // optional: the built console, served by the hub
 //   "dataDir": "../../../.tmp/hub-data",          // service records + logs
 //   "runtime": { "kind": "process", "workDir": "../../..", "stopGraceMs": 5000 },
 //   "health":  { "intervalOverrideMs": 2000 },    // optional HealthPolicy overrides
@@ -109,6 +110,7 @@ export interface AgentsConfig {
 export interface HubConfig {
   listen: { host: string; port: number; publicHosts: string[] };
   allowedOrigins: string[];
+  console?: { dir: string };
   dataDir: string;
   runtime: { kind: "process"; workDir: string; stopGraceMs?: number };
   health: Partial<HealthPolicy>;
@@ -243,6 +245,8 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   if (!Array.isArray(origins) || origins.some((x) => typeof x !== "string" || !/^https?:\/\/[A-Za-z0-9.[\]:-]+$/.test(x))) {
     problems.push('allowedOrigins must be a list of origins, e.g. "http://localhost:5173" (scheme://host[:port], no path)');
   }
+  const consoleDir = (o["console"] as { dir?: unknown } | null | undefined)?.dir;
+  if (o["console"] !== undefined && (typeof consoleDir !== "string" || consoleDir === "" || Object.keys(o["console"] as object).length !== 1)) problems.push('console must be { "dir": the folder of the built console }');
   if (typeof o["dataDir"] !== "string" || o["dataDir"] === "") problems.push("dataDir is required");
   const runtime = (o["runtime"] ?? { kind: "process" }) as Record<string, unknown>;
   if (runtime["kind"] !== "process") problems.push('runtime.kind must be "process" (the only runtime so far)');
@@ -292,7 +296,7 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
     else if (typeof v !== "number" || !Number.isInteger(v) || v < 50) problems.push(`seatDriving.${k} must be a whole number of milliseconds, at least 50`);
   }
   for (const k of Object.keys(o)) {
-    if (!["listen", "allowedOrigins", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "chat", "seats", "namespaces", "llm", "devices", "seatDriving", "backup"].includes(k)) {
+    if (!["listen", "allowedOrigins", "console", "dataDir", "runtime", "health", "eventNamespace", "devAuthNamespaces", "memory", "agents", "chat", "seats", "namespaces", "llm", "devices", "seatDriving", "backup"].includes(k)) {
       problems.push(`unknown setting "${k}"`);
     }
   }
@@ -303,6 +307,7 @@ export function parseHubConfig(raw: unknown, baseDir: string): HubConfig {
   return {
     listen: { host: host as string, port: port as number, publicHosts: publicHosts as string[] },
     allowedOrigins: origins as string[],
+    ...(typeof consoleDir === "string" ? { console: { dir: resolve(baseDir, consoleDir) } } : {}),
     dataDir: resolve(baseDir, o["dataDir"] as string),
     runtime: {
       kind: "process",
