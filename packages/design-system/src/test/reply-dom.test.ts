@@ -87,6 +87,14 @@ describe("hostile text", () => {
     expect([image.getAttribute("href"), image.nextElementSibling!.textContent]).toEqual(["https://evil.test/p.png?d=secret", " (evil.test)"]);
   });
 
+  it("a long line of dashes, dots or stars is no nesting: the rest stays formatted", async () => {
+    for (const line of ["-".repeat(60), "*".repeat(60), "+".repeat(60), ".".repeat(60), `+${"-".repeat(60)}+`]) {
+      expect((await show(`a **b**\n\n${line}\n\nc`)).querySelectorAll("strong"), line).toHaveLength(1);
+    }
+    const deep = await show(`a **b**\n\n${"> ".repeat(30)}c`);
+    expect([deep.querySelectorAll("strong").length, deep.textContent!.startsWith("a **b**")]).toEqual([0, true]);
+  });
+
   it("links: only http(s), never with a name or password in them", async () => {
     for (const url of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "java&#115;cript:alert(1)", "data:text/html,x", "vbscript:x", "file:///etc/passwd", "//evil.test", "/api/sessions", "#sessions", "mailto:a@b.c", "https://bank.com@evil.test/", "http://u:p@evil.test", "https://", "\u0001javascript:alert(1)"]) {
       const el = await show(`[click](<${url}>) and ${url}`);

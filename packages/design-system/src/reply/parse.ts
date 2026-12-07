@@ -40,6 +40,8 @@ function nestedTooDeep(text: string): boolean {
       const c = text[i]!;
       if (c === " " || c === "\t" || (c >= "0" && c <= "9")) continue;
       if (!">-+*.)".includes(c)) break;
+      // All but ">" need a space after them: a line of dashes is no list.
+      if (c !== ">" && text[i + 1] !== " " && text[i + 1] !== "\t") break;
       if (++marks > MAX_MARKS) return true;
     }
     const nl = text.indexOf("\n", at);
