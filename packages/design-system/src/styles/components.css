@@ -930,7 +930,7 @@ html, body {
 .nova-message-notices, .nova-state-notices { display: flex; flex-direction: column; gap: var(--nova-space-2); }
 .nova-state-notices { align-self: stretch; width: 100%; max-width: var(--nova-layout-reading-width); margin: var(--nova-space-6) auto 0; text-align: left; }
 .nova-state > .nova-state-notices:last-child { margin-bottom: 0; }
-.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page-notices .nova-notice, .nova-activity-below .nova-notice {
+.nova-message-notices .nova-notice, .nova-state-notices .nova-notice, .nova-page .nova-notice, .nova-activity-below .nova-notice {
   border: 1px solid var(--nova-color-border);
   border-radius: var(--nova-radius-md);
   padding: var(--nova-space-2) var(--nova-space-3);
@@ -972,4 +972,8 @@ html, body {
   .nova-composer { padding-bottom: var(--nova-space-1); }
   .nova-composer-feedback, .nova-composer-hint { margin-top: var(--nova-space-1); }
   .nova-composer-field { padding-top: var(--nova-space-1-5); padding-bottom: var(--nova-space-1-5); min-height: calc(var(--nova-size-control) + 2 * var(--nova-space-1-5) + 2px); }
+}
+/* Narrow as well (a phone with its keyboard open): the back link and an action leave the title little room. */
+@media (max-width: 420px) and (max-height: 520px) {
+  .nova-header-title { font-size: var(--nova-text-lg-size); }
 }

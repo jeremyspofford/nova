@@ -16,6 +16,12 @@
 // A device that has not polled or posted for staleAfterMs is offline: its
 // seats are not connected, and a turn waiting on it ends with an error.
 //
+// A turn novad took (it listed it, or sent an event of it) and runs no more
+// ends with an error here: at once when novad was restarted (its poll's
+// `instance` is new: whatever the one before had not posted is gone), else
+// when novad has not listed it and nothing of it has come for lostAfterMs. Its
+// last events can be on the way for a while after it is no longer listed.
+//
 // The prompt and the reply text are the owner's content: never in a log line,
 // an error or a status.
 
@@ -49,6 +55,8 @@ export interface SeatRelayOptions {
   firstEventMs?: number;
   /** Longest a turn waits between two events once it has started. Default 10 minutes. */
   idleMs?: number;
+  /** A turn novad no longer lists, and sends nothing of, is lost after this. Default 60 s (novad retries a failed post within 40 s). */
+  lostAfterMs?: number;
   /** A usage limit reported without a time is assumed to lift after this. Default 1 hour. */
   defaultLimitMs?: number;
   /** Called when a seat is reported usage-limited (an offer or a turn). */
@@ -65,6 +73,10 @@ interface DeviceState {
   queue: SeatCommand[];
   /** Starts not yet acknowledged: sent in every answer until they are. */
   pending: Map<string, SeatCommand>;
+  /** Which run of novad polled last (null: it does not say); undefined before the first poll. */
+  instance?: string | null;
+  /** The runs before that one: a late poll of theirs is no restart. */
+  gone: Set<string | null>;
   /** Wakes the poll held open now, if any. */
   wake?: (() => void) | undefined;
   polling: boolean;
@@ -85,6 +97,8 @@ interface Turn {
   stopRequested: boolean;
   notify?: (() => void) | undefined;
   lastEventAt: number;
+  /** Since when novad has not listed it. */
+  unlistedAt?: number | undefined;
 }
 
 const PROBLEM_WORDS: Record<SeatProblem, string> = {
@@ -147,6 +161,7 @@ export class SeatRelay implements SeatDriverPort {
   readonly #firstMs: number;
   readonly #idleMs: number;
   readonly #defaultLimitMs: number;
+  readonly #lostMs: number;
   readonly #log: (line: string) => void;
 
   constructor(options: SeatRelayOptions) {
@@ -157,6 +172,7 @@ export class SeatRelay implements SeatDriverPort {
     this.#firstMs = options.firstEventMs ?? 120_000;
     this.#idleMs = options.idleMs ?? 600_000;
     this.#defaultLimitMs = options.defaultLimitMs ?? 3_600_000;
+    this.#lostMs = options.lostAfterMs ?? 60_000;
     this.#log = options.log ?? (() => {});
   }
 
@@ -188,6 +204,7 @@ export class SeatRelay implements SeatDriverPort {
       // A turn the hub does not know, or one already ended here: stop it.
       if (!t || t.deviceId !== deviceId || t.ended) d.queue.push({ kind: "stop-turn", turnId: id });
     }
+    this.#endLost(deviceId, d, running, v.value.instance ?? null);
     // A pending start this device no longer runs and never answered is still sent (at least once).
     let commands = this.#take(d);
     if (commands.length === 0 && !signal?.aborted) {
@@ -244,6 +261,28 @@ export class SeatRelay implements SeatDriverPort {
       this.#apply(t, e);
     }
     return ok({ stop: [...stop].slice(0, 64) });
+  }
+
+  /** Ends the device's turns that its novad took and no longer runs (see the top). */
+  #endLost(deviceId: string, d: DeviceState, running: ReadonlySet<string>, instance: string | null): void {
+    if (d.gone.has(instance)) return;
+    const restarted = d.instance !== undefined && d.instance !== instance;
+    if (restarted) d.gone.add(d.instance!);
+    d.instance = instance;
+    for (const t of this.#turns.values()) {
+      // A start novad has not taken yet is sent again instead.
+      if (t.deviceId !== deviceId || t.ended || d.pending.has(t.id)) continue;
+      if (running.has(t.id)) t.unlistedAt = undefined;
+      else t.unlistedAt ??= this.#now();
+      if (t.unlistedAt === undefined) continue;
+      // novad lists at most 64: one left out of a full list may be running.
+      const lost = running.size < 64 && this.#now() - Math.max(t.unlistedAt, t.lastEventAt) >= this.#lostMs;
+      if (!restarted && !lost) continue;
+      this.#log(`seats: turn ${t.id} on ${t.seatId} is not running on device ${deviceId} any more (${restarted ? "novad restarted" : "nothing came of it"}); ending it`);
+      t.events.push({ type: "error", error: new NovaUnavailableError(restarted ? "novad on the seat's machine was restarted before the reply finished, so the reply was lost." : "The seat's machine stopped running the turn before the reply finished, so the reply was lost.") });
+      this.#end(t);
+      t.notify?.();
+    }
   }
 
   #apply(t: Turn, e: SeatTurnEvent): void {
@@ -478,7 +517,7 @@ export class SeatRelay implements SeatDriverPort {
   #device(deviceId: string): DeviceState {
     let d = this.#devices.get(deviceId);
     if (!d) {
-      d = { name: undefined, lastSeen: 0, offers: new Map(), queue: [], pending: new Map(), polling: false };
+      d = { name: undefined, lastSeen: 0, offers: new Map(), queue: [], pending: new Map(), gone: new Set(), polling: false };
       this.#devices.set(deviceId, d);
     }
     return d;

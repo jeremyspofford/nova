@@ -1,12 +1,27 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (Activity, review 3 fixed)
+Updated: 2026-12-06 (Activity, review 4 fixed)
 
-Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #8 (e1c9a1b).
+Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #8 (e1c9a1b), #33 (b07090c).
 
 ## Current milestone
 
 The Activity view, PR #30 ("Activity view" below).
+
+## Merged milestone: console follow-ups (#33 MERGED b07090c)
+
+Console follow-ups, issue #32, items 1-4, 6-8 and 10. Branch
+`phase1/console-followups`, worktree `.worktrees/p1-10-console-followups`.
+- 1: a busy seat says so on every screen and in the picker's reasons; a Send
+  first asks the hub, and one for a busy seat stays in the field.
+- 2: the relay ends a turn a restarted novad lost (`SeatPollRequest.instance`,
+  seat-drive 1.1.0). A hub older than novad refuses the new field: upgrade the
+  hub first.
+- 3: while the hub is down, the seat's state is "Unknown" everywhere.
+- 4: "Reply deleted" (an empty marker by message id). 6: local times.
+- 7: focus stays on Start. 8: no hidden seat's model or id in failures.
+- 10: screenshots retaken with real words.
+Left in #32: 5 (touch sizes) and 9.
 
 ## Merged milestone: the console (#8 MERGED e1c9a1b)
 
@@ -203,7 +218,10 @@ dock for the rest; replaced in review 3), N1, N2, N3, N5 fixed. N4 left: no fiel
 
 origin/main e1c9a1b (#8, #26) merged in.
 Review 3: B1 (the dock is gone: what comes and goes is last on the run's page, in full),
-N1, N2 (no row of the list moves by itself), N3 fixed. Next: a fresh review.
+N1, N2 (no row of the list moves by itself), N3 fixed.
+Review 4: B1 (a failed or unknown action is said in the run page's header), N1, N2, N3, N5
+fixed; N4 (the answer POST repeated by Chromium) is the coordinator's to file. origin/main
+b07090c (#33) merged in. Next: a fresh review.
 
 Owner questions (defaults in code):
 - "Keep paused" on a run Nova paused itself turns it into an owner pause.
@@ -543,6 +561,7 @@ review fixes) follows "Merged to main".
   outside the project blocked, usage-limit marks from the bound machine only).
 - #26 phase1/backup-restore — 051f06c (backup/restore flow and its proof; `ports/backup.port`).
 - #8 phase1/console — e1c9a1b (console chat UI).
+- #33 phase1/console-followups — b07090c (busy seats, lost turns, unknown while offline, deleted replies).
 
 ### #5 memory files: done
 
@@ -725,8 +744,8 @@ Merge own PR when CI is green + a fresh-context reviewer subagent (spec, structu
 ## Open PRs (stack)
 
 - #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8): MERGED.
-- #8 (e1c9a1b), #26 (051f06c): MERGED.
-- #30 phase1/activity -> main. Activity view; review 3 fixed, ready for review 4.
+- #8 (e1c9a1b), #26 (051f06c), #33 (b07090c): MERGED.
+- #30 phase1/activity -> main. Activity view; review 4 fixed, ready for review 5.
 - Fixes flow down by merge; never force-push. Worktrees: .worktrees/p0-1-foundation, p0-3-contracts, p0-2-design-system, p0-3-hub, p1-2-memory, p1-4-agents, p1-3-chat, p1-3-console.
 
 ## Next

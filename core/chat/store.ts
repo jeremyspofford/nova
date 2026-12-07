@@ -6,6 +6,8 @@
 //                                                    Send was stored once (the hash is of who sent it and the
 //                                                    id). It outlives the message, so a late repeat of a Send
 //                                                    whose message was deleted never brings it back
+//   <chat root>/sessions/<session id>/.replies-deleted/<message id>  an empty file per owner message whose
+//                                                    reply was deleted: it had one. Goes with that message
 //   <chat root>/.journal/<device>/<agent>/<project>/<yyyy-mm-dd>.jsonl
 //                                                    append-only journal (#18), shard = the
 //                                                    session's machine / seat agent / project
@@ -330,19 +332,29 @@ export class ChatStore {
       if (!ACTOR_ID.test(by.id)) return err(new NovaInvalidInputError("who is deleting cannot be recorded: the id does not fit the journal", [{ path: "/actor/id", message: "must be letters, digits, _ . : - (at most 128)" }]));
       const dir = this.#sessionDir(session.id);
       const file = join(dir, `${messageId}.md`);
-      const there = await readFile(file, "utf8").then(
-        () => true,
-        (e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? false : Promise.reject(e)),
-      );
-      if (!there) return err(new NovaNotFoundError(`no message with id "${messageId}" in this session`));
+      const text = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? undefined : Promise.reject(e)));
+      if (text === undefined) return err(new NovaNotFoundError(`no message with id "${messageId}" in this session`));
+      // Marked before the file goes, the reply being there until then: a crash in between says nothing untrue.
+      const m = parseMessage(text, `sessions/${session.id}/${messageId}.md`);
+      if (m.ok) await markReplyDeleted(dir, m.message).catch((e: unknown) => this.#log(`marking a message's reply as deleted failed: ${errorCode(e)}`));
       // The file goes first (see "Write order"): once it is gone the delete took effect and is answered ok.
       await rm(file);
       await this.#syncDir(dir);
       // A temp copy of the message (a write that failed and could not clean up) goes too.
       await this.#sweepTemp(messageKey(session.id, messageId));
+      await rm(join(dir, REPLIES_DELETED, messageId), { force: true }).catch((e: unknown) => this.#log(`removing a deleted message's mark failed: ${errorCode(e)}`));
       await this.#journalRetried(session, roleOf(by), "message.deleted", { kind: "message", id: messageId }, { kind: by.kind, id: by.id });
       return ok({ id: messageId, deleted: true as const });
     });
+  }
+
+  /** The ids of the owner messages whose reply was deleted. */
+  async repliesDeleted(session: ChatSession): Promise<ReadonlySet<string>> {
+    const names = await readdir(join(this.#sessionDir(session.id), REPLIES_DELETED)).catch((e: unknown) => {
+      if (errorCode(e) !== "ENOENT") this.#log(`reading which replies were deleted failed: ${errorCode(e)}`);
+      return [] as string[];
+    });
+    return new Set(names);
   }
 
   /** A content-free journal line about the session (e.g. a reply that failed). */
@@ -447,6 +459,15 @@ export class ChatStore {
   #now(): Date {
     return (this.#o.now ?? (() => new Date()))();
   }
+}
+
+const REPLIES_DELETED = ".replies-deleted";
+
+/** A message about to be deleted from this session's folder: if it is a reply, the one it answered had one. */
+export async function markReplyDeleted(dir: string, m: Pick<ChatMessageRecord, "inReplyTo">): Promise<void> {
+  if (m.inReplyTo === undefined || !ID.test(m.inReplyTo)) return;
+  await mkdir(join(dir, REPLIES_DELETED), { recursive: true });
+  await (await open(join(dir, REPLIES_DELETED, m.inReplyTo), "a", 0o600)).close();
 }
 
 const NAMESPACE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)*$/;

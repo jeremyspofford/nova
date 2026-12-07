@@ -1203,7 +1203,7 @@ describe("review 4: a run's page", () => {
         throw new HubRequestError(OFFLINE);
       };
       await act_();
-      expect(header().querySelector("h1 [role=status]")!.textContent).toContain("not confirmed");
+      expect(header().querySelector("h1 [role=status]")!.textContent).toBe("Not confirmed");
       await click("Why");
       expect(document.activeElement?.textContent).toContain("may or may not");
     });

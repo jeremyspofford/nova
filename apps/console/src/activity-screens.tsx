@@ -379,7 +379,6 @@ const goTo = (id: string) => {
   el?.focus({ preventScroll: true });
   el?.scrollIntoView({ block: "start" });
 };
-const UNSURE: Record<RunAction, string> = { pause: "Pause not confirmed", resume: "Resume not confirmed", stop: "Stop not confirmed" };
 const DONE: Record<RunAction, string> = { pause: "paused", resume: "resumed", stop: "stopped" };
 
 export interface RunPageProps extends ActivityProps {
@@ -408,8 +407,8 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
   // A failed action is said in the header, which is always in view; the page's end says why.
   const note = v && !op ? state.notes.get(id) : undefined;
   const unsure = v && op?.phase === "unknown" ? op.action : null;
-  const title = !words ? "Background run" : op ? (op.phase === "sending" ? DOING : UNSURE)[op.action] : note ? NOT[note.action] : words.short.split(": ")[0];
-  const header = <Header oneLine back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={note || unsure ? <Button variant="quiet" {...lost(id)} onClick={() => goTo(WHY)}>Why</Button> : stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{capital(staleMeta(state, now))}</span> : note ? capital(words.short) : !op && words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : (kindWords[v!.run.kind] ?? v!.run.kind)} />;
+  const title = !words ? "Background run" : op ? (unsure ? "Not confirmed" : DOING[op.action]) : note ? NOT[note.action] : words.short.split(": ")[0];
+  const header = <Header oneLine back={<BackLink href="#activity" label="Activity" onClick={onBack} />} backOnDesktop mark={<Orb state={offline ? "offline" : !stale && v?.run.status === "running" ? "working" : "idle"} />} actions={note || unsure ? <Button variant="quiet" {...lost(id)} onClick={() => goTo(WHY)}>Why</Button> : stale && v ? <RetryButton onRetry={onRetry} /> : undefined} title={<span role="status">{title}</span>} meta={!words ? undefined : stale ? <span role="status">{unsure ? `${capital(unsure)} · ${staleMeta(state, now)}` : capital(staleMeta(state, now))}</span> : unsure ? capital(unsure) : note ? capital(words.short) : !op && words.short.includes(": ") ? capital(words.short.slice(words.short.indexOf(": ") + 2)) : (kindWords[v!.run.kind] ?? v!.run.kind)} />;
   const parent = v?.run.parentRunId !== undefined ? state.views?.find((x) => x.run.id === v.run.parentRunId) : undefined;
   const key = answerKey(id);
   const parked = v?.run.status === "parked";
@@ -482,7 +481,7 @@ export function RunPage({ id, state, tooOld, seats, onOpen, onControl, onDismiss
             }}
           />
         ) : (
-          <Notice icon={CircleHelp} action={<Button icon={RefreshCw} onClick={onRetry}>Try again</Button>}>
+          <Notice icon={CircleHelp} action={<Button icon={RefreshCw} onClick={onRetry}>Check again</Button>}>
             {`The hub hasn't confirmed it: this run may or may not have been ${DONE[unsure!]}. Nova checks when the hub answers.`}
           </Notice>
         )}

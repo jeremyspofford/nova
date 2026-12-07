@@ -512,7 +512,19 @@ and, with real words from the fake CLI ($FAKE_CLAUDE_REPLY): chat-reply-cut,
 chat-replying-elsewhere, chat-delete-refused, chat-delete-unsure. New:
 chat-failed-ready, a message sent while the seat was busy, the seat free again.
 
-## Activity (2026-12-06, after review 3)
+## Follow-ups (#32)
+
+Gates re-run the same way: 229 ok, 0 failed; CLS 0, INP 16 ms.
+
+Regenerated on a real hub and novad with the fake Claude Code CLI: chat-earlier-saved,
+chat-driven-streaming and chat-driven-replied, with real words; because the
+hub being down makes the seat's state unknown: hub-offline-chat,
+hub-offline-send, chat-unconfirmed, new-session-offline,
+new-session-lost-unsure; because times are local: chat-usage-limited; and chat-replying-elsewhere, whose
+seat is busy. New: chat-busy, seat-busy and new-session-busy (the seat on
+another session's message), and chat-reply-deleted.
+
+## Activity (2026-12-06, after review 4)
 
 All gates on the production build in headed Chromium, against real hubs.
 Gates 1-7 (chat): 229 ok, 0 failed, with a paired novad stopped (no seat
@@ -537,10 +549,13 @@ scripted workers: 438 ok, 0 failed.
   keeps its place. Before review 2, up to 0.547 on a phone.
 - 10, the list: a stop question whose run ends, and a pause refused late, move
   no row.
-- 11 reach: 19 cases of a run's page (long questions, progress, results, drafts
+- 11 reach: 21 cases of a run's page (long questions, progress, results, drafts
   and refusals) at 14 sizes, two of them as small as with a keyboard open: Stop
   and Pause can be brought whole into view, and the first and last lines of the
-  text read. With review 2's dock, 82 of the 266 failed.
+  text read, and Stop is in view on opening, however long the goal. With review
+  2's dock, 82 of 266 failed.
+- 11, a stop, pause or resume that failed, or may have, at the same sizes: the
+  header says so, whole, nothing moves, and "Why" goes to the reason.
 - The event stream stayed open through 75 quiet seconds (the hub's
   keep-alives), against the client's 50 s limit. Dev build, before review 1.
 
@@ -553,12 +568,12 @@ owner, preempted, seat resting, succeeded, failed at its budget, stopped.
 
 Simulated with `page.route` (`*-simulated-*`): loading, runtime absent (404),
 error (503), hub away (cold and with a last known list), not the owner (403),
-a pause and an answer whose outcome is unknown, a lost answer that most likely
+a pause, a stop and an answer whose outcome is unknown, a stop that failed, a lost answer that most likely
 arrived, an answer refused, a run that stopped waiting or asked something else
 while an answer was typed, a run that ended (Sort) or started (New) while the
 list was open.
 
-Every chat scene above, review 6's included, was retaken with the Activity destination showing, on
+Every chat scene above, review 6's and the follow-ups' included, was retaken with the Activity destination showing, on
 the production build: the same states, on new hubs through a proxy that drops
 connections. In hub-offline-*, chat-unconfirmed-* and seat-hub-unreachable the
 hub runs and the proxy (or, for hub-offline-cold, the browser) refuses to reach

@@ -27,14 +27,37 @@ export function shortWhen(iso: string, now: Date = new Date()): string {
 
 export const KIND_WORDS: Record<Seat["kind"], string> = { subscription: "Subscription", api: "API (metered)", local: "Local model" };
 
-/** A seat's state in plain words, and the dot for it. */
-export function seatState(seat: Seat | undefined, now: Date = new Date()): { status: Status; words: string } {
+/** The times in the hub's own words ("2027-01-01 09:30 UTC"), as this device's time, like every other time shown. */
+export function localTimes(text: string, now: Date = new Date()): string {
+  return text.replace(/\b(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)(?: UTC|:\d\d(?:\.\d+)?Z)/g, (said, day: string, time: string) => {
+    const iso = `${day}T${time}:00Z`;
+    return Number.isNaN(new Date(iso).getTime()) ? said : clock(iso, now);
+  });
+}
+
+/** What can be said of a seat while the hub is down. */
+const HUB_DOWN: { status: Status; words: string } = { status: "off", words: "Unknown: the hub is not answering" };
+
+/** A seat's state in plain words, and the dot for it. `offline`: the hub is not answering, so it is not known. */
+export function seatState(seat: Seat | undefined, now: Date = new Date(), offline = false): { status: Status; words: string } {
+  if (offline) return HUB_DOWN;
   if (!seat) return { status: "down", words: "Seat no longer registered" };
   const a: Availability = seat.availability;
   if (a.state === "offline") return { status: "down", words: `Seat offline: ${a.reason}` };
   if (a.state === "usage-limited") return { status: "off", words: `At its usage limit until ${clock(a.until, now)}` };
   if (!seat.connected) return { status: "off", words: "Seat not connected" };
+  if (seat.busy) return { status: "live", words: "Busy answering a message" };
   return { status: "idle", words: "Ready" };
+}
+
+/**
+ * The seats, with those busy that are answering a session in `live` (a reply
+ * being written right now): known here before the hub's next answer. A
+ * subscription seat takes one message at a time.
+ */
+export function withBusy(seats: readonly Seat[], sessions: readonly Session[], live: ReadonlySet<string>): Seat[] {
+  const on = new Set(sessions.filter((s) => live.has(s.id)).map((s) => s.seatId));
+  return seats.map((s) => (s.kind === "subscription" && on.has(s.id) ? { ...s, busy: true } : s));
 }
 
 /** Words for a seat this device may not see (the hub leaves its fields out). */
@@ -49,9 +72,9 @@ export function seatLabelOf(session: Session, seat: Seat | undefined): string {
 }
 
 /** A session's seat state; a hidden seat's state is not known to this device. */
-export function sessionSeatState(session: Session, seat: Seat | undefined, now: Date = new Date()): { status: Status; words: string } {
+export function sessionSeatState(session: Session, seat: Seat | undefined, now: Date = new Date(), offline = false): { status: Status; words: string } {
   if (session.seatHidden || session.seatId === undefined) return { status: "off", words: "Seat hidden from this device" };
-  return seatState(seat, now);
+  return seatState(seat, now, offline);
 }
 
 /** Whether any seat the hub shows this device has a model connected. */
@@ -82,7 +105,7 @@ export function sessionGroups(sessions: readonly Session[], seats: readonly Seat
     const ready = machineSeats.filter((s) => s.connected && s.availability.state === "available").length;
     const rows: SessionRowData[] = list.map((s) => {
       const seat = s.seatId !== undefined ? seatById.get(s.seatId) : undefined;
-      const st = o.offline ? { status: "off" as Status, words: "Unknown: the hub is not answering" } : o.live?.has(s.id) ? { status: "live" as Status, words: "Replying" } : sessionSeatState(s, seat, now);
+      const st = o.offline ? HUB_DOWN : o.live?.has(s.id) ? { status: "live" as Status, words: "Replying" } : sessionSeatState(s, seat, now);
       return {
         id: s.id,
         agent: seatLabelOf(s, seat),

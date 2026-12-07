@@ -46,6 +46,9 @@ export function notSentReason(p: HubProblem): string {
   return `${m}${/[.!?]$/.test(m) ? "" : "."} Your text is still here.`;
 }
 
+/** The cause on a Send kept back because its seat is busy: the line goes once the seat is free (clearNotSent). */
+export const busyCause = (seatId: string) => `busy:${seatId}`;
+
 /** The cause on a 401 refusal: signing in again takes the "Not sent" line away (clearNotSent). */
 export const SIGNED_OUT = "signed-out";
 

@@ -21,6 +21,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { NovaUpstreamError } from "@nova/contracts/errors/errors";
+import { err, ok } from "@nova/contracts/errors/result";
+import type { LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import type { Principal } from "@nova/contracts/ports/request-auth.port";
 import type { JournalEntry } from "@nova/contracts/schemas/journal-entry";
 import { ChatService, type ChatEvent } from "@nova/core/chat/service";
@@ -185,6 +188,52 @@ describe("review 3, finding 2: seat fields are left out for a reader who cannot 
     expect(v.seatHidden).toBe(true);
     expect(chat.present(c.value.session, { owner: true, namespaces: SCOPE }).seatId).toBe("gone-seat");
     void seats;
+  });
+});
+
+describe("#32: why a message got no answer names no seat its sender cannot see", () => {
+  const errorOf = async (chat: ChatService, id: string, author: typeof OWNER | typeof DEVICE) => {
+    const last = (await drain(await chat.post(SCOPE, author, id, "hello"))).at(-1)!;
+    if (last.type !== "error") throw new Error(`ended with ${last.type}`);
+    return JSON.stringify(last.error.toWire());
+  };
+  it("a seat that is no longer registered: not its id", async () => {
+    const first = await setup({ seats: [LOCAL_SEAT, local("gone-seat", "dell", ["chat"], "Gone seat")] });
+    const c = await first.chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general", seat: "gone-seat" });
+    if (!c.ok) throw c.error;
+    const { chat } = await setup({ seats: [LOCAL_SEAT] });
+    expect(await errorOf(chat, c.value.session.id, DEVICE)).not.toContain("gone-seat");
+    expect(await errorOf(chat, c.value.session.id, OWNER)).toContain("gone-seat");
+  });
+  it("a hidden seat's model, and whatever its provider says", async () => {
+    const { seats, store } = await setup({ seats: [{ ...LOCAL_SEAT, models: ["secret-model"] }] });
+    seats.canSee = (viewer) => viewer === undefined || viewer.owner;
+    const chat = new ChatService({ store, seats, providers: () => new ReferenceOpenAiClient({ baseUrl: upstream.url, apiKey: UPSTREAM_KEY, localModels: ["local-qwen"] }) });
+    const c = await chat.createSession(SCOPE, OWNER, { namespace: "personal", project: "general" });
+    if (!c.ok) throw c.error;
+    const id = c.value.session.id;
+    expect(await errorOf(chat, id, DEVICE)).not.toContain("secret-model");
+    expect(await errorOf(chat, id, OWNER)).toContain("secret-model");
+    const says = new NovaUpstreamError("secret-model on local-qwen broke", { service: "ollama" });
+    const broken = (o: { models?: boolean; midway?: boolean }): LlmProviderPort =>
+      ({
+        models: async () => (o.models ? err(says) : ok([{ id: "secret-model", provider: "x", local: true }])),
+        stream: async () =>
+          o.midway
+            ? ok(
+                (async function* () {
+                  yield { type: "text" as const, text: "half" };
+                  yield { type: "error" as const, error: says };
+                })(),
+              )
+            : err(says),
+      }) as unknown as LlmProviderPort;
+    for (const o of [{ models: true }, {}, { midway: true }]) {
+      const b = new ChatService({ store, seats, providers: () => broken(o) });
+      const told = await errorOf(b, id, DEVICE);
+      for (const n of ["secret-model", "local-qwen", "ollama"]) expect(told).not.toContain(n);
+      expect(await errorOf(b, id, OWNER)).toContain("secret-model");
+    }
   });
 });
 

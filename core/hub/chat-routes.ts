@@ -27,9 +27,12 @@
 //   GET    /api/sessions/:id/messages            its messages, oldest first (seat, model and machine
 //                                                fields left out for a reader who cannot see the seat).
 //                                                An owner message without a stored reply says what
-//                                                became of it: reply { state: "running" } or
+//                                                became of it: reply { state: "running", unheard? }
+//                                                (unheard, to its sender: nobody is connected to it,
+//                                                so a new message of theirs here ends it),
 //                                                { state: "none", error? } (why, while the hub
-//                                                remembers, for its sender and the owner)
+//                                                remembers, for its sender and the owner) or
+//                                                { state: "deleted" } (the reply was deleted)
 //   POST   /api/sessions/:id/messages            body { text, sendId? }; the owner's message is stored,
 //                                                then the reply streams as server-sent events (with
 //                                                keep-alive comments while it is quiet):
@@ -159,7 +162,7 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       const running = o.chat.sendsRunning();
       const r = await o.store.listMessages(s.value);
       if (!r.ok) return sendError(res, r.error);
-      const states = o.chat.replyStates(r.value, running, principal);
+      const states = o.chat.replyStates(r.value, running, principal, await o.store.repliesDeleted(s.value));
       return send(res, 200, {
         messages: r.value.map((m) => {
           const st = states.get(m.id);

@@ -66,6 +66,9 @@ async function shootActivity(page, hub, { token, base, out, only }) {
   await sim("activity-not-owner", "#activity", { routes: [["**/api/agents/*/pause", answer(403, { code: "permission-denied" })]], prepare: pause });
   const lost = [["**/api/agents/*/pause", async (r) => { await page.route("**/api/**", (x) => x.abort()); await r.abort("connectionreset"); }]];
   await sim("activity-pause-unconfirmed", "#activity", { routes: lost, prepare: pause });
+  const stop = async () => { await page.click("main button:has-text('Stop')"); await page.click("text=Stop for good"); await wait(1500); };
+  await sim("run-not-stopped", `#activity/${coordinator}`, { devices: everySize, routes: [["**/api/agents/*/stop", (r) => r.abort("connectionreset")]], prepare: stop });
+  await sim("run-stop-unconfirmed", `#activity/${coordinator}`, { routes: [["**/api/agents/*/stop", async (r) => { await page.route("**/api/**", (x) => x.abort()); await r.abort("connectionreset"); }]], prepare: async () => { await stop(); await page.click(".nova-header button:has-text('Why')"); await wait(300); } });
   await sim("run-answer-not-sent", `#activity/${question}`, { devices: [...everySize], routes: [["**/api/agents/*/answer", post(answer(403, { code: "permission-denied" }))]], prepare: () => type("Count the four records only.") });
   await sim("run-answer-unconfirmed", `#activity/${question}`, { routes: [["**/api/agents/*/answer", async (r) => { await page.route("**/api/**", (x) => x.abort()); await r.abort("connectionreset"); }]], prepare: () => type("Count the four records only.") });
   // A run ends while the list is open: its row stays where it is, and the header offers Sort.

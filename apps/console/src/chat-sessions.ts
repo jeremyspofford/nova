@@ -24,8 +24,8 @@ import { conversationOf, emptySession, mergeList, removeFrom, repliesOpen, turnE
 import type { Conversation, SessionState } from "./conversation.ts";
 import { draftKeyOf } from "./screens.tsx";
 import type { ActionProblem } from "./screens.tsx";
-import { EARLIER_SAVED, EARLIER_UNSETTLED, newSendId, notAmongSaved, replyEvent, SAVED_AFTER_ALL, sendMessage, STILL_UNCONFIRMED, storedSend } from "./send.ts";
-import type { ChatMessage, ChatStreamEvent } from "./wire.ts";
+import { busyCause, EARLIER_SAVED, EARLIER_UNSETTLED, newSendId, notAmongSaved, replyEvent, SAVED_AFTER_ALL, sendMessage, STILL_UNCONFIRMED, storedSend } from "./send.ts";
+import type { ChatMessage, ChatStreamEvent, Seat } from "./wire.ts";
 
 /** A session's last Send, until the hub is known to have stored it. */
 interface Attempt {
@@ -55,6 +55,8 @@ export interface SessionView {
 }
 
 const STORED = "nova-sends";
+/** How long a Send waits for the hub to say whether its seat is busy. */
+const ASK_MS = 3000;
 
 function storedAttempts(): Map<string, Attempt> {
   try {
@@ -167,6 +169,12 @@ export class ChatSessions {
       if (saved) this.afterSend();
       if (saved) return same ? { saved: SAVED_AFTER_ALL } : { notSent: EARLIER_SAVED };
     }
+    const busy = await this.#busySeat(id);
+    if (!mine()) return { notSent: "signed out." };
+    if (busy) {
+      this.afterSend();
+      return { notSent: `${busy.label} is busy answering a message. Send it when that's done.`, cause: busyCause(busy.id) };
+    }
     const last = this.#attempts.get(id);
     const sendId = last?.state === "absent" && last.text === text ? last.sendId : newSendId();
     this.#attempt(id, { sendId, text, state: "sending" });
@@ -181,6 +189,30 @@ export class ChatSessions {
       onProblem: (p) => this.onProblem(p),
       afterSend: () => this.afterSend(),
     });
+  }
+
+  /**
+   * The session's seat if it is on a turn: the hub would save a message sent
+   * now, and nothing would answer it. Asked of the hub at each Send, as what
+   * was known before may be out of date; null too when the hub doesn't say
+   * (it then has the last word about the message), when the seat's usage limit
+   * moves the session, and when the turn is this session's own that nobody
+   * hears any more (the hub ends that one for the new message).
+   */
+  async #busySeat(id: string): Promise<Seat | null> {
+    const ask = async () => {
+      const [session, { seats }] = await Promise.all([this.#client.session(id), this.#client.seats()]);
+      const seat = seats.find((s) => s.id === session.seatId);
+      if (!seat?.busy || !seat.connected || seat.availability.state !== "available") return null;
+      return (await this.#client.messages(id)).some((m) => m.reply?.state === "running" && m.reply.unheard) ? null : seat;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ASK_MS)));
+    try {
+      return await Promise.race([ask().catch(() => null), late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async deleteMessage(id: string, messageId: string): Promise<void> {
