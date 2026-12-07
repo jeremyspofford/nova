@@ -33,6 +33,9 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 | `GET /api/sessions/:id/messages` | the session's messages, oldest first. A caller who cannot see the seat that wrote a message (or the session's seat) gets no `seatId`, `provenance.agentId`, `provenance.deviceId` or `usage.model`, and a seat author reads as `hidden-seat`; the stream's events follow the same rule. A message file that cannot be read (other than one deleted meanwhile) or parsed, or a session folder that cannot be listed, fails the list with 503 and a code, never a list with a silent gap. An owner message without a stored reply says what became of it in `reply`: `{ state: "running" }`, or `{ state: "none", error? }` (why, for whoever sent it and the owner, while the hub remembers) |
 | `POST /api/sessions/:id/messages` | body `{ text, sendId? }`; stores the owner's message, then streams server-sent events (with keep-alive comments every 15 s). `sendId` is the client's own id for this Send (16 to 64 of `A-Za-z0-9_-`): a repeat of the POST with the same id, by the same principal in the same session, is never stored or run twice. It joins the reply still running, or gets the stored message and reply (or an `error` when no reply was stored); other text under the id, or a message deleted since, is 409. Only the principal that sent it sees it in the message list. A reply whose listener is gone runs on for 10 s, or until the same principal sends another message in the session. Events: `owner-message`, `seat-changed`? (the seat hit its usage limit and the session moved: from, to, reason), `seat`, `context` (what went into the model's context and why), `text`..., then exactly one `reply` (stored) or `error`, even on an unexpected failure. A usage-limited seat hands the session to another seat the poster can see (spec 13 #10) and the same message is answered; a local-only session moves only to a local seat; if none qualifies the error says so. A session that has used a local-only scope never goes to a cloud seat, and a seat whose location changed since the session recorded it is refused (409). A local seat or local-only session sends placement `local-only` to the provider; a reply from a model that is not local is discarded and the seat marked offline. If the session's seat is no longer connected the stream ends with an honest error ("No model seat is connected yet ..." or one naming a connected seat that could take over), never a made-up reply. For a cloud seat nothing from a local-only namespace goes into the request: not memory from a local-only namespace below the session's, not a SOUL file kept in one (the file is opened once and its namespace taken from the open file, so a link repointed meanwhile cannot mislead it; a SOUL file with more than one hard link is withheld from cloud seats and logged as `soul-hardlinked`), not a reply a local seat wrote. The journal records who acted: `session.created` and `message.appended` carry the actor's role (owner, agent, or system for a device or service) and the actor. |
 | `DELETE /api/sessions/:id/messages/:mid` | real deletion: the message's file is removed first; the journal then keeps its id and who deleted it (actor kind and id), retried, and a line that still fails is logged (the delete took effect and answers 200). The same principals as posting: a `user` principal is 403, like memory DELETE |
+| `GET /api/backup` | owner: `{ status, snapshots }`: the backup status (`schemas/backup-status`: last backup, last restore-proof, last restore, next runs) and the snapshots (ids, times, tags, counts). See "Backups" below |
+| `POST /api/backup/run` | owner: back up now; 201 with the run; 409 while a backup or restore-proof runs; 503 with no engine |
+| `POST /api/backup/proof` | owner: run the restore-proof now; 200 with `passed` or `failed` and counts |
 | `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
 | `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
 | `GET /api/pairings/:id` | owner: one pairing, with the claimed key's fingerprint to compare |
@@ -53,6 +56,43 @@ loop spawn in code through `AgentRuntimePort`. See `core/agents/README.md`.
 ```sh
 npm run hub:agents-demo -- --spawn 3   # DEV ONLY: hub + a demo "count-files" worker, 3 runs
 ```
+
+### Backups
+
+`docs/plans/phase1-backup-restore.md`, `core/backup/README.md`. With a `backup` setting
+in the config (repository, passwordFile, optional stateDir, backupAt, proofAt, timeZone,
+keep, afterDeleteMs; see `composition-root/config.ts`) the hub backs up memory, chat,
+agents, devices and services every night, checks the newest backup by restoring it into a
+scratch folder (the restore-proof), backs up a minute after a deletion, and reports it all
+as the `backup` component of `/health` and in `<stateDir>/backup-status.json`. The hub
+refuses to start if the key file is readable by group or others or sits inside a
+backed-up folder. No engine is installed in this build yet (restic is Track B's), so a
+hub with `backup` set says "nothing is being backed up".
+
+Restore runs with the hub stopped, on the hub machine:
+
+```sh
+npm run hub:restore -- --config <hub config> --list          # the snapshots
+npm run hub:restore -- --config <hub config> [--snapshot <id>]   # asks you to type "restore"
+npm run hub:restore -- --config <hub config> --accept-unverified # go on although memory or message files differ from the backup's own list
+npm run hub:restore -- --config <hub config> --accept-unread-newer # go on although a newer backup cannot be read (deletions only it recorded may come back)
+npm run hub:restore -- --config <hub config> --recover       # after an interrupted restore: put every folder back
+npm run hub:restore -- --config <hub config> --clear-lock    # remove a data lock whose holder is not running (asks you to type "clear" when that cannot be told)
+npm run hub:restore -- --config <hub config> --remove-replaced   # remove the folders restores replaced (type "remove")
+```
+
+The hub and a restore share one lock (`<stateDir>/data.lock`): the hub does not start
+while a restore runs or after one was interrupted (run `--recover`), and a restore does
+not run while the hub does; every mode but `--list` takes that lock, and all but
+`--recover` refuse while a restore is interrupted. A restore refuses a snapshot holding a
+symbolic link (hard links come back as separate copies), checks it against its own file
+list (files the hub rewrites in place by their schema), reads the deletion records of every
+newer backup (it stops if one cannot be read) and keeps anything deleted (or unpaired)
+after that snapshot deleted, in the data and in later backups, puts each folder back with
+journaled renames, keeps the folders it replaced as `<folder>.replaced-<time>` (deletion
+does not reach them: `/health` says they are there until `--remove-replaced`), and offers
+to put the snapshot's hub config and SOUL file back where the config says (type `put
+back`); otherwise they stay in `<stateDir>/restored/`.
 
 ### Device routes (novad)
 
