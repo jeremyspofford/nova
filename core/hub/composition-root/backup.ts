@@ -25,7 +25,7 @@
 // and any service env values in records are in the snapshot, which the engine
 // encrypts; the repository key is in passwordFile, read only by the engine.
 
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { ok } from "@nova/contracts/errors/result";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import { memoryValidators, validateJournalEntry } from "@nova/shared/memory-validator";
@@ -61,6 +61,16 @@ export function hubBackupSources(config: HubConfig): BackupSource[] {
     { name: "services", path: join(config.dataDir, "services") },
   ];
   return sources.map(resolveSourceRoot);
+}
+
+/**
+ * Whether the hub is about to start without its data: its own key and the
+ * memory or chat folder are not there. A first start, or data that was lost or
+ * whose disk is not connected. Asked before any store opens: each makes its
+ * folder.
+ */
+export function startsEmpty(config: HubConfig): boolean {
+  return !existsSync(join(config.dataDir, "devices", "hub-identity.json")) && [config.memory.root, config.chat.root].some((p) => !existsSync(p));
 }
 
 const parseJson = (bytes: Buffer): unknown => {

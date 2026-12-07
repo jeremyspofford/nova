@@ -88,7 +88,8 @@ import { checkRepository, knownRepository, rememberRepository } from "./reposito
 import type { SchemaCheck } from "./manifest.ts";
 import { acquireDataLock, type DataLock } from "./lock.ts";
 import { META_FILES, META_SOURCE, engineError, knownUnstable, verifyRestored } from "./service.ts";
-import { MARKER_FILE, ensureStateDir, readStatus, syncDir, writeDurable, writeStatus, type StatusValidator } from "./state.ts";
+import { hubKeyIn, publishEmpty, readEmpty } from "./empty.ts";
+import { MARKER_FILE, STATUS_FILE, ensureStateDir, readStatus, syncDir, writeDurable, writeStatus, type StatusValidator } from "./state.ts";
 
 export { checkStagedTree } from "./folders.ts";
 
@@ -309,7 +310,10 @@ function rollBack(m: RestoreMarker, stateDir: string): { source: string; outcome
 
 function recordRestore(o: { stateDir: string; validateStatus: StatusValidator; schedule: BackupSchedule; now: () => Date; log: (l: string) => void }, change: (s: BackupStatus) => void): void {
   const prev = readStatus(o.stateDir, o.validateStatus);
-  const status: BackupStatus = prev ?? { updatedAt: o.now().toISOString(), engine: "ready", schedule: o.schedule, snapshots: 0 };
+  // One that cannot be read is left as it is: that it is damaged is all that is known.
+  if (!prev && existsSync(join(o.stateDir, STATUS_FILE))) return o.log("restore: the status file cannot be read; left as it is");
+  // No status here: nothing is known of the backups but what the restore finds (restoreOnly).
+  const status: BackupStatus = prev ?? { updatedAt: o.now().toISOString(), engine: "ready", schedule: o.schedule, snapshots: 0, restoreOnly: true };
   change(status);
   status.updatedAt = o.now().toISOString();
   try {
@@ -317,6 +321,12 @@ function recordRestore(o: { stateDir: string; validateStatus: StatusValidator; s
   } catch {
     o.log("restore: the status file could not be written");
   }
+}
+
+/** After a restore put data in place: whether it is the hub's, or an empty hub's (empty.ts). */
+function noteDataInPlace(s: BackupStatus, stateDir: string, sources: readonly BackupSource[]): void {
+  if (s.restoreOnly) s.dataRestored = true;
+  publishEmpty(s, readEmpty(stateDir), hubKeyIn(sources.find((x) => x.name === "devices")?.path));
 }
 
 /** Records in the status the plain text that could not be removed, as it is on disk now. */
@@ -423,6 +433,12 @@ export function recoverInterruptedRestore(o: RecoverOptions): Result<{ outcome: 
     recordRestore({ ...o, now, log }, (s) => {
       delete s.restoreInProgress;
       noteLeftovers(s, o.stateDir, o.sources);
+      if (outcome === "finished" && m) {
+        noteDataInPlace(s, o.stateDir, o.sources);
+        // Unless the restore got as far as recording it itself.
+        const r = s.lastRestore;
+        if (r?.outcome !== "ok" || r.snapshotId !== m.snapshotId || r.at < m.startedAt) s.lastRestore = { at: now().toISOString(), outcome: "ok", snapshotId: m.snapshotId };
+      }
       if (outcome === "rolled-back") s.lastRestore = { at: now().toISOString(), outcome: "failed", code: "interrupted", ...(m ? { snapshotId: m.snapshotId } : {}) };
     });
     log(`restore: recovery ${outcome}${sources.length ? ` (${sources.map((x) => `${x.source}: ${x.outcome}`).join(", ")})` : ""}`);
@@ -493,7 +509,10 @@ async function restoreLocked(
   const blocked = cannotReplace(o.sources, snap);
   if (blocked) return fail(new NovaConflictError(`${blocked}. Nothing was restored`), snap.id);
   const newerList = list.value.slice(list.value.indexOf(snap) + 1);
-  recordRestore(ctx, (s) => (s.restoreInProgress = { startedAt: lock.info.startedAt, snapshotId: snap.id, pid: process.pid }));
+  recordRestore(ctx, (s) => {
+    s.restoreInProgress = { startedAt: lock.info.startedAt, snapshotId: snap.id, pid: process.pid };
+    if (s.restoreOnly) Object.assign(s, { snapshots: list.value.length, latestSnapshot: { id: newest.id, time: newest.time } });
+  });
 
   const work = join(o.stateDir, `restore-${randomBytes(6).toString("hex")}`);
   setWork(work);
@@ -575,7 +594,7 @@ async function restoreLocked(
   let unverified = 0;
   if (!verdict.ok) {
     if (!o.acceptUnverified) {
-      return fail(new NovaUnavailableError(`the snapshot cannot be checked (${verdict.code}): it carries no list of what it holds. Nothing was restored. To restore it anyway, unchecked, run the restore again with --accept-unverified`), snap.id);
+      return fail(new NovaUnavailableError(`the snapshot cannot be checked (${verdict.code}): it carries no list of what it holds. Nothing was restored. To restore it anyway, unchecked, run the restore again with --accept-unverified`), snap.id, "unverified");
     }
     unverified = -1;
   } else {
@@ -583,7 +602,7 @@ async function restoreLocked(
     checkedFiles = c.checked;
     const bad = c.mismatched + c.missing;
     if (bad > 0 && unstable !== undefined) {
-      return fail(new NovaUnavailableError(`${bad} file(s) in the snapshot do not match what was backed up; nothing was restored`), snap.id);
+      return fail(new NovaUnavailableError(`${bad} file(s) in the snapshot do not match what was backed up; nothing was restored`), snap.id, "mismatch");
     }
     if (bad > 0 && !o.acceptUnverified) {
       return fail(
@@ -591,6 +610,7 @@ async function restoreLocked(
           `${bad} file(s) in the snapshot differ from its list of what it holds, and this machine does not know which files changed while that backup ran (the backup state folder is gone). Nothing was restored. If you accept that, run the restore again with --accept-unverified`,
         ),
         snap.id,
+        "unverified",
       );
     }
     unverified = bad;
@@ -684,6 +704,7 @@ async function restoreLocked(
           : `the restored data could not be put in place (${codeOf(e)}); ${odd.map((b) => `${b.source}: ${putBackWords[b.outcome]}`).join("; ")}`,
       ),
       snap.id,
+      odd.length === 0 ? undefined : "put-back-incomplete",
     );
   }
 
@@ -713,8 +734,9 @@ async function restoreLocked(
 
   // A wiped machine: from now on this is the repository its backups go to (never replaced by a new one when it is gone).
   try {
-    if (knownRepository(o.stateDir, readStatus(o.stateDir, o.validateStatus)) === undefined) {
-      const c = await checkRepository(o.engine, undefined);
+    const known = knownRepository(o.stateDir, readStatus(o.stateDir, o.validateStatus));
+    if (known?.id === undefined) {
+      const c = await checkRepository(o.engine, known);
       if (c.state === "ready") rememberRepository(o.stateDir, { id: c.id, newest: c.list.at(-1) });
     }
   } catch (e) {
@@ -726,6 +748,7 @@ async function restoreLocked(
   const removedDevices = carried["devices"] ?? 0;
   const unverifiedCount = Math.max(unverified, 0);
   recordRestore(ctx, (s) => {
+    noteDataInPlace(s, o.stateDir, o.sources);
     s.lastRestore = {
       at: now().toISOString(),
       outcome: "ok",

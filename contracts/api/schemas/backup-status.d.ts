@@ -98,6 +98,13 @@ export interface RestoreInProgress {
     snapshotId?: SnapshotId;
     pid: number;
 }
+/** The hub runs without its data, since at (lost, or on a disk that is not connected), while the repository holds snapshots of it: newest is the newest of them, earlier how many there are up to it. Decided from the data in place whenever the hub starts. Health is degraded and retention removes nothing until the data is back or restored, or the owner keeps the hub as it is (npm run hub:restore -- --use-repository). over: the data is back, but the repository's newest snapshots are still those made without it; gone after the next backup. */
+export interface StartedEmpty {
+    at: Timestamp;
+    earlier?: number;
+    newest?: SnapshotRef;
+    over?: boolean;
+}
 /** How Nova's backups stand (docs/plans/phase1-backup-restore.md). The hub writes it to <backup stateDir>/backup-status.json (0600, outside the data folder) after every backup, restore-proof and restore; novad's recovery page reads it, so it is there to read when the hub is down. Ids, times, counts and codes only: never a path, a file name, the repository's location (a remote location can hold a credential) or content. */
 export interface BackupStatus {
     updatedAt: Timestamp;
@@ -123,6 +130,11 @@ export interface BackupStatus {
     /** Plain-text copies of the data Nova made for a while and could not remove (health is degraded until they are gone): proof-scratch, meta, restore-staging (restore-*) in the backup state folder; restoring-copy beside a data folder. Never a path. */
     leftovers?: Identifier[];
     restoreInProgress?: RestoreInProgress;
+    /** true: the restore command wrote this where no status was, and no hub has started here since. snapshots and latestSnapshot are what the restore listed (0 when it could not list); nothing else is known of the backups. */
+    restoreOnly?: boolean;
+    /** With restoreOnly: a restore put the data in place (a later one may have failed). */
+    dataRestored?: boolean;
+    startedEmpty?: StartedEmpty;
 }
 /** The JSON Schema (draft 2020-12) these types are generated from. */
 export declare const backupStatusSchema: {
@@ -201,6 +213,17 @@ export declare const backupStatusSchema: {
         };
         readonly restoreInProgress: {
             readonly $ref: "#/$defs/RestoreInProgress";
+        };
+        readonly restoreOnly: {
+            readonly description: "true: the restore command wrote this where no status was, and no hub has started here since. snapshots and latestSnapshot are what the restore listed (0 when it could not list); nothing else is known of the backups.";
+            readonly type: "boolean";
+        };
+        readonly dataRestored: {
+            readonly description: "With restoreOnly: a restore put the data in place (a later one may have failed).";
+            readonly type: "boolean";
+        };
+        readonly startedEmpty: {
+            readonly $ref: "#/$defs/StartedEmpty";
         };
     };
     readonly $defs: {
@@ -490,6 +513,28 @@ export declare const backupStatusSchema: {
                 readonly since: {
                     readonly description: "When the restore that replaced it ran.";
                     readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+            };
+        };
+        readonly StartedEmpty: {
+            readonly title: "StartedEmpty";
+            readonly description: "The hub runs without its data, since at (lost, or on a disk that is not connected), while the repository holds snapshots of it: newest is the newest of them, earlier how many there are up to it. Decided from the data in place whenever the hub starts. Health is degraded and retention removes nothing until the data is back or restored, or the owner keeps the hub as it is (npm run hub:restore -- --use-repository). over: the data is back, but the repository's newest snapshots are still those made without it; gone after the next backup.";
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["at"];
+            readonly properties: {
+                readonly at: {
+                    readonly $ref: "common.schema.json#/$defs/Timestamp";
+                };
+                readonly earlier: {
+                    readonly type: "integer";
+                    readonly minimum: 0;
+                };
+                readonly newest: {
+                    readonly $ref: "#/$defs/SnapshotRef";
+                };
+                readonly over: {
+                    readonly type: "boolean";
                 };
             };
         };

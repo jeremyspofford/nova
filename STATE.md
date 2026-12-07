@@ -1,10 +1,45 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (console follow-ups, #32)
+Updated: 2026-12-06 (recovery page, PR #27, review 3 fixed)
 
-Merged to main: #1-#7, #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #8 (e1c9a1b).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #33 (b07090c).
 
-## Current milestone
+## Current milestone: recovery page (PR #27)
+
+### Done (PR #27, recovery page; main 051f06c merged in, no longer stacked)
+
+- Branch `phase1/recovery-page`, worktree `.worktrees/p1-8-backup-restore`.
+- The page reads the status as merged (`repository`, leftovers, returned/hidden memories; the
+  old strict decoder refused every real status after #26), the data lock and the journal of
+  steps, and novad's last heartbeat. Order of problems = the health table. A missing, torn, old
+  or newer status is never shown as fine. One next command per state, always with `--config`;
+  `--accept-*` only in words. States: design note, "The recovery page".
+- Reach: both ends loopback/tailnet, Host check, GET/HEAD only, read limits; `novad recovery`
+  refuses any other `--listen`. D5 stays.
+- Hub (additive): `lastRestore` codes `unverified`, `mismatch`, `put-back-incomplete`.
+- `npm run sync:recovery-css`. 28 states in `docs/plans/screenshots/recovery-page/`.
+- Follow-ups: `/health` and `/probe` of novad have no Host check; the hub's own messages name
+  restore commands without `--config`; a tailnet with custom address ranges is refused.
+- Review 1 of #27: after data loss nothing leads to an empty hub. Status 1.1.0 (additive):
+  `restoreOnly` (only the restore command wrote it) and `startedEmpty` (the hub started without
+  its data; while backups from before are there, health is degraded and retention waits, until
+  one is restored or `--use-repository`). The page no longer reloads by itself.
+- Review 2 of #27: whether the hub runs without its data is decided from the hub key in place at
+  each start (`core/backup/empty.ts`, `empty-hub.json`), so a disk that is connected again ends
+  the warning; retention waits a week more. Also: no false "runs without backups" after a hub that ran
+  between two looks, a proxy's 502-504 is a hub that does not answer, `dataRestored`, `--recover`
+  of a finished restore records it, the status is saved during a catch-up backup.
+
+- Review 3 of #27: a hub kept after it started empty has a new key: the page and
+  `--use-repository` say how to pair again. A damaged status file is left alone by a restore.
+
+### Next
+
+- Review and merge #27.
+- Wire the restic adapter when #25 lands; re-run the e2e on it.
+- Owner decision items D1-D6 (design note).
+
+## Console follow-ups (#33 MERGED b07090c)
 
 Console follow-ups, issue #32, items 1-4, 6-8 and 10. Branch
 `phase1/console-followups`, worktree `.worktrees/p1-10-console-followups`.
@@ -225,6 +260,12 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   snapshot: tombstones win). Unit tests `tests/backup/backup-core.test.ts`.
 - Cross-tool issue #25: restic adapter for Track B.
 
+- PR #26 (PR 1 above). PR 2 (branch `phase1/recovery-page`, PR #27): novad
+  recovery page `apps/novad/internal/recovery/` (`GET /recovery` via `novad run
+  --backup-status`, or `novad recovery` with no pairing), strict status decode, CSS
+  copies with a drift test, e2e `tests/e2e/recovery-page.test.ts`; screenshots in
+  `docs/plans/screenshots/recovery-page/`.
+
 ### Done (review 1 of #26)
 
 - B1: carriers carry the deletion journal lines into the restored journal (chat
@@ -241,6 +282,10 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   meta/unstable.json, SOUL file in meta, newer owner tombstone replaces weaker, health:
   proofStaleAt/unprovenSnapshots/replacedFolders/links, engineError fixed messages,
   `--remove-replaced`, port + suite: location rule, malicious snapshot (plantSnapshot).
+- PR 2 brought up to date with review 1 (merge of origin/phase1/backup-restore): the
+  recovery page reads the new status fields (proof overdue, unproven snapshots, replaced
+  folders, a restore in progress or interrupted, links) and shows --recover.
+  Screenshots: 8 states (new: proof-overdue, restore-running, restore-interrupted).
 
 ### Done (review 2 of #26)
 
@@ -261,6 +306,13 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
   backup; NB5 config/SOUL put back after typed "put back"; NB6 lock records host, machine id,
   pid ns, container, no takeover without proof; NB7 `--clear-lock` asks for "clear" on an
   unreadable or uncheckable lock; NB8 no duplicate memory.deleted lines.
+- PR 2 brought up to date with review 2 (merge of origin/phase1/backup-restore): the
+  recovery page reads hardLinks, schemaChecked, newerSnapshots/unreadNewerSnapshots,
+  hubConfig/soulFile; the restore row is honest (no "stays deleted" when a newer backup was
+  not read; attention status); a refused `newer-unread` restore; proof codes
+  symbolic-link/special-file with advice; the static notes no longer promise deletions
+  unconditionally and name `put back` and `--accept-unread-newer`. Screenshots: 9 states
+  (new: restored-unread), full page.
 
 ### Done (review 3 of #26)
 
@@ -306,13 +358,6 @@ Design + decision items D1-D6: `docs/plans/phase1-backup-restore.md`.
 - A carried deletion removes only paths the restored tree knew (N1). A memory un-hidden later
   stays visible (N2). The restore counts the runs that carry on before it asks (N4). A data folder
   that cannot be looked into is an error in plain words (N5).
-
-### Next
-
-- PR 2: novad recovery page (`GET /recovery`, reads `backup-status.json`, works with the
-  hub down), screenshots phone/desktop light/dark.
-- Wire the restic adapter when #25 lands; re-run the e2e on it.
-- Owner decision items D1-D6 (design note).
 
 ## Previous milestone: seat driving hardening (#23 MERGED 25578e8)
 

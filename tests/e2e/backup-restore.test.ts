@@ -125,6 +125,7 @@ async function pairDevice(dev: TestDevice): Promise<string> {
   return confirmed.deviceId;
 }
 
+
 async function writeMemory(body: string, title: string): Promise<string> {
   const r = await postJson("/api/memory", { namespace: "personal", body, title });
   expect(r.status).toBe(201);
@@ -604,6 +605,7 @@ describe("review 1: a new machine (non-blocking 3)", () => {
     const refused = await runRestore("restore", s3.snapshotId);
     expect(refused.code).toBe(1);
     expect(refused.out).toContain("--accept-unverified");
+    expect(lastRestore()).toMatchObject({ outcome: "failed", code: "unverified" }); // the recovery page says what to do by it
     expect(existsSync(join(dataDir, "memory"))).toBe(false);
     const output = new PassThrough();
     let out = "";
@@ -614,6 +616,14 @@ describe("review 1: a new machine (non-blocking 3)", () => {
     await startHub();
     expect((await api(`/api/memory/${id}`)).status).toBe(200);
     await stopHub();
+
+    // A machine that knows which files changed: what still differs is damage, and no flag helps.
+    mkdirSync(join(stateDir, "snapshots"), { recursive: true });
+    writeFileSync(join(stateDir, "snapshots", `${s3.snapshotId}.json`), JSON.stringify({ unstable: [] }));
+    const damaged = await runRestore("restore", s3.snapshotId);
+    expect(damaged.code).toBe(1);
+    expect(damaged.out).not.toContain("--accept-unverified");
+    expect(lastRestore()).toMatchObject({ outcome: "failed", code: "mismatch" });
 
     // The newest snapshot carries the first one's list of what changed: restoring the first checks fully.
     wipe();

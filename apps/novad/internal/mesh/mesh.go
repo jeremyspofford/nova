@@ -33,6 +33,15 @@ type Status struct {
 	DNSName   string   `json:"dnsName,omitempty"`
 }
 
+var (
+	tailnetV4 = netip.MustParsePrefix("100.64.0.0/10")
+	tailnetV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+// IsTailnet reports whether a is in the ranges Tailscale and Headscale hand
+// out by default.
+func IsTailnet(a netip.Addr) bool { return tailnetV4.Contains(a) || tailnetV6.Contains(a) }
+
 // Provider reads one kind of mesh client.
 type Provider interface {
 	Status(ctx context.Context) Status
