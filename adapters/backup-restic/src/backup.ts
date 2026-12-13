@@ -91,7 +91,9 @@ export class ResticBackup implements BackupPort {
     if (!r.ok) return r;
     if (r.value.code === NO_REPOSITORY) return err(new NovaNotFoundError("there is no backup repository there"));
     // A repository whose making was cut off before it had a key: no key opens it, so restic says the key is wrong.
-    if (r.value.code === WRONG_KEY && (await readdir(join(this.#o.repository, "keys")).then((k) => k.length === 0, (e: NodeJS.ErrnoException) => e.code === "ENOENT"))) {
+    // One with backups but no key lost its keys: that is damage, said as a wrong key (no key opens it).
+    const none = (dir: string) => readdir(join(this.#o.repository, dir)).then((k) => k.length === 0, (e: NodeJS.ErrnoException) => e.code === "ENOENT");
+    if (r.value.code === WRONG_KEY && (await none("keys")) && (await none("snapshots"))) {
       return err(new NovaUnavailableError("the backup repository there was never finished (it has no key) and holds no backup: move it away, and the hub makes a new one"));
     }
     if (r.value.code !== 0) return err(this.#error(r.value));

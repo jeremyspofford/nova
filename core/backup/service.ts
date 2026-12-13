@@ -93,6 +93,12 @@ const KEEP_ALL_MS = 7 * 86_400_000;
 /** A run dated this much later than now: the clock was moved back. */
 const CLOCK_SLACK_MS = 3600_000;
 
+/** Why the backup disk cannot be written, and the way out (asked before whether it is full: a read-only disk may be nearly full too). */
+const CANNOT_WRITE = {
+  "read-only": "the backup disk can only be read, so nothing is being backed up: mount it writable again (is it write-protected, or did the system remount it after errors?); restoring still works",
+  "no-permission": "the hub may not write to the backup folder, so nothing is being backed up: give the user the hub runs as write access to it; restoring still works",
+} as const;
+
 /** What a full backup disk is, and the way out. */
 const DISK_FULL = "the backup disk is full, so nothing is being backed up: make room on it (or connect a bigger one); backups go on by themselves at the next backup. Removing old backups needs some room too (see adapters/backup-restic/README.md)";
 
@@ -132,6 +138,8 @@ export interface BackupServiceOptions {
   engine?: BackupPort;
   /** Whether the disk the backups go to is full; asked when a backup failed as unavailable. */
   diskFull?: () => Promise<boolean>;
+  /** Why the backup folder cannot be written, if it cannot; asked when a backup failed as unavailable, before diskFull. */
+  cannotWrite?: () => Promise<keyof typeof CANNOT_WRITE | undefined>;
   /** Why there is no engine, in plain words (no path, no location): said by health and the log. */
   noEngine?: string;
   /** Something about the engine health says beside everything else (restic not checked against its release). */
@@ -466,6 +474,12 @@ export class BackupService {
       writePrivate(join(meta, META_FILES.unstable), JSON.stringify(this.#knownUnstable()));
       const snap = await engine.backup({ sources: [...sources, { name: META_SOURCE, path: meta }], tags: [trigger] });
       if (!snap.ok) {
+        const shut = snap.error.code === "unavailable" ? await this.#o.cannotWrite?.().catch(() => undefined) : undefined;
+        if (shut) {
+          this.#log(`backup: failed (${shut})`);
+          done({ outcome: "failed", code: shut });
+          return err(new NovaUnavailableError(CANNOT_WRITE[shut]));
+        }
         if (snap.error.code === "unavailable" && (await this.#o.diskFull?.().catch(() => false))) {
           this.#log("backup: failed (disk-full)");
           done({ outcome: "failed", code: "disk-full" });
@@ -614,6 +628,7 @@ export class BackupService {
     const last = s.lastBackup;
     if (!last) return degraded(s.snapshots === 0 ? "no backup has been made yet" : s.lastRestore?.outcome === "ok" ? "no backup has been made since the restore" : `no backup has been made from here yet; the backup repository holds ${s.snapshots}`);
     if (last.outcome === "failed" && last.code === "disk-full") return degraded(DISK_FULL);
+    if (last.outcome === "failed" && (last.code === "read-only" || last.code === "no-permission")) return degraded(CANNOT_WRITE[last.code]);
     if (last.outcome === "failed") return degraded(`the last backup failed (${last.code === "source-missing" ? "source-missing: a data folder is not there; is its disk connected?" : (last.code ?? "error")})`);
     const ahead = [last.finishedAt, s.lastProof?.finishedAt, s.provenSnapshot?.provenAt].some((t) => t !== undefined && Date.parse(t) > this.#now().getTime() + CLOCK_SLACK_MS);
     if (ahead) return degraded("the last backup or restore-proof is dated in the future: the clock was moved back, so whether one is overdue cannot be told until the next one");

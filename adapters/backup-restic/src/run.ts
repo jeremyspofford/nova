@@ -205,9 +205,11 @@ export class ResticRunner {
           done();
         }
       });
-      child.on("exit", () => {
+      child.on("exit", (_code, signal) => {
         running.delete(child);
-        if (recorded) rmSync(recorded, { force: true });
+        // restic killed by a signal (its time limit, stopRestic, the OOM killer) may leave its lock:
+        // the record stays, so that lock can be told dead and removed (locks.ts); dropEndedRecords removes it then.
+        if (recorded && signal === null) rmSync(recorded, { force: true });
         this.#stuck.delete(child);
         clearTimeout(kill);
       });
