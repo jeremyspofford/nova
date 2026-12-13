@@ -199,6 +199,12 @@ it("a paired machine stops a reply to its own message, and nobody else's but the
   expect(d.call.signal?.aborted).toBe(false);
   expect((await stop(d.id, "device")).body).toEqual({ state: "stopped" });
   expect(d.call.signal?.aborted).toBe(true);
+  // The owner's message deleted while its reply is written: still not the machine's to stop.
+  const o = await send("The owner's, deleted");
+  expect((await fetch(`${base}/${o.id}`, { method: "DELETE" })).status).toBe(200);
+  expect((await stop(o.id, "device")).status).toBe(403);
+  expect(o.call.signal?.aborted).toBe(false);
+  await stop(o.id);
   const e = await send("From the machine again", { as: "device" });
   expect((await stop(e.id)).body).toEqual({ state: "stopped" });
 });

@@ -41,6 +41,10 @@ Review of 339a140 fixed: a link's words say where it goes only if the site drawn
 exactly the one it opens (B1); a paired machine stops only replies to its own messages; spaces
 around a link's words are dropped; focus after Stop is tested; the "[" scan while streaming is bounded.
 
+Review of 342aca9 fixed: a link and its "(site)" are one left-to-right piece, so right-to-left text
+can't put a site beside the wrong link (gate 12 checks it on screen); direction marks dropped; a
+paired machine can't stop a reply to a message no longer listed.
+
 Next: review, merge.
 
 ## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)

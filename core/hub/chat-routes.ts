@@ -226,7 +226,8 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
         const l = await o.store.listMessages(s.value);
         if (!l.ok) return sendError(res, l.error);
         const m = l.value.find((x) => x.id === rest[2]);
-        if (m && !(m.provenance.author.kind === actor.kind && m.provenance.author.id === actor.id)) {
+        // A message no longer listed (deleted while its reply is written) is nobody's but the owner's to stop.
+        if (!m || !(m.provenance.author.kind === actor.kind && m.provenance.author.id === actor.id)) {
           return sendError(res, new NovaPermissionDeniedError("only the owner, or whoever sent that message, can stop its reply", { reason: "permission" }), 403);
         }
       }

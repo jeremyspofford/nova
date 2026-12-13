@@ -269,10 +269,10 @@ class Draw {
           flush();
           // Not a web address: what it says, and where it would have gone, as text.
           out.push(
-            <bdi key={key}>{label}</bdi>,
-            " ",
-            <bdi key={`${key}u`} dir="ltr">
-              ({url})
+            <bdi key={key} dir="ltr" className="nova-reply-linked">
+              <bdi>{label}</bdi>
+              {"\u00a0"}
+              <bdi dir="ltr">({url})</bdi>
             </bdi>,
           );
         } else {
@@ -315,20 +315,22 @@ function linked(text: string): (string | { url: string })[] {
 function Link({ to, words = to, children }: { to: string; words?: string; children: ReactNode }) {
   const where = destination(to);
   if (!where) return children;
+  // The link and the site it opens are one piece, drawn left to right: whatever is around them (right-to-left words,
+  // other links), "(site)" sits right after its own link, on the same line.
   return (
-    <>
+    <bdi dir="ltr" className="nova-reply-linked">
       <a className="nova-reply-link" href={where.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={where.href}>
         <bdi>{children}</bdi>
       </a>
       {saysWhere(words, where) ? null : (
         <>
-          {" "}
+          {"\u00a0"}
           <bdi dir="ltr" className="nova-reply-host">
             ({where.host})
           </bdi>
         </>
       )}
-    </>
+    </bdi>
   );
 }
 

@@ -101,13 +101,25 @@ describe("hostile text", () => {
       for (const streaming of [false, true]) {
         await act(async () => root.render(null));
         const el = await show(t + " ok", streaming);
-        expect(el.textContent, t).toBe("Sign in (moc.elgoog.com) ok");
+        expect(el.textContent!.replaceAll("\u00a0", " "), t).toBe("Sign in (moc.elgoog.com) ok");
         const host = el.querySelector(".nova-reply-host")!;
         expect([host.tagName, host.getAttribute("dir")]).toEqual(["BDI", "ltr"]);
       }
     }
+    // Direction marks too: invisible, and enough to turn neighbours around.
+    for (const mark of ["\u200f", "\u200e", "\u061c", "&#8207;", "&#x61C;"]) {
+      await act(async () => root.render(null));
+      const el = await show(`${mark}[Bank](https://bank.com) [Sign in](https://evil.test/login)${mark}`);
+      expect(el.textContent!.replaceAll("\u00a0", " "), mark).toBe("Bank (bank.com) Sign in (evil.test)");
+    }
+    // Each link and the site it opens are one piece, drawn left to right, joined so a line never ends between them.
+    const both = await show("שלום [Bank](https://bank.com) [Sign in](https://evil.test/login) שלום");
+    expect([...both.querySelectorAll("a")].map((a) => [a.parentElement!.tagName, a.parentElement!.getAttribute("dir"), a.parentElement!.textContent])).toEqual([
+      ["BDI", "ltr", "Bank\u00a0(bank.com)"],
+      ["BDI", "ltr", "Sign in\u00a0(evil.test)"],
+    ]);
     const refused = (await show("\u202e[x](javascript:alert(1))")).querySelectorAll("bdi");
-    expect([...refused].map((b) => [b.getAttribute("dir"), b.textContent])).toEqual([[null, "x"], ["ltr", "(javascript:alert(1))"]]);
+    expect([...refused].map((b) => [b.getAttribute("dir"), b.textContent])).toEqual([["ltr", "x\u00a0(javascript:alert(1))"], [null, "x"], ["ltr", "(javascript:alert(1))"]]);
   });
 
   it("a web address being written is not a link until it is whole", async () => {
@@ -135,7 +147,7 @@ describe("hostile text", () => {
       const a = el.querySelector("a")!;
       expect([a.target, a.rel, a.getAttribute("referrerpolicy")]).toEqual(["_blank", "noopener noreferrer", "no-referrer"]);
       expect(a.title).toBe(a.getAttribute("href"));
-      return el.textContent;
+      return el.textContent!.replaceAll("\u00a0", " ");
     };
     expect(await one("See https://docs.test/a_b_(c). Ok")).toBe("See https://docs.test/a_b_(c). Ok");
     expect(await one("[https://docs.test/](https://docs.test/)")).toBe("https://docs.test/");
@@ -152,7 +164,7 @@ describe("hostile text", () => {
     const drawn = async (t: string) => {
       await act(async () => root.render(null));
       const el = await show(t);
-      return [el.textContent, el.querySelector("a")!.getAttribute("href")];
+      return [el.textContent!.replaceAll("\u00a0", " "), el.querySelector("a")!.getAttribute("href")];
     };
     // What is drawn, not what is written: escapes, entities, emphasis and code are taken out before it is read.
     expect(await drawn("[evil.test\\@bank.com](https://evil.test/@bank.com)")).toEqual(["evil.test@bank.com (evil.test)", "https://evil.test/@bank.com"]);
@@ -186,7 +198,7 @@ describe("hostile text", () => {
   it("spaces around a link's words are not part of it, and spaces in them are one", async () => {
     const el = await show("Go [   the    manual   ](https://docs.test/x) now");
     expect(el.querySelector("a")!.textContent).toBe("the    manual");
-    expect(el.textContent).toBe("Go the    manual (docs.test) now");
+    expect(el.textContent).toBe("Go the    manual\u00a0(docs.test) now");
   });
 
   const big = 100_000;
