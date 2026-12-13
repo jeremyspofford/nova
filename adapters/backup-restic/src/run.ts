@@ -56,10 +56,10 @@ const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(
 
 /**
  * Stops every restic this process started, and waits (blocking, at most
- * about waitMs) until each has ended. Answers whether all have: a process
- * stuck on a disk that hangs may not end even when killed.
+ * about waitMs) until each has ended. Answers the pids of those that have
+ * not: a process stuck on a disk that hangs may not end even when killed.
  */
-export function stopRestic(waitMs = 5000): boolean {
+export function stopRestic(waitMs = 5000): number[] {
   const pids = [...running].map((c) => c.pid).filter((p): p is number => p !== undefined && !ended(p));
   const wait = (ms: number) => {
     const end = Date.now() + ms;
@@ -69,7 +69,7 @@ export function stopRestic(waitMs = 5000): boolean {
   wait(waitMs * 0.6);
   for (const p of pids) if (!ended(p)) kill(p, "SIGKILL");
   wait(waitMs * 0.4);
-  return pids.every(ended);
+  return pids.filter((p) => !ended(p));
 }
 
 function kill(pid: number, signal: NodeJS.Signals): void {

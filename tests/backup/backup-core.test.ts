@@ -2,7 +2,7 @@
 // files, the backup settings' checks, the status file's schema, the
 // after-delete backup and one-operation-at-a-time.
 
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/bac
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
 import { mountPointsIn, mountsUnder, openFolders, placeTree, removeTree, unrestorable } from "@nova/core/backup/folders";
-import { acquireDataLock, clearDataLock, inspectDataLock, lockIdentity, takeoverFile } from "@nova/core/backup/lock";
+import { acquireDataLock, clearDataLock, ENGINE_RUNNING_FILE, inspectDataLock, lockIdentity, recordEngineStillRunning, takeoverFile } from "@nova/core/backup/lock";
 import { cannotReplace, checkStagedTree, putBackRestoredFile, recoverInterruptedRestore } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
@@ -179,6 +179,28 @@ describe("the data lock (one holder: the hub or a restore)", () => {
     expect(inspectDataLock(dir())).toMatchObject({ kind: "held", alive: "yes" });
   });
 
+  it("a dead restore whose restic did not end: its lock is neither taken over nor cleared until restic has ended (issue #46)", async () => {
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token: "t7", startedAt: new Date().toISOString(), ...lockIdentity() }));
+    const stuck = spawn("sleep", ["60"]);
+    await new Promise((r) => stuck.on("spawn", r));
+    recordEngineStillRunning(dir(), [stuck.pid!]);
+    const words = new RegExp(`restic, process ${stuck.pid}\\).*nothing starts on the data until it has ended`);
+    expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringMatching(words) } });
+    expect(clearDataLock(dir(), { confirmed: true })).toMatchObject({ ok: false, error: { message: expect.stringMatching(words) } });
+    expect(existsSync(join(dir(), "data.lock"))).toBe(true);
+    stuck.kill("SIGKILL");
+    await new Promise((r) => stuck.on("exit", r));
+    const t = acquireDataLock(dir(), "hub");
+    expect(t.ok).toBe(true);
+    if (t.ok) t.value.release();
+    expect(existsSync(join(dir(), ENGINE_RUNNING_FILE))).toBe(false);
+    // A note that cannot be read holds too, and says where it is.
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token: "t8", startedAt: new Date().toISOString(), ...lockIdentity() }));
+    writeFileSync(join(dir(), ENGINE_RUNNING_FILE), "not json");
+    expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringContaining(ENGINE_RUNNING_FILE) } });
+  });
+
   it("clearDataLock removes a lock whose holder is dead, never a live one", () => {
     mkdirSync(dir(), { recursive: true });
     writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t5", startedAt: new Date().toISOString(), ...lockIdentity() }));
@@ -332,6 +354,18 @@ describe("BackupService", () => {
     expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("the backup disk is full") });
     full = false;
     expect(await s.backupNow("manual")).toMatchObject({ ok: false, error: { message: "the backup repository cannot be reached (unavailable)" } });
+    s.close();
+  });
+
+  it("a note about the engine (restic not checked against its release) is said by health beside the rest", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src, { recursive: true });
+    const s = new BackupService({ engine: f.port, engineNote: "the restic in use was found on the PATH", sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus });
+    await s.start();
+    expect(await s.health()).toMatchObject({ message: expect.stringContaining("the restic in use was found on the PATH") });
+    expect((await s.backupNow("manual")).ok).toBe(true);
+    expect(await s.health()).toMatchObject({ status: "healthy", message: expect.stringContaining("the restic in use was found on the PATH") });
     s.close();
   });
 
@@ -666,21 +700,23 @@ describe("review 4 (B1): cleaning up never stops the service", () => {
     mkdirSync(archive, { recursive: true });
     writeFileSync(join(archive, "a.md"), "a");
     chmodSync(archive, 0o555);
-    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: join(work, "memory") }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus, now, log: onLog });
+    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: join(work, "memory") }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus, now, log: onLog, retryDelaysMs: [50, 50, 50, 50, 50] });
     await s.start();
     return s;
   }
 
   it("the scheduled proof of a snapshot with a read-only folder passes, leaves nothing and frees the service", async () => {
-    const base = Date.parse("2026-12-06T03:29:59.600Z") - Date.now();
-    const s = await proofService(() => new Date(Date.now() + base));
+    // The clock starts a second before the proof is due when the service first looks at it (at start), however long the setup took.
+    let base: number | undefined;
+    const s = await proofService(() => new Date(Date.now() + (base ??= Date.parse("2026-12-06T03:29:59.000Z") - Date.now())));
     expect((await s.backupNow("manual")).ok).toBe(true);
-    await vi.waitFor(() => expect(s.status().lastProof).toMatchObject({ outcome: "passed" }), { timeout: 5000 });
+    // A proof that finds the backup still running (a slow machine) tries again shortly.
+    await vi.waitFor(() => expect(s.status().lastProof).toMatchObject({ outcome: "passed" }), { timeout: 10_000 });
     await s.idle();
     expect(existsSync(join(work, "state", "proof-scratch"))).toBe(false);
     expect((await s.backupNow("manual")).ok).toBe(true);
     await s.close();
-  });
+  }, 15_000);
 
   it("plain text that cannot be removed is said in health and the status, frees the service, and clears once it is gone", async () => {
     const state = join(work, "state");

@@ -7,7 +7,7 @@
 //
 // No error here holds restic's words, a path or the repository's location.
 
-import { lstat, mkdir, mkdtemp, chmod, readdir, realpath, rename, rmdir, stat, unlink } from "node:fs/promises";
+import { access, constants, lstat, mkdir, mkdtemp, chmod, readdir, realpath, rename, rmdir, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaPermissionDeniedError, NovaTimeoutError, NovaUnavailableError, NovaUpstreamError, type NovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
@@ -90,6 +90,10 @@ export class ResticBackup implements BackupPort {
     const r = await this.#look(["cat", "config", "--no-lock"]);
     if (!r.ok) return r;
     if (r.value.code === NO_REPOSITORY) return err(new NovaNotFoundError("there is no backup repository there"));
+    // A repository whose making was cut off before it had a key: no key opens it, so restic says the key is wrong.
+    if (r.value.code === WRONG_KEY && (await readdir(join(this.#o.repository, "keys")).then((k) => k.length === 0, (e: NodeJS.ErrnoException) => e.code === "ENOENT"))) {
+      return err(new NovaUnavailableError("the backup repository there was never finished (it has no key) and holds no backup: move it away, and the hub makes a new one"));
+    }
     if (r.value.code !== 0) return err(this.#error(r.value));
     try {
       const { id } = JSON.parse(r.value.stdout) as { id?: unknown };
@@ -199,7 +203,12 @@ export class ResticBackup implements BackupPort {
     const include = (asked?.filter((p) => names.has(p.split("/")[0]!) && reader.entries.has(p)) ?? [...names]).map(absolute);
     const scratch = await mkdtemp(join(target, ".restic-"));
     const r = await this.#restic.run(["restore", "--json", "--no-lock", "--exclude-xattr", "*", "--target", scratch, ...include.flatMap((p) => ["--include", pattern(p)]), snap.id], this.#workMs, () => {});
-    if (r.code !== 0) return err(this.#error(r));
+    if (r.code !== 0) {
+      // Damage, or a repository that went away meanwhile (a disk unplugged): only the first is damage.
+      const there = r.code === 1 ? await this.open() : undefined;
+      if (there && !there.ok && there.error.code !== "upstream-error") return err(there.error.code === "not-found" ? this.#gone() : there.error);
+      return err(this.#error(r));
+    }
 
     // <scratch>/<the source's absolute path> becomes <target>/<source>.
     for (const name of names) {
@@ -266,6 +275,8 @@ export class ResticBackup implements BackupPort {
     const started = Date.now();
     const r = await this.open();
     const checkedAt = new Date().toISOString();
+    const shut = r.ok ? await this.#unwritable() : undefined;
+    if (shut) return { status: "unhealthy", checkedAt, message: this.#error({ code: 1, stdout: "", stderr: shut, timedOut: false, timeoutMs: 0 }).message };
     if (r.ok) return { status: "healthy", checkedAt, latencyMs: Date.now() - started };
     return { status: "unhealthy", checkedAt, message: `the backup repository cannot be used (${r.error.code})` };
   }
@@ -296,6 +307,8 @@ export class ResticBackup implements BackupPort {
 
   /** A call that takes a lock. One that finds a lock whose process is gone removes it and tries once more. */
   async #locking(run: () => Promise<RunResult>): Promise<RunResult> {
+    const shut = await this.#unwritable();
+    if (shut) return { code: 1, stdout: "", stderr: shut, timedOut: false, timeoutMs: 0 };
     const r = await run();
     return r.code === LOCKED && (await this.#removeDeadLocks()) ? run() : r;
   }
@@ -310,6 +323,25 @@ export class ResticBackup implements BackupPort {
     }
     if (this.#o.runDir) dropEndedRecords(this.#o.runDir);
     return any;
+  }
+
+  /**
+   * Why restic cannot write its lock, when it cannot: restic would retry for
+   * about 15 minutes and then only fail. Nothing when it can, when the folder
+   * is not there (restic says that better), or when the disk does not answer
+   * within a few seconds (restic's own time limit then applies).
+   */
+  async #unwritable(): Promise<string | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    const look = access(join(this.#o.repository, "locks"), constants.W_OK).then(
+      () => undefined,
+      (e: NodeJS.ErrnoException) => (e.code === "EROFS" ? "read-only file system" : e.code === "EACCES" || e.code === "EPERM" ? "locks: permission denied" : undefined),
+    );
+    try {
+      return await Promise.race([look, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), 5000)))]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   #gone(): NovaError {
@@ -328,6 +360,8 @@ export class ResticBackup implements BackupPort {
       case WRONG_KEY:
         return wrongKey();
     }
+    if (/read-only file system/i.test(r.stderr)) return new NovaUnavailableError("the backup disk can only be read");
+    if (/^locks: permission denied$/.test(r.stderr)) return new NovaUnavailableError("the hub may not write to the backup folder; check its permissions");
     if (showsDamage(r.stderr)) return damaged();
     if (/no space left on device/i.test(r.stderr)) return new NovaUnavailableError("the disk is full");
     return new NovaUnavailableError(`restic failed (exit ${r.code})`);
