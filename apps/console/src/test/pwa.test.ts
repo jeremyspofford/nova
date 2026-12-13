@@ -52,7 +52,7 @@ function install(source: string, stores = new Map<string, Map<string, unknown>>(
   const handlers: Record<string, (e: unknown) => void> = {};
   const net = { asked: [] as { path: string; integrity?: string; cache?: string }[], refuse: null as string | null };
   const writes: string[] = [];
-  const state = { skipped: false, claimed: false };
+  const state = { skipped: false, claimed: false, removed: false };
   class FakeRequest {
     readonly path: string;
     readonly init: { integrity?: string; cache?: string };
@@ -80,6 +80,7 @@ function install(source: string, stores = new Map<string, Map<string, unknown>>(
   vm.runInNewContext(source, {
     self: {
       addEventListener: (t: string, h: (e: unknown) => void) => (handlers[t] = h),
+      registration: { unregister: async () => void (state.removed = true) },
       skipWaiting: async () => void (state.skipped = true),
       clients: { claim: async () => void (state.claimed = true) },
       location: { origin: ORIGIN },
@@ -97,7 +98,7 @@ function install(source: string, stores = new Map<string, Map<string, unknown>>(
   /** What the worker answers; undefined when it leaves the request to the browser. */
   const request = async (path: string, init: { method?: string; mode?: string } = {}) => {
     let answer: Promise<unknown> | undefined;
-    handlers["fetch"]!({ request: { url: new URL(path, ORIGIN).href, method: "GET", ...init }, respondWith: (p: Promise<unknown>) => (answer = p) });
+    handlers["fetch"]?.({ request: { url: new URL(path, ORIGIN).href, method: "GET", ...init }, respondWith: (p: Promise<unknown>) => (answer = p) });
     return answer;
   };
   return { extend, request, stores, net, writes, state };
@@ -163,7 +164,7 @@ describe("the service worker", () => {
     await newer.extend("install");
     expect(stores.size).toBe(3);
     await newer.extend("activate");
-    expect(newer.state).toEqual({ skipped: true, claimed: true });
+    expect(newer.state).toEqual({ skipped: true, claimed: true, removed: false });
     expect([...stores.keys()]).toHaveLength(2);
     expect(stores.has("someone-else")).toBe(true);
     expect(await newer.request("/")).toBe("kept /");
@@ -178,6 +179,20 @@ describe("the service worker", () => {
     await expect(newer.extend("install")).rejects.toThrow();
     expect(newer.state.skipped).toBe(false);
     expect(await old.request("/")).toBe("kept /");
+  });
+
+  it("the way out: a remove-worker build's worker deletes the copy, unregisters and answers nothing", async () => {
+    const out = join(dist, "remove");
+    await build({ configFile: join(app, "vite.config.ts"), mode: "remove-worker", logLevel: "silent", build: { outDir: out } });
+    const stores = new Map<string, Map<string, unknown>>([["someone-else", new Map()]]);
+    await install(source, stores).extend("install");
+    const way = install(readFileSync(join(out, "sw.js"), "utf8"), stores);
+    await way.extend("install");
+    await way.extend("activate");
+    expect(way.state).toEqual({ skipped: true, claimed: false, removed: true });
+    expect([...stores.keys()]).toEqual(["someone-else"]);
+    expect(way.writes).toEqual([]);
+    rmSync(out, { recursive: true });
   });
 
   it("any change to the app, or to the worker itself, is a new version", () => {

@@ -27,6 +27,8 @@ it installs as an app (manifest, icons, service worker, phone layout). Details:
 
 - The phone's sign-in: decided by the owner 2026-12-06 and built in `phase1/phone-pairing` (above).
 - Not tried: a real iPhone, a real tailnet.
+- Review 1 of #39: with the keyboard up, pressing Send moved it from under the finger (`phone.ts`: only the
+  visible window moves the shell, never the focus); landscape with the keyboard; a way to remove the worker.
 
 ## Merged milestone: the LLM gateway (#35 MERGED c2c59d7, issue #14)
 
