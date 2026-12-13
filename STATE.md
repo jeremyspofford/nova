@@ -1,6 +1,6 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (restic)
+Updated: 2026-12-13 (restic, review 1 of #41)
 
 Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7).
 
@@ -10,14 +10,17 @@ Branch `phase1/backup-restic`, worktree `.worktrees/p1-13-restic`. Real backups.
 
 - `adapters/backup-restic/`: the adapter, `npm run restic:install` (pinned 0.20.0, sha256 checked;
   CI runs it). How to turn backups on, restore and what is not verified: its README.
-- Passes the whole contract suite on real restic. The wipe-and-restore tests all run on it too
-  (`tests/e2e/backup-restore-restic.test.ts`), and on the hub as started by hand
-  (`tests/e2e/backup-restic.test.ts`: missing repository, wrong key, killed in a backup, hang).
+- Passes the whole contract suite on real restic. The whole wipe and restore, a new machine and
+  a gone repository run on it too (`tests/e2e/backup-restore-restic.test.ts`; the rest of that
+  file tests core, on the reference engine), and on the hub as started by hand
+  (`tests/e2e/backup-restic.test.ts`: missing repository, wrong key, killed in a backup, hang,
+  Ctrl-C while restic writes a restore).
+- Review 1 of #41: Ctrl-C stops restic and waits before removing its plain text (was real: the
+  test failed 3/3 without); a restic lock is removed only with a run record of this boot and pid
+  namespace; an incomplete snapshot that cannot be forgotten is said; a full disk is said;
+  a wrong backup key on `POST /api/backup/run` is 503, not 401.
 - The config `id` of `restic cat config` is the repository id: checked on 0.20.0.
 - Local folders only; a remote is refused at start (D1). New owner decision: D7 (the key's copy).
-
-Seen, not fixed: `POST /api/backup/run` with a wrong backup key answers 401, as if signed out
-(`core/hub/http.ts`).
 
 Next: review, merge, then the interim PWA (Phase 1 item 3a).
 

@@ -1,14 +1,20 @@
 // restic's locks. A restic that was killed leaves its lock in the repository,
 // and one left by a prune or a check stops every later backup. A lock is
-// removed only when the process that made it ran on this machine and is gone:
-// restic's own `unlock` also removes any lock older than half an hour, also
-// of a machine that only sleeps or whose clock is wrong.
+// removed only when it is certain that the process that made it has ended:
+// one Nova started (it has a run record, run.ts) on this machine, since
+// this boot, in this pid namespace, and no process with its number and
+// start time is there now; or one of an earlier boot of this machine.
+// Anything else (another machine, a container, restic run by hand, a hostname
+// that happens to match) stays, and the call that met it is a conflict.
+// restic's own `unlock` also removes any lock older than half an hour, also of
+// a machine that only sleeps or whose clock is wrong: Nova never runs it.
 
-import { readFileSync } from "node:fs";
-import { hostname, uptime } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { startTicks, thisBoot, thisPidNamespace, type RunRecord } from "./run.ts";
 
 export interface ResticLock {
-  time: string;
   hostname: string;
   pid: number;
 }
@@ -16,31 +22,46 @@ export interface ResticLock {
 export function parseLock(text: string): ResticLock | undefined {
   try {
     const l = JSON.parse(text) as Partial<ResticLock>;
-    if (typeof l.time !== "string" || Number.isNaN(Date.parse(l.time)) || typeof l.hostname !== "string" || !Number.isSafeInteger(l.pid) || l.pid! <= 0) return undefined;
-    return { time: l.time, hostname: l.hostname, pid: l.pid! };
+    if (typeof l.hostname !== "string" || !Number.isSafeInteger(l.pid) || l.pid! <= 0) return undefined;
+    return { hostname: l.hostname, pid: l.pid! };
   } catch {
     return undefined;
   }
 }
 
-/** A live restic writes its lock anew every few minutes, so its lock is never much older than its process. */
-const SLACK_MS = 10 * 60_000;
-
-/** The process that made this lock is gone for certain. */
-export function lockIsDead(lock: ResticLock): boolean {
-  if (lock.hostname !== hostname()) return false;
+function readRecord(file: string): RunRecord | undefined {
   try {
-    process.kill(lock.pid, 0);
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "ESRCH";
-  }
-  // Something has that number: another program, when it started after the lock was made.
-  try {
-    const stat = readFileSync(`/proc/${lock.pid}/stat`, "utf8");
-    const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
-    const startedAt = Date.now() - uptime() * 1000 + ticks * 10; // Linux counts in hundredths of a second
-    return Number.isFinite(startedAt) && startedAt > Date.parse(lock.time) + SLACK_MS;
+    const r = JSON.parse(readFileSync(file, "utf8")) as Partial<RunRecord>;
+    if (typeof r.boot !== "string" || typeof r.pidNamespace !== "string" || !Number.isSafeInteger(r.pid) || !Number.isSafeInteger(r.started)) return undefined;
+    return r as RunRecord;
   } catch {
-    return false;
+    return undefined;
+  }
+}
+
+/** The process that made this lock has ended for certain. `runDir`: where Nova records the restic it starts. */
+export function lockIsDead(lock: ResticLock, runDir: string | undefined): boolean {
+  if (runDir === undefined || lock.hostname !== hostname()) return false;
+  const r = readRecord(join(runDir, `${lock.pid}.json`));
+  const boot = thisBoot();
+  if (!r || r.pid !== lock.pid || boot === undefined) return false;
+  // The record is this machine's (runDir is on it): another boot means that process is gone.
+  if (r.boot !== boot) return true;
+  if (r.pidNamespace !== thisPidNamespace()) return false;
+  return startTicks(lock.pid) !== r.started;
+}
+
+/** Removes the records of processes that have ended (a hub or a restore that was killed leaves them). */
+export function dropEndedRecords(runDir: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(runDir);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    const file = join(runDir, n);
+    const r = /^\d+\.json$/.test(n) ? readRecord(file) : undefined;
+    if (r && lockIsDead({ hostname: hostname(), pid: r.pid }, runDir)) rmSync(file, { force: true });
   }
 }

@@ -4,7 +4,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -174,7 +174,7 @@ describe("the hub with restic", () => {
     writeFileSync(keyFile(), "not-the-key\n");
     await startHub();
     expect(await backupHealth()).toMatchObject({ status: "degraded", message: expect.stringContaining("the backup key does not open the backup repository") });
-    expect((await backUp()).status).not.toBe(201);
+    expect((await backUp()).status).toBe(503);
     await stopHub();
     expect(restoreCommand("restore\n")).toMatchObject({ code: 1, out: expect.stringContaining("the backup key does not open the backup repository") });
     expect(readTree(repository)).toEqual(before);
@@ -218,6 +218,53 @@ describe("the hub with restic", () => {
     expect(restoreCommand("restore\n").code).toBe(0);
     await startHub();
     expect((await api<{ body: string }>(`/api/memory/${id}`)).body.body).toContain("4d4d");
+  });
+
+  it("Ctrl-C while restic is writing the restore: it is stopped first, nothing of it stays, and nothing was changed", async () => {
+    await startHub();
+    const id = await writeMemory("kept 9c9c");
+    for (let i = 0; i < 8; i++) writeFileSync(join(dataDir, "services", `big-${i}`), randomBytes(50 * 1024 * 1024));
+    expect((await backUp()).status).toBe(201);
+    await stopHub();
+    const before = dataTree();
+    const child = spawn(process.execPath, [join(ROOT, "core/hub/composition-root/restore.ts"), "--config", configFile()], { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    child.stdout!.on("data", (c: Buffer) => {
+      out += c.toString();
+      if (c.toString().includes('Type the word "restore"')) child.stdin!.write("restore\n");
+    });
+    child.stderr!.on("data", (c: Buffer) => (out += c.toString()));
+    const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+    // restic is writing into the staging folder: some of the big files are there, not all.
+    const written = () => {
+      let bytes = 0;
+      for (const d of existsSync(stateDir()) ? readdirSync(stateDir()).filter((n) => n.startsWith("restore-")) : []) {
+        for (const f of readdirSync(join(stateDir(), d), { recursive: true, withFileTypes: true })) if (f.isFile() && f.name.startsWith("big-")) bytes += statSync(join(f.parentPath, f.name)).size;
+      }
+      return bytes;
+    };
+    await until("restic writing", () => written() > 20 * 1024 * 1024);
+    const restics = resticOf(child.pid!);
+    expect(restics.length).toBe(1);
+    // From Ctrl-C on: while restic runs, what it writes into stays (it is removed only once restic has ended).
+    const staging = readdirSync(stateDir()).filter((n) => n.startsWith("restore-"));
+    let removedWhileRunning = false;
+    const watch = setInterval(() => {
+      if (restics.some(alive) && staging.some((n) => !existsSync(join(stateDir(), n)))) removedWhileRunning = true;
+    }, 2);
+    child.kill("SIGINT");
+    expect(await exited).toBe(130);
+    clearInterval(watch);
+    expect(removedWhileRunning).toBe(false);
+    said += out;
+    expect(out).toContain("Cancelled. Nothing was changed.");
+    expect(restics.filter(alive)).toEqual([]);
+    // Nothing writes there any more, and nothing of it is left.
+    await new Promise((r) => setTimeout(r, 2000));
+    expect(readdirSync(stateDir()).filter((n) => n.startsWith("restore-"))).toEqual([]);
+    expect(dataTree()).toEqual(before);
+    await startHub();
+    expect((await api<{ body: string }>(`/api/memory/${id}`)).body.body).toContain("9c9c");
   });
 
   it("restic is missing or too old: the hub starts and says what to do", async () => {

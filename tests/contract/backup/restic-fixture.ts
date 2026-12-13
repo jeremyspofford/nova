@@ -164,6 +164,8 @@ export interface ResticFixture extends BackupFixture {
   port: ResticBackup;
   keyFile: string;
   base: string;
+  /** Where its restic runs are recorded (run.ts). */
+  runDir: string;
   /** Another adapter on the same repository. */
   make(options: Partial<ResticBackupOptions>): ResticBackup;
   raw(): RawRepository;
@@ -187,10 +189,12 @@ export async function resticFixture(): Promise<ResticFixture> {
     return f;
   };
   const keyFile = keyFileFor(key);
-  const make = (o: Partial<ResticBackupOptions>) => new ResticBackup({ restic: RESTIC, repository: repoDir, passwordFile: keyFile, ...o });
+  const runDir = join(base, "runs");
+  const make = (o: Partial<ResticBackupOptions>) => new ResticBackup({ restic: RESTIC, repository: repoDir, passwordFile: keyFile, runDir, ...o });
   return {
     port: make({}),
     repoDir,
+    runDir,
     key: readFileSync(keyFile, "utf8").trim(),
     keyFile,
     base,
@@ -204,6 +208,6 @@ export async function resticFixture(): Promise<ResticFixture> {
 /** The same, on a repository that opens fast. */
 export async function fastResticFixture() {
   const f = await resticFixture();
-  const port: ResticBackup = new FastResticBackup({ restic: RESTIC, repository: f.repoDir, passwordFile: f.keyFile });
+  const port: ResticBackup = new FastResticBackup({ restic: RESTIC, repository: f.repoDir, passwordFile: f.keyFile, runDir: f.runDir });
   return { ...f, port };
 }

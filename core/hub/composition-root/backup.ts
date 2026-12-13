@@ -26,9 +26,11 @@
 // encrypts; the repository key is in passwordFile, read only by the engine.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { statfs } from "node:fs/promises";
 import { ok } from "@nova/contracts/errors/result";
 import { ResticBackup } from "@nova/adapter-backup-restic/backup";
 import { findRestic } from "@nova/adapter-backup-restic/release";
+import { stopRestic } from "@nova/adapter-backup-restic/run";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import { memoryValidators, validateJournalEntry } from "@nova/shared/memory-validator";
 import { validateDeviceRecord } from "@nova/shared/device-validator";
@@ -52,11 +54,36 @@ export interface NoEngine {
 /** Builds the backup engine for a config, or says why there is none. */
 export type BackupEngineFactory = (config: BackupConfig) => BackupPort | NoEngine | undefined;
 
+/** In the backup state folder: the restic processes running (adapters/backup-restic/src/run.ts). */
+export const RESTIC_RUNS = "restic-runs";
+
 /** The installed engine: restic. */
 export const installedBackupEngine: BackupEngineFactory = (config) => {
   const found = findRestic(config.restic);
-  return "problem" in found ? found : new ResticBackup({ restic: found.path, repository: config.repository, passwordFile: config.passwordFile });
+  return "problem" in found ? found : new ResticBackup({ restic: found.path, repository: config.repository, passwordFile: config.passwordFile, runDir: join(config.stateDir, RESTIC_RUNS) });
 };
+
+/**
+ * Stops whatever the installed engine is running for this process, and waits
+ * until it has (blocking, a few seconds at most). Answers whether it has: a
+ * cancelled restore removes what the engine wrote only after this.
+ */
+export const stopEngine = (): boolean => stopRestic();
+
+/** Below this much free room the backup disk counts as full: restic writes in pieces of about 16 MiB. */
+export const FULL_BELOW_BYTES = 256 * 1024 * 1024;
+
+/** Whether the disk a folder is on has less room than that; false when it cannot be told within a few seconds (a disk that hangs). */
+export async function diskFull(folder: string, below = FULL_BELOW_BYTES): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const look = statfs(folder).then((s) => s.bavail * s.bsize < below, () => false);
+  const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), 5000)));
+  try {
+    return await Promise.race([look, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** What a factory answered, sorted. */
 export function chosenEngine(made: ReturnType<BackupEngineFactory>): { engine?: BackupPort; noEngine?: string } {

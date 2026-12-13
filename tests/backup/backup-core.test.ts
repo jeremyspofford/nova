@@ -319,6 +319,22 @@ describe("BackupService", () => {
     s.close();
   });
 
+  it("a full backup disk is said plainly, with the way out, in the reply and in health", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src, { recursive: true });
+    const failing = { ...f.port, init: () => f.port.init(), open: () => f.port.open(), snapshots: () => f.port.snapshots(), backup: async () => err(new NovaUnavailableError("restic failed (exit 1)")) } as unknown as BackupPort;
+    let full = true;
+    const s = new BackupService({ engine: failing, diskFull: async () => full, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus });
+    await s.start();
+    const r = await s.backupNow("manual");
+    expect(r).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringMatching(/^the backup disk is full, so nothing is being backed up: make room on it/) } });
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("the backup disk is full") });
+    full = false;
+    expect(await s.backupNow("manual")).toMatchObject({ ok: false, error: { message: "the backup repository cannot be reached (unavailable)" } });
+    s.close();
+  });
+
   it("a proof with no snapshot fails with no-snapshot", async () => {
     const { s } = await service();
     expect(await s.proofNow()).toMatchObject({ ok: true, value: { outcome: "failed", code: "no-snapshot" } });

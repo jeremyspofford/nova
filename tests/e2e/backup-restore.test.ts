@@ -41,6 +41,11 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 /** Set by backup-restore-restic.test.ts. */
 const RESTIC = process.env["NOVA_TEST_BACKUP_ENGINE"] === "restic";
 const onRestic = RESTIC ? await import("../contract/backup/restic-fixture.ts") : undefined;
+// On restic these run (the rest test what Nova does on top of any engine, and
+// run on the reference engine only): the whole wipe and restore, a new
+// machine, and a repository that is gone.
+const ON_RESTIC = ["wipe and restore (the MVP exit test", "review 1: a new machine", "review 6 (B1): the backup repository is gone"];
+const group = ((name: string, fn: () => void) => (RESTIC && !ON_RESTIC.some((p) => name.startsWith(p)) ? describe.skip : describe)(name, fn)) as (name: string, fn: () => void) => void;
 if (RESTIC) vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 let work: string;
@@ -221,7 +226,7 @@ async function populate() {
   return { keep, gone, sessionId: session.id, secretId: secret.id, runId, dev, deviceId };
 }
 
-describe("wipe and restore (the MVP exit test, proven by test)", () => {
+group("wipe and restore (the MVP exit test, proven by test)", () => {
   it("back up, wipe the data folder completely, restore: everything back byte for byte, deletions stay deleted, devices work", async () => {
     await startHub();
     const p = await populate();
@@ -403,7 +408,7 @@ const newestSnapshot = async () => {
   return l.value.at(-1)!.id;
 };
 
-describe("review 1: deletions carried by a restore last (B1, B2)", () => {
+group("review 1: deletions carried by a restore last (B1, B2)", () => {
   it("E2: a deletion carried into an older snapshot survives the next backup and a later restore of that snapshot", async () => {
     await startHub();
     const { session } = await json<{ session: { id: string } }>(postJson("/api/sessions", { namespace: "personal", project: "general" }));
@@ -511,7 +516,7 @@ describe("review 1: deletions carried by a restore last (B1, B2)", () => {
   });
 });
 
-describe("review 1: one lock for the hub and a restore (B3)", () => {
+group("review 1: one lock for the hub and a restore (B3)", () => {
   it("E3: the hub does not start while a restore runs, and a restore does not start while the hub runs", async () => {
     await startHub();
     await writeMemory("lock race 55xx", "x");
@@ -537,7 +542,7 @@ describe("review 1: one lock for the hub and a restore (B3)", () => {
   });
 });
 
-describe("review 1: a snapshot holding a link is refused (non-blocking 1)", () => {
+group("review 1: a snapshot holding a link is refused (non-blocking 1)", () => {
   it("E4: a snapshot whose memory/.tombstones is a symbolic link is refused before anything is written", async () => {
     const outside = join(work, "outside-target");
     mkdirSync(outside);
@@ -561,7 +566,7 @@ describe("review 1: a snapshot holding a link is refused (non-blocking 1)", () =
   });
 });
 
-describe("review 1: a new machine (non-blocking 3)", () => {
+group("review 1: a new machine (non-blocking 3)", () => {
   it("restores with the state folder wiped too: checked against the manifest inside the snapshot", async () => {
     await startHub();
     const p = await populate();
@@ -656,7 +661,7 @@ describe("review 1: a new machine (non-blocking 3)", () => {
   });
 });
 
-describe("review 1: an interrupted restore (non-blocking 2)", () => {
+group("review 1: an interrupted restore (non-blocking 2)", () => {
   for (const at of ["copy", "move-old", "swap", "done"] as const) {
     it(`a crash at "${at}" of the second folder: the hub refuses to start, --recover puts every folder back`, async () => {
       await startHub();
@@ -721,7 +726,7 @@ function wrapped(o: { restore?: (req: Parameters<typeof engine.restore>[0], real
   }) as typeof engine;
 }
 
-describe("review 2 (B1): deletions from EVERY newer snapshot, and the live folders", () => {
+group("review 2 (B1): deletions from EVERY newer snapshot, and the live folders", () => {
   it("A: the newest snapshot comes from a fresh hub (disk lost, hub set up again): restoring an older one keeps the deletions", async () => {
     await startHub();
     const m = await writeMemory("secret body A1-resurrect", "a1");
@@ -805,7 +810,7 @@ describe("review 2 (B1): deletions from EVERY newer snapshot, and the live folde
   });
 });
 
-describe("review 2 (B2): the restore-proof runs the restore's own checks", () => {
+group("review 2 (B2): the restore-proof runs the restore's own checks", () => {
   it("B: a snapshot holding a symbolic link fails the proof as it fails a restore, and health says to replace the link", async () => {
     await startHub();
     await writeMemory("kept B1", "b1");
@@ -864,7 +869,7 @@ describe("review 2 (B2): the restore-proof runs the restore's own checks", () =>
   });
 });
 
-describe("review 2 (B3): an interrupted restore is never made worse", () => {
+group("review 2 (B3): an interrupted restore is never made worse", () => {
   async function crashAtSwap() {
     await startHub();
     await writeMemory("live memory C1-only-copy", "c1");
@@ -929,7 +934,7 @@ describe("review 2 (B3): an interrupted restore is never made worse", () => {
   });
 });
 
-describe("review 2 (non-blocking)", () => {
+group("review 2 (non-blocking)", () => {
   it("1: the newest snapshot restores on a wiped machine with no flag when only unstable files (devices.json, a journal) changed during the backup", async () => {
     await startHub();
     await populate();
@@ -1024,7 +1029,7 @@ const lastRestore = () => (JSON.parse(readFileSync(join(stateDir, "backup-status
 const CAME_BACK = /(\d+) memory file\(s\) that had been removed by hand/;
 const cameBack = (out: string) => Number(CAME_BACK.exec(out)?.[1] ?? 0);
 
-describe("review 3 (B1, D6): a memory whose file was removed by hand comes back with a backup that holds it", () => {
+group("review 3 (B1, D6): a memory whose file was removed by hand comes back with a backup that holds it", () => {
   /** S1 holds the memory, S2 knows its file was removed by hand. The hub is stopped. */
   async function removedByHand(marker: string) {
     await startHub();
@@ -1159,7 +1164,7 @@ describe("review 3 (B1, D6): a memory whose file was removed by hand comes back 
   });
 });
 
-describe("review 3 (N1): an unpairing survives a restore of a backup that has no device list yet", () => {
+group("review 3 (N1): an unpairing survives a restore of a backup that has no device list yet", () => {
   it("S0 before any pairing, S1 paired, unpaired: restoring S0 then S1 does not let the machine back in", async () => {
     await startHub();
     const s0 = await snap();
@@ -1182,7 +1187,7 @@ describe("review 3 (N1): an unpairing survives a restore of a backup that has no
   });
 });
 
-describe("review 3 (N2): an interrupted restore whose lock cannot be checked has a way out", () => {
+group("review 3 (N2): an interrupted restore whose lock cannot be checked has a way out", () => {
   const locks: [string, string][] = [
     ["of another container", JSON.stringify({ holder: "restore", pid: 7, token: "t", startedAt: "2026-12-06T00:00:00Z", hostname: "oldcontainer", bootId: "x" })],
     ["that does not say who holds it", "garbage"],
@@ -1245,7 +1250,7 @@ describe("review 3 (N2): an interrupted restore whose lock cannot be checked has
   });
 });
 
-describe("review 3 (N3): Ctrl-C", () => {
+group("review 3 (N3): Ctrl-C", () => {
   /** Runs the restore command in a real process; answers its exit once `at` was printed and the signal sent. */
   async function interruptedAt(at: string | undefined, o: { mode?: string; type?: string[]; signal?: NodeJS.Signals } = {}): Promise<{ out: string; code: number | null; signal: string | null }> {
     writeFileSync(join(work, "child.json"), JSON.stringify(config));
@@ -1332,7 +1337,7 @@ describe("review 3 (N3): Ctrl-C", () => {
   });
 });
 
-describe("review 3 (N6): what a restore cannot replace, and a clean close", () => {
+group("review 3 (N6): what a restore cannot replace, and a clean close", () => {
   it("a source folder that is a link pointing nowhere refuses before anything is asked or moved", async () => {
     await startHub();
     await writeMemory("x", "x");
@@ -1379,7 +1384,7 @@ describe("review 3 (N6): what a restore cannot replace, and a clean close", () =
 
 // ---- review 4 of #26 ---------------------------------------------------------
 
-describe("review 4 (B1): read-only folders inside the data", () => {
+group("review 4 (B1): read-only folders inside the data", () => {
   /** A memory moved into personal/archive, which is then made read-only. */
   async function archived(marker: string): Promise<{ id: string; archive: string }> {
     const id = await writeMemory(`archived ${marker}`, "x");
@@ -1499,7 +1504,7 @@ describe("review 4 (B1): read-only folders inside the data", () => {
   });
 });
 
-describe("review 4 (B2): a deletion record that cannot be read", () => {
+group("review 4 (B2): a deletion record that cannot be read", () => {
   async function badTombstone(marker: string) {
     await startHub();
     const m = await writeMemory(`deleted ${marker}`, "x");
@@ -1617,7 +1622,7 @@ describe("review 4 (B2): a deletion record that cannot be read", () => {
   });
 });
 
-describe("review 4 (N2): a journal of steps that cannot be read has a way out", () => {
+group("review 4 (N2): a journal of steps that cannot be read has a way out", () => {
   it("--recover shows the folders and lets go only when each is in place and the owner types clear", async () => {
     await startHub();
     await writeMemory("only copy 6a6a", "x");
@@ -1648,7 +1653,7 @@ const probe = spawnSync("unshare", ["-Urm", "sh", "-c", 'd=$(mktemp -d) && mount
 const noMounts = probe.status === 0 ? "" : ` [skipped where user namespaces cannot mount: ${(probe.stderr || String(probe.error)).trim().split("\n")[0]}]`;
 if (noMounts) console.warn(`backup-restore.test.ts: the real bind mount tests did not run${noMounts}`); // the default reporter names no skipped test
 
-describe(`review 5 (B1): real bind mounts${noMounts}`, () => {
+group(`review 5 (B1): real bind mounts${noMounts}`, () => {
   /** Runs the restore command with `from` bind-mounted on `on`, in a user and mount namespace of its own. */
   function withMount(from: string, on: string, mode: string, typed: string[]): { out: string; code: number | null } {
     writeFileSync(join(work, "child.json"), JSON.stringify(config));
@@ -1714,7 +1719,7 @@ describe(`review 5 (B1): real bind mounts${noMounts}`, () => {
   });
 });
 
-describe("review 5: a chat journal emptied, and what --accept-unread-newer waives", () => {
+group("review 5: a chat journal emptied, and what --accept-unread-newer waives", () => {
   it("1, 4: refused; the flag lists exactly what cannot be read and goes on only when the owner types accept", async () => {
     await startHub();
     const { session } = await json<{ session: { id: string } }>(postJson("/api/sessions", { namespace: "personal", project: "general" }));
@@ -1761,7 +1766,7 @@ describe("review 5: a chat journal emptied, and what --accept-unread-newer waive
 
 // ---- review 6 of #26 ---------------------------------------------------------
 
-describe("review 6 (B1): the backup repository is gone, on a real hub", () => {
+group("review 6 (B1): the backup repository is gone, on a real hub", () => {
   type Health = { status: string; components: Record<string, { status: string; message?: string }> };
   const backupHealth = async () => (await json<Health>(api("/health"))).components["backup"]!;
   type Api = { status: { snapshots: number; repository: { state: string } }; health: { status: string; message?: string }; snapshots: unknown[] };
@@ -1863,7 +1868,7 @@ describe("review 6 (B1): the backup repository is gone, on a real hub", () => {
   const wipeAll = () => [dataDir, stateDir].forEach((d) => rmSync(d, { recursive: true, force: true }));
 });
 
-describe("review 6: what a restore says and survives", () => {
+group("review 6: what a restore says and survives", () => {
   it("N4: the runs that carry on are counted before the owner confirms", async () => {
     await startHub();
     await writeMemory("x", "x");

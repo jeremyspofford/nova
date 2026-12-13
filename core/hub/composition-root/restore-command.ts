@@ -37,7 +37,7 @@ import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, p
 import { checkRepository, knownRepository, rememberRepository, repositoryWords } from "../../backup/repository.ts";
 import { engineError, lostData } from "../../backup/service.ts";
 import { readStatus, writeStatus } from "../../backup/state.ts";
-import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, chosenEngine, installedBackupEngine, runsThatCarryOn, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
+import { backupSettingProblems, hubBackupSources, hubDeletionCarriers, hubSchemaCheck, chosenEngine, installedBackupEngine, stopEngine, runsThatCarryOn, soulOutsideBackup, type BackupEngineFactory } from "./backup.ts";
 import type { HubConfig } from "./config.ts";
 
 export interface RestoreCommandOptions {
@@ -57,6 +57,8 @@ export interface RestoreCommandOptions {
   /** Start over with a new backup repository, or take up the one that is there now (--use-repository), after a typed word. */
   useRepository?: boolean;
   engine?: BackupEngineFactory;
+  /** Stops what the engine runs and waits until it has; answers whether it has. Default: the installed engine's. */
+  stopEngine?: () => boolean;
   input: Readable;
   output: Writable;
   /** Subscribes to the signals that stop the command; answers how to unsubscribe. Default: none (a signal kills the process). */
@@ -539,6 +541,12 @@ async function withLock(
     on: (words) => {
       cancel.off();
       unsubscribe = o.interrupts?.(() => {
+        // restic writes in its own process group, so Ctrl-C does not reach it: it is stopped, and
+        // waited for, before anything it wrote is removed and before the lock is let go.
+        if (!(o.stopEngine ?? stopEngine)()) {
+          say("\nStopped, but the backup program (restic) did not end: is a disk not answering? Nothing of your data was replaced. What it was writing stays in the backup state folder (restore-*), a plain-text copy of part of your data, and the data lock stays so the hub does not start meanwhile. Once restic has ended, run this command again with --clear-lock; the hub's next start removes that copy.");
+          return;
+        }
         say(`\n${words}`);
         try {
           cancelRestore({ stateDir, validateStatus: validateBackupStatus, schedule });

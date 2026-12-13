@@ -2,15 +2,18 @@
 // restic is started, what a hang, a lock, damage or a hostile repository
 // does, and which restic is accepted.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { repositoryProblem, ResticBackup } from "@nova/adapter-backup-restic/backup";
 import { findRestic, RESTIC_VERSION } from "@nova/adapter-backup-restic/release";
+import { startTicks, thisBoot, thisPidNamespace, type RunRecord } from "@nova/adapter-backup-restic/run";
 import { fastResticFixture, restic, RESTIC } from "./restic-fixture.ts";
 import { readTree } from "./suite.ts";
+import { checkStagedTree } from "../../../core/backup/folders.ts";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -188,6 +191,44 @@ describe("what is backed up", () => {
     expect(await f.port.verify()).toEqual({ ok: true, value: { ok: true } });
   });
 
+  it.skipIf(process.getuid!() === 0)("when the incomplete snapshot cannot be removed either, it says so", async () => {
+    const f = await repo();
+    const dir = folder();
+    writeFileSync(join(dir, "shut"), "x");
+    chmodSync(join(dir, "shut"), 0);
+    const port = new ResticBackup({ restic: fake(`for a; do [ "$a" = forget ] && exit 1; done\nexec '${RESTIC}' "$@"`), repository: f.repoDir, passwordFile: f.keyFile });
+    const r = await port.backup({ sources: [{ name: "data", path: dir }] });
+    expect(r.ok).toBe(false);
+    const [kept] = readdirSync(join(f.repoDir, "snapshots"));
+    expect(!r.ok && r.error.message).toBe(`some files could not be read; the incomplete backup ${kept} could not be removed and is still listed (restic forget ${kept} removes it)`);
+  });
+
+  it("a full disk is said plainly", async () => {
+    const port = new ResticBackup({ restic: fake(`echo '{"message_type":"exit_error","code":1,"message":"Fatal: unable to save snapshot: write /the/location/data/ab/x: no space left on device"}' >&2; exit 1`), repository: "/the/location", passwordFile: key() });
+    const r = await port.backup({ sources: [{ name: "data", path: folder() }] });
+    expect(r).toMatchObject({ ok: false, error: { code: "unavailable", message: "the disk is full" } });
+  });
+
+  it("a socket is left out (restic skips it); a pipe comes back as one, for core to refuse as a special file, not as damage", async () => {
+    const f = await repo();
+    const dir = folder();
+    execFileSync("mkfifo", [join(dir, "pipe")]);
+    const server = createServer().listen(join(dir, "sock"));
+    await new Promise((r) => server.on("listening", r));
+    try {
+      const s = await f.port.backup({ sources: [{ name: "data", path: dir }] });
+      if (!s.ok) throw s.error;
+      const t = fresh("t");
+      mkdirSync(t);
+      expect(code(await f.port.restore({ snapshotId: s.value.id, target: t }))).toBe("ok");
+      expect(readdirSync(join(t, "data")).sort()).toEqual(["a.txt", "pipe"]);
+      expect(await checkStagedTree(t)).toMatchObject({ ok: false, problem: "special file" });
+      expect(await f.port.verify()).toEqual({ ok: true, value: { ok: true } });
+    } finally {
+      server.close();
+    }
+  });
+
   it("leaves snapshots alone that Nova did not make", async () => {
     const f = await repo();
     const dir = folder();
@@ -213,34 +254,66 @@ describe("what is backed up", () => {
 describe("locks", () => {
   const backup = (f: Awaited<ReturnType<typeof repo>>) => f.port.backup({ sources: [{ name: "data", path: folder() }] });
   const locks = (f: { repoDir: string }) => readdirSync(join(f.repoDir, "locks"));
-
-  it("one whose process is gone is removed, and the backup is made", async () => {
-    const f = await repo();
+  // What run.ts records for each restic Nova starts.
+  const recordRun = (f: { runDir: string }, r: Partial<RunRecord> & { pid: number }) => {
+    mkdirSync(f.runDir, { recursive: true });
+    writeFileSync(join(f.runDir, `${r.pid}.json`), JSON.stringify({ boot: thisBoot(), pidNamespace: thisPidNamespace(), started: startTicks(r.pid) ?? 1, ...r }));
+  };
+  const deadPid = async () => {
     const dead = spawn("true");
     await new Promise((r) => dead.on("exit", r));
-    f.raw().lock({ time: new Date(), hostname: hostname(), pid: dead.pid!, exclusive: true });
+    return dead.pid!;
+  };
+
+  it("one a restic of Nova left when it was killed is removed, and the backup is made", async () => {
+    const f = await repo();
+    const pid = await deadPid();
+    recordRun(f, { pid, started: 12345 });
+    f.raw().lock({ time: new Date(), hostname: hostname(), pid, exclusive: true });
     expect(code(await backup(f))).toBe("ok");
     expect(locks(f)).toEqual([]);
+    // The record went with it, and those of restic that ended normally too.
+    expect(readdirSync(f.runDir)).toEqual([]);
   });
 
-  it("one whose number another program has by now is removed", async () => {
-    const f = await repo();
-    f.raw().lock({ time: new Date(Date.now() - 400 * 86_400_000), hostname: hostname(), pid: process.pid, exclusive: true });
-    expect(code(await backup(f))).toBe("ok");
-    expect(locks(f)).toEqual([]);
+  it("one whose number another program has by now, or of an earlier boot of this machine, is removed", async () => {
+    for (const r of [{ pid: process.pid, started: 1 }, { pid: process.pid, boot: "00000000-0000-0000-0000-000000000000" }]) {
+      const f = await repo();
+      recordRun(f, r);
+      f.raw().lock({ time: new Date(), hostname: hostname(), pid: process.pid, exclusive: true });
+      expect(code(await backup(f))).toBe("ok");
+      expect(locks(f)).toEqual([]);
+    }
   });
 
-  it("one of a process that runs, or of another machine however old, stays: the call is a conflict", async () => {
+  it("one of a process that runs, of another machine or container, or not started by Nova, stays: the call is a conflict", async () => {
     const f = await repo();
-    const live = f.raw().lock({ time: new Date(), hostname: hostname(), pid: process.pid, exclusive: true });
-    const other = f.raw().lock({ time: new Date(Date.now() - 86_400_000), hostname: "another-machine", pid: 2 ** 30, exclusive: true });
+    const gone = await deadPid();
+    const otherNs = await deadPid();
+    recordRun(f, { pid: process.pid });
+    recordRun(f, { pid: otherNs, pidNamespace: "pid:[1]", started: 1 });
+    const kept = [
+      f.raw().lock({ time: new Date(), hostname: hostname(), pid: process.pid, exclusive: true }), // runs
+      f.raw().lock({ time: new Date(Date.now() - 86_400_000), hostname: "another-machine", pid: 2 ** 30, exclusive: true }),
+      f.raw().lock({ time: new Date(Date.now() - 86_400_000), hostname: hostname(), pid: gone, exclusive: true }), // no record: restic run by hand, or another machine of the same name
+      f.raw().lock({ time: new Date(Date.now() - 86_400_000), hostname: hostname(), pid: otherNs, exclusive: true }), // another container
+    ];
     expect(code(await backup(f))).toBe("conflict");
     expect(code(await f.port.verify())).toBe("conflict");
     expect(code(await f.port.forget({ last: 1 }))).toBe("conflict");
-    expect(locks(f).sort()).toEqual([live, other].sort());
+    expect(locks(f).sort()).toEqual(kept.sort());
     // Looking takes no lock.
     expect(code(await f.port.open())).toBe("ok");
     expect(code(await f.port.snapshots())).toBe("ok");
+  });
+
+  it("without a run folder no lock is ever removed", async () => {
+    const f = await repo();
+    const port = new ResticBackup({ restic: RESTIC, repository: f.repoDir, passwordFile: f.keyFile });
+    const pid = await deadPid();
+    recordRun(f, { pid, started: 12345 });
+    f.raw().lock({ time: new Date(), hostname: hostname(), pid, exclusive: true });
+    expect(code(await port.backup({ sources: [{ name: "data", path: folder() }] }))).toBe("conflict");
   });
 });
 

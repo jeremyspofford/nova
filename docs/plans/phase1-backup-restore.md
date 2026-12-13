@@ -134,6 +134,7 @@ where the repository is.
 |---|---|---|
 | Backups not set up (no `backup` config) | no `backup` component | - |
 | restic missing or too old | degraded: "nothing is being backed up: restic ... is not installed", or why, and how to install it | at start |
+| the backup disk is full (less than 256 MiB free after a failed backup) | degraded: "the backup disk is full, so nothing is being backed up: make room on it ..."; the backup reply says the same | each backup |
 | Never ran | degraded: "no backup has been made yet" | at start; the first backup |
 | The last backup failed (full disk, any engine error) | degraded: "the last backup failed (code)" | at that backup; the next good one |
 | A data folder is missing | degraded: "... source-missing: a data folder is not there; is its disk connected?" | as above |

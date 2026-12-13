@@ -13,7 +13,7 @@ import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaPermis
 import { err, ok, type Result } from "@nova/contracts/errors/result";
 import type { BackupPort, BackupRequest, BackupSnapshot, BackupSource, RestoreRequest, RestoreSummary, RetentionPolicy, VerifyReport } from "@nova/contracts/ports/backup.port";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
-import { lockIsDead, parseLock } from "./locks.ts";
+import { dropEndedRecords, lockIsDead, parseLock } from "./locks.ts";
 import { ResticRunner, type RunResult } from "./run.ts";
 import { IDENTIFIER, MARK, novaSnapshots, pattern, snapshotInfo, SnapshotReader, snapshotTags, sourcesOf, UnsafeSnapshot, within, type ResticSnapshot } from "./snapshot.ts";
 
@@ -30,6 +30,12 @@ export interface ResticBackupOptions {
   workMs?: number;
   /** How long a restic past its limit has to end by itself. Default 5 s. */
   killAfterMs?: number;
+  /**
+   * A folder of this machine where each running restic is recorded, so that a
+   * lock one leaves when it is killed can be removed (locks.ts). Without it, no
+   * lock is ever removed: each is a conflict until the owner unlocks.
+   */
+  runDir?: string;
 }
 
 const NO_REPOSITORY = 10;
@@ -68,7 +74,7 @@ export class ResticBackup implements BackupPort {
     this.#o = options;
     this.#lookMs = options.lookMs ?? 15_000;
     this.#workMs = options.workMs ?? 3 * 3600_000;
-    this.#restic = new ResticRunner({ restic: options.restic, repository: options.repository, passwordFile: options.passwordFile, killAfterMs: options.killAfterMs ?? 5000 });
+    this.#restic = new ResticRunner({ restic: options.restic, repository: options.repository, passwordFile: options.passwordFile, killAfterMs: options.killAfterMs ?? 5000, ...(options.runDir ? { runDir: options.runDir } : {}) });
   }
 
   async init(): Promise<Result<{ created: boolean }>> {
@@ -123,8 +129,14 @@ export class ResticBackup implements BackupPort {
     );
     if (id !== undefined && (r.code === INCOMPLETE || !(await all(sources, (s) => isFolder(s.path))))) {
       // A snapshot with files missing must not be taken for a backup.
-      await this.#locking(() => this.#restic.run(["forget", id!], this.#workMs));
-      return err(new NovaUnavailableError("some files could not be read, so the backup was not kept"));
+      const f = await this.#locking(() => this.#restic.run(["forget", id!], this.#workMs));
+      return err(
+        new NovaUnavailableError(
+          f.code === 0
+            ? "some files could not be read, so the backup was not kept"
+            : `some files could not be read; the incomplete backup ${id} could not be removed and is still listed (restic forget ${id} removes it)`,
+        ),
+      );
     }
     if (r.code !== 0) return err(this.#error(r));
     const list = await this.snapshots();
@@ -294,8 +306,9 @@ export class ResticBackup implements BackupPort {
     for (const id of ids.stdout.split("\n").filter((l) => /^[0-9a-f]{64}$/.test(l))) {
       const r = await this.#restic.run(["cat", "lock", id, "--no-lock"], this.#lookMs);
       const lock = r.code === 0 ? parseLock(r.stdout) : undefined;
-      if (lock && lockIsDead(lock)) any = (await unlink(join(this.#o.repository, "locks", id)).then(() => true, () => false)) || any;
+      if (lock && lockIsDead(lock, this.#o.runDir)) any = (await unlink(join(this.#o.repository, "locks", id)).then(() => true, () => false)) || any;
     }
+    if (this.#o.runDir) dropEndedRecords(this.#o.runDir);
     return any;
   }
 
@@ -316,6 +329,7 @@ export class ResticBackup implements BackupPort {
         return wrongKey();
     }
     if (showsDamage(r.stderr)) return damaged();
+    if (/no space left on device/i.test(r.stderr)) return new NovaUnavailableError("the disk is full");
     return new NovaUnavailableError(`restic failed (exit ${r.code})`);
   }
 }
