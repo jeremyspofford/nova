@@ -283,7 +283,9 @@ describe("what is backed up", () => {
 
 describe("locks", () => {
   const backup = (f: Awaited<ReturnType<typeof repo>>) => f.port.backup({ sources: [{ name: "data", path: folder() }] });
-  const locks = (f: { repoDir: string }) => readdirSync(join(f.repoDir, "locks"));
+  // Finished locks only: restic writes one as <id>-tmp-<n>, syncs it and then renames it, and a
+  // test that took (or removed) that name would race restic itself.
+  const locks = (f: { repoDir: string }) => readdirSync(join(f.repoDir, "locks")).filter((n) => /^[0-9a-f]{64}$/.test(n));
   // What run.ts records for each restic Nova starts.
   const recordRun = (f: { runDir: string }, r: Partial<RunRecord> & { pid: number }) => {
     mkdirSync(f.runDir, { recursive: true });
@@ -367,15 +369,17 @@ describe("locks", () => {
       if (started) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    const exited = new Promise((res) => byHand.once("close", res));
+    let ended = "";
+    const exited = new Promise((res) => byHand.once("close", (c, sig) => res((ended = `it ended (${sig ?? c}), saying: ${said}`))));
     try {
       await vi.waitFor(() => expect(locks(f).length, `the copy made no lock; it said: ${said}`).toBe(1), { timeout: 20_000, interval: 50 });
       rmSync(join(f.repoDir, "locks", locks(f)[0]!));
       // Dated before the copy started, as if the clock had stepped: only its name keeps it.
       const held = f.raw().lock({ time: new Date(Date.now() - 3_600_000), hostname: hostname(), pid: byHand.pid!, exclusive: false });
       recordRun(f, { pid: byHand.pid!, started: 1 });
-      expect(code(await f.port.forget({ last: 1 }))).toBe("conflict");
-      expect(locks(f)).toContain(held);
+      expect(code(await f.port.forget({ last: 1 })), ended).toBe("conflict");
+      expect(locks(f), ended).toContain(held);
+      expect(ended).toBe("");
     } finally {
       byHand.stdin!.end("data\n");
       await exited;
@@ -409,7 +413,12 @@ describe("locks", () => {
     // Reproduces issue #46 item 1: forget() removed this live lock.
     for (const r of [{ started: 1 }, { boot: "00000000-0000-0000-0000-000000000000" }, { started: 1, lockAge: 3_600_000 }]) {
       const f = await repo();
-      const byHand = spawn(RESTIC, ["--no-cache", "backup", "--stdin", "--stdin-filename", "x"], { env: { RESTIC_REPOSITORY: f.repoDir, RESTIC_PASSWORD_FILE: f.keyFile }, stdio: ["pipe", "ignore", "ignore"] });
+      const byHand = spawn(RESTIC, ["--no-cache", "backup", "--stdin", "--stdin-filename", "x"], { env: { RESTIC_REPOSITORY: f.repoDir, RESTIC_PASSWORD_FILE: f.keyFile }, stdio: ["pipe", "ignore", "pipe"] });
+      let said = "";
+      let ended = "";
+      byHand.stderr!.on("data", (c: Buffer) => (said += c.toString()));
+      byHand.once("exit", (c, sig) => (ended = `it ended (${sig ?? c}), saying: ${said}`));
+      const why = () => `${JSON.stringify(r)}: ${ended}`;
       try {
         await vi.waitFor(() => expect(locks(f).length).toBe(1), { timeout: 20_000, interval: 50 });
         let [held] = locks(f);
@@ -420,12 +429,13 @@ describe("locks", () => {
           held = f.raw().lock({ time: new Date(Date.now() - lockAge), hostname: hostname(), pid: byHand.pid!, exclusive: false });
         }
         recordRun(f, { pid: byHand.pid!, ...record });
-        expect(code(await f.port.forget({ last: 1 }))).toBe("conflict");
-        expect(code(await backup(f))).toBe("ok"); // a backup shares the lock
-        expect(locks(f)).toContain(held);
+        expect(code(await f.port.forget({ last: 1 })), why()).toBe("conflict");
+        expect(code(await backup(f)), why()).toBe("ok"); // a backup shares the lock
+        expect(locks(f), why()).toContain(held);
+        expect(ended, why()).toBe("");
       } finally {
         byHand.stdin!.end("data\n");
-        await new Promise((res) => byHand.on("exit", res));
+        if (byHand.exitCode === null && byHand.signalCode === null) await new Promise((res) => byHand.once("exit", res));
       }
     }
   });
