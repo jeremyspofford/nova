@@ -1,21 +1,31 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-13 (restic follow-ups, #51)
+Updated: 2026-12-13 (formatted replies merged; CI temp guard; main red then green)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203), #48 (aa102e9), #50 (2f48d56).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203), #48 (aa102e9), #50 (2f48d56), #53 (355ddf8), #52 (4e9380c), #54 (7d3234d), #57 (aca225c), #40 (05295aa).
 
-## Current milestone: restic follow-ups (issue #51)
+## Current milestone: service port collisions (PR #58, part of #28)
 
-Branch `fix/restic-followups-50`, worktree `.worktrees/fix-restic-50`, PR to main.
+Branch `fix/runtime-process-flake`, worktree `.worktrees/fix-runtime-flake`. The process runtime
+gave a service a released `listen(0)` port; another process could take it in the gap
+(EADDRINUSE, or a stranger answering /info). Ports now come from the runtime's own range
+(default 20000-29999) outside the kernel's ephemeral range. In fresh review.
 
-- 1: after a power cut an empty run record no longer stops the hub: a lock of an earlier boot skips
-  the check, unreadable records older than this boot do not count, the rest say "may still run";
-  records are fsynced.
-- 2: the run record is the port's `BackupEngineRun` (backup.port 1.1.0); round trip tested.
-- 4, 5: `cannotWrite` is asynchronous and asks `locks`. 6: a record is dropped only when every lock
-  was read and its own is gone; a crashed restic (exit 2) keeps it. 7: a renamed restic counts.
-  8: a killed restic, and a repository that lost its keys, are said as such. 9: recovery page
-  words tested; core README names `engine-runs`. 3: documented (removed by hand).
+## Merged 2026-12-13
+
+- #53 (355ddf8): tests leave nothing in /tmp; `infra/ci/temp-guard.ts` runs both CI test steps.
+  #54 (7d3234d): the guard handles interrupts and sweeps dead runs' folders (`nova-tmpguard-*`,
+  liveness by a socket lock). Follow-ups: #56.
+- #52 (4e9380c): restic power-cut fix (#51 closed). Follow-ups: #55.
+- Main went red at 7d3234d: #52 and #54 each had green CI on an older main, never together.
+  #57 (aca225c) fixed the two restic test races (not product bugs). safe-merge.sh now refuses a
+  PR whose head does not contain the current main.
+- #40 (05295aa): formatted replies and Stop, after nine reviews. Follow-ups: #59. The owner's
+  `.worktrees/live` is still at b44589e; updating it needs the owner's hub restart.
+
+## Merged milestone: restic follow-ups (#52 MERGED 4e9380c, issue #51)
+
+(see Merged 2026-12-13)
 
 ## Merged milestone: restic follow-ups (#50 MERGED 2f48d56, issue #49)
 
@@ -82,7 +92,7 @@ the installed app signs every request with a key it can't give out, until remove
   Chromium only; WebKit last ran for `pwa.ts` on #39.
 - Next: owner picks desk variant A or B; review.
 
-## Milestone: formatted replies, and Stop (PR #40, in review)
+## Merged milestone: formatted replies, and Stop (#40 MERGED 05295aa)
 
 Branch `phase1/console-replies`, worktree `.worktrees/p1-12-replies`.
 
