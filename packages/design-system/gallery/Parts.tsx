@@ -3,7 +3,7 @@
 // states. The copy is example copy for the components, about the machines
 // data.ts allows (the Dell and the Beelink); none of it is live state.
 import { useState } from "react";
-import { BackLink, Button, Choices, Facts, Field, Form, Header, Orb, Message, Page, ReplyText, Composer, Section } from "../src/index.ts";
+import { BackLink, Button, Choices, Code, Composer, Facts, Field, Form, Header, Message, Orb, Page, ReplyText, Section } from "../src/index.ts";
 import type { ChoiceOption } from "../src/index.ts";
 
 const seatChoices: ChoiceOption[] = [
@@ -44,7 +44,7 @@ export function PartsScreen({ onBack }: { onBack: () => void }) {
   const [seat, setSeat] = useState("");
   return (
     <>
-      <Header back={<BackLink href="?screen=chat" label="Sessions" onClick={onBack} />} backOnDesktop mark={<Orb />} title="Parts" meta="BackLink, Field, Form, Choices, ReplyText and Facts, with example copy" />
+      <Header back={<BackLink href="?screen=chat" label="Sessions" onClick={onBack} />} backOnDesktop mark={<Orb />} title="Parts" meta="BackLink, Field, Form, Choices, ReplyText, Facts and Code, with example copy" />
       <Page width="reading">
         <Section title="Form, Field and Choices">
           <Form
@@ -70,6 +70,9 @@ export function PartsScreen({ onBack }: { onBack: () => void }) {
             <ReplyText text={reply} />
           </Message>
           <Composer placeholder="Message Claude" hint="Claude on Dell XPS 8960 · Replying" onSend={() => "sent"} onStop={() => {}} />
+        </Section>
+        <Section title="Code">
+          <Code label="Type this on your phone" value="K7QM-4T2X" />
         </Section>
         <Section title="Facts">
           <Facts

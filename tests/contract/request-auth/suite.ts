@@ -112,6 +112,8 @@ export interface CredentialMinter {
 export interface RequestAuthDeclaration {
   accepts: "credentials" | "nothing";
   idpUnreachable: "fails-closed" | "cached-keys" | "no-provider";
+  /** "single-use": a minted credential is good for one request (it is signed); sent again it is denied. Default "reusable". */
+  credential?: "reusable" | "single-use";
   /** Plain words: why accept cases or the unreachable cases do not apply (shown in the skipped test names). */
   reason?: string;
 }
@@ -290,7 +292,15 @@ export function requestAuthContract(name: string, declared: RequestAuthDeclarati
         expect(new Set(a.namespaces)).not.toEqual(new Set(b.namespaces));
       });
 
-      itAccepting(`the same credential again, with the same answer${acceptSuffix}`, async () => {
+      const reusable = declared.credential !== "single-use";
+      (acceptsCredentials && !reusable ? it : it.skip)("a single-use credential once: sent again it is denied", async () => {
+        const h = await setup();
+        const minted = await valid(h, "narrow");
+        expectPrincipal(await authenticate(h.auth, minted.request), minted);
+        expectDenied(await authenticate(h.auth, minted.request), minted.secrets);
+      });
+
+      (acceptsCredentials && reusable ? it : it.skip)(`the same credential again, with the same answer${acceptSuffix}`, async () => {
         const h = await setup();
         const minted = await valid(h, "narrow");
         const first = expectPrincipal(await authenticate(h.auth, minted.request), minted);
@@ -303,7 +313,8 @@ export function requestAuthContract(name: string, declared: RequestAuthDeclarati
         const minted = await valid(h, "narrow");
         const first = expectPrincipal(await authenticate(h.auth, minted.request), minted);
         first.namespaces.push("tampered");
-        expectPrincipal(await authenticate(h.auth, minted.request), minted);
+        const again = reusable ? minted : await valid(h, "narrow");
+        expectPrincipal(await authenticate(h.auth, again.request), again);
       });
     });
 

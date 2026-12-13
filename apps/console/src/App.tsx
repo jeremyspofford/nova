@@ -2,27 +2,32 @@
 // sending and deleting. Everything it shows is rendered by screens.tsx from
 // design-system components.
 
-import { Activity, MessageSquare } from "lucide-react";
-import { AppShell, clearDrafts, clearNotSent, SessionList, StatusText, unsentDrafts } from "@nova/design-system";
+import { Activity, MessageSquare, RefreshCw, Smartphone } from "lucide-react";
+import { AppShell, Button, clearDrafts, clearNotSent, Notice, SessionList, StatusText, unsentDrafts } from "@nova/design-system";
 import type { Destination, SendResult, Status } from "@nova/design-system";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { needAnswer, needAnswerWords } from "./activity.ts";
 import { ActivityView, RunPage } from "./activity-screens.tsx";
-import type { HubClient, HubProblem } from "./api.ts";
+import type { HubClient, HubProblem, PhonesClient } from "./api.ts";
 import { problemOf } from "./api.ts";
-import { cleanToken } from "./auth.ts";
+import type { AppUpdate } from "./app-update.ts";
+import { awayFromHub, cleanToken } from "./auth.ts";
 import type { TokenStore } from "./auth.ts";
 import { ChatSessions } from "./chat-sessions.ts";
-import { ChatView, NewSessionView, SeatView, SessionsView, SignInView } from "./screens.tsx";
+import type { Phone, PhoneState } from "./phone.ts";
+import { AddPhonePage, PhonesPage } from "./phones.tsx";
+import { PairView, PhoneWaitingView } from "./phone-screens.tsx";
+import { ChatView, NewSessionView, NoHubView, SeatView, SessionsView, SignInView } from "./screens.tsx";
 import { busyCause, newSendId, SIGNED_OUT } from "./send.ts";
 import { useActivity } from "./use-activity.ts";
 import { anySeatConnected, IDENTIFIER, NAMESPACE, sessionGroups, withBusy } from "./view.ts";
 import type { Health, Pick, Seat, Session } from "./wire.ts";
 
 /** More destinations arrive with their screens (at most five). `waiting`: runs that need the owner's answer. */
-const destinationsWith = (waiting: number): Destination[] => [
+const destinationsWith = (waiting: number, phones: boolean): Destination[] => [
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "activity", label: "Activity", icon: Activity, ...(waiting > 0 ? { badge: { count: waiting, label: needAnswerWords(waiting) } } : {}) },
+  ...(phones ? [{ id: "phones", label: "Phones", icon: Smartphone }] : []),
 ];
 
 /** How often the session list, seat status and hub health are refreshed. */
@@ -31,8 +36,10 @@ const REFRESH_MS = 10_000;
 const WAITING_MS = 3000;
 /** How soon a question that failed is asked again. */
 const RETRY_MS = 3000;
+/** How long an app that just opened waits for the hub before it says the hub is not answering. */
+const REACH_MS = 5000;
 
-export type Route = { name: "sessions" } | { name: "new" } | { name: "session"; id: string } | { name: "seat"; id: string } | { name: "activity" } | { name: "run"; id: string };
+export type Route = { name: "sessions" } | { name: "new" } | { name: "session"; id: string } | { name: "seat"; id: string } | { name: "activity" } | { name: "run"; id: string } | { name: "phones" } | { name: "add-phone" };
 
 export function parseRoute(hash: string): Route {
   let parts: string[];
@@ -43,6 +50,7 @@ export function parseRoute(hash: string): Route {
   }
   if (parts[0] === "new") return { name: "new" };
   if (parts[0] === "activity") return parts[1] ? { name: "run", id: parts[1] } : { name: "activity" };
+  if (parts[0] === "phones") return { name: parts[1] === "add" ? "add-phone" : "phones" };
   if (parts[0] === "session" && parts[1]) return parts[2] === "seat" ? { name: "seat", id: parts[1] } : { name: "session", id: parts[1] };
   return { name: "sessions" };
 }
@@ -61,6 +69,10 @@ export function routeHash(r: Route): string {
       return "#activity";
     case "run":
       return `#activity/${encodeURIComponent(r.id)}`;
+    case "phones":
+      return "#phones";
+    case "add-phone":
+      return "#phones/add";
   }
 }
 
@@ -318,9 +330,10 @@ function useNewSession(client: HubClient, active: boolean, suggested: string, { 
   };
 }
 
-/** Sign-in: the token the owner pasted, checked with the hub before it is kept. */
-function useSignIn(client: HubClient, tokens: TokenStore) {
-  const [signedIn, setSignedIn] = useState(() => tokens.get() !== null);
+/** Sign-in: the token the owner pasted, checked with the hub before it is kept; or this device is a paired phone. */
+function useSignIn(client: HubClient, tokens: TokenStore, paired: boolean) {
+  const [hasToken, setSignedIn] = useState(() => tokens.get() !== null);
+  const signedIn = hasToken || paired;
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
   const [reason, setReason] = useState<string | undefined>(undefined);
@@ -363,11 +376,38 @@ function useSignIn(client: HubClient, tokens: TokenStore) {
     return () => clearInterval(t);
   }, [client, offline, signedIn]);
 
+  // Opened without a sign-in: whether the hub is there at all, asked until it answers. On a phone it is
+  // asked for as long as nobody is signed in: it is shown what the hub said last, never something older.
+  const [away] = useState(awayFromHub);
+  const looks = useRef({ asked: 0, ended: 0 });
+  const [reach, setReach] = useState<"asking" | "no" | "yes">("asking");
+  const look = useCallback(async () => {
+    const n = ++looks.current.asked;
+    const late = new Promise<false>((r) => setTimeout(() => r(false), REACH_MS));
+    const answered = client.health().then(
+      () => true,
+      (e: unknown) => problemOf(e).kind !== "offline",
+    );
+    const yes = await Promise.race([answered, late]);
+    if (n < looks.current.ended) return;
+    looks.current.ended = n;
+    if (yes) setReach("yes");
+    else setReach((was) => (was === "yes" && !away ? was : "no"));
+  }, [client, away]);
+  const waiting = !signedIn && (away || reach !== "yes");
+  useEffect(() => {
+    if (!waiting) return;
+    void look();
+    const t = setInterval(() => document.visibilityState === "visible" && void look(), RETRY_MS);
+    return () => clearInterval(t);
+  }, [waiting, look]);
+
   /** Forgets the token. `why` is shown on the sign-in screen. */
   const signOut = useCallback(
     (why?: string) => {
       tokens.clear();
       setReason(why);
+      setReach("yes"); // the sign-in screen: the hub was reached
       setSignedIn(false);
     },
     [tokens],
@@ -381,8 +421,11 @@ function useSignIn(client: HubClient, tokens: TokenStore) {
     [tokens, signOut],
   );
 
-  return { signedIn, draft, setDraft: (v: string) => (setDraft(v), setError(undefined)), error, reason, offline, checking, submit, signOut, onProblem };
+  return { signedIn, reach, look, draft, setDraft: (v: string) => (setDraft(v), setError(undefined)), error, reason, offline, checking, submit, signOut, onProblem };
 }
+
+/** Nothing to subscribe to: an app without a service worker is never told of a newer one. */
+const NEVER = () => () => {};
 
 function useRoute(): [Route, (r: Route) => void] {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
@@ -399,9 +442,23 @@ function useRoute(): [Route, (r: Route) => void] {
   return [route, go];
 }
 
-export function App({ client, tokens }: { client: HubClient; tokens: TokenStore }) {
+const NO_PHONE: PhoneState = { is: "none" };
+
+export interface AppProps {
+  client: HubClient;
+  tokens: TokenStore;
+  update?: AppUpdate | undefined;
+  /** This device as the owner's phone: given away from the hub's machine. */
+  phone?: Phone | undefined;
+  /** The owner's phones: given at the hub's machine. */
+  phones?: PhonesClient | undefined;
+}
+
+export function App({ client, tokens, update, phone, phones }: AppProps) {
   const [route, go] = useRoute();
-  const auth = useSignIn(client, tokens);
+  const phoneState = useSyncExternalStore(phone?.subscribe ?? NEVER, () => phone?.get() ?? NO_PHONE);
+  const auth = useSignIn(client, tokens, phoneState.is === "paired");
+  const newer = useSyncExternalStore(update?.subscribe ?? NEVER, () => update?.ready() ?? false);
   const { hub, refresh, add, answered, asked } = useHub(client, auth.signedIn);
   const { onProblem } = auth;
   useEffect(() => {
@@ -438,12 +495,26 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   useEffect(() => {
     if (route.name !== "sessions" || !auth.signedIn) setLeaving(false);
   }, [route.name, auth.signedIn]);
-  const signOut = () => {
+  const forgetAll = () => {
     session.forget();
     activity.store.forget();
     clearDrafts();
+  };
+  const signOut = () => {
+    forgetAll();
+    void phone?.leave();
     auth.signOut();
   };
+  // Removed at the desk: nothing of the owner's stays on the phone.
+  const removed = phoneState.is === "none" && phoneState.why === "removed";
+  useEffect(() => {
+    if (removed) forgetAll();
+  }, [removed]);
+  // The pairing screen stays once it was shown: what is typed on it outlives a hub that goes away.
+  const [pairingShown, setPairingShown] = useState(false);
+  const showPairing = !auth.signedIn && phone !== undefined && phoneState.is !== "loading" && (pairingShown || auth.reach === "yes" || phoneState.is !== "none" || phoneState.why !== undefined);
+  useEffect(() => setPairingShown(showPairing), [showPairing]);
+  const hubAway = auth.reach === "no" ? { onRetry: () => void auth.look() } : null;
 
   const seats = useMemo(() => withBusy(hub.seats, hub.sessions ?? [], session.live), [hub.seats, hub.sessions, session.live]);
   // A Send kept back because its seat was busy: not any more.
@@ -458,10 +529,18 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
   const noSeatConnected = hub.sessions !== null && hub.problem === null && !anySeatConnected(hub.seats);
   const open = (id: string) => go({ name: "session", id });
 
-  const sidebarEmpty = !auth.signedIn ? "Sign in to see sessions" : loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
+  const sidebarEmpty = !auth.signedIn ? (phone ? "Pair this device to see sessions" : "Sign in to see sessions") : loadingList ? "Loading sessions" : hub.problem && hub.sessions === null ? (hub.problem.kind === "signed-out" ? "Not signed in" : "Couldn't load sessions") : "No sessions yet";
 
   let main;
-  if (!auth.signedIn) {
+  if (showPairing && phoneState.is === "waiting") {
+    main = <PhoneWaitingView {...phoneState} hubAway={hubAway} onCancel={phone.cancel} />;
+  } else if (showPairing) {
+    main = <PairView state={phoneState} hubAway={hubAway} onPair={(code, name) => phone.pair(code, name)} />;
+  } else if (!auth.signedIn && auth.draft === "" && (auth.reach === "no" || (auth.reach === "asking" && awayFromHub()))) {
+    main = <NoHubView asking={auth.reach === "asking"} onRetry={() => void auth.look()} />;
+  } else if (!auth.signedIn && awayFromHub()) {
+    main = <NoHubView asking onRetry={() => void auth.look()} />;
+  } else if (!auth.signedIn) {
     main = (
       <SignInView
         token={auth.draft}
@@ -473,6 +552,10 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onSubmit={() => void auth.submit()}
       />
     );
+  } else if (phones && route.name === "phones") {
+    main = <PhonesPage client={phones} onAdd={() => go({ name: "add-phone" })} onProblem={onProblem} />;
+  } else if (phones && route.name === "add-phone") {
+    main = <AddPhonePage client={phones} onBack={() => go({ name: "phones" })} onProblem={onProblem} />;
   } else if (onActivity) {
     const common = {
       state: activity.state,
@@ -567,8 +650,8 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
         onOpen={open}
         onNew={() => go({ name: "new" })}
         onRetry={() => void refresh()}
-        onSignOut={() => (session.unsent() || unsentDrafts().length > 0 ? setLeaving(true) : signOut())}
-        signOutAsk={leaving ? { onSignOut: signOut, onStay: () => setLeaving(false) } : null}
+        onSignOut={() => (phone || session.unsent() || unsentDrafts().length > 0 ? setLeaving(true) : signOut())}
+        signOutAsk={leaving ? { onSignOut: signOut, onStay: () => setLeaving(false), phone: phone !== undefined } : null}
         unreadable={hub.unreadable}
         noSeatConnected={noSeatConnected}
       />
@@ -577,10 +660,17 @@ export function App({ client, tokens }: { client: HubClient; tokens: TokenStore 
 
   return (
     <AppShell
-      destinations={destinationsWith(waitingForOwner)}
-      active={onActivity ? "activity" : "chat"}
-      onNavigate={(id) => go({ name: id === "activity" ? "activity" : "sessions" })}
+      destinations={destinationsWith(waitingForOwner, phones !== undefined && auth.signedIn)}
+      active={onActivity ? "activity" : phones && (route.name === "phones" || route.name === "add-phone") ? "phones" : "chat"}
+      onNavigate={(id) => go({ name: id === "activity" || id === "phones" ? id : "sessions" })}
       sidebar={<SessionList groups={groups} selectedId={openId ?? undefined} empty={sidebarEmpty} onOpen={open} fit={{ allHref: "#sessions", onAll: () => go({ name: "sessions" }) }} />}
+      notice={
+        newer ? (
+          <Notice icon={RefreshCw} action={<Button onClick={() => location.reload()}>Reload</Button>}>
+            A newer Nova is ready.
+          </Notice>
+        ) : null
+      }
       footer={
         <StatusText dot status={footer.status}>
           {footer.words}

@@ -37,6 +37,7 @@ import {
   deviceSignatureMessage,
   hubClaimMessage,
   hubAnswerMessage,
+  pairingNumber,
   peerProbeMessage,
   type DeviceAuthResult,
   type DeviceRegistryPort,
@@ -594,6 +595,127 @@ export function deviceRegistryContract(name: string, make: () => Promise<DeviceR
       expect(eventsOf("device.unpaired").map((e) => e.payload)).toEqual([{ deviceId: idB, by: "owner" }]);
       expect((await h.registry.unpair(idB, "owner")).ok).toBe(false);
       expect((await h.registry.getDevice(idB)).ok).toBe(false);
+    });
+
+    describe("a phone", () => {
+      const startPhone = async () => {
+        if (!h.registry.createPhonePairing) throw new Error("this registry pairs no phones");
+        const r = await h.registry.createPhonePairing();
+        if (!r.ok) throw r.error;
+        codes.push(r.value.code);
+        return r.value;
+      };
+      const claimAs = (kind: "phone" | "machine" | undefined, code: string, device: TestDevice, name = "iPhone") =>
+        h.registry.claimPairing({ code, publicKey: device.publicKey, name, platform: { os: "ios", arch: "unknown" }, nonce: b64(16), ...(kind ? { kind } : {}) });
+      const pairPhone = async (device: TestDevice) => {
+        const p = await startPhone();
+        const c = await claimAs("phone", p.code, device);
+        if (!c.ok) throw c.error;
+        const d = await h.registry.confirmPairing(p.pairing.pairingId, device.fingerprint);
+        if (!d.ok) throw d.error;
+        return d.value;
+      };
+
+      it("is a phone because the owner started its pairing as one, in every state and after a restart", async () => {
+        await start();
+        const p = await startPhone();
+        expect(p.pairing.kind).toBe("phone");
+        const dev = newTestDevice();
+        expect((await claimAs("phone", p.code, dev)).ok).toBe(true);
+        const claimed = await h.registry.getPairing(p.pairing.pairingId);
+        expect(claimed.ok && claimed.value).toMatchObject({ state: "claimed", kind: "phone" });
+        const d = await h.registry.confirmPairing(p.pairing.pairingId, dev.fingerprint);
+        expect(d.ok && d.value.kind).toBe("phone");
+        await h.restart();
+        const listed = await h.registry.listDevices();
+        expect(listed.ok && listed.value.map((x) => x.kind)).toEqual(["phone"]);
+      });
+
+      it("a code works only for the kind it was made for; the other kind is a wrong code", async () => {
+        await start();
+        const phone = await startPhone();
+        const machine = await newPairing();
+        for (const r of [await claimAs(undefined, phone.code, newTestDevice()), await claimAs("machine", phone.code, newTestDevice()), await claimAs("phone", machine.code, newTestDevice())]) {
+          expect(r.ok || r.error.code).toBe("permission-denied");
+        }
+        const viaMachine = await claimAs(undefined, machine.code, newTestDevice());
+        expect(viaMachine.ok).toBe(true);
+        expect((await claimAs("phone", phone.code, newTestDevice())).ok).toBe(true);
+        const got = await h.registry.getPairing(machine.pairing.pairingId);
+        expect(got.ok && got.value.kind).toBe(undefined);
+      });
+
+      it("wrong phone codes cancel nothing, and are logged in aggregate; wrong machine codes leave a phone's pairing alone", async () => {
+        await start();
+        const phone = await startPhone();
+        const machine = await newPairing();
+        const before = h.logs().length;
+        for (let i = 0; i < 50; i++) expect((await claimAs("phone", `${String(i).padStart(4, "0")}-ZZZZ`, newTestDevice())).ok).toBe(false);
+        expect(h.logs().length - before).toBe(1);
+        const m = await h.registry.getPairing(machine.pairing.pairingId);
+        expect(m.ok && m.value.state).toBe("open");
+        for (let i = 0; i < MAX_FAILED_CLAIMS; i++) await claimAs(undefined, `${String(i).padStart(4, "0")}-ZZZZ`, newTestDevice());
+        expect((await claimAs("phone", phone.code, newTestDevice())).ok).toBe(true);
+      });
+
+      it("one pairing at a time: starting another ends the one before, claimed or not", async () => {
+        await start();
+        const machine = await newPairing();
+        const one = await startPhone();
+        const two = await startPhone();
+        expect((await claimAs("phone", one.code, newTestDevice())).ok).toBe(false);
+        const dev = newTestDevice();
+        expect((await claimAs("phone", two.code, dev)).ok).toBe(true);
+        await startPhone();
+        const r = await h.registry.confirmPairing(two.pairing.pairingId, dev.fingerprint);
+        expect(r.ok || r.error.code).toBe("conflict");
+        const m = await h.registry.getPairing(machine.pairing.pairingId);
+        expect(m.ok && m.value.state).toBe("open");
+      });
+
+      it("is not a machine: no heartbeat, nobody's peer; its last signed request is when it was last seen", async () => {
+        await start();
+        const dev = newTestDevice();
+        const phone = await pairPhone(dev);
+        expect(phone.lastSeenAt).toBeUndefined();
+        const req = () => signedRequest(dev, `device:${phone.deviceId}`, "GET", "/api/sessions", undefined, { ts: h.now() });
+        expect((await auth(req())).ok).toBe(true);
+        const seen = new Date(h.now()).toISOString();
+        const r = await h.registry.heartbeat(phone.deviceId, report());
+        expect(r.ok || r.error.code).toBe("permission-denied");
+        const machine = newTestDevice();
+        const id = await pair(machine);
+        const beatAnswer = await beat(machine, id, report({ reachablePeers: [phone.deviceId] }));
+        expect(beatAnswer.ok && beatAnswer.value.peers).toEqual([]);
+        await h.restart();
+        const got = await h.registry.getDevice(phone.deviceId);
+        expect(got.ok && got.value.lastSeenAt).toBe(seen);
+      });
+
+      it("stays paired across a restart, refuses a replay, and is refused once removed", async () => {
+        await start();
+        const dev = newTestDevice();
+        const phone = await pairPhone(dev);
+        const req = () => signedRequest(dev, `device:${phone.deviceId}`, "GET", "/api/sessions", undefined, { ts: h.now() });
+        // Its clock ahead of the hub's: the time alone would let this one through again after the restart.
+        const captured = signedRequest(dev, `device:${phone.deviceId}`, "GET", "/api/sessions", undefined, { ts: h.now() + 30_000 });
+        expect((await auth(captured)).ok).toBe(true);
+        h.tick(1);
+        await h.restart();
+        expect((await auth(captured)).ok).toBe(false);
+        h.tick(40_000);
+        expect((await auth(req())).ok).toBe(true);
+        await h.registry.unpair(phone.deviceId, "owner");
+        const after = await auth(req());
+        expect(!after.ok && after.refusal.reason).toBe("unknown-device");
+        await h.restart();
+        expect((await auth(req())).ok).toBe(false);
+      });
+
+      it("the number both screens show", () => {
+        expect(pairingNumber("0000-0000-0007-aaaa-aaaa-aaaa-aaaa-aaaa")).toBe("000 007");
+        expect(pairingNumber("ffff-ffff-ffff-0000-0000-0000-0000-0000")).toBe("710 655");
+      });
     });
 
     it("events carry ids and statuses only", async () => {

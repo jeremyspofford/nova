@@ -1,10 +1,25 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-06 (formatted replies, Stop)
+Updated: 2026-12-13 (phone pairing)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4).
 
-## Current milestone: formatted replies, and Stop
+## Current milestone: pairing the owner's phone (owner decision 2026-12-06)
+
+Branch `phase1/phone-pairing`, worktree `.worktrees/p1-15-phone-pairing`, PR #42 against main.
+The owner chose "Pair my phone" (spec 13, Amendments): a code confirmed at the hub's machine, then
+the installed app signs every request with a key it can't give out, until removed at the desk.
+
+- Done: contracts (device kind, phone pairing, `pairingNumber`, signed-request refusal; additive),
+  hub (`PairedPhoneAuth`, desk-only pairing and removal, removal cuts open streams, dev token needs
+  this machine's Host, bad request targets 400), console (pairing screen and states, desk
+  **Phones** page, variant A built; variant B static screenshots `phones-variant-b-*`), tests
+  (contract, hub e2e with attacks, console DOM, `tests/browser/phone.ts`).
+- Not tried: a real iPhone, a real tailnet. This run had no Docker, so `phone.ts` ran in local
+  Chromium only; WebKit last ran for `pwa.ts` on #39.
+- Next: owner picks desk variant A or B; review.
+
+## Milestone: formatted replies, and Stop (PR #40, in review)
 
 Branch `phase1/console-replies`, worktree `.worktrees/p1-12-replies`.
 
@@ -15,9 +30,27 @@ Branch `phase1/console-replies`, worktree `.worktrees/p1-12-replies`.
   reply was stopped is in the hub's memory: after a hub restart it reads "no reply".
 - `apps/console/scripts/check-gates.js`: gates 12 (hostile and wide replies) and 13 (Stop).
 
+Review of 599ea60 fixed: the site beside a link is drawn left to right and a reply's direction
+controls are dropped (B1); screen readers hear blocks and cells apart (N1); the spoken line is never
+copied (N2); a web address is a link once whole (N7). Typing while one long block streams (N3):
+key delay <= 40 ms here (main: up to 2.2 s at 4x CPU slowdown). Follow-up (N4-N6): formatting
+off past 8,000 characters in one paragraph, 25+ spaced dashes make the reply plain, link titles
+and code-fence info dropped.
+
 Next: review, merge.
 
-## Merged milestone: the LLM gateway (issue #14, #35 MERGED c2c59d7)
+## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)
+
+Branch `phase1/pwa`, worktree `.worktrees/p1-14-pwa`. The hub serves the built console;
+it installs as an app (manifest, icons, service worker, phone layout). Details:
+`apps/console/README.md`, "Served by the hub, and installed"; `tests/browser/pwa.ts`.
+
+- The phone's sign-in: decided by the owner 2026-12-06 and built in `phase1/phone-pairing` (above).
+- Not tried: a real iPhone, a real tailnet.
+- Review 1 of #39: with the keyboard up, pressing Send moved it from under the finger (`phone.ts`: only the
+  visible window moves the shell, never the focus); landscape with the keyboard; a way to remove the worker.
+
+## Merged milestone: the LLM gateway (#35 MERGED c2c59d7, issue #14)
 
 Branch `phase1/llm-gateway`, worktree `.worktrees/p1-11-gateway`. A local model's reply streams
 into the console and is stored. Moved from Codex to Track A by the owner on 2026-12-06.
@@ -29,7 +62,6 @@ into the console and is stored. Moved from Codex to Track A by the owner on 2026
 - Core: a reply cut at the length limit is stored with `cutShort`, and the console says so.
 - Dev config: the local seat is now `local-gemma` (`gemma4:latest`, installed here).
 
-Next: the interim PWA (Phase 1 item 3a).
 
 ## Track reassignment (owner, 2026-12-06): for both builder sessions
 
@@ -40,7 +72,7 @@ then restic. Normal merge gate. Each PR gets a `cross-tool` issue; Codex's part 
 to audit it after merge. All other Track B work stays with Codex. Plan:
 `docs/spec/15-development-plan-and-builder-prompts.md`, "Track reassignments".
 
-Next for Track A: LLM gateway (in review), then the PWA (item 3a) and restic; Activity view (#30) in review.
+Next for Track A: the phone sign-in once the owner rules, and restic.
 
 ## Recovery page (#27 MERGED 8fdbbaa)
 

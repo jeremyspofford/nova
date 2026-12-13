@@ -15,10 +15,12 @@ export interface FieldProps {
   disabled?: boolean;
   /** "password" hides what is typed: a sign-in token, never shown on screen. */
   type?: "text" | "password";
+  /** A code copied from another screen: a phone's keyboard starts in capitals. The value's case is left alone. */
+  capitals?: boolean;
 }
 
 /** One labelled text field. The label is always visible; the error says how to fix it. */
-export function Field({ label, name, value, onChange, hint, error, placeholder, autoFocus, disabled, type = "text" }: FieldProps) {
+export function Field({ label, name, value, onChange, hint, error, placeholder, autoFocus, disabled, type = "text", capitals = false }: FieldProps) {
   const id = `nova-field-${name}`;
   const note = error ?? hint;
   return (
@@ -36,7 +38,8 @@ export function Field({ label, name, value, onChange, hint, error, placeholder, 
         autoFocus={autoFocus}
         disabled={disabled}
         autoComplete="off"
-        autoCapitalize="none"
+        autoCapitalize={capitals ? "characters" : "none"}
+        autoCorrect="off"
         spellCheck={false}
         aria-invalid={error ? true : undefined}
         aria-describedby={note ? `${id}-note` : undefined}

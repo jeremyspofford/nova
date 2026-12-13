@@ -184,3 +184,20 @@ export interface RunView {
 }
 
 export type RunAction = "pause" | "resume" | "stop";
+
+/** A device paired with the hub (contracts/schemas/device.schema.json), as far as the phones page reads it. */
+export interface Device {
+  deviceId: string;
+  kind?: "machine" | "phone";
+  name: string;
+  pairedAt: string;
+  lastSeenAt?: string;
+}
+
+/** A pairing (contracts/schemas/pairing.schema.json). `claim` from the moment a device gave the code. */
+export interface Pairing {
+  pairingId: string;
+  state: "open" | "claimed" | "confirmed" | "cancelled" | "expired";
+  expiresAt: string;
+  claim?: { name: string; fingerprint: string };
+}

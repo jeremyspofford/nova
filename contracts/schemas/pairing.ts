@@ -2,7 +2,7 @@
 // change the schema, then run `npm run contracts:gen` and `npm run contracts:api`.
 
 import type { Identifier, Timestamp } from "./common.ts";
-import type { DeviceName, DevicePublicKey, KeyFingerprint, Platform } from "./device.ts";
+import type { DeviceKind, DeviceName, DevicePublicKey, KeyFingerprint, Platform } from "./device.ts";
 
 /** What the claiming machine said about itself. The fingerprint is what the owner compares with the one novad prints. */
 export interface PairingClaim {
@@ -17,6 +17,8 @@ export type Pairing = {
   pairingId: Identifier;
   /** open: waiting for a machine to claim the code. claimed: a machine claimed it; waiting for the owner to compare fingerprints and confirm. confirmed: the machine is paired (deviceId). cancelled: the owner cancelled it, or too many wrong codes were tried. expired: not confirmed in time. */
   state: "open";
+  /** What the owner is pairing; left out, a machine. Only a claim that says the same kind is accepted. */
+  kind?: DeviceKind;
   createdAt: Timestamp;
   /** After this the code is refused and an unconfirmed claim lapses. */
   expiresAt: Timestamp;
@@ -26,6 +28,8 @@ export type Pairing = {
   pairingId: Identifier;
   /** open: waiting for a machine to claim the code. claimed: a machine claimed it; waiting for the owner to compare fingerprints and confirm. confirmed: the machine is paired (deviceId). cancelled: the owner cancelled it, or too many wrong codes were tried. expired: not confirmed in time. */
   state: "claimed";
+  /** What the owner is pairing; left out, a machine. Only a claim that says the same kind is accepted. */
+  kind?: DeviceKind;
   createdAt: Timestamp;
   /** After this the code is refused and an unconfirmed claim lapses. */
   expiresAt: Timestamp;
@@ -35,6 +39,8 @@ export type Pairing = {
   pairingId: Identifier;
   /** open: waiting for a machine to claim the code. claimed: a machine claimed it; waiting for the owner to compare fingerprints and confirm. confirmed: the machine is paired (deviceId). cancelled: the owner cancelled it, or too many wrong codes were tried. expired: not confirmed in time. */
   state: "confirmed";
+  /** What the owner is pairing; left out, a machine. Only a claim that says the same kind is accepted. */
+  kind?: DeviceKind;
   createdAt: Timestamp;
   /** After this the code is refused and an unconfirmed claim lapses. */
   expiresAt: Timestamp;
@@ -45,6 +51,8 @@ export type Pairing = {
   pairingId: Identifier;
   /** open: waiting for a machine to claim the code. claimed: a machine claimed it; waiting for the owner to compare fingerprints and confirm. confirmed: the machine is paired (deviceId). cancelled: the owner cancelled it, or too many wrong codes were tried. expired: not confirmed in time. */
   state: "cancelled" | "expired";
+  /** What the owner is pairing; left out, a machine. Only a claim that says the same kind is accepted. */
+  kind?: DeviceKind;
   createdAt: Timestamp;
   /** After this the code is refused and an unconfirmed claim lapses. */
   expiresAt: Timestamp;
@@ -67,6 +75,8 @@ export interface PairingClaimRequest {
   publicKey: DevicePublicKey;
   name: DeviceName;
   platform: Platform;
+  /** What is claiming; left out, a machine (novad). It must be the kind the owner started the pairing for. */
+  kind?: DeviceKind;
   /** 16 random bytes, base64url: the hub signs it back so novad knows which hub answered. */
   nonce: string;
 }
@@ -120,6 +130,10 @@ export const pairingSchema = {
         "cancelled",
         "expired"
       ]
+    },
+    "kind": {
+      "description": "What the owner is pairing; left out, a machine. Only a claim that says the same kind is accepted.",
+      "$ref": "device.schema.json#/$defs/DeviceKind"
     },
     "createdAt": {
       "$ref": "common.schema.json#/$defs/Timestamp"
@@ -261,6 +275,10 @@ export const pairingSchema = {
         },
         "platform": {
           "$ref": "device.schema.json#/$defs/Platform"
+        },
+        "kind": {
+          "description": "What is claiming; left out, a machine (novad). It must be the kind the owner started the pairing for.",
+          "$ref": "device.schema.json#/$defs/DeviceKind"
         },
         "nonce": {
           "description": "16 random bytes, base64url: the hub signs it back so novad knows which hub answered.",

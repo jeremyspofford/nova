@@ -12,6 +12,8 @@
 //   request auth     -> DenyAllRequestAuth, or DevTokenRequestAuth with --dev-auth
 //                       (a random token per start, in <dataDir>/dev-auth-token, 0600)
 //                       (Authentik, #27, will be wired here behind the same port)
+//                       behind PairedPhoneAuth: a paired phone's signed requests are the owner's,
+//                       with or without --dev-auth, in the namespaces devAuthNamespaces names
 //   agent runtime    -> core/agents (AgentRuntime), data in <dataDir>/agents, with the
 //                       workers and workspace provider given to buildHub (none yet in
 //                       production: LLM seat workers and a worktree provider arrive as
@@ -53,13 +55,14 @@ import type { AgentWorker } from "@nova/contracts/ports/agent-worker.port";
 import type { RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { WorkspaceProviderPort } from "@nova/contracts/ports/workspace-provider.port";
 import { ServiceManager } from "@nova/service-manager/service-manager";
-import { DenyAllRequestAuth, DevTokenRequestAuth, isLoopback } from "../auth.ts";
+import { DenyAllRequestAuth, DevTokenRequestAuth, isLoopback, PairedPhoneAuth } from "../auth.ts";
 import { InProcessEventBus } from "../event-bus.ts";
 import { FileDeviceRegistry } from "../../devices/registry.ts";
 import { deviceValidators } from "@nova/shared/device-validator";
 import { validateEvent } from "@nova/shared/event-validator";
 import { validateRun } from "@nova/shared/run-validator";
 import { AgentRuntime } from "../../agents/runtime.ts";
+import { readConsole } from "../console-files.ts";
 import { createHubServer } from "../server.ts";
 import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
@@ -185,7 +188,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
   }
 
   const authLog = (l: string) => log(`hub: auth: ${l}`);
-  let auth: RequestAuthPort = new DenyAllRequestAuth({ log: authLog });
+  let signIn: RequestAuthPort = new DenyAllRequestAuth({ log: authLog });
   let devToken: string | undefined;
   const tokenFile = join(config.dataDir, DEV_TOKEN_FILE);
   if (options.devAuth) {
@@ -197,7 +200,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     mkdirSync(config.dataDir, { recursive: true });
     writeFileSync(tokenFile, `${devToken}\n`, { mode: 0o600 });
     chmodSync(tokenFile, 0o600); // the mode above applies only when the file is new
-    auth = new DevTokenRequestAuth({ grants: [{ token: devToken, id: "dev-owner", namespaces: config.devAuthNamespaces }], log: authLog });
+    signIn = new DevTokenRequestAuth({ grants: [{ token: devToken, id: "dev-owner", namespaces: config.devAuthNamespaces }], log: authLog });
     log(`hub: DEV SIGN-IN IS ON: requests from this machine carrying the dev token are the owner (token file: ${tokenFile}). Never use this outside development.`);
     options.onDevToken?.(devToken, tokenFile);
   }
@@ -247,6 +250,7 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     ...config.devices,
     log: (l) => log(`devices: ${l}`),
   });
+  const auth = new PairedPhoneAuth({ devices, namespaces: () => config.devAuthNamespaces, otherwise: signIn });
   backup?.hubKey(hubKeyIn(join(config.dataDir, "devices")), beganEmpty);
 
   // Every health change goes to the hub log as well (ids and statuses only).
@@ -276,7 +280,8 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     seats: config.seats.seats.filter((s) => s.kind === "subscription").map((s) => ({ id: s.id, agent: s.agent, machine: s.machine })),
     deviceName: async (id) => {
       const r = await devices.getDevice(id);
-      return r.ok ? r.value.name : undefined;
+      // A phone drives no seat, whatever it is named.
+      return r.ok && r.value.kind !== "phone" ? r.value.name : undefined;
     },
     validate: seatDriveValidators,
     ...config.seatDriving,
@@ -322,7 +327,11 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
   const connected = seats.list().filter((s) => seats.isConnected(s.id)).length;
   log(`hub: chat at ${config.chat.root}; ${seats.list().length} seat(s), default ${seats.defaultSeatId ?? "none"}, ${connected} connected to a model provider`);
 
+  const consoleFiles = config.console ? readConsole(config.console.dir) : undefined;
+  if (config.console && !consoleFiles) log(`hub: the console is not built, so it is not served (npm run build -w @nova/console, then start the hub again)`);
+
   const server = createHubServer({
+    ...(consoleFiles ? { console: consoleFiles } : {}),
     services: manager,
     auth,
     bus,

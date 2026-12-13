@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import { CSP, devCsp } from "./csp.ts";
+import { installable } from "./pwa.ts";
 
 // The console in development. React's automatic JSX runtime via Vite's
 // built-in Oxc transform (as the design system gallery does; no React plugin).
@@ -21,6 +22,7 @@ const hub = process.env["NOVA_HUB"] ?? "http://127.0.0.1:7300";
 export default defineConfig({
   root: new URL(".", import.meta.url).pathname,
   plugins: [
+    installable(),
     {
       // index.html carries the production CSP (csp.ts); the dev server adds inline styles for CSS hot reload.
       name: "nova-dev-csp",
