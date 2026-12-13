@@ -71,6 +71,9 @@ const ONLY_MARKS = /^[\s>*+\-=_#~`|:.)\d]*$/;
 /** What a line of a quote or list starts with. */
 const LINE_START = /^[\s>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*/;
 
+/** How far past a "[" to look for its "]": no link's words are longer. */
+const WORDS_MAX = 500;
+
 /**
  * A reply still being written, as it can be shown now: without what could
  * still become something else (half a link, a table without its second line),
@@ -143,10 +146,16 @@ function openMarks(s: string): { end: number; close: string } {
       const from = s[i - 1] === "!" ? i - 1 : i;
       let depth = 0;
       let j = i;
-      for (; j < s.length; j++) {
+      // A link's words are not this long: looking no further keeps many "[" from costing a pass each over all of it.
+      const end = Math.min(s.length, i + WORDS_MAX);
+      for (; j < end; j++) {
         if (s[j] === "\\") j++;
         else if (s[j] === "[") depth++;
         else if (s[j] === "]" && --depth === 0) break;
+      }
+      if (j >= end && end < s.length) {
+        i++;
+        continue;
       }
       if (j >= s.length - 1) {
         // No "]" yet, or nothing after it. A bracket this long is no link.
@@ -226,11 +235,16 @@ export function destination(written: string): Destination | null {
   }
 }
 
-/** Whether a link's own words already say where it goes. Letters that only look like others ("а" for "a") never do. */
-export function saysWhere(words: string, to: Destination): boolean {
-  const w = words.trim();
-  if (!/^[\x21-\x7e]+$/.test(w)) return false;
-  return (destination(w) ?? destination(`https://${w}`))?.href === to.href || destination(`http://${w}`)?.href === to.href;
+/**
+ * Whether a link's own words, as drawn, already say where it goes, so that "(site)" need not follow
+ * them. Only when in no doubt: visible ASCII only (nothing invisible, no letters that only look like
+ * others), no "\\", "%" or "@" anywhere, and the site written in them, lower-cased, is exactly the
+ * one the link opens, port and trailing dot included.
+ */
+export function saysWhere(drawn: string, to: Destination): boolean {
+  if (!/^[\x21-\x7e]{1,2000}$/.test(drawn) || /[\\%@]/.test(drawn)) return false;
+  const site = /^(?:https?:\/\/)?([^/?#]*)/i.exec(drawn)![1]!.toLowerCase();
+  return site !== "" && site === to.host;
 }
 
 /** The web addresses written out in plain text. */

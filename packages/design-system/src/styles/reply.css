@@ -28,7 +28,7 @@
 .nova-reply blockquote { padding-left: var(--nova-space-3); border-left: 2px solid var(--nova-color-border-strong); color: var(--nova-color-text-muted); }
 .nova-reply hr { border: 0; border-top: 1px solid var(--nova-color-border); margin: var(--nova-space-5) 0; }
 
-.nova-reply-link { color: inherit; text-decoration: underline; text-decoration-color: var(--nova-color-border-strong); text-underline-offset: 3px; }
+.nova-reply-link { white-space: normal; color: inherit; text-decoration: underline; text-decoration-color: var(--nova-color-border-strong); text-underline-offset: 3px; }
 .nova-reply-link:hover { text-decoration-color: currentcolor; }
 .nova-reply-host { color: var(--nova-color-text-muted); }
 

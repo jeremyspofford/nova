@@ -255,7 +255,10 @@ class Draw {
         add(<code key={key}>{this.#grows ? <Grow text={code} /> : code}</code>);
       } else if ((c.name === "Link" || c.name === "Image") && c.getChild("URL")) {
         const marks = c.getChildren("LinkMark");
-        const [a, b] = [marks[0]!.to, marks[1]!.from];
+        let [a, b] = [marks[0]!.to, marks[1]!.from];
+        // Spaces around a link's words are not part of it.
+        while (a < b && /\s/.test(this.#src[a]!)) a++;
+        while (b > a && /\s/.test(this.#src[b - 1]!)) b--;
         let url = this.#of(c.getChild("URL")!);
         if (url.startsWith("<")) url = url.slice(1, -1);
         url = url.replace(/\\([!-/:-@[-`{-~])/g, "$1").replaceAll("&amp;", "&");
@@ -272,7 +275,11 @@ class Draw {
               ({url})
             </bdi>,
           );
-        } else add(<Link key={key} to={url} words={c.name === "Image" ? "" : words}>{label}</Link>);
+        } else {
+          // Words that say where the link goes are only the words drawn: not if anything in them is drawn otherwise than written.
+          const drawn = c.name === "Link" && !/[\\&*_`<>[\]!~]/.test(words) ? words.replace(/\s+/g, " ") : "";
+          add(<Link key={key} to={url} words={drawn}>{label}</Link>);
+        }
       } else if (c.name === "Link" || c.name === "Image") {
         // Brackets that are no link.
         if (depth < 20 && c.name === "Link" && c.firstChild && c.lastChild) {
@@ -304,7 +311,7 @@ function linked(text: string): (string | { url: string })[] {
   return out;
 }
 
-/** A link out. `words`: its own, when they are not the address. */
+/** A link out. `words`: its own words exactly as drawn ("" for none that say where), when they are not the address. */
 function Link({ to, words = to, children }: { to: string; words?: string; children: ReactNode }) {
   const where = destination(to);
   if (!where) return children;

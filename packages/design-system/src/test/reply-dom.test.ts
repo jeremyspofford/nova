@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Message, ReplyText } from "../index.ts";
+import { settleEnd } from "../reply/parse.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -147,6 +148,47 @@ describe("hostile text", () => {
     expect(await one("[bank.com‮](https://evil.test)")).toContain("(evil.test)");
   });
 
+  it("a link's words say where it goes only when the site drawn in them is exactly the one it opens", async () => {
+    const drawn = async (t: string) => {
+      await act(async () => root.render(null));
+      const el = await show(t);
+      return [el.textContent, el.querySelector("a")!.getAttribute("href")];
+    };
+    // What is drawn, not what is written: escapes, entities, emphasis and code are taken out before it is read.
+    expect(await drawn("[evil.test\\@bank.com](https://evil.test/@bank.com)")).toEqual(["evil.test@bank.com (evil.test)", "https://evil.test/@bank.com"]);
+    expect(await drawn("[bank\\.com](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
+    expect(await drawn("[bank&#46;com](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
+    expect(await drawn("[bank`.com`](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
+    expect(await drawn("[ban**k.com**](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
+    // Browsers read the address again: "%2e" is a dot.
+    expect(await drawn("See https://bank.com%2eevil.test/login")).toEqual(["See https://bank.com%2eevil.test/login (bank.com.evil.test)", "https://bank.com.evil.test/login"]);
+    expect(await drawn("[bank.com%2eevil.test](https://bank.com%2eevil.test)")).toEqual(["bank.com%2eevil.test (bank.com.evil.test)", "https://bank.com.evil.test/"]);
+    // The whole site, nothing less and nothing more.
+    for (const [t, host] of [
+      ["[bank.com](https://bank.com.evil.test)", "bank.com.evil.test"],
+      ["[bank.com](https://evil-bank.com)", "evil-bank.com"],
+      ["[bank.com.](https://bank.com)", "bank.com"],
+      ["[bank.com](https://bank.com.)", "bank.com."],
+      ["[bank.com:443](https://bank.com)", "bank.com"],
+      ["[bank.com](https://bank.com:8443)", "bank.com:8443"],
+      ["[b\u200bank.com](https://bank.com)", "bank.com"],
+      ["[bаnk.com](https://xn--bnk-6cd.com)", "xn--bnk-6cd.com"],
+      ["[bänk.com](https://bänk.com)", "xn--bnk-qla.com"],
+      ["[evil.test/@bank.com](https://evil.test/@bank.com)", "evil.test"],
+      ["[ bank.com ](https://evil.test)", "evil.test"],
+    ]) expect((await drawn(t!))[0], t).toMatch(new RegExp(` \\(${host!.replaceAll(".", "\\.")}\\)$`));
+    // And when they say it, nothing is added: upper case, a scheme, a path, a port that is there.
+    for (const t of ["[Bank.COM](https://bank.com/login)", "[HTTPS://bank.com/a](https://bank.com/b)", "[bank.com:8443](https://bank.com:8443)", "[xn--bnk-6cd.com](https://bаnk.com)", "See https://Bank.com/login now"]) {
+      expect((await drawn(t))[0], t).not.toMatch(/\)$|\) now$/);
+    }
+  });
+
+  it("spaces around a link's words are not part of it, and spaces in them are one", async () => {
+    const el = await show("Go [   the    manual   ](https://docs.test/x) now");
+    expect(el.querySelector("a")!.textContent).toBe("the    manual");
+    expect(el.textContent).toBe("Go the    manual (docs.test) now");
+  });
+
   const big = 100_000;
   const slow: Record<string, string> = {
     quotes: ">".repeat(big), "spaced quotes": "> ".repeat(big / 2) + "a", lists: "- ".repeat(big / 2) + "a", numbers: "1. ".repeat(big / 3) + "a",
@@ -157,6 +199,17 @@ describe("hostile text", () => {
     bars: "|a".repeat(big / 2), table: `|a|b|\n|-|-|\n${"|x|y|\n".repeat(big / 6)}`, "wide delimiter": `|a\n${"|-".repeat(big / 2)} x`, spaces: `a${" ".repeat(big)}b`, lines: "\n ".repeat(big / 2),
     entities: "&".repeat(big), escapes: "\\".repeat(big), hosts: "http".repeat(big / 4),
   };
+  it("many \"[\" while a reply is written cost one short look each, not a pass over all that follows", () => {
+    // Before: 25-60 ms a time here for 8,000 characters (about 400 ms a redraw in this DOM); now under 10.
+    for (const text of ["![".repeat(3999), "[".repeat(7999), "[a".repeat(3999)]) {
+      const t = performance.now();
+      for (let k = 0; k < 10; k++) settleEnd(text);
+      expect(performance.now() - t, text.slice(0, 4)).toBeLessThan(300);
+    }
+    expect(settleEnd(`Read [${"a".repeat(200)}`)).toBe("Read");
+    expect(settleEnd(`Read [${"a".repeat(600)}`)).toBe(`Read [${"a".repeat(600)}`);
+  });
+
   for (const [name, text] of Object.entries(slow)) {
     it(`text made to be slow or to overflow: ${name}`, async () => {
       for (const streaming of [true, false]) {

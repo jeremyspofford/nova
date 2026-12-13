@@ -537,4 +537,12 @@ describe("Stop", () => {
     render({ onSend: () => "sent" });
     expect([stopButton(), field().value]).toEqual([null, "a draft"]);
   });
+
+  it("when it goes away with keyboard focus on it, the focus goes to the field, not to the page", async () => {
+    render({ onSend: () => "sent", onStop: () => {} });
+    act(() => stopButton()!.focus());
+    expect([document.activeElement === stopButton(), stopButton()!.matches(":focus-visible")]).toEqual([true, true]);
+    render({ onSend: () => "sent" });
+    expect([stopButton(), document.activeElement === field()]).toEqual([null, true]);
+  });
 });

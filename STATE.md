@@ -37,6 +37,10 @@ key delay <= 40 ms here (main: up to 2.2 s at 4x CPU slowdown). Follow-up (N4-N6
 off past 8,000 characters in one paragraph, 25+ spaced dashes make the reply plain, link titles
 and code-fence info dropped.
 
+Review of 339a140 fixed: a link's words say where it goes only if the site drawn in them is
+exactly the one it opens (B1); a paired machine stops only replies to its own messages; spaces
+around a link's words are dropped; focus after Stop is tested; the "[" scan while streaming is bounded.
+
 Next: review, merge.
 
 ## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)

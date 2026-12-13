@@ -74,7 +74,7 @@ beforeEach(async () => {
   const r = await chat.createSession(["personal"], { kind: "owner", id: "jeremy" }, { namespace: "personal", project: "general" });
   if (!r.ok) throw r.error;
   sid = r.value.session.id;
-  const who: Record<string, unknown> = { device: { id: "device-1", kind: "device", namespaces: ["personal"] }, user: { id: "katie", kind: "user", namespaces: ["personal"] }, outsider: { id: "device-2", kind: "device", namespaces: ["client"] } };
+  const who: Record<string, unknown> = { device: { id: "device-1", kind: "device", namespaces: ["personal"] }, user: { id: "katie", kind: "user", namespaces: ["personal"] }, outsider: { id: "device-2", kind: "device", namespaces: ["client"] }, device2: { id: "device-3", kind: "device", namespaces: ["personal"] } };
   server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const principal = who[String(req.headers["x-as"])] ?? { id: "jeremy", kind: "owner", namespaces: ["personal"] };
     sessionsRoute(req, res, req.url!.split("/").slice(3), req.method!, principal as never, { chat, store, seats, maxBodyBytes: 1 << 20, log: (l) => logs.push(l) }).catch((e: unknown) => (e instanceof HttpError ? sendError(res, e.error, e.status) : res.destroy()));
@@ -90,10 +90,10 @@ afterEach(async () => {
 
 let n = 0;
 /** Posts a message; its id once stored, and every event of its stream. */
-async function send(text: string, o: { sendId?: string | null } = {}) {
+async function send(text: string, o: { sendId?: string | null; as?: string } = {}) {
   const sendId = o.sendId === null ? undefined : (o.sendId ?? `send-0123456789-${++n}`);
   const calls = p.calls.length;
-  const res = await fetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, ...(sendId ? { sendId } : {}) }) });
+  const res = await fetch(base, { method: "POST", headers: { "content-type": "application/json", ...(o.as ? { "x-as": o.as } : {}) }, body: JSON.stringify({ text, ...(sendId ? { sendId } : {}) }) });
   const events = res.text().then((t) => [...t.matchAll(/^event: (.*)\ndata: (.*)$/gm)].map((m) => ({ type: m[1]!, ...(JSON.parse(m[2]!) as Record<string, unknown>) }) as Record<string, unknown>));
   await waitFor("the provider to be asked", () => p.calls.length > calls, 5000, 5);
   const m = (await list()).filter((x) => x.role === "owner" && x.text === text).at(-1)!;
@@ -187,7 +187,20 @@ it("only for whoever may send here", async () => {
   expect((await stop(a.id, "user")).status).toBe(403);
   expect((await stop(a.id, "outsider")).status).toBe(404);
   expect(a.call.signal?.aborted).toBe(false);
-  expect((await stop(a.id, "device")).body).toEqual({ state: "stopped" });
+  // A paired machine gains none of the owner's powers (spec 13): the owner's reply is not its to stop.
+  expect((await stop(a.id, "device")).status).toBe(403);
+  expect(a.call.signal?.aborted).toBe(false);
+  expect((await stop(a.id)).body).toEqual({ state: "stopped" });
+});
+
+it("a paired machine stops a reply to its own message, and nobody else's but the owner's", async () => {
+  const d = await send("From the machine", { as: "device" });
+  expect((await stop(d.id, "device2")).status).toBe(403);
+  expect(d.call.signal?.aborted).toBe(false);
+  expect((await stop(d.id, "device")).body).toEqual({ state: "stopped" });
+  expect(d.call.signal?.aborted).toBe(true);
+  const e = await send("From the machine again", { as: "device" });
+  expect((await stop(e.id)).body).toEqual({ state: "stopped" });
 });
 
 it("a message of another session, a reply, or one that is not there: not found; one whose reply failed: none", async () => {

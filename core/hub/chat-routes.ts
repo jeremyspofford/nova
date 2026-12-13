@@ -50,7 +50,8 @@
 //                                                stopped: true beside it
 //   POST   /api/sessions/:id/messages/:mid/stop  stops the reply being written to that message, at its
 //                                                source, and waits for it to have ended (5 s at most);
-//                                                no body; the same principals as posting
+//                                                no body; the same principals as posting, but a paired
+//                                                machine only for a message it sent (403 otherwise)
 //                                                -> { state }: "stopped" (nothing of it is stored; also
 //                                                when asked again), "finished" (it was stored whole
 //                                                first), "none" (no reply was being written) or
@@ -218,7 +219,17 @@ export async function sessionsRoute(req: IncomingMessage, res: ServerResponse, r
       return;
     }
     if (rest.length === 4 && rest[1] === "messages" && rest[3] === "stop" && method === "POST") {
-      actorOf(principal); // the same principals as posting
+      const actor = actorOf(principal); // the same principals as posting
+      if (actor.kind !== "owner") {
+        // A paired machine gains none of the owner's powers (spec 13): it stops only a reply to a message it sent itself.
+        // The owner, and the owner's paired phone (signed in as the owner), stop any.
+        const l = await o.store.listMessages(s.value);
+        if (!l.ok) return sendError(res, l.error);
+        const m = l.value.find((x) => x.id === rest[2]);
+        if (m && !(m.provenance.author.kind === actor.kind && m.provenance.author.id === actor.id)) {
+          return sendError(res, new NovaPermissionDeniedError("only the owner, or whoever sent that message, can stop its reply", { reason: "permission" }), 403);
+        }
+      }
       const r = await o.chat.stopReply(s.value, rest[2]!);
       if (r.ok && r.value.state !== "none") o.log(`${principal.id} asked to stop the reply to message ${rest[2]} in session ${id}: ${r.value.state}`);
       return r.ok ? send(res, 200, r.value) : sendError(res, r.error);
