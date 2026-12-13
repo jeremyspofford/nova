@@ -574,7 +574,8 @@ export class ChatService {
     try {
       for await (const e of this.#replyInner(session, owner, history, viewer, either, a, ready)) {
         if (e.type === "reply" || e.type === "error") a.ended = true;
-        yield e.type === "error" && a.stop.signal.aborted ? stopped() : e;
+        // Stopped or failed as the journal has it: #fail chose both at once.
+        yield e.type === "error" && e.stopped ? stopped() : e;
         if (a.ended) return;
       }
       if (!a.ended) yield await this.#fail(session, new NovaUnavailableError("The reply ended without an answer. Your message is saved."));
@@ -595,9 +596,10 @@ export class ChatService {
     }
   }
 
-  async #fail(session: ChatSession, error: NovaError, kind = "message.reply-failed"): Promise<ChatEvent> {
+  /** The journal's line and the event say the same: stopped, or failed. */
+  async #fail(session: ChatSession, error: NovaError, kind: "message.reply-failed" | "message.reply-stopped" = "message.reply-failed"): Promise<ChatEvent> {
     await this.#o.store.note(session, "system", kind).catch(() => undefined);
-    return { type: "error", error };
+    return { type: "error", error, ...(kind === "message.reply-stopped" ? { stopped: true as const } : {}) };
   }
 
   async *#replyInner(start: ChatSession, owner: ChatMessageRecord, history: ChatMessageRecord[], viewer: SeatViewer, signal: AbortSignal, state: Answering, ready: () => Promise<void>): AsyncGenerator<ChatEvent> {

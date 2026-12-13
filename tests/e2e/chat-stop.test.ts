@@ -7,6 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { NovaUnavailableError } from "@nova/contracts/errors/errors";
 import { ok } from "@nova/contracts/errors/result";
 import type { ChatStreamEvent, LlmProviderPort } from "@nova/contracts/ports/llm-provider.port";
 import { ChatService } from "@nova/core/chat/service";
@@ -201,6 +202,34 @@ it("something that breaks as a reply is stopped is a stop, not a seat failure: t
   // And the journal says it was stopped, not that it failed.
   expect(onDisk()).toContain('"message.reply-stopped"');
   expect(onDisk()).not.toContain('"message.reply-failed"');
+});
+
+it("a reply that fails as Stop is pressed: the journal and the answer say the same", async () => {
+  // The failure is being written to the journal when Stop comes: it failed, in both.
+  let noted = () => {};
+  const noting = new Promise<void>((r) => (noted = r));
+  let go = () => {};
+  const held = new Promise<void>((r) => (go = r));
+  const note = store.note.bind(store);
+  store.note = (async (...args: Parameters<typeof note>) => {
+    if (args[2] === "message.reply-failed") {
+      noted();
+      await held;
+    }
+    return note(...args);
+  }) as typeof store.note;
+  const a = await send("Fail now");
+  a.call.say({ type: "error", error: new NovaUnavailableError("The model broke.") });
+  await noting;
+  const stopping = stop(a.id);
+  await new Promise((r) => setTimeout(r, 50));
+  go();
+  await stopping;
+  const events = await a.events;
+  expect(events.at(-1)).toMatchObject({ type: "error" });
+  expect(events.at(-1)!["stopped"]).toBeUndefined();
+  expect(onDisk()).toContain('"message.reply-failed"');
+  expect(onDisk()).not.toContain('"message.reply-stopped"');
 });
 
 it("only for whoever may send here", async () => {

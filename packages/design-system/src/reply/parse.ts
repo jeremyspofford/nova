@@ -167,6 +167,8 @@ function openMarks(s: string): { end: number; close: string } {
         i = j + 1;
         continue;
       }
+      // "[words](<address": its "<" is still open, so where it goes is not known yet.
+      if (s[j + 2] === "<" && s.indexOf(">", j + 3) < 0 && s.length - j < 2100) return done(from);
       const close = closing(s, j + 1);
       if (close < 0 && !/\s/.test(s.slice(j + 2)) && s.length - j < 2100) return done(from);
       i = close < 0 ? j + 2 : close + 1;

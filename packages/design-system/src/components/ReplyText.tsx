@@ -294,12 +294,18 @@ class Draw {
     );
     const cols = Math.max(heads.length, ...body.map((row) => row.length));
     return (
-      <LinkTable key={key} cols={cols}>
-        <thead role="rowgroup">
-          <tr role="row">
-            {top.map((th) => cloneElement(th, { role: "columnheader" }))}
-          </tr>
-        </thead>
+      <LinkTable
+        key={key}
+        cols={cols}
+        head={top.map((th) => cloneElement(th, { role: "columnheader" }))}
+        // Stacked, the column names are kept for screen readers only, in a box too small to see: as plain words, so
+        // nothing in it can be reached with Tab (a link's name is drawn with each of its cells).
+        plainHead={label.map((l, i) => (
+          <th key={i} scope="col" role="columnheader" data-align={align[i]}>
+            {l}
+          </th>
+        ))}
+      >
         <tbody role="rowgroup">
           {body.map((row, j) => {
             return (
@@ -429,7 +435,9 @@ class Draw {
         if (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "")
           code = code.slice(1, -1);
         if (n.name === "TableCell") code = code.replaceAll("\\|", "|");
-        add(<code key={key}>{this.#grows ? <Grow text={code} /> : code}</code>);
+        // In a link's words (links off): plain words. Drawn as code there it could pass for a second site chip.
+        if (!links) add(code);
+        else add(<code key={key}>{this.#grows ? <Grow text={code} /> : code}</code>);
       } else if (
         (c.name === "Link" || c.name === "Image") &&
         c.getChild("URL")
@@ -565,7 +573,17 @@ const COLUMN_REM = 9;
  * A table with a link in it. It never scrolls sideways: its columns share the width, when each has `COLUMN_REM`;
  * otherwise each row is drawn as lines of "column: value" (`data-stacked`), so no column is ever too narrow for a site.
  */
-function LinkTable({ cols, children }: { cols: number; children: ReactNode }) {
+function LinkTable({
+  cols,
+  head,
+  plainHead,
+  children,
+}: {
+  cols: number;
+  head: ReactNode;
+  plainHead: ReactNode;
+  children: ReactNode;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [stacked, setStacked] = useState(true);
   useLayoutEffect(() => {
@@ -589,7 +607,12 @@ function LinkTable({ cols, children }: { cols: number; children: ReactNode }) {
       data-cols={cols}
       data-stacked={stacked ? "" : undefined}
     >
-      <table role="table">{children}</table>
+      <table role="table">
+        <thead role="rowgroup">
+          <tr role="row">{stacked ? plainHead : head}</tr>
+        </thead>
+        {children}
+      </table>
     </div>
   );
 }

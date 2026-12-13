@@ -243,6 +243,23 @@ describe("hostile text", () => {
     expect([...linked!.querySelectorAll("table, thead, tbody, tr, th, td")].map((e) => e.getAttribute("role"))).toEqual(["table", "rowgroup", "row", "columnheader", "columnheader", "rowgroup", "row", "cell", "cell"]);
   });
 
+  it("stacked, a table's column names are plain words: nothing hidden can be reached with Tab", async () => {
+    const el = await show("| [Head](https://evil.example/h) | b `code` | c | d |\n|--|--|--|--|\n| [x](https://bank.com) | 2 | 3 | 4 |");
+    const table = el.querySelector(".nova-reply-table")!;
+    expect(table.hasAttribute("data-stacked")).toBe(true);
+    expect(table.querySelectorAll("thead a, thead [tabindex]")).toHaveLength(0);
+    expect([...table.querySelectorAll("thead th")].map((th) => th.textContent!.replace(/\s/g, " "))).toEqual(["Head (https://evil.example/h)", "b code", "c", "d"]);
+    // In Tab order: the links of the cells, and nothing else.
+    const tabbable = [...el.querySelectorAll<HTMLElement>("a[href], button, input, textarea, select, [tabindex]")].filter((e) => e.tabIndex >= 0);
+    expect(tabbable.map((e) => e.getAttribute("href"))).toEqual(["https://bank.com/"]);
+  });
+
+  it("code in a link's words is drawn as plain words: it cannot pass for a site chip", async () => {
+    const el = await show("[Sign in `bank.com`](https://evil.example/)");
+    expect(el.querySelectorAll("a code")).toHaveLength(0);
+    expect(seen(el.querySelector("a")!)).toBe("Sign in bank.com[evil.example]");
+  });
+
   it("combining marks: at most four on one letter, or on none, however they are written", async () => {
     const many = "\u0301".repeat(300);
     const el = await show(`a${many} b &#x301;&#x301;&#x301;&#x301;&#x301;&#x301; ${many}`);
@@ -283,10 +300,10 @@ describe("hostile text", () => {
     expect((await show("[a](https://a.test)?! b")).querySelector(".nova-reply-linked")!.textContent).toBe("a, a.test?!");
   });
 
-  it("Markdown marks in a link's words are drawn as formatting, and the site still follows inside the link", async () => {
+  it("Markdown marks in a link's words are drawn as formatting (code as plain words), and the site still follows inside the link", async () => {
     const el = await show("[**bold** _it_ `code` \\*not\\*](https://x.test/a)");
     const a = el.querySelector("a")!;
-    expect([a.querySelectorAll("strong").length, a.querySelectorAll("em").length, a.querySelectorAll("code").length]).toEqual([1, 1, 1]);
+    expect([a.querySelectorAll("strong").length, a.querySelectorAll("em").length, a.querySelectorAll("code").length]).toEqual([1, 1, 0]);
     expect(seen(a)).toBe("bold it code *not*[x.test]");
     expect(a.lastElementChild!.className).toBe("nova-reply-site");
   });
@@ -316,6 +333,9 @@ describe("hostile text", () => {
     }
     expect(settleEnd(`Read [${"a".repeat(200)}`)).toBe("Read");
     expect(settleEnd(`Read [${"a".repeat(600)}`)).toBe(`Read [${"a".repeat(600)}`);
+    // An address in "<...>" whose ">" has not come yet: no link to half of it.
+    expect(settleEnd("Read [the docs](<https://docs.exa")).toBe("Read");
+    expect(settleEnd("Read [the docs](<https://docs.example/a b>)")).toBe("Read [the docs](<https://docs.example/a b>)");
   });
 
   for (const [name, text] of Object.entries(slow)) {

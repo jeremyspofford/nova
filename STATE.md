@@ -118,6 +118,12 @@ Review of 8f9b592 fixed: a link's hidden screen-reader text widened the message 
 checks every scroll container); combining marks after a link dropped; the registered name leads the
 chip; a machine can stop its own reply after its message is deleted; punctuation stays in the link box.
 
+Review of 0063c08 fixed: stacked tables keep their column names as plain words (no hidden
+link for Tab); code in link words is plain; a link waits for the ">" of "<address>"; journal and
+event agree on stopped vs failed; a gap after a link. The desktop typing INP of 560-632ms is
+headless Chromium showing typing only with other changes (main: 4248ms typing alone there);
+headed it is 16ms. Gate 13 asks the hub for a long list (opts.fakeCli) and checks that.
+
 Review of 213dca1 fixed: a link table stacks ("column: value") unless every column has 9rem, and
 never scrolls; gate 12 makes tables of 2-24 columns; marks capped at 4 a letter; bold only a certain
 site name; a gap above a line with Delete; drawing backs off after a long draw.

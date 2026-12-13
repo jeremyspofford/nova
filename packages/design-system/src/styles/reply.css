@@ -34,7 +34,8 @@
    box, never broken across lines among the text around it (so its site can never end up beside other
    words); a long one wraps inside its own box. Its own containing block, so what is only for screen
    readers inside it never widens anything. */
-.nova-reply-linked { display: inline-block; max-width: 100%; position: relative; }
+/* A little room after it, so its site chip never touches the words of a link right after it. */
+.nova-reply-linked { display: inline-block; max-width: 100%; position: relative; margin-inline-end: var(--nova-space-0-5); }
 
 /* The site a link opens: inside the link, in a pill with a link glyph that no reply text can make
    (a reply has no icons and no accent fill; its code is a bordered grey box). The registered name is

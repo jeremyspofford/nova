@@ -89,16 +89,20 @@
 //    at 1280x800: whenever any of a link's words are in view across (inside
 //    everything that clips it, tables and code scrolled to every position),
 //    its whole chip is; no cell of a table with links is under 6rem wide; no
-//    control's tap area is over a link; combining marks never widen the page.
+//    control's tap area is over a link; nothing Tab reaches is in a box too
+//    small to see; combining marks never widen the page.
 // 13. Stop (the hub's stream simulated in the page): a double click on Send
 //    sends once and stops nothing; Stop is whole, at least 44px on phones, and
 //    Send does not move when it comes or goes; with 1500 messages and a long
 //    reply streaming in, typing and pressing Stop INP <= 200ms; pressed twice
 //    it asks the hub once, and the draft stays. Also at 1280x800 and 390x844
 //    with one list growing from 9 KB at about 1,000 characters a second,
-//    typing for 10 s of it.
+//    typing for 10 s of it. And from the hub itself (opts.fakeCli): a list of
+//    1500 items over its own stream at 1280x800, typing for 9 s of it, three
+//    runs, each INP <= 200ms (in a browser that shows typing by itself).
 // opts.only: the gate numbers to run (e.g. [4, 5]); the chat's (1-7, 12, 13) when left out.
 // opts.base: the console's address, when it is not the dev server's.
+// opts.fakeCli: the seats run the test fixture's fake CLI (tests/fixtures/fake-cli), so gate 13 can ask for a long list.
 async (page, opts = {}) => {
   const only = opts.only ?? [1, 2, 3, 4, 5, 6, 7, 12, 13];
   const run = (n) => only.includes(n);
@@ -834,6 +838,9 @@ async (page, opts = {}) => {
     // Combining marks with no letter, and many on one: drawn as a few.
     `${"\u0301".repeat(300)} and a${"\u0301".repeat(300)} and [Bank](https://bank.gate.test)${"\u0489".repeat(300)}`,
     "\u0301\u0489\u20dd\u0338".repeat(80),
+    // A link in a column name, and inline code in a link's words.
+    "| [Head](https://evil.gate.test/h) | b | c | d |\n|--|--|--|--|\n| [x](https://bank.gate.test) | 2 | 3 | 4 |",
+    "[Sign in `bank.gate.test`](https://evil.gate.test/) [Next](https://next.gate.test)",
   ].join("\n\n");
   // Tables with links, made rather than picked: 2 to 24 columns, links in the first, a middle and the last
   // column, with long words and short.
@@ -928,6 +935,18 @@ async (page, opts = {}) => {
             })
             .filter((x) => x.inner < 6 * parseFloat(getComputedStyle(document.documentElement).fontSize))
             .map((x) => `"${x.c.textContent.slice(0, 20)}" ${Math.round(x.inner)}px in ${x.c.closest("tr").children.length} columns`),
+          // Nothing that Tab reaches is in a box too small to see (clipped, 1px) or one that is not shown.
+          hiddenFocus: [...document.querySelectorAll("a[href], button, input, textarea, select, [tabindex]")]
+            .filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length > 0)
+            .filter((e) => {
+              for (let x = e; x && x !== document.body; x = x.parentElement) {
+                const st = getComputedStyle(x);
+                const b = x.getBoundingClientRect();
+                if (st.visibility === "hidden" || ((st.clipPath !== "none" || st.overflow !== "visible") && (b.width < 2 || b.height < 2))) return true;
+              }
+              return false;
+            })
+            .map((e) => `${e.tagName.toLowerCase()} "${(e.getAttribute("aria-label") ?? e.textContent).slice(0, 30)}"`),
           // No control's tap area (its own box) is over any part of a link.
           tapped: (() => {
             const links = [...l.querySelectorAll(".nova-reply a")].flatMap((a) => [...a.getClientRects()].map((r) => ({ a, r })));
@@ -980,8 +999,8 @@ async (page, opts = {}) => {
       });
       page.off("request", watch);
       await page.unrouteAll({ behavior: "ignoreErrors" });
-      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.cut.out.length === 0 && r.cut.looked > 0 && r.narrow.length === 0 && r.tapped.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
-      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it, ${r.cut.looked} looks at links (tables scrolled)${r.cut.out.length ? `; CHIP OUT OF VIEW: ${r.cut.out.slice(0, 6).join(", ")}${r.cut.out.length > 6 ? ` and ${r.cut.out.length - 6} more` : ""}` : ""}${r.narrow.length ? `; CELLS TOO NARROW: ${r.narrow.length}, e.g. ${r.narrow.slice(0, 3).join(", ")}` : ""}${r.tapped.length ? `; TAP AREA OVER A LINK: ${r.tapped.join(", ")}` : ""}${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
+      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.cut.out.length === 0 && r.cut.looked > 0 && r.narrow.length === 0 && r.tapped.length === 0 && r.hiddenFocus.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
+      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it, ${r.cut.looked} looks at links (tables scrolled)${r.cut.out.length ? `; CHIP OUT OF VIEW: ${r.cut.out.slice(0, 6).join(", ")}${r.cut.out.length > 6 ? ` and ${r.cut.out.length - 6} more` : ""}` : ""}${r.narrow.length ? `; CELLS TOO NARROW: ${r.narrow.length}, e.g. ${r.narrow.slice(0, 3).join(", ")}` : ""}${r.tapped.length ? `; TAP AREA OVER A LINK: ${r.tapped.join(", ")}` : ""}${r.hiddenFocus.length ? `; REACHED BY TAB BUT NOT SEEN: ${r.hiddenFocus.join(", ")}` : ""}${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
@@ -1079,6 +1098,54 @@ async (page, opts = {}) => {
       result.stop.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}${block ? ", one long list streaming" : ""}: ${early.posts} sent and ${early.stops} stopped by a double click on Send, Send ${still ? "stays" : "MOVES"}, Stop ${stop ? `${Math.round(stop.width)}x${Math.round(stop.height)}${whole ? "" : " NOT WHOLE"}` : "MISSING"}, ${r.stops} stop asked by a double click, INP ${Math.round(r.inp)}ms, draft "${r.draft}", ${r.said ? "said" : "NOT SAID"}`);
     }
     await s13.close();
+
+    // A long list from the hub itself, over its own stream (SSE), at desktop size: typing while it comes in. Three
+    // runs, each must be within INP 200ms; and first, typing with nothing coming in must be too (a browser that shows
+    // typing only with other changes, as headless Chromium does, cannot measure this: run it in a headed browser).
+    if (!opts.fakeCli) result.stop.push("SKIP 1280x800, a long list from the hub: its seats must run the test fixture's fake CLI (opts.fakeCli)");
+    else {
+      const real = await page.context().newPage();
+      await real.setViewportSize({ width: 1280, height: 800 });
+      await real.addInitScript((t) => {
+        sessionStorage.setItem("nova-hub-token", t);
+        window.__inp = {};
+        new PerformanceObserver((l) => {
+          for (const e of l.getEntries()) if (e.interactionId) window.__inp[e.interactionId] = Math.max(window.__inp[e.interactionId] ?? 0, e.duration);
+        }).observe({ type: "event", buffered: true, durationThreshold: 16 });
+      }, token);
+      const field = "textarea[name=message]";
+      const typed = async () => {
+        await real.evaluate(() => (window.__inp = {}));
+        await real.click(field);
+        await real.keyboard.type("my next message ".repeat(9).trim(), { delay: 60 });
+        const inp = await real.evaluate(() => Math.max(0, ...Object.values(window.__inp)));
+        await real.fill(field, "");
+        return Math.round(inp);
+      };
+      await real.goto(base + `#session/${other.id}`);
+      await real.locator(field).waitFor();
+      await real.waitForTimeout(1000);
+      const idle = await typed();
+      const runs = [];
+      const ask = "[[list:1500]] [[slow:48000]] List the backups";
+      for (let k = 0; k < 3; k++) {
+        await real.fill(field, ask);
+        await real.getByRole("button", { name: "Send" }).click();
+        await real.waitForTimeout(8000);
+        const inp = await typed();
+        const items = await real.locator(".nova-message").last().locator("li").count();
+        runs.push({ inp, items });
+        await real.getByRole("button", { name: "Stop the reply" }).click();
+        await real.getByRole("button", { name: "Stop the reply" }).waitFor({ state: "detached", timeout: 10000 }).catch(() => {});
+        await real.waitForTimeout(1000);
+      }
+      await real.close();
+      for (const m of (await get(`${base}api/sessions/${other.id}/messages`)).messages.filter((m) => m.text === ask)) {
+        await page.evaluate(async ([u, t]) => fetch(u, { method: "DELETE", headers: { authorization: `Bearer ${t}` } }), [`${base}api/sessions/${other.id}/messages/${m.id}`, token]);
+      }
+      const ok = idle <= 200 && runs.every((r) => r.inp <= 200 && r.items >= 200);
+      result.stop.push(`${ok ? "ok  " : "FAIL"} 1280x800, a long list from the hub (1500 items at about 1,500 characters a second, real SSE), typing for 9 s of it, 3 runs: INP ${runs.map((r) => `${r.inp}ms (${r.items} items in)`).join(", ")}; typing alone INP ${idle}ms${idle > 200 ? " (THIS BROWSER SHOWS TYPING ONLY WITH OTHER CHANGES: run it headed)" : ""}`);
+    }
   }
 
   if (!run(2)) {
