@@ -77,7 +77,7 @@ export async function readBody(req: IncomingMessage, limit: number, required: bo
   const kept = bodies.get(req);
   if (kept) return kept;
   // Nothing more to come: left alone, since reading to the end closes the request, which some routes listen for.
-  if (!announced && !chunked) return Buffer.alloc(0);
+  if (!required && !announced && !chunked) return Buffer.alloc(0);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
