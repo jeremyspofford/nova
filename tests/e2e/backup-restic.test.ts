@@ -123,6 +123,36 @@ const resticOf = (ppid: number): number[] =>
       return false;
     }
   });
+/**
+ * The files in the restore's staging folders now, with their sizes. The
+ * restore moves and removes folders in there while this looks (each source is
+ * restored into a scratch folder and renamed into place; before it asks, it
+ * stages the background runs alone to count them, then removes that folder):
+ * one gone meanwhile is skipped.
+ */
+const stagedFiles = (): { name: string; size: number }[] => {
+  const found: { name: string; size: number }[] = [];
+  const gone = (e: unknown) => ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "");
+  const walk = (dir: string) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      if (gone(e)) return;
+      throw e;
+    }
+    for (const e of entries) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) walk(path);
+      else if (e.isFile()) {
+        const st = statSync(path, { throwIfNoEntry: false });
+        if (st) found.push({ name: e.name, size: st.size });
+      }
+    }
+  };
+  for (const d of existsSync(stateDir()) ? readdirSync(stateDir()).filter((n) => n.startsWith("restore-")) : []) walk(join(stateDir(), d));
+  return found;
+};
 const alive = (pid: number) => {
   try {
     return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
@@ -191,7 +221,7 @@ describe("the hub with restic", () => {
     // Enough that restic is still at it when it is killed.
     for (let i = 0; i < 6; i++) writeFileSync(join(dataDir, "services", `big-${i}`), randomBytes(50 * 1024 * 1024));
     const asked = backUp().catch(() => undefined);
-    const locks = () => readdirSync(join(repository, "locks"));
+    const locks = () => readdirSync(join(repository, "locks")).filter((n) => /^[0-9a-f]{64}$/.test(n)); // finished ones, not restic's <id>-tmp-<n>
     await until("restic at work", () => locks().length > 0);
     const [pid] = resticOf(hub!.child.pid!);
     expect(pid).toBeDefined();
@@ -236,13 +266,7 @@ describe("the hub with restic", () => {
     child.stderr!.on("data", (c: Buffer) => (out += c.toString()));
     const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
     // restic is writing into the staging folder: some of the big files are there, not all.
-    const written = () => {
-      let bytes = 0;
-      for (const d of existsSync(stateDir()) ? readdirSync(stateDir()).filter((n) => n.startsWith("restore-")) : []) {
-        for (const f of readdirSync(join(stateDir(), d), { recursive: true, withFileTypes: true })) if (f.isFile() && f.name.startsWith("big-")) bytes += statSync(join(f.parentPath, f.name)).size;
-      }
-      return bytes;
-    };
+    const written = () => stagedFiles().reduce((n, f) => n + (f.name.startsWith("big-") ? f.size : 0), 0);
     await until("restic writing", () => written() > 20 * 1024 * 1024);
     const restics = resticOf(child.pid!);
     expect(restics.length).toBe(1);
@@ -281,7 +305,7 @@ describe("the hub with restic", () => {
     });
     const exited = new Promise((r) => child.on("exit", r));
     const staged = () => (existsSync(stateDir()) ? readdirSync(stateDir()).filter((n) => n.startsWith("restore-")) : []);
-    await until("restic writing", () => staged().some((d) => readdirSync(join(stateDir(), d), { recursive: true }).some((n) => String(n).includes("big-"))));
+    await until("restic writing", () => stagedFiles().some((f) => f.name.startsWith("big-")));
     const [restic] = resticOf(child.pid!);
     expect(restic).toBeDefined();
     // restic is held where it is (it is still running), and the restore is killed: no Ctrl-C, no note.

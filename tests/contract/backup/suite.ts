@@ -52,15 +52,21 @@ export interface PlantedEntry {
 
 export type MakeBackup = () => Promise<BackupFixture>;
 
-const scratchRoot = tempDir("nova-backup-suite-");
+// Made on first use, not on import: files that import this module only for
+// readTree() make no folder. tempDir() removes it after the test file anyway.
+let scratchRoot: string | undefined;
 let n = 0;
 /** A fresh folder for one check. */
 export const scratch = (label: string) => {
+  scratchRoot ??= tempDir("nova-backup-suite-");
   const d = join(scratchRoot, `${label}-${++n}`);
   mkdirSync(d, { recursive: true });
   return d;
 };
-export const removeScratch = () => rmSync(scratchRoot, { recursive: true, force: true });
+export const removeScratch = () => {
+  if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
+  scratchRoot = undefined;
+};
 
 /** A string that must never be found in plain text in the repository. */
 const CANARY = "canary-8c1f-plain-text-must-not-survive";
