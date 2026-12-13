@@ -29,9 +29,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       - name: Tests (the novad e2e builds novad with Go; the backup tests run restic)
-        run: npm test
+        run: node infra/ci/temp-guard.ts npm test
       - name: novad (Go) format, vet, tests
-        run: npm run test:novad
+        run: node infra/ci/temp-guard.ts npm run test:novad
       - name: Import boundaries (rules 1 and 5)
         run: npm run check:boundaries
       - name: Generated contract types match their schemas

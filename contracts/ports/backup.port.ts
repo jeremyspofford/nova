@@ -152,6 +152,25 @@ export interface VerifyReport {
   damagedSnapshots?: string[];
 }
 
+/**
+ * What an engine records for each program process it starts (restic), one
+ * file per process, <pid>.json, in the folder the hub gives it (the backup
+ * state folder's engine-runs). The hub reads them: a dead holder's data lock
+ * is not taken over while one of them still runs, since it may be writing a
+ * plain-text copy there. Written durably (fsync) before the process does any
+ * work; removed when it ends by itself; kept when it was killed, so the
+ * engine can tell what it left (restic: its lock).
+ */
+export interface BackupEngineRun {
+  /** This machine's boot id (/proc/sys/kernel/random/boot_id) when it started. */
+  boot: string;
+  /** Its pid namespace (the link /proc/self/ns/pid). */
+  pidNamespace: string;
+  pid: number;
+  /** When it started, in clock ticks since boot (/proc/<pid>/stat field 22). */
+  started: number;
+}
+
 export interface BackupPort {
   /** Creates the repository when it does not exist; checks the key opens it. Idempotent. The only call that ever creates one. */
   init(): Promise<Result<{ created: boolean }>>;

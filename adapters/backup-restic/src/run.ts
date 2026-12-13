@@ -18,8 +18,9 @@
 //   adapter to tell one failure from another, and never passed on.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import type { BackupEngineRun } from "@nova/contracts/ports/backup.port";
 
 export interface RunResult {
   /** restic's exit code; undefined when it did not run to its end. */
@@ -29,9 +30,14 @@ export interface RunResult {
   timedOut: boolean;
   /** The limit that ran out. */
   timeoutMs: number;
+  /** The signal that ended restic, when one did. */
+  signal?: NodeJS.Signals;
 }
 
 const STDERR_KEPT = 256 * 1024;
+
+/** The exit codes restic ends with by itself, its lock released (0 ok, 1 fatal, 3 incomplete, 10 no repository, 11 locked, 12 wrong password). */
+const OWN_EXIT_CODES = new Set([0, 1, 3, 10, 11, 12]);
 
 /** restic processes of this process: it does not leave them behind when it ends. */
 const running = new Set<ChildProcess>();
@@ -80,14 +86,8 @@ function kill(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-/** What a run record holds. */
-export interface RunRecord {
-  boot: string;
-  pidNamespace: string;
-  pid: number;
-  /** Clock ticks since boot when the process started (/proc/<pid>/stat field 22). */
-  started: number;
-}
+/** What a run record holds: the port's BackupEngineRun, which the hub reads. */
+export type RunRecord = BackupEngineRun;
 
 export function thisBoot(): string | undefined {
   try {
@@ -116,7 +116,8 @@ export function startTicks(pid: number): number | undefined {
   }
 }
 
-function record(runDir: string, pid: number): string | undefined {
+/** Writes the run record of a process of ours, durably (a power cut must not leave it empty); answers its file. */
+export function writeRunRecord(runDir: string, pid: number): string | undefined {
   const boot = thisBoot();
   const started = startTicks(pid);
   const pidNamespace = thisPidNamespace();
@@ -124,8 +125,20 @@ function record(runDir: string, pid: number): string | undefined {
   try {
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
     const file = join(runDir, `${pid}.json`);
-    writeFileSync(`${file}.tmp`, JSON.stringify({ boot, pidNamespace, pid, started } satisfies RunRecord), { mode: 0o600 });
+    const fd = openSync(`${file}.tmp`, "w", 0o600);
+    try {
+      writeSync(fd, JSON.stringify({ boot, pidNamespace, pid, started } satisfies RunRecord));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(`${file}.tmp`, file);
+    const dir = openSync(runDir, "r");
+    try {
+      fsyncSync(dir);
+    } finally {
+      closeSync(dir);
+    }
     return file;
   } catch {
     return undefined;
@@ -164,7 +177,7 @@ export class ResticRunner {
         process.on("exit", () => stopRestic());
       }
       running.add(child);
-      const recorded = child.pid !== undefined && this.#o.runDir !== undefined ? record(this.#o.runDir, child.pid) : undefined;
+      const recorded = child.pid !== undefined && this.#o.runDir !== undefined ? writeRunRecord(this.#o.runDir, child.pid) : undefined;
       let failure: unknown;
       let kill: NodeJS.Timeout | undefined;
       let giveUp: NodeJS.Timeout | undefined;
@@ -205,17 +218,20 @@ export class ResticRunner {
           done();
         }
       });
-      child.on("exit", (_code, signal) => {
+      child.on("exit", (code, signal) => {
         running.delete(child);
-        // restic killed by a signal (its time limit, stopRestic, the OOM killer) may leave its lock:
-        // the record stays, so that lock can be told dead and removed (locks.ts); dropEndedRecords removes it then.
-        if (recorded && signal === null) rmSync(recorded, { force: true });
+        // restic killed by a signal (its time limit, stopRestic, the OOM killer), or one that
+        // crashed (a Go panic is exit 2), may leave its lock: the record stays, so that lock can be
+        // told dead and removed (locks.ts); dropEndedRecords removes it then. restic that ended by
+        // itself with one of its own exit codes released its lock.
+        if (recorded && signal === null && code !== null && OWN_EXIT_CODES.has(code)) rmSync(recorded, { force: true });
         this.#stuck.delete(child);
         clearTimeout(kill);
       });
-      child.on("close", (code) => {
+      child.on("close", (code, signal) => {
         if (onLine && rest !== "") read("\n");
         if (code !== null && failure === undefined) out.code = code;
+        if (signal !== null) out.signal = signal;
         done();
       });
     });

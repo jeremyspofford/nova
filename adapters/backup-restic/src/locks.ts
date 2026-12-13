@@ -13,7 +13,7 @@
 // restic's own `unlock` also removes any lock older than half an hour, also of
 // a machine that only sleeps or whose clock is wrong: Nova never runs it.
 
-import { readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { startTicks, thisBoot, thisPidNamespace, type RunRecord } from "./run.ts";
@@ -54,7 +54,7 @@ export function bootTime(): number | undefined {
 /** Whether the process with this number is a restic (its name, or the program it runs). */
 function isRestic(pid: number): boolean {
   try {
-    if (readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "restic") return true;
+    if (readFileSync(`/proc/${pid}/comm`, "utf8").startsWith("restic")) return true; // also a renamed copy (restic_0.20.0), run as anyone
   } catch {
     // gone, or not ours to look at
   }
@@ -115,17 +115,24 @@ export function lockIsDead(lock: ResticLock, runDir: string | undefined): boolea
 /** The restic a record is of has ended (another boot, or no process of its number and start in this namespace). */
 const recordEnded = (r: RunRecord): boolean => r.boot !== thisBoot() || (r.pidNamespace === thisPidNamespace() && startTicks(r.pid) !== r.started);
 
-/** Removes the records of processes that have ended (a hub or a restore that was killed leaves them). */
-export function dropEndedRecords(runDir: string): void {
+/**
+ * Removes the records of processes that have ended (a hub or a restore that
+ * was killed leaves them), except those of `keep` (their lock is still
+ * there). A record that cannot be read is removed when it is older than this
+ * boot: a power cut can leave one empty.
+ */
+export function dropEndedRecords(runDir: string, keep: ReadonlySet<number> = new Set()): void {
   let names: string[];
   try {
     names = readdirSync(runDir);
   } catch {
     return;
   }
+  const began = bootTime();
   for (const n of names) {
     const file = join(runDir, n);
-    const r = /^\d+\.json$/.test(n) ? readRecord(file) : undefined;
-    if (r && recordEnded(r)) rmSync(file, { force: true });
+    if (!/^\d+\.json$/.test(n) || keep.has(Number(n.slice(0, -5)))) continue;
+    const r = readRecord(file);
+    if (r ? recordEnded(r) : began !== undefined && (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < began) rmSync(file, { force: true });
   }
 }

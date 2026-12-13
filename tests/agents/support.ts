@@ -3,8 +3,7 @@
 // a real in-process event bus (with real event validation) whose agent
 // events are collected.
 
-import { mkdirSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { NovaRateLimitedError, NovaUnavailableError, type JsonValue } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
@@ -17,6 +16,7 @@ import type { Clock } from "@nova/core/agents/clock";
 import { InProcessEventBus } from "@nova/core/hub/event-bus";
 import { validateEvent } from "@nova/shared/event-validator";
 import { validateRun } from "@nova/shared/run-validator";
+import { tempDir } from "../support/temp.ts";
 
 export class FakeClock implements Clock {
   t: number;
@@ -115,7 +115,7 @@ export function counter(id: string, pacer: Pacer, requires?: WorkerRequirements)
  * there that nobody took), so acquiring the run again finds it.
  */
 export class FakeWorkspaces implements WorkspaceProviderPort {
-  readonly root = mkdtempSync(join(tmpdir(), "nova-fake-worktrees-"));
+  readonly root = tempDir("nova-fake-worktrees-");
   leases = new Map<string, WorkspaceLease>();
   /** Every acquire() request, in order. */
   requests: WorkspaceRequest[] = [];
@@ -174,7 +174,7 @@ export const SESSION = { kind: "session", ref: "chat-42" } as const;
 export const OWNER = { approvalTier: 2, namespaces: ["personal"] } as const;
 
 export function harness(base: Partial<AgentRuntimeOptions> = {}): Harness {
-  const dir = mkdtempSync(join(tmpdir(), "nova-agents-"));
+  const dir = tempDir("nova-agents-");
   const clock = new FakeClock();
   const bus = new CheckedBus({ validate: validateEvent, onHandlerError: (i) => console.error(`handler failed: ${String(i.error)}`) });
   const events: BaseEvent[] = [];
