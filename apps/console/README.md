@@ -65,7 +65,11 @@ stand-in for `tailscale serve`; not yet on a real iPhone or tailnet):
    `listen` in the hub config, build the console, start the hub.
 2. On the same machine: `tailscale serve --bg 7300` (the tailnet needs MagicDNS and
    HTTPS certificates on). Never `tailscale funnel`: that is the public internet,
-   and the hub refuses what comes through it.
+   and the hub refuses what comes through it. Never `tailscale serve --tcp` or
+   `funnel --tcp` either: raw TCP forwarding adds no header, so its requests look as
+   if they came from this machine. The hub still refuses the desk's sign-in and the
+   Phones routes through it, because they ask for the tailnet name rather than this
+   machine's own (`notFromHere`, `core/hub/auth.ts`), but use the HTTPS form only.
 3. On the iPhone, with Tailscale on: open `https://<machine>.<tailnet>.ts.net/` in
    Safari, Share, Add to Home Screen, "Open as Web App" on, Add.
 4. At the hub's machine, sign in to the console (`http://127.0.0.1:7300/`), choose

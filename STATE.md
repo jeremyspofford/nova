@@ -2,11 +2,11 @@
 
 Updated: 2026-12-13 (phone pairing)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4).
 
 ## Current milestone: pairing the owner's phone (owner decision 2026-12-06)
 
-Branch `phase1/phone-pairing`, worktree `.worktrees/p1-15-phone-pairing`, stacked on `phase1/pwa`.
+Branch `phase1/phone-pairing`, worktree `.worktrees/p1-15-phone-pairing`, PR #42 against main.
 The owner chose "Pair my phone" (spec 13, Amendments): a code confirmed at the hub's machine, then
 the installed app signs every request with a key it can't give out, until removed at the desk.
 
@@ -19,7 +19,7 @@ the installed app signs every request with a key it can't give out, until remove
   Chromium only; WebKit last ran for `pwa.ts` on #39.
 - Next: owner picks desk variant A or B; review.
 
-## Previous milestone: the interim phone app (Phase 1 item 3a)
+## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)
 
 Branch `phase1/pwa`, worktree `.worktrees/p1-14-pwa`. The hub serves the built console;
 it installs as an app (manifest, icons, service worker, phone layout). Details:

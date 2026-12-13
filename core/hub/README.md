@@ -209,7 +209,9 @@ and comes straight from this machine (loopback peer, no
 loopback address. No token, wrong token, or a token from an earlier start:
 401. The Host asked for must be this machine's own (`127.0.0.1`, `localhost`,
 `[::1]`): `tailscale serve` passes the tailnet name on, so a request through it is
-refused even if every forwarding header were stripped. It is a command-line flag
+refused even if every forwarding header were stripped. That is what refuses `tailscale serve --tcp`
+(or `funnel --tcp`), which forwards raw TCP and adds no header at all; never use
+either. It is a command-line flag
 only, never a config setting.
 
 ### A paired phone
