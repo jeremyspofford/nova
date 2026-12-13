@@ -51,9 +51,9 @@ export function createTokenStore(storage: () => Storage | undefined = () => glob
 
 /**
  * Whether this page is open somewhere else than on the hub's own machine (a
- * phone on the tailnet). The hub's only sign-in so far is the dev token, and
- * the hub takes that only from its own machine (core/hub/auth.ts), so a token
- * is never asked for, or sent, from anywhere else.
+ * phone on the tailnet). The hub takes the dev token only on its own machine
+ * (core/hub/auth.ts), so a token is never asked for, or sent, from anywhere
+ * else: there, the owner pairs the phone (phone.ts).
  */
 export function awayFromHub(hostname: string = globalThis.location?.hostname ?? ""): boolean {
   return !["", "localhost", "127.0.0.1", "[::1]"].includes(hostname);

@@ -229,7 +229,15 @@ describe("cross-site requests (review of PR #4: a web page or DNS rebinding must
   it("a configured public host name is accepted as Host", async () => {
     await startHub(true, { listen: { host: "127.0.0.1", port: 0, publicHosts: ["nova.example.test"] } });
     const r = await raw("/health", { headers: { authorization: `Bearer ${hub!.devToken}`, host: "nova.example.test" } });
-    expect(r.status).toBe(200);
+    // Answered (not 421), but the dev token is for this machine's own name only: a forwarder may add no header.
+    expect(r.status).toBe(401);
+  });
+  it("a request target that is no address is a 400, after the guards", async () => {
+    await startHub(true);
+    for (const target of ["//", "http://["]) {
+      expect((await raw(target, {})).status, target).toBe(400);
+      expect((await raw(target, { headers: { host: "evil.example" } })).status, target).toBe(421);
+    }
   });
 });
 

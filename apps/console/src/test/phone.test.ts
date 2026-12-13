@@ -10,6 +10,7 @@ import type { AppUpdate } from "../app-update.ts";
 import { App } from "../App.tsx";
 import { createHubClient } from "../api.ts";
 import { awayFromHub } from "../auth.ts";
+import { Phone } from "../phone.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const setUrl = (url: string) => (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL(url);
@@ -42,7 +43,8 @@ const open = (url: string, update?: AppUpdate) => {
     if (hub === "hangs") return new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(new DOMException("", "AbortError"))));
     return Response.json({ error: { code: "permission-denied", message: "no", retryable: false } }, { status: 401 });
   });
-  act(() => root.render(createElement(App, { client, tokens: { get: () => null, set: () => {}, clear: () => {} }, update })));
+  const phone = awayFromHub() ? new Phone(async () => Promise.reject(new TypeError("no")), { get: async () => null, set: async () => {} }) : undefined;
+  act(() => root.render(createElement(App, { client, tokens: { get: () => null, set: () => {}, clear: () => {} }, update, phone })));
 };
 const PHONE = "https://nova.example.ts.net/";
 
@@ -65,13 +67,28 @@ describe("opened on a phone", () => {
     await pass(1500);
     expect(page()).toContain("The hub is not answering");
   });
-  it("hub there: sign-in doesn't work from here, so no token is asked for", async () => {
+  it("hub there: the pairing screen, and no token is asked for", async () => {
     hub = "up";
     open(PHONE);
     await pass(10);
-    expect(page()).toContain("You can't sign in from here yet");
-    expect(host.querySelector("input")).toBeNull();
+    expect(page()).toContain("Pair this phone");
+    expect(host.querySelector("input[name=token]")).toBeNull();
     expect(new Set(asked)).toEqual(new Set(["/health"]));
+  });
+  it("the hub goes away and comes back: the screen says so, can try again, and keeps what was typed", async () => {
+    hub = "up";
+    open(PHONE);
+    await pass(10);
+    const name = host.querySelector<HTMLInputElement>("input[name=name]")!;
+    hub = "down";
+    await pass(3100);
+    expect(page()).toContain("The hub is not answering");
+    expect([...host.querySelectorAll("main button")].map((b) => b.textContent)).toContain("Try again");
+    expect(host.querySelector("input[name=name]")).toBe(name);
+    hub = "up";
+    await pass(3100);
+    expect(page()).not.toContain("not answering");
+    expect(host.querySelector("input[name=name]")).toBe(name);
   });
 });
 

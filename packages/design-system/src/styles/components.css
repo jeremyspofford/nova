@@ -628,6 +628,27 @@ html:has(.nova-shell), html:has(.nova-shell) body { overflow: hidden; overscroll
 }
 .nova-field[data-invalid] .nova-field-note { color: var(--nova-color-critical); }
 
+/* ---------- Code ---------- */
+
+.nova-code {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nova-space-1);
+  padding: var(--nova-space-4);
+  border: 1px solid var(--nova-color-border);
+  border-radius: var(--nova-radius-lg);
+}
+.nova-code-label { color: var(--nova-color-text-muted); font-size: var(--nova-text-sm-size); line-height: var(--nova-text-sm-line); }
+.nova-code-value {
+  font-family: var(--nova-font-mono);
+  font-size: var(--nova-text-xxl-size);
+  line-height: var(--nova-text-xxl-line);
+  font-weight: var(--nova-weight-semibold);
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  user-select: all;
+}
+
 /* ---------- Choices ---------- */
 
 .nova-choices { margin: 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--nova-space-2); }

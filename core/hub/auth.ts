@@ -13,6 +13,13 @@
 //
 // Both pass the request-auth contract suite (tests/contract/request-auth/hub-auth.test.ts).
 //
+// PairedPhoneAuth stands in front of either: a request signed by a phone the
+// owner paired at the hub's machine is the owner's (owner, 2026-12-06); any
+// other request goes to the one behind it. The hub keeps only the phone's
+// public key (core/devices), so nothing here can be copied and used, and each
+// signed request is good once. It is not an ambient credential (no cookie), so
+// another page cannot borrow it.
+//
 // Authentik (#27, docs/spec/13-build-vs-integrate-map-v3.md) lands as an
 // adapter behind the same port (adapters/identity-authentik/, wired in
 // core/hub/composition-root/), with a break-glass local admin. Nothing else in
@@ -21,8 +28,10 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { NovaPermissionDeniedError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
-import type { AuthRequest, Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
+import { parseDeviceSignatureHeader, type DeviceRegistryPort } from "@nova/contracts/ports/device-registry.port";
+import type { AuthRequest, Principal, RequestAuthPort, SignedRequestRefusal } from "@nova/contracts/ports/request-auth.port";
 import type { Namespace, ServiceHealth } from "@nova/contracts/schemas/common";
+import type { DeviceRecord } from "@nova/contracts/schemas/device";
 
 const deny = (message: string) => err(new NovaPermissionDeniedError(message, { reason: "permission" }));
 
@@ -56,7 +65,26 @@ export function isLoopback(address: string | undefined): boolean {
 }
 
 /** Headers a reverse proxy adds; their presence means the peer address is not the real client. */
-const FORWARDING_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"];
+const FORWARDING_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "via"];
+const LOCAL_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
+
+/**
+ * Why a request is not from this machine; undefined when it looks to be. A
+ * reverse proxy here (`tailscale serve`, a tunnel) makes everyone look local,
+ * so a loopback peer is not enough: no proxy's header may be there, and the
+ * Host asked for must be this machine's own name (`tailscale serve` passes the
+ * tailnet name on; a forwarder that adds no header at all does too, from a
+ * browser). Every header can be left out or forged by something that talks to
+ * such a forwarder itself, so this is never enough alone: it is asked on top
+ * of a sign-in.
+ */
+export function notFromHere(request: Pick<AuthRequest, "headers" | "remoteAddress">): string | undefined {
+  if (!isLoopback(request.remoteAddress)) return "not from this machine";
+  if (FORWARDING_HEADERS.some((h) => request.headers[h] !== undefined) || Object.keys(request.headers).some((h) => h.startsWith("tailscale-"))) return "proxied request";
+  const host = request.headers["host"];
+  if (host !== undefined && (typeof host !== "string" || !LOCAL_HOST.test(host))) return "asked for by another name than this machine's own";
+  return undefined;
+}
 
 /** Method and path are the caller's text: keep log lines short and on one line. */
 function clipForLog(s: string): string {
@@ -107,9 +135,8 @@ export class DevTokenRequestAuth implements RequestAuthPort {
       this.#log(`dev sign-in: refused ${clipForLog(request.method)} ${clipForLog(request.path)}: ${why}`);
       return deny("sign-in required: send the dev sign-in token as a bearer token, from this machine");
     };
-    if (!isLoopback(request.remoteAddress)) return refuse("not from this machine");
-    // A local reverse proxy (tunnel, tailscale serve, ...) makes remote clients look local: refuse them.
-    if (FORWARDING_HEADERS.some((h) => request.headers[h] !== undefined)) return refuse("proxied request");
+    const away = notFromHere(request);
+    if (away !== undefined) return refuse(away);
     const header = request.headers["authorization"];
     if (typeof header !== "string") return refuse("no single authorization header");
     const match = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(header);
@@ -125,5 +152,46 @@ export class DevTokenRequestAuth implements RequestAuthPort {
 
   async health(): Promise<ServiceHealth> {
     return { status: "healthy", checkedAt: new Date().toISOString(), message: "DEV sign-in: bearer token from this machine is the owner" };
+  }
+}
+
+export class PairedPhoneAuth implements RequestAuthPort {
+  readonly #devices: Pick<DeviceRegistryPort, "authenticate" | "getDevice">;
+  readonly #namespaces: (phone: DeviceRecord) => Namespace[];
+  readonly #otherwise: RequestAuthPort;
+
+  constructor(options: {
+    devices: Pick<DeviceRegistryPort, "authenticate" | "getDevice">;
+    /** What the owner may reach from this phone. */
+    namespaces: (phone: DeviceRecord) => Namespace[];
+    /** Every request that carries no device signature. */
+    otherwise: RequestAuthPort;
+  }) {
+    this.#devices = options.devices;
+    this.#namespaces = options.namespaces;
+    this.#otherwise = options.otherwise;
+  }
+
+  async authenticate(request: AuthRequest): Promise<Result<Principal>> {
+    if (!parseDeviceSignatureHeader(request.headers["authorization"])) return this.#otherwise.authenticate(request);
+    const signed = await this.#devices.authenticate({
+      method: request.method,
+      path: request.target ?? request.path,
+      headers: request.headers,
+      body: request.body ?? new Uint8Array(),
+    });
+    if (!signed.ok) {
+      const refused: SignedRequestRefusal = { ok: false, error: signed.error, refusal: signed.refusal };
+      return refused;
+    }
+    if (signed.value.kind !== "device") return deny("this device is not paired yet");
+    const phone = await this.#devices.getDevice(signed.value.deviceId);
+    if (!phone.ok || phone.value.kind !== "phone") return deny("only the owner's phone signs in with its key; a paired machine has none of the owner's powers");
+    const { deviceId, name } = phone.value;
+    return ok({ id: deviceId, kind: "owner", displayName: `Owner (${name})`, via: "paired-phone", namespaces: [...this.#namespaces(phone.value)], deviceId });
+  }
+
+  health(): Promise<ServiceHealth> {
+    return this.#otherwise.health();
   }
 }

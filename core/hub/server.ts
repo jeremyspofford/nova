@@ -41,8 +41,11 @@
 // 403 (signed in, not allowed), not 401. Provenance is stamped here: the author
 // is the principal, never something the request body claims.
 //
-// Devices (contracts/ports/device-registry.port.ts), owner only:
-//   POST /api/pairings                 start a pairing: the code (shown once) and the novad command
+// Devices (contracts/ports/device-registry.port.ts), the owner at the hub's own
+// machine only (never a paired phone, never through a proxy):
+//   POST /api/pairings                 start a pairing: the code (shown once) and the novad command;
+//                                      body { kind: "phone" }: the owner's phone, with the addresses
+//                                      it can open the console at
 //   GET  /api/pairings                 pairings waiting for a claim or a confirmation
 //   GET  /api/pairings/:id             one pairing (with the claimed key's fingerprint)
 //   POST /api/pairings/:id/confirm     body { fingerprint }: the one novad printed
@@ -91,17 +94,17 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { TLSSocket } from "node:tls";
-import { NovaInvalidInputError, NovaNotFoundError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
+import { NovaInvalidInputError, NovaNotFoundError, NovaNotSupportedError, NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
 import {
   HUB_ANSWER_SIGNATURE_HEADER,
   parseDeviceSignatureHeader,
   type DeviceRegistryPort,
 } from "@nova/contracts/ports/device-registry.port";
 import type { AgentRuntimePort } from "@nova/contracts/ports/agent-runtime.port";
-import { isLoopback } from "./auth.ts";
+import { isLoopback, notFromHere } from "./auth.ts";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { MemoryPort, MemoryScope } from "@nova/contracts/ports/memory.port";
-import type { Principal, RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
+import { signedRefusalOf, type Principal, type RequestAuthPort } from "@nova/contracts/ports/request-auth.port";
 import type { ServiceManagerPort } from "@nova/contracts/ports/service-manager.port";
 import type { HealthStatus, Provenance, ServiceHealth } from "@nova/contracts/schemas/common";
 import type { RunStatus } from "@nova/contracts/schemas/run";
@@ -264,6 +267,24 @@ export function createHubServer(options: HubServerOptions): Server {
     if (o === `http://${host}` || o === `https://${host}`) return "";
     if (allowedOrigins.has(o)) return origin;
     throw refused(403, "requests from that origin are refused");
+  }
+
+  // Answers being given to each paired phone (streams above all): cut when it is removed.
+  const open = new Map<string, Set<ServerResponse>>();
+  const removed = new Set<string>();
+  function holdFor(deviceId: string, res: ServerResponse): void {
+    // Removed while this request was being let in. Ids are never used again.
+    if (removed.has(deviceId)) throw refused(401, "this phone was removed");
+    const held = open.get(deviceId) ?? new Set();
+    open.set(deviceId, held.add(res));
+    res.on("close", () => {
+      held.delete(res);
+      if (held.size === 0 && open.get(deviceId) === held) open.delete(deviceId);
+    });
+  }
+  function lockOut(deviceId: string): void {
+    removed.add(deviceId);
+    for (const res of open.get(deviceId) ?? []) res.destroy();
   }
 
   async function health(res: ServerResponse): Promise<void> {
@@ -441,9 +462,10 @@ export function createHubServer(options: HubServerOptions): Server {
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? "/", "http://hub.invalid");
     const method = req.method ?? "GET";
     const corsOrigin = guard(req);
+    const url = URL.parse(req.url ?? "/", "http://hub.invalid");
+    if (!url) throw new HttpError(400, new NovaInvalidInputError("the address asked for is not one"));
     if (corsOrigin) {
       res.setHeader("access-control-allow-origin", corsOrigin);
       res.setHeader("vary", "Origin");
@@ -461,17 +483,23 @@ export function createHubServer(options: HubServerOptions): Server {
     }
     if (options.console && serveConsole(options.console, req, res, url.pathname)) return;
     if (url.pathname.startsWith("/api/device/") && options.devices) return deviceRoute(req, res, url, method, options.devices);
+    const signed = parseDeviceSignatureHeader(req.headers.authorization) !== undefined;
     const auth = await options.auth.authenticate({
       method,
       path: url.pathname,
       headers: req.headers,
+      target: req.url ?? url.pathname,
+      ...(signed ? { body: await readBody(req, maxBody, false) } : {}),
       ...(req.socket.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
     });
     if (!auth.ok) {
+      const refusal = signedRefusalOf(auth);
+      if (refusal) return send(res, 401, { error: auth.error.toWire(), refusal });
       // An identity provider that cannot be reached is a deny too, reported as 503.
       return sendError(res, auth.error, auth.error.code === "permission-denied" ? 401 : 503);
     }
     const principal = auth.value;
+    if (principal.deviceId !== undefined) holdFor(principal.deviceId, res);
     let parts: string[];
     try {
       parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -536,17 +564,27 @@ export function createHubServer(options: HubServerOptions): Server {
     devices: DeviceRegistryPort,
   ): Promise<void> {
     if (principal.kind !== "owner") throw refused(403, "only the owner can pair and unpair machines");
+    // A lost phone must not be able to let another device in, or to lock the owner's others out.
+    if (principal.deviceId !== undefined || notFromHere({ headers: req.headers, ...(req.socket.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}) }) !== undefined) {
+      throw refused(403, "devices are added and removed at the hub's own machine only");
+    }
     const [, what, id, action] = parts;
     const reply = <T>(r: { ok: true; value: T } | { ok: false; error: NovaError }, status = 200, shape: (v: T) => unknown = (v) => v) =>
       r.ok ? send(res, status, shape(r.value)) : sendError(res, r.error);
     if (what === "pairings") {
       if (parts.length === 2 && method === "POST") {
-        const r = await devices.createPairing();
+        const raw = await readBody(req, maxBody, false);
+        const asked = raw.length > 0 ? (parseJson(raw) as { kind?: unknown } | null) : {};
+        const kind = asked?.kind ?? "machine";
+        if (kind !== "machine" && kind !== "phone") throw new HttpError(400, new NovaInvalidInputError('kind must be "machine" or "phone"'));
+        if (kind === "phone" && !devices.createPhonePairing) throw new HttpError(501, new NovaNotSupportedError("this hub pairs no phones", "phone pairing"));
+        const r = kind === "phone" ? await devices.createPhonePairing!() : await devices.createPairing();
         if (!r.ok) return sendError(res, r.error);
         const { pairing, code, hub } = r.value;
         const hubUrl = addressUsed(req);
         log(`${principal.id} started pairing ${pairing.pairingId}`);
         // The code is in this response only: never logged, never in an event.
+        if (kind === "phone") return send(res, 201, { pairing, code, addresses: [...publicHosts].map((h) => `https://${h}/`) });
         return send(res, 201, {
           pairing,
           code,
@@ -574,6 +612,7 @@ export function createHubServer(options: HubServerOptions): Server {
       if (id !== undefined && parts.length === 4 && method === "POST" && action === "unpair") {
         const r = await devices.unpair(id, "owner");
         if (r.ok) {
+          lockOut(id);
           log(`${principal.id} unpaired device ${id}`);
           options.onDeleted?.();
         }
@@ -617,6 +656,9 @@ export function createHubServer(options: HubServerOptions): Server {
         return r.ok ? reply(200, r.value) : fail(r.error);
       }
       if (caller.kind !== "device") throw refused(403, "this machine is not paired yet");
+      // A phone is not a machine, whatever it calls itself: it reports nothing and drives no seat.
+      const device = await devices.getDevice(caller.deviceId);
+      if (url.pathname !== "/api/device/unpair" && (!device.ok || device.value.kind === "phone")) throw refused(403, "only a machine asks this");
       if (url.pathname === "/api/device/heartbeat" && method === "POST") {
         const r = await devices.heartbeat(caller.deviceId, parseJson(body));
         return r.ok ? reply(200, r.value) : fail(r.error);
@@ -636,6 +678,7 @@ export function createHubServer(options: HubServerOptions): Server {
       if (url.pathname === "/api/device/unpair" && method === "POST") {
         const r = await devices.unpair(caller.deviceId, "device");
         if (r.ok) {
+          lockOut(caller.deviceId);
           log(`device ${caller.deviceId} unpaired itself`);
           options.onDeleted?.();
         }

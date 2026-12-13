@@ -2,7 +2,15 @@
 // contract suite: rule 2, every implementation of a port runs its suite.
 
 import { randomBytes } from "node:crypto";
-import { DenyAllRequestAuth, DevTokenRequestAuth } from "@nova/core/hub/auth";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FileDeviceRegistry } from "@nova/core/devices/registry";
+import { InProcessEventBus } from "@nova/core/hub/event-bus";
+import { deviceValidators } from "@nova/shared/device-validator";
+import { validateEvent } from "@nova/shared/event-validator";
+import { newTestDevice, signedRequest, type TestDevice } from "../device-registry/suite.ts";
+import { DenyAllRequestAuth, DevTokenRequestAuth, PairedPhoneAuth } from "@nova/core/hub/auth";
 import { requestAuthContract, type MintedRequest } from "./suite.ts";
 
 function bearer(token: string, remoteAddress = "127.0.0.1"): MintedRequest {
@@ -60,6 +68,11 @@ requestAuthContract(
               },
               secrets: [wide.token],
             },
+            // Through a forwarder that adds no header: the name asked for gives it away.
+            ...[{ host: "nova.example.ts.net" }, { "tailscale-user-login": "x" }, { via: "1.1 x" }].map((h) => ({
+              request: { method: "GET", path: "/", headers: { authorization: `Bearer ${wide.token}`, ...h }, remoteAddress: "127.0.0.1" },
+              secrets: [wide.token],
+            })),
           ];
         },
       },
@@ -84,6 +97,59 @@ requestAuthContract(
         })),
       },
       logs: () => logs,
+    };
+  },
+);
+
+requestAuthContract(
+  "a paired phone (core/hub/auth.ts PairedPhoneAuth)",
+  { accepts: "credentials", credential: "single-use", idpUnreachable: "no-provider", reason: "the hub keeps the phone's public key itself" },
+  async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "nova-phone-auth-"));
+    const logs: string[] = [];
+    const devices = await FileDeviceRegistry.open({ dataDir, bus: new InProcessEventBus({ validate: validateEvent }), eventNamespace: "system", validate: deviceValidators, log: (l) => logs.push(l), sweep: false });
+    const pair = async (kind: "phone" | "machine", dev: TestDevice): Promise<string> => {
+      const p = await (kind === "phone" ? devices.createPhonePairing() : devices.createPairing());
+      if (!p.ok) throw p.error;
+      const c = await devices.claimPairing({ code: p.value.code, publicKey: dev.publicKey, name: kind, platform: { os: "ios", arch: "unknown" }, nonce: "AAAAAAAAAAAAAAAAAAAAAA", kind });
+      if (!c.ok) throw c.error;
+      const d = await devices.confirmPairing(p.value.pairing.pairingId, dev.fingerprint);
+      if (!d.ok) throw d.error;
+      return d.value.deviceId;
+    };
+    const [narrow, wide, gone, machine] = [newTestDevice(), newTestDevice(), newTestDevice(), newTestDevice()];
+    const ids = { narrow: await pair("phone", narrow), wide: await pair("phone", wide), gone: await pair("phone", gone), machine: await pair("machine", machine) };
+    await devices.unpair(ids.gone, "owner");
+    const scopes = { narrow: ["personal"], wide: ["personal", "system"] };
+    const auth = new PairedPhoneAuth({ devices, namespaces: (p) => (p.deviceId === ids.narrow ? scopes.narrow : scopes.wide), otherwise: new DenyAllRequestAuth({ log: (l) => logs.push(l) }) });
+    const mint = (dev: TestDevice, keyId: string, o: { ts?: number; target?: string } = {}): MintedRequest => {
+      const target = "/api/memory/search?q=x";
+      const r = signedRequest(dev, keyId, "GET", target, undefined, o.ts !== undefined ? { ts: o.ts } : {});
+      const header = r.headers["authorization"] as string;
+      return {
+        request: { method: "GET", path: "/api/memory/search", target: o.target ?? target, headers: r.headers, body: r.body, remoteAddress: "127.0.0.1" },
+        secrets: [/sig="([^"]+)"/.exec(header)![1]!, /nonce="([^"]+)"/.exec(header)![1]!],
+      };
+    };
+    return {
+      auth,
+      credentials: {
+        valid: async (scope) => ({ ...mint(scope === "narrow" ? narrow : wide, `device:${ids[scope]}`), expected: { id: ids[scope], kind: "owner", namespaces: scopes[scope] } }),
+        expired: async () => mint(wide, `device:${ids.wide}`, { ts: Date.now() - 10 * 60_000 }),
+        unverifiable: async () => mint(narrow, `device:${ids.wide}`), // signed by another phone's key
+        malformed: async () => [
+          mint(gone, `device:${ids.gone}`), // removed
+          mint(machine, `device:${ids.machine}`), // paired, but a machine
+          mint(wide, `device:${ids.wide}`, { target: "/api/memory/search?q=y" }), // signed for another address
+          { request: { ...mint(wide, `device:${ids.wide}`).request, body: Buffer.from("{}") }, secrets: [] }, // another body
+          bearer(garbage()),
+        ],
+      },
+      logs: () => logs,
+      cleanup: async () => {
+        devices.close();
+        rmSync(dataDir, { recursive: true, force: true });
+      },
     };
   },
 );

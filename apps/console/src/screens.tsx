@@ -91,7 +91,7 @@ export interface SessionsViewProps {
   /** Forgets the sign-in token on this device. */
   onSignOut?: () => void;
   /** Signing out would delete unsent text: says so, and asks. */
-  signOutAsk?: { onSignOut: () => void; onStay: () => void } | null;
+  signOutAsk?: { onSignOut: () => void; onStay: () => void; /** This is a paired phone: to come back it has to be paired again. */ phone?: boolean } | null;
   /** Session files the hub could not read, so they are not in the list; ids only for the owner. */
   unreadable?: { count: number; ids: readonly string[] };
   /** No seat the hub shows this device has a model connected: a session cannot start. */
@@ -140,12 +140,12 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
       reveal
       action={
         <>
-          <Button onClick={signOutAsk.onSignOut}>Sign out and delete it</Button>
+          <Button onClick={signOutAsk.onSignOut}>{signOutAsk.phone ? "Sign out this phone" : "Sign out and delete it"}</Button>
           <Button onClick={signOutAsk.onStay}>Stay signed in</Button>
         </>
       }
     >
-      You have unsent text in this tab. Signing out deletes it.
+      {signOutAsk.phone ? "To sign in again you have to pair this phone again at your desk. Unsent text on it is deleted." : "You have unsent text in this tab. Signing out deletes it."}
     </Notice>
   ) : null;
   if (loading) {
@@ -767,16 +767,6 @@ export function NoHubView({ asking, onRetry }: { asking: boolean; onRetry: () =>
           }
         />
       )}
-    </>
-  );
-}
-
-/** Nova opened on a phone or another machine, where the hub's only sign-in so far does not work. */
-export function SignInElsewhereView() {
-  return (
-    <>
-      <Header mark={<Orb />} title="Nova" meta="Not signed in" />
-      <StatePanel kind="empty" icon={LockKeyhole} title="You can't sign in from here yet" body="Nova reached your hub. For now the hub only lets you sign in from a browser on its own machine." />
     </>
   );
 }
