@@ -7,6 +7,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Message, ReplyText } from "../index.ts";
 import { settleEnd } from "../reply/parse.ts";
+import { siteParts } from "../components/ReplyText.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -94,7 +95,7 @@ describe("hostile text", () => {
     expect(el.querySelectorAll("svg").length).toBe(el.querySelectorAll("a").length);
     for (const n of el.querySelectorAll("*")) {
       if (ours(n) && n.closest("svg")) continue;
-      for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level", "data-long", "dir"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
+      for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level", "dir"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
     }
     expect(el.textContent).toContain("<script>alert(1)</script>");
     const image = [...el.querySelectorAll("a")].find((a) => a.textContent!.startsWith("Image: secret"))!;
@@ -196,9 +197,44 @@ describe("hostile text", () => {
     // The name read out is the link's text: its words, then its site (the glyph is not read).
     expect(a.textContent).toBe("Sign in, google.com.evil.example:8443");
     expect(a.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
+    // Its registered name in bold, unbroken; what comes before it breaks only after a dot.
     const site = a.querySelector(".nova-reply-site")!;
-    expect([...site.querySelectorAll(".nova-reply-site-part")].map((p) => p.textContent)).toEqual(["google.", "com.", "evil.", "example:8443"]);
-    expect(site.querySelectorAll("wbr")).toHaveLength(3);
+    expect([site.querySelector(".nova-reply-site-before")!.textContent, site.querySelector(".nova-reply-site-name")!.textContent]).toEqual(["google.com.", "evil.example:8443"]);
+    expect(site.querySelectorAll("wbr")).toHaveLength(1);
+  });
+
+  it("a site is read from its registered name: the part a reader is told to look at first", () => {
+    for (const [host, before, name] of [
+      ["accounts.bank.com.secure-login-evil.com", "accounts.bank.com.", "secure-login-evil.com"],
+      ["bank.com", "", "bank.com"],
+      ["www.bank.co.uk", "www.", "bank.co.uk"],
+      ["evil.co", "", "evil.co"],
+      ["a.b.evil.io:8443", "a.b.", "evil.io:8443"],
+      ["bank.com.", "", "bank.com."],
+      ["x.bank.com.", "x.", "bank.com."],
+      ["xn--bnk-6cd.com", "", "xn--bnk-6cd.com"],
+      ["192.168.1.20:8080", "", "192.168.1.20:8080"],
+      ["[::1]:8443", "", "[::1]:8443"],
+      ["intranet", "", "intranet"],
+    ] as const) expect(siteParts(host), host).toEqual({ before, name });
+  });
+
+  it("right after a link: marks that would paint over its site are dropped, and its punctuation stays in its box", async () => {
+    for (const mark of ["\u0338", "\u20dd", "\u0489", "\u0301\u0302"]) {
+      await act(async () => root.render(null));
+      expect(seen(await show(`[Bank](https://bank.com)${mark} ok`)), mark).toBe("Bank[bank.com] ok");
+      // Written into a bare address, a mark is part of it: the site shown is the one the browser opens with it.
+      await act(async () => root.render(null));
+      expect(seen(await show(`https://bank.com${mark} ok`)), mark).toMatch(/\[bank\.xn--[a-z0-9-]+\] ok$/);
+    }
+    for (const t of ["See [the manual](https://docs.test/x). Then", "See https://docs.test/x. Then", "See [x](javascript:x), then"]) {
+      await act(async () => root.render(null));
+      const box = (await show(t)).querySelector(".nova-reply-linked")!;
+      expect(box.textContent!.at(-1), t).toBe(t.includes(",") ? "," : ".");
+    }
+    // Only what is punctuation, and not the words that follow.
+    expect(seen(await show("[a](https://a.test)?! b"))).toBe("a[a.test]?! b");
+    expect((await show("[a](https://a.test)?! b")).querySelector(".nova-reply-linked")!.textContent).toBe("a, a.test?!");
   });
 
   it("Markdown marks in a link's words are drawn as formatting, and the site still follows inside the link", async () => {

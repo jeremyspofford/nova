@@ -820,6 +820,8 @@ async (page, opts = {}) => {
     "שלום [A](https://a.gate.test) [B](https://b.gate.test) [C](https://c.gate.test) שלום ![logo](https://bank.gate.test/l.png) https://evil.gate.test/%41",
     `- ${"שלום ".repeat(5)}[Bank of the very long name](https://bank.gate.test) ${"שלום ".repeat(3)}[Sign in to your account](https://evil.gate.test/login) שלום`,
     `| a | b |\n|--|--|\n| שלום [Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login) | ${RLM}[X](https://x.gate.test) [paypaI.com](https://paypai.gate.test/login) |`,
+    `| Where | Why |\n|--|--|\n| https://accounts.bank.gate.test.secure-login-evil.gate.test/a/very/long/path/that/goes/on/${"and-on/".repeat(8)} | [the docs](https://docs.gate.test/${"x".repeat(80)}), then more. |`,
+    "See [the manual](https://docs.gate.test/x). And https://accounts.bank.gate.test.secure-login-evil.gate.test/login, then \u0338[Bank](https://bank.gate.test)\u20dd\u0489 ok.",
     "[paypaI.com](https://paypai.gate.test/login) https://paypaI.gate.test/login [lI1.com](https://li1.gate.test/) [Sign in](https://google.com.evil.gate.test/login)",
     "[evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
     "> [evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
@@ -842,6 +844,10 @@ async (page, opts = {}) => {
         const inner = [...document.querySelectorAll(".nova-reply-code pre, .nova-reply-table")];
         return {
           sideways: document.documentElement.scrollWidth - innerWidth + (l.scrollWidth - l.clientWidth),
+          // Every scroll container on the page, the message list included: only a reply's code and tables (and a text field) may scroll sideways.
+          scrollers: [...document.querySelectorAll("*")]
+            .filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 1 && !e.matches(".nova-reply-code pre, .nova-reply-table, textarea"))
+            .map((e) => `${e.className || e.tagName.toLowerCase()} ${e.scrollWidth}/${e.clientWidth}`),
           wide: inner.filter((e) => e.scrollWidth > e.clientWidth).length,
           past: inner.some((e) => e.getBoundingClientRect().right > innerWidth),
           odd: l.querySelectorAll("img, script, iframe, style, object, embed, a:not([href^='http']), .nova-reply svg:not(.nova-reply-site svg)").length,
@@ -889,8 +895,8 @@ async (page, opts = {}) => {
       });
       page.off("request", watch);
       await page.unrouteAll({ behavior: "ignoreErrors" });
-      const ok = r.sideways <= 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
-      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.links} links each with its own site chip inside it${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
+      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
+      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });

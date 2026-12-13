@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cloneElement, isValidElement, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { BIDI_CONTROLS, children, destination, entity, findUrls, parse, settleEnd } from "../reply/parse.ts";
@@ -217,9 +217,30 @@ class Draw {
     const out: ReactNode[] = [];
     // Neighbouring pieces of text are one, so that it can grow.
     let said = "";
+    // The text right after a link: marks that would paint over its site are dropped, and its punctuation goes into the link's box.
+    let afterLink = false;
+    const follow = (text: string): string => {
+      if (!afterLink) return text;
+      afterLink = false;
+      const rest = text.replace(/^\p{M}+/u, "");
+      const punct = /^[.,;:!?)\]}"'\u2019\u201d\u00bb\u2026]{1,8}/.exec(rest)?.[0];
+      const last = out.at(-1);
+      if (!punct || !isValidElement<{ after?: string }>(last)) return rest;
+      out[out.length - 1] = cloneElement(last, { after: punct });
+      return rest.slice(punct.length);
+    };
     const flush = () => {
       if (said === "") return;
-      for (const piece of links ? linked(said) : [said]) out.push(typeof piece === "string" ? this.#grows ? <Grow key={out.length} text={piece} /> : piece : <Link key={out.length} to={piece.url}>{piece.url}</Link>);
+      for (const piece of links ? linked(said) : [said]) {
+        if (typeof piece === "string") {
+          const text = follow(piece);
+          if (text !== "") out.push(this.#grows ? <Grow key={out.length} text={text} /> : text);
+        } else {
+          afterLink = false;
+          out.push(<Link key={out.length} to={piece.url}>{piece.url}</Link>);
+          afterLink = true;
+        }
+      }
       said = "";
     };
     let pos = from;
@@ -231,9 +252,11 @@ class Draw {
       if (c.from < from || c.to > to) continue;
       until(c.from);
       pos = c.to;
-      const add = (node: ReactNode) => {
+      const add = (node: ReactNode, link = false) => {
         flush();
+        afterLink = false;
         out.push(node);
+        afterLink = link;
       };
       const key = `n${out.length + 1}`;
       if (c.name === "QuoteMark") {
@@ -267,16 +290,9 @@ class Draw {
         const label = words.trim() === "" ? [c.name === "Image" ? "Image" : url] : c.name === "Image" ? [`Image: ${words}`] : this.inline(c, a, b, false, depth + 1);
         const where = links ? destination(url) : null;
         if (!where) {
-          flush();
           // Not a web address: what it says, and where it would have gone, as text.
-          out.push(
-            <bdi key={key} dir="ltr" className="nova-reply-linked">
-              <bdi>{label}</bdi>
-              {"\u00a0"}
-              <bdi dir="ltr">({url})</bdi>
-            </bdi>,
-          );
-        } else add(<Link key={key} to={url}>{label}</Link>);
+          add(<Refused key={key} url={url}>{label}</Refused>, true);
+        } else add(<Link key={key} to={url}>{label}</Link>, true);
       } else if (c.name === "Link" || c.name === "Image") {
         // Brackets that are no link.
         if (depth < 20 && c.name === "Link" && c.firstChild && c.lastChild) {
@@ -310,11 +326,11 @@ function linked(text: string): (string | { url: string })[] {
 
 /**
  * A link out, always with the site it opens drawn inside it: a chip with a link glyph that nothing a
- * reply can write looks like (a reply makes no icons and no accent fills). The link, its words and
- * its site are one left-to-right piece, so no text around it can move the site next to another link;
- * a screen reader hears the site as part of the link's name.
+ * reply can write looks like (a reply makes no icons and no accent fills). The link, its words, its
+ * site and the punctuation right after it are one left-to-right box, so no text around it can move
+ * the site next to another link; a screen reader hears the site as part of the link's name.
  */
-function Link({ to, children }: { to: string; children: ReactNode }) {
+function Link({ to, after, children }: { to: string; after?: string; children: ReactNode }) {
   const where = destination(to);
   if (!where) return children;
   return (
@@ -324,24 +340,53 @@ function Link({ to, children }: { to: string; children: ReactNode }) {
         <span className="nova-unseen">, </span>
         <Site host={where.host} />
       </a>
+      {after}
     </bdi>
   );
 }
 
-/** The site a link opens, as the browser will (punycode, a port that is not the usual one): it breaks only after a dot. */
+/** A link that is no web address: what it says, and where it would have gone, as text. */
+function Refused({ url, after, children }: { url: string; after?: string; children: ReactNode }) {
+  return (
+    <bdi dir="ltr" className="nova-reply-linked">
+      <bdi>{children}</bdi>
+      {"\u00a0"}
+      <bdi dir="ltr">({url})</bdi>
+      {after}
+    </bdi>
+  );
+}
+
+/** Second-level names under which anyone registers ("bank.co.uk"): the registered name is then three labels. */
+const SHARED = new Set(["co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "gob", "nic", "mil", "ltd", "plc", "sch"]);
+
+/**
+ * A site split where a reader should look first: the registered name ("evil.com", "bank.co.uk", with its
+ * port) and what comes before it. Not a public-suffix list: a cheap rule that errs towards fewer labels.
+ */
+export function siteParts(host: string): { before: string; name: string } {
+  const port = /(:\d+)$/.exec(host)?.[1] ?? "";
+  const bare = host.slice(0, host.length - port.length);
+  if (bare.startsWith("[") || /^[\d.]+$/.test(bare)) return { before: "", name: host };
+  const dot = bare.endsWith(".") ? "." : "";
+  const labels = (dot ? bare.slice(0, -1) : bare).split(".");
+  const n = labels.length >= 3 && labels.at(-1)!.length === 2 && SHARED.has(labels.at(-2)!) ? 3 : 2;
+  if (labels.length <= n) return { before: "", name: host };
+  return { before: `${labels.slice(0, -n).join(".")}.`, name: `${labels.slice(-n).join(".")}${dot}${port}` };
+}
+
+/**
+ * The site a link opens, as the browser will (punycode, a port that is not the usual one), with its
+ * registered name in bold and never broken. When it must take two lines, the registered name comes
+ * first (the top line) and what comes before it, broken only after dots, below.
+ */
 function Site({ host }: { host: string }) {
-  const parts = host.split(/(?<=\.)/);
+  const { before, name } = siteParts(host);
   return (
     <span className="nova-reply-site" dir="ltr">
       <Link2 aria-hidden="true" focusable="false" />
-      {parts.map((part, i) => (
-        <Fragment key={i}>
-          {i > 0 ? <wbr /> : null}
-          <span className="nova-reply-site-part" data-long={part.length > 24 || undefined}>
-            {part}
-          </span>
-        </Fragment>
-      ))}
+      {before ? <span className="nova-reply-site-before">{before.split(/(?<=\.)/).flatMap((part, i) => (i > 0 ? [<wbr key={`w${i}`} />, part] : [part]))}</span> : null}
+      <span className="nova-reply-site-name">{name}</span>
     </span>
   );
 }

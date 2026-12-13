@@ -71,6 +71,10 @@ chip is one inline-block box, so its site never sits beside other words. saysWhe
 checks chips by on-screen position and that nothing else has the chip's look. New screenshots:
 apps/console/screenshots/chat-reply-links{,-before}-{phone,desktop}-{light,dark}.png.
 
+Review of 8f9b592 fixed: a link's hidden screen-reader text widened the message list (gate 12 now
+checks every scroll container); combining marks after a link dropped; the registered name leads the
+chip; a machine can stop its own reply after its message is deleted; punctuation stays in the link box.
+
 Next: review, merge.
 
 ## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)

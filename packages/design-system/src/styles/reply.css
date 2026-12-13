@@ -30,37 +30,41 @@
 
 .nova-reply-link { white-space: normal; color: inherit; text-decoration: underline; text-decoration-color: var(--nova-color-border-strong); text-underline-offset: 3px; }
 .nova-reply-link:hover { text-decoration-color: currentcolor; }
-/* A link with its site, or a refused link with its address: one box, never broken across lines
-   among the text around it (so its site can never end up beside other words); a long one wraps
-   inside its own box. */
-.nova-reply-linked { display: inline-block; max-width: 100%; }
+/* A link with its site, or a refused link with its address, and the punctuation right after it: one
+   box, never broken across lines among the text around it (so its site can never end up beside other
+   words); a long one wraps inside its own box. Its own containing block, so what is only for screen
+   readers inside it never widens anything. */
+.nova-reply-linked { display: inline-block; max-width: 100%; position: relative; }
 /* In a table, which scrolls sideways inside itself, a link is never narrowed so far that its site leaves its words. */
-.nova-reply-table :is(.nova-reply-linked, .nova-reply-link, .nova-reply-site, .nova-reply-site-part) { max-width: none; white-space: nowrap; }
+.nova-reply-table :is(.nova-reply-linked, .nova-reply-link, .nova-reply-site, .nova-reply-site-before, .nova-reply-site-name) { max-width: none; white-space: nowrap; flex-wrap: nowrap; }
 
 /* The site a link opens: inside the link, in a pill with a link glyph that no reply text can make
-   (a reply has no icons and no accent fill; its code is a bordered grey box). Whole unless it is
-   wider than the line, then broken only after a dot. Not underlined. */
+   (a reply has no icons and no accent fill; its code is a bordered grey box). The registered name is
+   bold and never broken; when the site needs two lines it goes on top, and what comes before it, below,
+   broken only after a dot. Not underlined. */
 .nova-reply-site {
-  display: inline-block;
+  display: inline-flex;
+  flex-wrap: wrap-reverse;
+  align-items: baseline;
   max-width: 100%;
   margin-left: var(--nova-space-1);
   padding: 0 var(--nova-space-1-5);
-  border-radius: var(--nova-radius-full);
+  border-radius: var(--nova-radius-md);
   background: var(--nova-color-accent-soft);
   color: var(--nova-color-accent-text);
   font-family: var(--nova-font-sans);
   font-size: var(--nova-text-xs-size);
   line-height: var(--nova-text-xs-line);
-  font-weight: var(--nova-weight-medium);
+  font-weight: var(--nova-weight-regular);
   font-style: normal;
   white-space: normal;
   overflow-wrap: normal;
   text-indent: 0;
   vertical-align: 1px;
 }
-.nova-reply-site svg { width: 0.95em; height: 0.95em; margin-right: var(--nova-space-0-5); vertical-align: -0.15em; stroke-width: 2.25; }
-.nova-reply-site-part { white-space: nowrap; }
-.nova-reply-site-part[data-long] { white-space: normal; overflow-wrap: anywhere; }
+.nova-reply-site svg { flex: none; align-self: center; width: 0.95em; height: 0.95em; margin-right: var(--nova-space-0-5); stroke-width: 2.25; }
+.nova-reply-site-before { min-width: 0; overflow-wrap: anywhere; }
+.nova-reply-site-name { min-width: 0; font-weight: var(--nova-weight-semibold); overflow-wrap: anywhere; }
 
 .nova-reply code { font-family: var(--nova-font-mono); font-size: 0.875em; }
 .nova-reply :not(pre) > code { padding: 1px var(--nova-space-1); border-radius: var(--nova-radius-sm); background: var(--nova-color-surface); border: 1px solid var(--nova-color-border); white-space: pre-wrap; }

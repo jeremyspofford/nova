@@ -208,6 +208,8 @@ export type StopState = "stopped" | "finished" | "none" | "stopping";
 /** One reply being written. */
 interface Answering {
   sessionId: string;
+  /** Who sent the message being answered: kept here, so it is known even once that message is deleted. */
+  author: Actor;
   stop: AbortController;
   seatId?: string;
   /** Its last event is in. */
@@ -401,6 +403,12 @@ export class ChatService {
   }
 
   /** Stops the reply to this message of the session, if one is being written, and waits for it to have ended. */
+  /** Who sent the message whose reply is being written now, in this session; undefined when none is. */
+  answeringAuthor(session: ChatSession, messageId: string): Actor | undefined {
+    const a = this.#answering.get(messageId);
+    return a && a.sessionId === session.id ? { ...a.author } : undefined;
+  }
+
   async stopReply(session: ChatSession, messageId: string): Promise<Result<{ state: StopState }>> {
     const a = this.#answering.get(messageId);
     if (a && a.sessionId === session.id) {
@@ -558,7 +566,7 @@ export class ChatService {
   /** Wraps the reply so it always ends with exactly one "reply" or "error" event, whatever is thrown. */
   async *#reply(session: ChatSession, owner: ChatMessageRecord, history: ChatMessageRecord[], viewer: SeatViewer, signal: AbortSignal | undefined, ready: () => Promise<void>): AsyncGenerator<ChatEvent> {
     let over = () => {};
-    const a: Answering = { sessionId: session.id, stop: new AbortController(), ended: false, replied: false, over: new Promise((r) => (over = r)) };
+    const a: Answering = { sessionId: session.id, author: owner.provenance.author, stop: new AbortController(), ended: false, replied: false, over: new Promise((r) => (over = r)) };
     this.#answering.set(owner.id, a);
     const stopped = (): ChatEvent => {
       remember(this.#stopped, owner.id);

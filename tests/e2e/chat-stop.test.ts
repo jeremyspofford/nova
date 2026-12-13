@@ -198,6 +198,9 @@ it("something that breaks as a reply is stopped is a stop, not a seat failure: t
   expect((await stopping).body).toEqual({ state: "stopped" });
   expect(await (await res).text()).toMatch(/event: error\ndata: .*"stopped":true/);
   expect(seats.availability(SEAT.id)).toEqual({ state: "available" });
+  // And the journal says it was stopped, not that it failed.
+  expect(onDisk()).toContain('"message.reply-stopped"');
+  expect(onDisk()).not.toContain('"message.reply-failed"');
 });
 
 it("only for whoever may send here", async () => {
@@ -223,6 +226,12 @@ it("a paired machine stops a reply to its own message, and nobody else's but the
   expect((await stop(o.id, "device")).status).toBe(403);
   expect(o.call.signal?.aborted).toBe(false);
   await stop(o.id);
+  // Its own message deleted while its reply is written: still its own to stop.
+  const g = await send("From the machine, deleted", { as: "device" });
+  expect((await fetch(`${base}/${g.id}`, { method: "DELETE" })).status).toBe(200);
+  expect((await stop(g.id, "device2")).status).toBe(403);
+  expect((await stop(g.id, "device")).body).toEqual({ state: "stopped" });
+  expect(g.call.signal?.aborted).toBe(true);
   const e = await send("From the machine again", { as: "device" });
   expect((await stop(e.id)).body).toEqual({ state: "stopped" });
 });
