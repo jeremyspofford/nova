@@ -65,6 +65,16 @@ import { MARKER_FILE } from "./state.ts";
 export const LOCK_FILE = "data.lock";
 /** The processes a cancelled restore's engine left running (restic that did not end): its lock is not taken over until they have. */
 export const ENGINE_RUNNING_FILE = "restore-engine-running.json";
+/**
+ * In the state folder: a record of each backup program process (restic) a hub
+ * or a restore started, written by the engine while it runs ({ boot,
+ * pidNamespace, pid, started: clock ticks since boot }). A dead holder's lock
+ * is not taken over while one of them runs: it may be writing a plain-text
+ * copy (restore-*, proof-scratch) that whoever takes the lock removes. This
+ * holds when the marker above could not be written, or the restore was
+ * killed outright and wrote none.
+ */
+export const ENGINE_RUNS_DIR = "engine-runs";
 const TAKEOVER_PREFIX = `${LOCK_FILE}.takeover-`;
 /** What stands for the token of a lock (or a takeover) that does not say who holds it. */
 const NO_TOKEN = "unreadable";
@@ -271,6 +281,49 @@ function engineStillRunning(stateDir: string): string | undefined {
   return undefined;
 }
 
+/** The recorded engine processes that still run, in words; undefined when none does. Records of another boot are of processes that are gone. */
+function engineRunsAlive(stateDir: string): string | undefined {
+  const dir = join(stateDir, ENGINE_RUNS_DIR);
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? undefined : `see ${ENGINE_RUNS_DIR} in the backup state folder`;
+  }
+  const here = lockIdentity();
+  const running: string[] = [];
+  for (const n of names.filter((x) => /^\d+\.json$/.test(x))) {
+    let r: { boot?: unknown; pidNamespace?: unknown; pid?: unknown; started?: unknown };
+    try {
+      r = JSON.parse(readFileSync(join(dir, n), "utf8")) as typeof r;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // it ended meanwhile
+      r = {};
+    }
+    if (typeof r.boot !== "string" || typeof r.pidNamespace !== "string" || !Number.isSafeInteger(r.pid) || !Number.isSafeInteger(r.started)) {
+      running.push(`see ${ENGINE_RUNS_DIR}/${n} in the backup state folder`);
+      continue;
+    }
+    if (here.bootId !== undefined && r.boot !== here.bootId) continue;
+    if (r.pidNamespace !== here.pidNs) running.push(`process ${String(r.pid)}, in another pid namespace`);
+    else if (procStartOf(r.pid as number) === String(r.started)) running.push(`process ${String(r.pid)}`);
+  }
+  return running.length > 0 ? running.join(", ") : undefined;
+}
+
+/** Why a dead holder's lock must not be taken over (or cleared) yet: the engine it started still runs. */
+function engineBusy(stateDir: string, holder: LockHolder): NovaConflictError | undefined {
+  const marked = holder === "restore" ? engineStillRunning(stateDir) : undefined;
+  if (marked) return engineError(marked);
+  const runs = engineRunsAlive(stateDir);
+  if (runs) {
+    return new NovaConflictError(
+      `the ${holder === "hub" ? "hub" : "restore"} that held the data lock is gone, but a backup program it started (restic, ${runs}) still runs; it may be writing a plain-text copy of your data into the backup state folder, so nothing starts on the data until it has ended. Wait for it, or end it (kill), then try again; if it can no longer be running, remove ${ENGINE_RUNS_DIR} from the backup state folder`,
+    );
+  }
+  return undefined;
+}
+
 const engineError = (which: string) =>
   new NovaConflictError(
     `a restore was cancelled while its backup program (restic, ${which}) did not end; it may still be writing a plain-text copy of your data into the backup state folder, so nothing starts on the data until it has ended. Wait for it, or end it (kill), then try again; if it can no longer be running, remove ${ENGINE_RUNNING_FILE} from the backup state folder`,
@@ -361,8 +414,8 @@ export function acquireDataLock(stateDir: string, holder: LockHolder, log: (line
     if (state.alive === "yes") return err(heldError(state.info, holder));
     if (state.alive === "unknown") return err(unknownError(state.info));
     if (state.info.holder === "restore" && !options.recovering && lstatSync(join(stateDir, MARKER_FILE), { throwIfNoEntry: false }) !== undefined) return err(interruptedError(state.why ?? "its process is gone"));
-    const engine = state.info.holder === "restore" ? engineStillRunning(stateDir) : undefined;
-    if (engine) return err(engineError(engine));
+    const busy = engineBusy(stateDir, state.info.holder);
+    if (busy) return err(busy);
     // Provably dead: take it over, one taker at a time.
     const taken = takeOver(stateDir, state.info, text);
     if (!taken.ok) return taken;
@@ -487,8 +540,8 @@ export function clearDataLock(
   if (options.seen !== undefined && state.kind !== "free" && !sameLock(options.seen, state)) return err(new NovaConflictError("the data lock changed hands while you were asked; look again"));
   if (state.kind === "free") return ok({ cleared: undefined });
   if (state.kind === "held" && state.alive === "yes") return err(new NovaConflictError(`${describeHolder(state.info)} holds the data lock and is running; stop it first`));
-  const engine = state.kind === "held" && state.info.holder === "restore" ? engineStillRunning(stateDir) : undefined;
-  if (engine) return err(engineError(engine));
+  const busy = engineBusy(stateDir, state.kind === "held" ? state.info.holder : "restore");
+  if (busy) return err(busy);
   if ((state.kind === "unreadable" || state.alive === "unknown") && !options.confirmed) return ok({ cleared: undefined, needsConfirmation: true, state });
   let e: ReturnType<typeof electTaker>;
   try {

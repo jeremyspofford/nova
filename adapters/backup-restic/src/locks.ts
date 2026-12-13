@@ -13,9 +13,9 @@
 // restic's own `unlock` also removes any lock older than half an hour, also of
 // a machine that only sleeps or whose clock is wrong: Nova never runs it.
 
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { startTicks, thisBoot, thisPidNamespace, type RunRecord } from "./run.ts";
 
 export interface ResticLock {
@@ -51,6 +51,20 @@ export function bootTime(): number | undefined {
   }
 }
 
+/** Whether the process with this number is a restic (its name, or the program it runs). */
+function isRestic(pid: number): boolean {
+  try {
+    if (readFileSync(`/proc/${pid}/comm`, "utf8").trim() === "restic") return true;
+  } catch {
+    // gone, or not ours to look at
+  }
+  try {
+    return basename(readlinkSync(`/proc/${pid}/exe`)).startsWith("restic");
+  } catch {
+    return false;
+  }
+}
+
 /** Whether the process that has this number now (if one does) may have made a lock dated `time`. */
 function mayHaveMade(pid: number, time: number): boolean {
   const ticks = startTicks(pid);
@@ -63,6 +77,8 @@ function mayHaveMade(pid: number, time: number): boolean {
       return (e as NodeJS.ErrnoException).code !== "ESRCH";
     }
   }
+  // A restic has it: whatever the clocks say (one stepped forward), it may be the one.
+  if (isRestic(pid)) return true;
   const boot = bootTime();
   if (boot === undefined) return true;
   return boot + (ticks * 1000) / TICKS <= time + MARGIN_MS;

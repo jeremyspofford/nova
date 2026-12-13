@@ -1,10 +1,23 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-13 (restic follow-ups, #46)
+Updated: 2026-12-13 (restic follow-ups, #49)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203), #48 (aa102e9).
 
-## Current milestone: restic data-safety follow-ups (issue #46)
+## Current milestone: restic follow-ups (issue #49)
+
+Branch `fix/restic-followups-49`, worktree `.worktrees/fix-restic-49`, PR to main.
+
+- 1 (reproduced, fixed): a restic killed by a signal keeps its run record, so its lock is removed.
+- 4: a dead hub's or restore's data lock is not taken over, nor cleared, while a backup program it
+  started still runs (the run records, now `engine-runs` in the state folder, read by
+  core/backup/lock.ts): also when the restore was killed outright or its note could not be written.
+- 2: a lock whose pid a restic has now is kept, whatever the clocks say. 3: test for a lock dated
+  after this boot. 5: a backup folder that cannot be written has its own codes and words
+  (`read-only`, `no-permission`), checked before "disk full". 6: "never finished" only with no
+  snapshots either.
+
+## Merged milestone: restic data-safety follow-ups (#48 MERGED aa102e9, issue #46)
 
 Branch `fix/restic-lock-pid-reuse`, worktree `.worktrees/fix-restic-locks`, PR to main.
 

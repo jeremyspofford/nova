@@ -546,7 +546,12 @@ async function withLock(
         const running = (o.stopEngine ?? stopEngine)();
         if (running.length > 0) {
           // The lock stays, and nothing takes it over (nor --clear-lock) while these run (core/backup/lock.ts).
-          recordEngineStillRunning(stateDir, running);
+          // Fail safe: without the note, the engine's own run records still keep the lock from being taken over.
+          try {
+            recordEngineStillRunning(stateDir, running);
+          } catch {
+            // said below either way
+          }
           say(`\nStopped, but the backup program (restic, process ${running.join(", ")}) did not end: is a disk not answering? Nothing of your data was replaced. What it was writing stays in the backup state folder (restore-*), a plain-text copy of part of your data. The hub does not start until restic has ended; then it starts as usual and removes that copy.`);
           return;
         }

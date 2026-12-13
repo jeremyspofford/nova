@@ -26,7 +26,7 @@
 // encrypts; the repository key is in passwordFile, read only by the engine.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { statfs } from "node:fs/promises";
+import { access, constants, statfs } from "node:fs/promises";
 import { ok } from "@nova/contracts/errors/result";
 import { ResticBackup } from "@nova/adapter-backup-restic/backup";
 import { findRestic } from "@nova/adapter-backup-restic/release";
@@ -38,6 +38,7 @@ import { validateRun } from "@nova/shared/run-validator";
 import { validateServiceRecord } from "@nova/shared/service-record-validator";
 import type { SchemaCheck } from "../../backup/manifest.ts";
 import { resolveSourceRoot } from "../../backup/folders.ts";
+import { ENGINE_RUNS_DIR } from "../../backup/lock.ts";
 import { join, relative, isAbsolute } from "node:path";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
 import type { DeletionCarrier } from "../../backup/restore.ts";
@@ -54,8 +55,6 @@ export interface NoEngine {
 /** Builds the backup engine for a config, or says why there is none. */
 export type BackupEngineFactory = (config: BackupConfig) => BackupPort | NoEngine | undefined;
 
-/** In the backup state folder: the restic processes running (adapters/backup-restic/src/run.ts). */
-export const RESTIC_RUNS = "restic-runs";
 
 /** Engines whose program was not checked against its release (said by health). */
 const unverifiedEngines = new WeakMap<BackupPort, string>();
@@ -64,7 +63,7 @@ const unverifiedEngines = new WeakMap<BackupPort, string>();
 export const installedBackupEngine: BackupEngineFactory = (config) => {
   const found = findRestic(config.restic);
   if ("problem" in found) return found;
-  const engine = new ResticBackup({ restic: found.path, repository: config.repository, passwordFile: config.passwordFile, runDir: join(config.stateDir, RESTIC_RUNS) });
+  const engine = new ResticBackup({ restic: found.path, repository: config.repository, passwordFile: config.passwordFile, runDir: join(config.stateDir, ENGINE_RUNS_DIR) });
   if (found.unverified) unverifiedEngines.set(engine, found.unverified);
   return engine;
 };
@@ -87,6 +86,27 @@ export async function diskFull(folder: string, below = FULL_BELOW_BYTES): Promis
   const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), 5000)));
   try {
     return await Promise.race([look, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether the backup folder cannot be written: "read-only" (the disk is
+ * mounted read-only), "no-permission", or undefined (it can, it is not there,
+ * or it does not answer within a few seconds). restic writes its locks in
+ * `locks`, so that is looked at too.
+ */
+export async function cannotWrite(folder: string): Promise<"read-only" | "no-permission" | undefined> {
+  const one = (p: string) =>
+    access(p, constants.W_OK).then(
+      () => undefined,
+      (e: NodeJS.ErrnoException) => (e.code === "EROFS" ? ("read-only" as const) : e.code === "EACCES" || e.code === "EPERM" ? ("no-permission" as const) : undefined),
+    );
+  let timer: NodeJS.Timeout | undefined;
+  const look = (async () => (await one(folder)) ?? (existsSync(join(folder, "locks")) ? await one(join(folder, "locks")) : undefined))();
+  try {
+    return await Promise.race([look, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), 5000)))]);
   } finally {
     clearTimeout(timer);
   }
