@@ -19,10 +19,10 @@
 
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { BackupPort, BackupSource } from "@nova/contracts/ports/backup.port";
+import { tempDir } from "../../support/temp.ts";
 
 export interface BackupFixture {
   port: BackupPort;
@@ -52,7 +52,7 @@ export interface PlantedEntry {
 
 export type MakeBackup = () => Promise<BackupFixture>;
 
-const scratchRoot = mkdtempSync(join(tmpdir(), "nova-backup-suite-"));
+const scratchRoot = tempDir("nova-backup-suite-");
 let n = 0;
 /** A fresh folder for one check. */
 export const scratch = (label: string) => {

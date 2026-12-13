@@ -2,15 +2,15 @@
 // contract: the dev demo worker and the test fakes the runtime tests rely on
 // (a fake that broke the contract would make those tests prove nothing).
 
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { countFilesWorker } from "@nova/core/hub/composition-root/count-files-worker.dev";
 import { counter, fakeSeatWorker, Pacer, paidCalls } from "../../agents/support.ts";
 import { agentWorkerContract } from "./suite.ts";
+import { tempDir } from "../../support/temp.ts";
 
 agentWorkerContract("count-files (dev demo, core/hub/composition-root/count-files-worker.dev.ts)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "nova-count-files-"));
+  const dir = tempDir("nova-count-files-");
   writeFileSync(join(dir, "a.txt"), "alpha");
   writeFileSync(join(dir, "b.txt"), "bravo!");
   return { worker: countFilesWorker, finishing: { input: { dir, stepMs: 1 } }, long: { input: { dir, stepMs: 60_000 } } };

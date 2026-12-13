@@ -183,6 +183,8 @@ describe("a repeat of the same Send never stores or runs a second turn", () => {
     gone.abort();
     await first;
     await waitFor("the turn to stop", () => p.aborted === 1, 5000, 5);
+    // ...and to finish noting why (a journal line), before afterEach removes the folder.
+    await waitFor("the turn to end", () => chat.sendsRunning().size === 0, 5000, 5);
   });
 
   it("the reply failed: the repeat hears why, and nothing runs again", async () => {
