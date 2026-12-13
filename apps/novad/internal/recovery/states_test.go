@@ -174,6 +174,15 @@ func states() []state {
 		{name: "backup-failed", shot: true, status: with(func(o obj) {
 			o["lastBackup"] = obj{"startedAt": ts(5 * time.Hour), "finishedAt": ts(5 * time.Hour), "outcome": "failed", "trigger": "scheduled", "code": "enospc"}
 		}), hub: up, folder: hubRuns, says: []string{"The last backup failed: the disk is full.", "Failed Sun 6 Dec, 03:04"}},
+		{name: "backup-read-only", status: with(func(o obj) {
+			o["lastBackup"] = obj{"startedAt": ts(5 * time.Hour), "finishedAt": ts(5 * time.Hour), "outcome": "failed", "trigger": "scheduled", "code": "read-only"}
+		}), hub: up, folder: hubRuns, says: []string{"The last backup failed: the backup disk can only be read."}},
+		{name: "backup-no-permission", status: with(func(o obj) {
+			o["lastBackup"] = obj{"startedAt": ts(5 * time.Hour), "finishedAt": ts(5 * time.Hour), "outcome": "failed", "trigger": "manual", "code": "no-permission"}
+		}), hub: up, folder: hubRuns, says: []string{"The last backup failed: the hub may not write to the backup folder."}},
+		{name: "backup-disk-full", status: with(func(o obj) {
+			o["lastBackup"] = obj{"startedAt": ts(5 * time.Hour), "finishedAt": ts(5 * time.Hour), "outcome": "failed", "trigger": "manual", "code": "disk-full"}
+		}), hub: up, folder: hubRuns, says: []string{"The last backup failed: the backup disk is full; make room on it."}},
 		{name: "source-missing", status: with(func(o obj) {
 			o["lastBackup"] = obj{"startedAt": ts(5 * time.Hour), "finishedAt": ts(5 * time.Hour), "outcome": "failed", "trigger": "manual", "code": "source-missing"}
 		}), hub: up, folder: hubRuns, says: []string{"data folders is not there; is its disk connected?"}},

@@ -91,9 +91,11 @@ export class ResticBackup implements BackupPort {
     if (!r.ok) return r;
     if (r.value.code === NO_REPOSITORY) return err(new NovaNotFoundError("there is no backup repository there"));
     // A repository whose making was cut off before it had a key: no key opens it, so restic says the key is wrong.
-    // One with backups but no key lost its keys: that is damage, said as a wrong key (no key opens it).
     const none = (dir: string) => readdir(join(this.#o.repository, dir)).then((k) => k.length === 0, (e: NodeJS.ErrnoException) => e.code === "ENOENT");
-    if (r.value.code === WRONG_KEY && (await none("keys")) && (await none("snapshots"))) {
+    const keyless = r.value.code === WRONG_KEY && (await none("keys"));
+    // One that holds backups but has no key any more lost its keys: no key will open it.
+    if (keyless && !(await none("snapshots"))) return err(damaged());
+    if (keyless) {
       return err(new NovaUnavailableError("the backup repository there was never finished (it has no key) and holds no backup: move it away, and the hub makes a new one"));
     }
     if (r.value.code !== 0) return err(this.#error(r.value));
@@ -318,12 +320,22 @@ export class ResticBackup implements BackupPort {
   async #removeDeadLocks(): Promise<boolean> {
     const ids = await this.#restic.run(["list", "locks", "--no-lock"], this.#lookMs);
     let any = false;
+    // A record is dropped only once nothing in the repository may still need it: every lock was
+    // read, and none of its process is left (one that could not be removed keeps its record).
+    let allRead = ids.code === 0;
+    const left = new Set<number>();
     for (const id of ids.stdout.split("\n").filter((l) => /^[0-9a-f]{64}$/.test(l))) {
       const r = await this.#restic.run(["cat", "lock", id, "--no-lock"], this.#lookMs);
       const lock = r.code === 0 ? parseLock(r.stdout) : undefined;
-      if (lock && lockIsDead(lock, this.#o.runDir)) any = (await unlink(join(this.#o.repository, "locks", id)).then(() => true, () => false)) || any;
+      if (!lock) {
+        allRead = false;
+        continue;
+      }
+      const gone = lockIsDead(lock, this.#o.runDir) && (await unlink(join(this.#o.repository, "locks", id)).then(() => true, () => false));
+      if (gone) any = true;
+      else left.add(lock.pid);
     }
-    if (this.#o.runDir) dropEndedRecords(this.#o.runDir);
+    if (this.#o.runDir && allRead) dropEndedRecords(this.#o.runDir, left);
     return any;
   }
 
@@ -354,7 +366,7 @@ export class ResticBackup implements BackupPort {
     if (r.timedOut) return new NovaTimeoutError("restic took too long", r.timeoutMs);
     switch (r.code) {
       case undefined:
-        return new NovaUnavailableError("restic could not be run");
+        return new NovaUnavailableError(r.signal ? `restic was stopped before it finished (${r.signal})` : "restic could not be run");
       case NO_REPOSITORY:
         return this.#gone();
       case LOCKED:

@@ -94,19 +94,25 @@ export async function diskFull(folder: string, below = FULL_BELOW_BYTES): Promis
 /**
  * Whether the backup folder cannot be written: "read-only" (the disk is
  * mounted read-only), "no-permission", or undefined (it can, it is not there,
- * or it does not answer within a few seconds). restic writes its locks in
- * `locks`, so that is looked at too.
+ * or it does not answer within a few seconds). restic writes only in the
+ * folders inside it, its locks first, so `locks` is what is asked when it is
+ * there (the folder itself may well be read-only to the hub); the folder when
+ * it is not. Everything here is asynchronous: a disk that hangs must not stop
+ * the hub.
  */
 export async function cannotWrite(folder: string): Promise<"read-only" | "no-permission" | undefined> {
-  const one = (p: string) =>
-    access(p, constants.W_OK).then(
-      () => undefined,
-      (e: NodeJS.ErrnoException) => (e.code === "EROFS" ? ("read-only" as const) : e.code === "EACCES" || e.code === "EPERM" ? ("no-permission" as const) : undefined),
+  const why = (e: NodeJS.ErrnoException) => (e.code === "EROFS" ? ("read-only" as const) : e.code === "EACCES" || e.code === "EPERM" ? ("no-permission" as const) : undefined);
+  const look = async (): Promise<"read-only" | "no-permission" | undefined> => {
+    const locks = join(folder, "locks");
+    const there = await access(locks, constants.F_OK).then(
+      () => true,
+      () => false,
     );
+    return access(there ? locks : folder, constants.W_OK).then(() => undefined, why);
+  };
   let timer: NodeJS.Timeout | undefined;
-  const look = (async () => (await one(folder)) ?? (existsSync(join(folder, "locks")) ? await one(join(folder, "locks")) : undefined))();
   try {
-    return await Promise.race([look, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), 5000)))]);
+    return await Promise.race([look(), new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), 5000)))]);
   } finally {
     clearTimeout(timer);
   }

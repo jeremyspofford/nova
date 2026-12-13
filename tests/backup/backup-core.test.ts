@@ -12,11 +12,12 @@ import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/bac
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
 import { mountPointsIn, mountsUnder, openFolders, placeTree, removeTree, unrestorable } from "@nova/core/backup/folders";
-import { acquireDataLock, clearDataLock, ENGINE_RUNNING_FILE, ENGINE_RUNS_DIR, inspectDataLock, lockIdentity, recordEngineStillRunning, takeoverFile } from "@nova/core/backup/lock";
+import { acquireDataLock, clearDataLock, ENGINE_RUNNING_FILE, ENGINE_RUNS_DIR, inspectDataLock, readEngineRun, lockIdentity, recordEngineStillRunning, takeoverFile } from "@nova/core/backup/lock";
 import { cannotReplace, checkStagedTree, putBackRestoredFile, recoverInterruptedRestore } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
 import { referenceFixture } from "../contract/backup/reference-repo.ts";
+import { writeRunRecord } from "@nova/adapter-backup-restic/run";
 import { err } from "@nova/contracts/errors/result";
 import { NovaUnavailableError } from "@nova/contracts/errors/errors";
 import type { BackupPort } from "@nova/contracts/ports/backup.port";
@@ -249,6 +250,51 @@ describe("the data lock (one holder: the hub or a restore)", () => {
     stuck.kill("SIGKILL");
     await new Promise((r) => stuck.on("exit", r));
     t = acquireDataLock(dir(), "hub");
+    expect(t.ok).toBe(true);
+    if (t.ok) t.value.release();
+  });
+
+  it("after a power cut: an empty run record neither stops the hub nor --clear-lock, unless it is of this boot, and then it says may (issue #51)", () => {
+    mkdirSync(join(dir(), ENGINE_RUNS_DIR), { recursive: true });
+    const record = join(dir(), ENGINE_RUNS_DIR, "4242.json");
+    const dead = (token: string, boot = lockIdentity().bootId) =>
+      writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token, startedAt: new Date().toISOString(), ...lockIdentity(), bootId: boot }));
+    const takes = () => {
+      const t = acquireDataLock(dir(), "hub");
+      if (t.ok) t.value.release();
+      return t;
+    };
+    // The lock is of an earlier boot: every process of it is gone, whatever its notes say.
+    writeFileSync(record, "");
+    dead("p1", "00000000-0000-0000-0000-000000000000");
+    expect(takes().ok).toBe(true);
+    // The lock is of this boot, the empty record older than it.
+    dead("p2");
+    utimesSync(record, new Date(2000, 0, 1), new Date(2000, 0, 1));
+    expect(takes().ok).toBe(true);
+    // An empty record of this boot: it may still run, and that is what is said.
+    dead("p3");
+    utimesSync(record, new Date(), new Date());
+    const words = /a backup program it started may still run \(restic: engine-runs\/4242\.json cannot be read\)/;
+    expect(takes()).toMatchObject({ ok: false, error: { message: expect.stringMatching(words) } });
+    expect(clearDataLock(dir(), { confirmed: true })).toMatchObject({ ok: false, error: { message: expect.stringMatching(words) } });
+  });
+
+  it("the run record the restic adapter writes is the one core reads (issue #51)", async () => {
+    const stuck = spawn("sleep", ["60"]);
+    await new Promise((r) => stuck.on("spawn", r));
+    try {
+      const file = writeRunRecord(join(dir(), ENGINE_RUNS_DIR), stuck.pid!);
+      expect(file).toBe(join(dir(), ENGINE_RUNS_DIR, `${stuck.pid}.json`));
+      const read = readEngineRun(readFileSync(file!, "utf8"));
+      expect(read).toEqual({ boot: lockIdentity().bootId, pidNamespace: lockIdentity().pidNs, pid: stuck.pid, started: Number(readFileSync(`/proc/${stuck.pid}/stat`, "utf8").split(") ")[1]!.split(" ")[19]) });
+      writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: 2 ** 22 + 12345, token: "rt", startedAt: new Date().toISOString(), ...lockIdentity() }));
+      expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringContaining(`(restic, process ${stuck.pid}) still runs`) } });
+    } finally {
+      stuck.kill("SIGKILL");
+      await new Promise((r) => stuck.on("exit", r));
+    }
+    const t = acquireDataLock(dir(), "hub");
     expect(t.ok).toBe(true);
     if (t.ok) t.value.release();
   });
