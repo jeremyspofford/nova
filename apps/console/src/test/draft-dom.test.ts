@@ -61,6 +61,7 @@ function fakeClient(reply: Reply, afterCut: AfterCut = []): HubClient {
       return afterCut.map((m) => (m.id === "m-new" ? { ...m, sendId: sent! } : m));
     },
     deleteMessage: notUsed,
+    stopReply: notUsed,
     async send(_id, _text, sendId) {
       sent = sendId;
       if ("refuse" in reply) throw new HubRequestError(reply.refuse);

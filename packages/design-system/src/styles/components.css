@@ -448,6 +448,9 @@ html:has(.nova-shell), html:has(.nova-shell) body { overflow: hidden; overscroll
   font-variant-numeric: tabular-nums;
 }
 .nova-message[data-from="owner"] .nova-message-time { padding-right: var(--nova-space-1); }
+/* A line with Delete keeps clear of the message above by as much as Delete's hit area reaches up past
+   the message's gap, so a tap on the message's last line (a link) is never a tap on Delete. */
+.nova-message-time:has(.nova-message-action) { margin-top: max(0px, calc((var(--nova-size-control) - var(--nova-text-xs-line)) / 2 - var(--nova-space-1))); }
 /* Delete: a quiet text button in the time line. Its hit area is one control
    (44px on a phone), padded out with negative margins, so it never changes
    the line's height, and it is

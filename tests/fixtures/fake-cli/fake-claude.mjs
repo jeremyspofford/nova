@@ -12,6 +12,8 @@
 //   Code does.
 // - "[[think:<ms>]]" in the message: nothing for that long, then the reply.
 //   "[[slow:<ms>]]": the reply's pieces are spread over that long.
+//   "[[list:<n>]]": the reply is one list of n items ("- item 0: the backup ran
+//   and the log shows **ok**"), as a long answer might be.
 // - The same from the environment, for screenshots, where the message must read
 //   as a real one: $FAKE_CLAUDE_THINK_MS, $FAKE_CLAUDE_SLOW_MS, $FAKE_CLAUDE_LIMIT
 //   (any value: the usage limit), and $FAKE_CLAUDE_REPLY, the reply's words.
@@ -54,7 +56,8 @@ if (process.env.FAKE_CLAUDE_LIMIT || (name === "limited" && message.includes("[[
   process.exit(1);
 }
 
-const reply = process.env.FAKE_CLAUDE_REPLY || `Fake Claude (${name}) heard: ${message}`;
+const items = Number(/\[\[list:(\d+)\]\]/.exec(message)?.[1] ?? 0);
+const reply = items > 0 ? Array.from({ length: items }, (_, i) => `- item ${i}: the backup ran and the log shows **ok**\n`).join("") : process.env.FAKE_CLAUDE_REPLY || `Fake Claude (${name}) heard: ${message}`;
 const pieces = reply.match(/.{1,12}/gs) ?? [];
 const ms = (word) => Number(new RegExp(`\\[\\[${word}:(\\d+)\\]\\]`).exec(message)?.[1] ?? process.env[`FAKE_CLAUDE_${word.toUpperCase()}_MS`] ?? 0);
 await sleep(ms("think"));

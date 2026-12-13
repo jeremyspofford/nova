@@ -1,21 +1,31 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-13 (restic follow-ups, #51)
+Updated: 2026-12-13 (formatted replies merged; CI temp guard; main red then green)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203), #48 (aa102e9), #50 (2f48d56).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203), #48 (aa102e9), #50 (2f48d56), #53 (355ddf8), #52 (4e9380c), #54 (7d3234d), #57 (aca225c), #40 (05295aa).
 
-## Current milestone: restic follow-ups (issue #51)
+## Current milestone: service port collisions (PR #58, part of #28)
 
-Branch `fix/restic-followups-50`, worktree `.worktrees/fix-restic-50`, PR to main.
+Branch `fix/runtime-process-flake`, worktree `.worktrees/fix-runtime-flake`. The process runtime
+gave a service a released `listen(0)` port; another process could take it in the gap
+(EADDRINUSE, or a stranger answering /info). Ports now come from the runtime's own range
+(default 20000-29999) outside the kernel's ephemeral range. In fresh review.
 
-- 1: after a power cut an empty run record no longer stops the hub: a lock of an earlier boot skips
-  the check, unreadable records older than this boot do not count, the rest say "may still run";
-  records are fsynced.
-- 2: the run record is the port's `BackupEngineRun` (backup.port 1.1.0); round trip tested.
-- 4, 5: `cannotWrite` is asynchronous and asks `locks`. 6: a record is dropped only when every lock
-  was read and its own is gone; a crashed restic (exit 2) keeps it. 7: a renamed restic counts.
-  8: a killed restic, and a repository that lost its keys, are said as such. 9: recovery page
-  words tested; core README names `engine-runs`. 3: documented (removed by hand).
+## Merged 2026-12-13
+
+- #53 (355ddf8): tests leave nothing in /tmp; `infra/ci/temp-guard.ts` runs both CI test steps.
+  #54 (7d3234d): the guard handles interrupts and sweeps dead runs' folders (`nova-tmpguard-*`,
+  liveness by a socket lock). Follow-ups: #56.
+- #52 (4e9380c): restic power-cut fix (#51 closed). Follow-ups: #55.
+- Main went red at 7d3234d: #52 and #54 each had green CI on an older main, never together.
+  #57 (aca225c) fixed the two restic test races (not product bugs). safe-merge.sh now refuses a
+  PR whose head does not contain the current main.
+- #40 (05295aa): formatted replies and Stop, after nine reviews. Follow-ups: #59. The owner's
+  `.worktrees/live` is still at b44589e; updating it needs the owner's hub restart.
+
+## Merged milestone: restic follow-ups (#52 MERGED 4e9380c, issue #51)
+
+(see Merged 2026-12-13)
 
 ## Merged milestone: restic follow-ups (#50 MERGED 2f48d56, issue #49)
 
@@ -82,6 +92,58 @@ the installed app signs every request with a key it can't give out, until remove
   Chromium only; WebKit last ran for `pwa.ts` on #39.
 - Next: owner picks desk variant A or B; review.
 
+## Merged milestone: formatted replies, and Stop (#40 MERGED 05295aa)
+
+Branch `phase1/console-replies`, worktree `.worktrees/p1-12-replies`.
+
+- Nova's replies as formatted text: the design system's `ReplyText` (parser: `@lezer/markdown`,
+  pinned; README says why). Never HTML, nothing in a reply is loaded. Adds 74 KB (25 KB gzipped) of JS.
+- Stop: `POST /api/sessions/:id/messages/:mid/stop` (additive), `message.reply-stopped` in the
+  journal. The part already written stays on screen until a reload and is never stored. That a
+  reply was stopped is in the hub's memory: after a hub restart it reads "no reply".
+- `apps/console/scripts/check-gates.js`: gates 12 (hostile and wide replies) and 13 (Stop).
+
+Review of 599ea60 fixed: the site beside a link is drawn left to right and a reply's direction
+controls are dropped (B1); screen readers hear blocks and cells apart (N1); the spoken line is never
+copied (N2); a web address is a link once whole (N7). Typing while one long block streams (N3):
+key delay <= 40 ms here (main: up to 2.2 s at 4x CPU slowdown). Follow-up (N4-N6): formatting
+off past 8,000 characters in one paragraph, 25+ spaced dashes make the reply plain, link titles
+and code-fence info dropped.
+
+Review of 339a140 fixed: a link's words say where it goes only if the site drawn in them is
+exactly the one it opens (B1); a paired machine stops only replies to its own messages; spaces
+around a link's words are dropped; focus after Stop is tested; the "[" scan while streaming is bounded.
+
+Review of 342aca9 fixed: a link and its "(site)" are one left-to-right piece, so right-to-left text
+can't put a site beside the wrong link (gate 12 checks it on screen); direction marks dropped; a
+paired machine can't stop a reply to a message no longer listed.
+
+Review of 3ea5377 (new approach, coordinator): every link always shows the site it opens in a chip
+inside the link (link glyph, accent fill; nothing a reply writes looks like it), and the link with its
+chip is one inline-block box, so its site never sits beside other words. saysWhere is gone. Gate 12
+checks chips by on-screen position and that nothing else has the chip's look. New screenshots:
+apps/console/screenshots/chat-reply-links{,-before}-{phone,desktop}-{light,dark}.png.
+
+Review of 8f9b592 fixed: a link's hidden screen-reader text widened the message list (gate 12 now
+checks every scroll container); combining marks after a link dropped; the registered name leads the
+chip; a machine can stop its own reply after its message is deleted; punctuation stays in the link box.
+
+Review of 0063c08 fixed: stacked tables keep their column names as plain words (no hidden
+link for Tab); code in link words is plain; a link waits for the ">" of "<address>"; journal and
+event agree on stopped vs failed; a gap after a link. The desktop typing INP of 560-632ms is
+headless Chromium showing typing only with other changes (main: 4248ms typing alone there);
+headed it is 16ms. Gate 13 asks the hub for a long list (opts.fakeCli) and checks that.
+
+Review of 213dca1 fixed: a link table stacks ("column: value") unless every column has 9rem, and
+never scrolls; gate 12 makes tables of 2-24 columns; marks capped at 4 a letter; bold only a certain
+site name; a gap above a line with Delete; drawing backs off after a long draw.
+
+Review of f5becdb fixed: a table with a link never scrolls sideways (fits in equal columns), so no
+link's words show with its chip out of view (gate 12 sweeps every scroll position); stopped and cut-off
+text drawn through settleEnd (unfinished); shared suffixes from an explicit list.
+
+Next: review, merge.
+
 ## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)
 
 Branch `phase1/pwa`, worktree `.worktrees/p1-14-pwa`. The hub serves the built console;
@@ -105,9 +167,6 @@ into the console and is stored. Moved from Codex to Track A by the owner on 2026
 - Core: a reply cut at the length limit is stored with `cutShort`, and the console says so.
 - Dev config: the local seat is now `local-gemma` (`gemma4:latest`, installed here).
 
-Seen on the way, not done here:
-the console shows a reply's Markdown as plain characters; it has no Stop button (leaving the page
-stops a reply after 10 s).
 
 ## Track reassignment (owner, 2026-12-06): for both builder sessions
 

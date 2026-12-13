@@ -1,6 +1,6 @@
-import { ArrowUp, Mic } from "lucide-react";
+import { ArrowUp, Mic, Square } from "lucide-react";
 import { useLayoutEffect, useReducer, useRef } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, RefObject } from "react";
 import { Button } from "./Button.tsx";
 import { StatusText } from "./StatusText.tsx";
 
@@ -120,6 +120,14 @@ export interface ComposerProps {
    * button that does nothing is never shown.
    */
   onDictate?: () => void;
+  /**
+   * A reply is coming: offers Stop, next to Send and never in its place, so a
+   * second tap on Send can't stop what was just sent, and a tap on Stop as the
+   * reply ends can't send the draft. The draft is not touched.
+   */
+  onStop?: (() => void) | undefined;
+  /** Stop was pressed, and the reply has not ended yet. */
+  stopping?: boolean;
 }
 
 type Feedback = { tone: "queued" | "not-sent" | "unconfirmed" | "saved"; text: string; cause?: string } | null;
@@ -364,6 +372,8 @@ function ComposerField({
   value,
   onDraftChange,
   onDictate,
+  onStop,
+  stopping = false,
 }: ComposerProps) {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const slotRef = useRef<DraftSlot | null>(null);
@@ -516,6 +526,7 @@ function ComposerField({
         />
         <div className="nova-composer-actions">
           {onDictate ? <Button variant="quiet" icon={Mic} label="Dictate" disabled={disabled} onClick={onDictate} /> : null}
+          {onStop ? <StopButton onStop={onStop} stopping={stopping} field={fieldRef} /> : null}
           <Button variant="primary" icon={ArrowUp} label="Send" type="submit" disabled={!canSend} />
         </div>
       </div>
@@ -526,5 +537,21 @@ function ComposerField({
       ) : null}
       {hint ? <p className="nova-composer-hint">{hint}</p> : null}
     </form>
+  );
+}
+
+function StopButton({ onStop, stopping, field }: { onStop: () => void; stopping: boolean; field: RefObject<HTMLTextAreaElement | null> }) {
+  const at = useRef<HTMLSpanElement>(null);
+  // It goes away when the reply ends: keyboard focus on it goes to the field, not to the page.
+  useLayoutEffect(() => {
+    const button = at.current?.querySelector("button");
+    return () => {
+      if (button && document.activeElement === button && button.matches(":focus-visible")) field.current?.focus({ preventScroll: true });
+    };
+  }, [field]);
+  return (
+    <span ref={at}>
+      <Button icon={Square} label={stopping ? "Stopping the reply" : "Stop the reply"} aria-disabled={stopping || undefined} onClick={() => !stopping && onStop()} />
+    </span>
   );
 }

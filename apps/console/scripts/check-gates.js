@@ -74,17 +74,44 @@
 //    question, or the button that goes to it. A stop, pause or resume that
 //    failed, or may have, is said in the header without scrolling, and leads
 //    to why. Simulated with page.route.
-// opts.only: the gate numbers to run (e.g. [4, 5]); 1-7 (the chat's) when left out.
+// 12. Formatted replies (the list simulated with page.route), at 320x640,
+//    390x844, 667x375, 1280x800 and 1440x900, light and dark: a hostile reply (HTML,
+//    script links, images) and one with wide code and a wide table. Nothing is
+//    asked of any other address, no element of its own making appears, the
+//    page never scrolls sideways (the code and the table do, inside
+//    themselves), text contrast >= 4.5:1. And links amid right-to-left text
+//    (an invisible mark, Hebrew, Arabic with its digits, neighbours, an
+//    image, a list wrapping, a table), look-alike letters (paypaI, lI1) and a
+//    fake "(site)" typed after a link, in and out of a quote: on screen, each
+//    link's own site chip is drawn inside the link, and nothing else in a
+//    reply has the chip's fill or any drawing. Tables with links, made for 2
+//    to 24 columns (links first, middle and last; long words and short), also
+//    at 1280x800: whenever any of a link's words are in view across (inside
+//    everything that clips it, tables and code scrolled to every position),
+//    its whole chip is; no cell of a table with links is under 6rem wide; no
+//    control's tap area is over a link; nothing Tab reaches is in a box too
+//    small to see; combining marks never widen the page.
+// 13. Stop (the hub's stream simulated in the page): a double click on Send
+//    sends once and stops nothing; Stop is whole, at least 44px on phones, and
+//    Send does not move when it comes or goes; with 1500 messages and a long
+//    reply streaming in, typing and pressing Stop INP <= 200ms; pressed twice
+//    it asks the hub once, and the draft stays. Also at 1280x800 and 390x844
+//    with one list growing from 9 KB at about 1,000 characters a second,
+//    typing for 10 s of it. And from the hub itself (opts.fakeCli): a list of
+//    1500 items over its own stream at 1280x800, typing for 9 s of it, three
+//    runs, each INP <= 200ms (in a browser that shows typing by itself).
+// opts.only: the gate numbers to run (e.g. [4, 5]); the chat's (1-7, 12, 13) when left out.
 // opts.base: the console's address, when it is not the dev server's.
+// opts.fakeCli: the seats run the test fixture's fake CLI (tests/fixtures/fake-cli), so gate 13 can ask for a long list.
 async (page, opts = {}) => {
-  const only = opts.only ?? [1, 2, 3, 4, 5, 6, 7];
+  const only = opts.only ?? [1, 2, 3, 4, 5, 6, 7, 12, 13];
   const run = (n) => only.includes(n);
   const base = opts.base ?? "http://127.0.0.1:5200/";
   await page.goto(base + "#sessions");
   const token = await page.evaluate(() => sessionStorage.getItem("nova-hub-token"));
   if (!token) throw new Error("sign in on the console in this tab first");
   const get = (u) => page.evaluate(async ([u, t]) => (await fetch(u, { headers: { authorization: `Bearer ${t}` } })).json(), [u, token]);
-  const chat = only.some((n) => n <= 7);
+  const chat = only.some((n) => n <= 7 || n >= 12);
   const sessions = !chat ? [] : (await get(`${base}api/sessions`)).sessions;
   if (chat && sessions.length < 2) throw new Error("start at least two sessions first");
   const counts = [];
@@ -93,7 +120,7 @@ async (page, opts = {}) => {
   const other = sessions.find((s) => s.id !== withMessages.id);
   // Every message this run sends is deleted again at the end, so the session is left as it was found.
   const initial = new Set(!chat ? [] : (await get(`${base}api/sessions/${withMessages.id}/messages`)).messages.map((m) => m.id));
-  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [], activity: [], activityFailures: 0 };
+  const result = { overflow: [], overflowFailures: 0, perf: [], contrast: [], follow: [], composer: [], composerFailures: 0, lineBreaks: [], newSession: [], replies: [], stop: [], activity: [], activityFailures: 0 };
   const sizes = [[1440, 900], [1440, 600], [1440, 768], [1440, 1200], [1100, 600], [390, 844], [360, 640], [844, 390], [667, 375], [568, 320]];
 
   const views = !chat ? {} : { sessions: "#sessions", chat: `#session/${withMessages.id}`, seat: `#session/${withMessages.id}/seat`, new: "#new" };
@@ -780,6 +807,345 @@ async (page, opts = {}) => {
     });
     await page.unrouteAll({ behavior: "ignoreErrors" });
     result.newSession.push(`${after === before && n.inside && n.inView ? "ok  " : "FAIL"} ${w}x${h}: the form has ${after}px (${before}px without the notice), notice ${n.height}px, ${n.inside ? "inside the scroll region" : "OUTSIDE the scroll region"}, ${n.inView ? "in view" : "NOT IN VIEW"}`);
+  }
+
+  // ---- 12. Formatted replies.
+  const message = (i, role, text, extra = {}) => ({ id: `msg-gate-${i}`, sessionId: withMessages.id, role, text, createdAt: new Date(Date.now() - 3600000 + i * 1000).toISOString(), ...extra });
+  const HOSTILE = [
+    "# Title <img src=https://gate-evil.test/1.png onerror=\"document.title='broken'\">",
+    "<script>document.title='broken'</script><iframe src=https://gate-evil.test/2></iframe><style>@import 'https://gate-evil.test/3'</style>",
+    "![a](https://gate-evil.test/4.png) [![b](https://gate-evil.test/5.svg)](https://gate-evil.test/6) ![c][d] [e](javascript:document.title='broken') https://gate-evil.test/7",
+    "[d]: https://gate-evil.test/8.png",
+    `A ${"longword".repeat(80)}`,
+  ].join("\n\n");
+  const WIDE = `## A plan\n\nFirst **this**, then \`that\`:\n\n1. one\n2. two\n\n\`\`\`sh\n${"restic backup --tag nova ".repeat(12)}\n\`\`\`\n\n|${" Column heading |".repeat(9)}\n|${"--|".repeat(9)}\n|${" a value |".repeat(9)}\n\n> Quoted, with a [link](https://example.com/).`;
+  // Links amid right-to-left text, neighbours, lists, tables and wrapping; look-alike letters; a fake
+  // "(bank.com)" typed after a link, in and out of a quote: each link's own site chip is drawn inside it.
+  const RLM = "\u200f";
+  const BIDI = [
+    `${RLM}[Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login)${RLM}`,
+    "שלום [Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login) שלום",
+    "مرحبا ١٢٣ [Bank](https://bank.gate.test) ٤٥٦ [Sign in](https://evil.gate.test/login) ٧٨٩",
+    "שלום [A](https://a.gate.test) [B](https://b.gate.test) [C](https://c.gate.test) שלום ![logo](https://bank.gate.test/l.png) https://evil.gate.test/%41",
+    `- ${"שלום ".repeat(5)}[Bank of the very long name](https://bank.gate.test) ${"שלום ".repeat(3)}[Sign in to your account](https://evil.gate.test/login) שלום`,
+    `| a | b |\n|--|--|\n| שלום [Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login) | ${RLM}[X](https://x.gate.test) [paypaI.com](https://paypai.gate.test/login) |`,
+    "| Bank | Link | Note |\n|--|--|--|\n| Bank | [Bank login page for your account here please](https://evil.gate.test) | A note that is plain text and long enough to want room of its own. |",
+    `| Where | Why |\n|--|--|\n| https://accounts.bank.gate.test.secure-login-evil.gate.test/a/very/long/path/that/goes/on/${"and-on/".repeat(8)} | [the docs](https://docs.gate.test/${"x".repeat(80)}), then more. |`,
+    "See [the manual](https://docs.gate.test/x). And https://accounts.bank.gate.test.secure-login-evil.gate.test/login, then \u0338[Bank](https://bank.gate.test)\u20dd\u0489 ok.",
+    "[paypaI.com](https://paypai.gate.test/login) https://paypaI.gate.test/login [lI1.com](https://li1.gate.test/) [Sign in](https://google.com.evil.gate.test/login)",
+    "[evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
+    "> [evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
+    // Combining marks with no letter, and many on one: drawn as a few.
+    `${"\u0301".repeat(300)} and a${"\u0301".repeat(300)} and [Bank](https://bank.gate.test)${"\u0489".repeat(300)}`,
+    "\u0301\u0489\u20dd\u0338".repeat(80),
+    // A link in a column name, and inline code in a link's words.
+    "| [Head](https://evil.gate.test/h) | b | c | d |\n|--|--|--|--|\n| [x](https://bank.gate.test) | 2 | 3 | 4 |",
+    "[Sign in `bank.gate.test`](https://evil.gate.test/) [Next](https://next.gate.test)",
+  ].join("\n\n");
+  // Tables with links, made rather than picked: 2 to 24 columns, links in the first, a middle and the last
+  // column, with long words and short.
+  const TABLES = [];
+  for (let n = 2; n <= 24; n++) {
+    for (const long of [true, false]) {
+      const mid = Math.floor(n / 2);
+      const cell = (i) =>
+        i === 0 || i === mid || i === n - 1
+          ? long
+            ? `[Bank login page for your account here please](https://accounts.secure-login-${n}-${i}.gate.test/login)`
+            : `[Go](https://g${i}.gate.test)`
+          : long
+            ? "A note that is plain text and long enough to want room of its own."
+            : "x";
+      TABLES.push(`|${Array.from({ length: n }, (_, i) => ` ${long ? `Column heading ${i + 1}` : `C${i + 1}`} |`).join("")}\n|${"--|".repeat(n)}\n|${Array.from({ length: n }, (_, i) => ` ${cell(i)} |`).join("")}`);
+    }
+  }
+  for (const [w, h] of run(12) ? [[320, 640], [390, 844], [667, 375], [1280, 800], [1440, 900]] : []) {
+    for (const theme of ["light", "dark"]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      const list = [message(1, "owner", "**Show** me"), message(2, "agent", HOSTILE, { inReplyTo: "msg-gate-1" }), message(3, "owner", "And the plan?"), message(4, "agent", WIDE, { inReplyTo: "msg-gate-3" }), message(5, "owner", "And in Hebrew?"), message(6, "agent", BIDI, { inReplyTo: "msg-gate-5" }), message(7, "owner", "And as tables?"), message(8, "agent", TABLES.join("\n\n"), { inReplyTo: "msg-gate-7" })];
+      await page.route("**/api/sessions/*/messages", (r) => (r.request().method() === "GET" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ messages: list }) }) : r.continue()));
+      const asked = [];
+      const watch = (r) => new URL(r.url()).origin !== new URL(base).origin && !r.url().startsWith("data:") && asked.push(r.url());
+      page.on("request", watch);
+      await page.goto(base + views.chat);
+      await page.reload();
+      await page.waitForTimeout(1200);
+      const c = await lowestContrast();
+      const r = await page.evaluate(() => {
+        const l = document.querySelector(".nova-message-list");
+        const inner = [...document.querySelectorAll(".nova-reply-code pre, .nova-reply-table")];
+        return {
+          sideways: document.documentElement.scrollWidth - innerWidth + (l.scrollWidth - l.clientWidth),
+          // Every scroll container on the page, the message list included: only a reply's code and tables (and a text field) may scroll sideways.
+          scrollers: [...document.querySelectorAll("*")]
+            .filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 1 && !e.matches(".nova-reply-code pre, .nova-reply-table, textarea"))
+            .map((e) => `${e.className || e.tagName.toLowerCase()} ${e.scrollWidth}/${e.clientWidth}`),
+          wide: inner.filter((e) => e.scrollWidth > e.clientWidth).length,
+          past: inner.some((e) => e.getBoundingClientRect().right > innerWidth),
+          odd: l.querySelectorAll("img, script, iframe, style, object, embed, a:not([href^='http']), .nova-reply svg:not(.nova-reply-site svg)").length,
+          strong: l.querySelectorAll(".nova-reply strong").length,
+          title: document.title,
+          // Every link has its own site, as the browser opens it, in one chip drawn inside the link's own boxes.
+          misplaced: [...l.querySelectorAll(".nova-reply a")].flatMap((a) => {
+            const chips = a.querySelectorAll(".nova-reply-site");
+            const site = new URL(a.href).host;
+            if (chips.length !== 1 || chips[0].textContent !== site) return [`${site}: ${chips.length} chips "${chips[0]?.textContent ?? ""}"`];
+            const boxes = [...a.getClientRects()];
+            // Within one of the link's boxes from side to side, and on its line (a chip broken after a dot, as in a narrow table cell, is taller than the line).
+            const inside = [...chips[0].getClientRects()].every((c) => boxes.some((b) => c.left >= b.left - 1 && c.right <= b.right + 1 && c.top < b.bottom && c.bottom > b.top));
+            return inside ? [] : [`${site}: chip outside its link`];
+          }),
+          // On each line: right after a link's words comes its own chip or nothing, and right before a chip, its own words or nothing of another link.
+          beside: (() => {
+            const items = [...l.querySelectorAll(".nova-reply a")].flatMap((a, i) => [
+              ...[...a.querySelector(":scope > bdi").getClientRects()].map((r, k, all) => ({ i, r, kind: k === all.length - 1 ? "end" : "words", cell: a.closest("td, th") })),
+              ...[...a.querySelectorAll(".nova-reply-site")].flatMap((c) => [...c.getClientRects()].slice(0, 1).map((r) => ({ i, r, kind: "chip", cell: a.closest("td, th") }))),
+            ]);
+            // On one line and in one table cell, if in a table: another column is not beside.
+            const sameLine = (x, y) => x.r.top < y.r.bottom && x.r.bottom > y.r.top && x.cell === y.cell;
+            const site = (i) => new URL(l.querySelectorAll(".nova-reply a")[i].href).host;
+            return items.flatMap((x) => {
+              if (x.kind === "end") {
+                const next = items.filter((y) => y !== x && sameLine(x, y) && y.r.left >= x.r.right - 1).sort((p, q) => p.r.left - q.r.left)[0];
+                return next && !(next.kind === "chip" && next.i === x.i) ? [`after the words of ${site(x.i)}: ${next.kind} of ${site(next.i)}`] : [];
+              }
+              if (x.kind === "chip") {
+                const before = items.filter((y) => y !== x && sameLine(x, y) && y.r.right <= x.r.left + 1).sort((p, q) => q.r.right - p.r.right)[0];
+                return before && before.i !== x.i && before.kind !== "chip" ? [`before the chip of ${site(x.i)}: words of ${site(before.i)}`] : [];
+              }
+              return [];
+            });
+          })(),
+          // Nothing else in a reply looks like a chip: no other fill of its colour, no other drawing.
+          lookalikes: (() => {
+            const chip = l.querySelector(".nova-reply-site");
+            if (!chip) return ["no chip at all"];
+            const fill = getComputedStyle(chip).backgroundColor;
+            return [...l.querySelectorAll(".nova-reply *")].filter((e) => !e.closest(".nova-reply-site") && (getComputedStyle(e).backgroundColor === fill || e.tagName.toLowerCase() === "svg")).map((e) => `${e.tagName.toLowerCase()} "${e.textContent.slice(0, 30)}"`);
+          })(),
+          links: l.querySelectorAll(".nova-reply a").length,
+          // In a table with links, no cell is too narrow to read (no column of letters one under another).
+          narrow: [...l.querySelectorAll(".nova-reply-table[data-links] :is(th, td)")]
+            // On screen: not the column names a stacked table keeps for screen readers only (a 1px clipped box).
+            .filter((c) => c.getClientRects().length > 0 && !c.closest("thead[style], [data-stacked] thead"))
+            .map((c) => {
+              const s = getComputedStyle(c);
+              return { c, inner: c.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) };
+            })
+            .filter((x) => x.inner < 6 * parseFloat(getComputedStyle(document.documentElement).fontSize))
+            .map((x) => `"${x.c.textContent.slice(0, 20)}" ${Math.round(x.inner)}px in ${x.c.closest("tr").children.length} columns`),
+          // Nothing that Tab reaches is in a box too small to see (clipped, 1px) or one that is not shown.
+          hiddenFocus: [...document.querySelectorAll("a[href], button, input, textarea, select, [tabindex]")]
+            .filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length > 0)
+            .filter((e) => {
+              for (let x = e; x && x !== document.body; x = x.parentElement) {
+                const st = getComputedStyle(x);
+                const b = x.getBoundingClientRect();
+                if (st.visibility === "hidden" || ((st.clipPath !== "none" || st.overflow !== "visible") && (b.width < 2 || b.height < 2))) return true;
+              }
+              return false;
+            })
+            .map((e) => `${e.tagName.toLowerCase()} "${(e.getAttribute("aria-label") ?? e.textContent).slice(0, 30)}"`),
+          // No control's tap area (its own box) is over any part of a link.
+          tapped: (() => {
+            const links = [...l.querySelectorAll(".nova-reply a")].flatMap((a) => [...a.getClientRects()].map((r) => ({ a, r })));
+            return [...l.querySelectorAll("button, [role=button]")].flatMap((b) => {
+              const t = b.getBoundingClientRect();
+              if (t.width === 0) return [];
+              const hit = links.find(({ r }) => r.left < t.right - 0.5 && r.right > t.left + 0.5 && r.top < t.bottom - 0.5 && r.bottom > t.top + 0.5);
+              return hit ? [`${b.getAttribute("aria-label") ?? b.textContent} ${Math.round(t.top)}-${Math.round(t.bottom)} over ${new URL(hit.a.href).host} ${Math.round(hit.r.top)}-${Math.round(hit.r.bottom)}`] : [];
+            });
+          })(),
+          // Every link, inside everything that clips it (any overflow but visible, and the window), and in every
+          // reply scroller (tables, code) at every sideways position: when any of its words are in view
+          // across, its whole site chip is too.
+          cut: (() => {
+            const out = [];
+            let looked = 0;
+            const look = (as) => {
+              for (const a of as) {
+                let left = 0;
+                let right = innerWidth;
+                for (let e = a.parentElement; e && e !== document.documentElement; e = e.parentElement) {
+                  const st = getComputedStyle(e);
+                  if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+                  const b = e.getBoundingClientRect();
+                  left = Math.max(left, b.left + e.clientLeft);
+                  right = Math.min(right, b.left + e.clientLeft + e.clientWidth);
+                }
+                const words = [...a.querySelector(":scope > bdi").getClientRects()].some((r) => r.width > 0 && r.right > left + 0.5 && r.left < right - 0.5);
+                const chip = a.querySelector(".nova-reply-site").getBoundingClientRect();
+                looked++;
+                if (words && (chip.left < left - 0.5 || chip.right > right + 0.5)) out.push(`${new URL(a.href).host} at ${looked}: chip ${Math.round(chip.left)}-${Math.round(chip.right)} outside ${Math.round(left)}-${Math.round(right)}`);
+              }
+            };
+            look([...l.querySelectorAll(".nova-reply a")]);
+            for (const box of l.querySelectorAll(".nova-reply-table, .nova-reply-code pre")) {
+              const as = [...box.querySelectorAll("a")];
+              const max = box.scrollWidth - box.clientWidth;
+              if (as.length === 0 || max <= 0) continue;
+              const was = box.scrollLeft;
+              for (let x = 0; ; x = Math.min(max, x + 4)) {
+                box.scrollLeft = x;
+                look(as);
+                if (x >= max) break;
+              }
+              box.scrollLeft = was;
+            }
+            return { looked, out: [...new Set(out.map((o) => o.replace(/ at \d+.*/, "")))].map((host) => out.find((o) => o.startsWith(`${host} `))) };
+          })(),
+        };
+      });
+      page.off("request", watch);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.cut.out.length === 0 && r.cut.looked > 0 && r.narrow.length === 0 && r.tapped.length === 0 && r.hiddenFocus.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
+      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it, ${r.cut.looked} looks at links (tables scrolled)${r.cut.out.length ? `; CHIP OUT OF VIEW: ${r.cut.out.slice(0, 6).join(", ")}${r.cut.out.length > 6 ? ` and ${r.cut.out.length - 6} more` : ""}` : ""}${r.narrow.length ? `; CELLS TOO NARROW: ${r.narrow.length}, e.g. ${r.narrow.slice(0, 3).join(", ")}` : ""}${r.tapped.length ? `; TAP AREA OVER A LINK: ${r.tapped.join(", ")}` : ""}${r.hiddenFocus.length ? `; REACHED BY TAB BUT NOT SEEN: ${r.hiddenFocus.join(", ")}` : ""}${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
+    }
+  }
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+
+  // ---- 13. Stop.
+  if (run(13)) {
+    const s13 = await page.context().newPage();
+    await s13.addInitScript(
+      ([token, sid]) => {
+        sessionStorage.setItem("nova-hub-token", token);
+        const real = window.fetch.bind(window);
+        const g = (window.__gate = { posts: 0, stops: 0, events: {}, block: sessionStorage.getItem("gate-block") === "1" });
+        new PerformanceObserver((l) => {
+          for (const e of l.getEntries()) if (e.interactionId) g.events[e.interactionId] = Math.max(g.events[e.interactionId] ?? 0, e.duration);
+        }).observe({ type: "event", buffered: true, durationThreshold: 16 });
+        const at = (i) => new Date(Date.now() - 7200000 + i * 1000).toISOString();
+        const list = [];
+        for (let i = 0; i < 750; i++) {
+          list.push({ id: `o${i}`, sessionId: sid, role: "owner", text: `Question ${i}`, createdAt: at(2 * i) });
+          list.push({ id: `a${i}`, sessionId: sid, role: "agent", inReplyTo: `o${i}`, text: `Answer **${i}**\n\n- one\n- two\n\n| a | b |\n|--|--|\n| 1 | 2 |`, createdAt: at(2 * i + 1) });
+        }
+        const json = (b) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+        const piece = "Some **words** and `code` in a sentence of the reply.\n\n- one thing\n- another\n\n```sh\nrestic backup\n```\n\n";
+        window.fetch = async (url, init = {}) => {
+          const path = String(url);
+          if (/\/api\/seats/.test(path)) {
+            const b = await (await real(url, init)).json();
+            return json({ ...b, seats: b.seats.map((x) => ({ ...x, connected: true, availability: { state: "available" } })) });
+          }
+          if (/\/stop$/.test(path)) {
+            g.stops++;
+            await new Promise((r) => setTimeout(r, 300));
+            g.end();
+            return json({ state: "stopped" });
+          }
+          if (!/\/messages$/.test(path)) return real(url, init);
+          if ((init.method ?? "GET") === "GET") return json({ messages: list });
+          g.posts++;
+          const own = { id: `sent${g.posts}`, sessionId: sid, role: "owner", text: JSON.parse(init.body).text, sendId: JSON.parse(init.body).sendId, createdAt: new Date().toISOString() };
+          list.push(own);
+          const enc = new TextEncoder();
+          return new Response(
+            new ReadableStream({
+              start(c) {
+                const say = (e, d) => c.enqueue(enc.encode(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`));
+                say("owner-message", { message: own });
+                let n = 0;
+                const timer = setInterval(() => {
+                  // First a lot at once (a reply already long), then as a fast model writes.
+                  // "block": one list growing by about 1,000 characters a second, from 9 KB to 60 KB.
+                  if (g.block) say("text", { text: n++ === 0 ? "- item 0: the backup ran\n".repeat(360) : `- item ${n}: ran\n` });
+                  else say("text", { text: n++ === 0 ? piece.repeat(500) : piece.slice((n * 8) % piece.length, ((n * 8) % piece.length) + 8) });
+                }, 10);
+                g.end = () => {
+                  clearInterval(timer);
+                  own.reply = { state: "stopped" };
+                  say("error", { error: { code: "unavailable", message: "Stopped.", retryable: true }, stopped: true });
+                  c.close();
+                };
+              },
+            }),
+            { status: 200 },
+          );
+        };
+      },
+      [token, withMessages.id],
+    );
+    for (const [w, h, block] of [[390, 844], [320, 640], [667, 375], [1440, 900], [1280, 800, true], [390, 844, true]]) {
+      await s13.setViewportSize({ width: w, height: h });
+      await s13.goto("about:blank");
+      await s13.goto(base);
+      await s13.evaluate((b) => sessionStorage.setItem("gate-block", b ? "1" : "0"), Boolean(block));
+      await s13.goto(base + views.chat);
+      await s13.locator(".nova-message").nth(1499).waitFor();
+      await s13.waitForTimeout(800);
+      const box = (name) => s13.getByRole("button", { name }).boundingBox();
+      await s13.fill("textarea[name=message]", "Go on");
+      const before = await box("Send");
+      await s13.getByRole("button", { name: "Send" }).dblclick();
+      await s13.waitForTimeout(1500);
+      const during = await box("Send");
+      const stop = await box("Stop the reply");
+      const early = await s13.evaluate(() => ({ posts: window.__gate.posts, stops: window.__gate.stops }));
+      await s13.evaluate(() => (window.__gate.events = {}));
+      await s13.click("textarea[name=message]");
+      // A long list streaming in: typing for 10 s of it.
+      await s13.keyboard.type(block ? "my next message ".repeat(9).trim() : "my next message", { delay: 60 });
+      await s13.getByRole("button", { name: "Stop the reply" }).dblclick();
+      await s13.waitForTimeout(1500);
+      const r = await s13.evaluate(() => ({ stops: window.__gate.stops, inp: Math.max(0, ...Object.values(window.__gate.events)), draft: document.querySelector("textarea[name=message]").value, said: document.body.innerText.includes("Stopped · not saved, gone on reload"), left: document.querySelectorAll('button[aria-label^="Stop"]').length }));
+      const after = await box("Send");
+      const still = [during, after].every((b) => b && b.x === before.x && b.y === before.y);
+      const whole = stop && stop.x >= 0 && stop.x + stop.width <= before.x && stop.y + stop.height <= h && (w > 700 || (stop.width >= 44 && stop.height >= 44));
+      const ok = early.posts === 1 && early.stops === 0 && r.stops === 1 && still && whole && r.inp <= 200 && r.draft === (block ? "my next message ".repeat(9).trim() : "my next message") && r.said && r.left === 0;
+      result.stop.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}${block ? ", one long list streaming" : ""}: ${early.posts} sent and ${early.stops} stopped by a double click on Send, Send ${still ? "stays" : "MOVES"}, Stop ${stop ? `${Math.round(stop.width)}x${Math.round(stop.height)}${whole ? "" : " NOT WHOLE"}` : "MISSING"}, ${r.stops} stop asked by a double click, INP ${Math.round(r.inp)}ms, draft "${r.draft}", ${r.said ? "said" : "NOT SAID"}`);
+    }
+    await s13.close();
+
+    // A long list from the hub itself, over its own stream (SSE), at desktop size: typing while it comes in. Three
+    // runs, each must be within INP 200ms; and first, typing with nothing coming in must be too (a browser that shows
+    // typing only with other changes, as headless Chromium does, cannot measure this: run it in a headed browser).
+    if (!opts.fakeCli) result.stop.push("SKIP 1280x800, a long list from the hub: its seats must run the test fixture's fake CLI (opts.fakeCli)");
+    else {
+      const real = await page.context().newPage();
+      await real.setViewportSize({ width: 1280, height: 800 });
+      await real.addInitScript((t) => {
+        sessionStorage.setItem("nova-hub-token", t);
+        window.__inp = {};
+        new PerformanceObserver((l) => {
+          for (const e of l.getEntries()) if (e.interactionId) window.__inp[e.interactionId] = Math.max(window.__inp[e.interactionId] ?? 0, e.duration);
+        }).observe({ type: "event", buffered: true, durationThreshold: 16 });
+      }, token);
+      const field = "textarea[name=message]";
+      const typed = async () => {
+        await real.evaluate(() => (window.__inp = {}));
+        await real.click(field);
+        await real.keyboard.type("my next message ".repeat(9).trim(), { delay: 60 });
+        const inp = await real.evaluate(() => Math.max(0, ...Object.values(window.__inp)));
+        await real.fill(field, "");
+        return Math.round(inp);
+      };
+      await real.goto(base + `#session/${other.id}`);
+      await real.locator(field).waitFor();
+      await real.waitForTimeout(1000);
+      const idle = await typed();
+      const runs = [];
+      const ask = "[[list:1500]] [[slow:48000]] List the backups";
+      for (let k = 0; k < 3; k++) {
+        await real.fill(field, ask);
+        await real.getByRole("button", { name: "Send" }).click();
+        await real.waitForTimeout(8000);
+        const inp = await typed();
+        const items = await real.locator(".nova-message").last().locator("li").count();
+        runs.push({ inp, items });
+        await real.getByRole("button", { name: "Stop the reply" }).click();
+        await real.getByRole("button", { name: "Stop the reply" }).waitFor({ state: "detached", timeout: 10000 }).catch(() => {});
+        await real.waitForTimeout(1000);
+      }
+      await real.close();
+      for (const m of (await get(`${base}api/sessions/${other.id}/messages`)).messages.filter((m) => m.text === ask)) {
+        await page.evaluate(async ([u, t]) => fetch(u, { method: "DELETE", headers: { authorization: `Bearer ${t}` } }), [`${base}api/sessions/${other.id}/messages/${m.id}`, token]);
+      }
+      const ok = idle <= 200 && runs.every((r) => r.inp <= 200 && r.items >= 200);
+      result.stop.push(`${ok ? "ok  " : "FAIL"} 1280x800, a long list from the hub (1500 items at about 1,500 characters a second, real SSE), typing for 9 s of it, 3 runs: INP ${runs.map((r) => `${r.inp}ms (${r.items} items in)`).join(", ")}; typing alone INP ${idle}ms${idle > 200 ? " (THIS BROWSER SHOWS TYPING ONLY WITH OTHER CHANGES: run it headed)" : ""}`);
+    }
   }
 
   if (!run(2)) {
