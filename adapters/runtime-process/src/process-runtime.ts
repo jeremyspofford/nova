@@ -3,6 +3,14 @@
 // manifest's run.process section; the runtime picks a free loopback port and
 // passes it in PORT, so the base URL is http://<host>:<PORT>.
 //
+// The port comes from the runtime's own range (default 20000-29999), outside
+// the range the kernel hands out by itself. A port has to be released before
+// the child can bind it; a port from the kernel's ephemeral range (what
+// binding port 0 gives) can be handed to any other process's listen(0) or
+// outgoing connection in that gap, and the service then either fails to bind
+// or, worse, its base URL reaches somebody else's server. Nothing gets a port
+// in our range without asking for that port by number.
+//
 // Guarantees beyond the port:
 // - The child gets only PATH from the hub's environment (plus the manifest's
 //   env, PORT, NOVA_SERVICE_ID and NOVA_SERVICE_VERSION). Hub secrets never
@@ -25,7 +33,7 @@
 // are not re-adopted; the Service Manager starts fresh ones on the next boot.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, openSync, closeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -51,6 +59,12 @@ export interface ProcessRuntimeOptions {
   defaultHealthTimeoutMs?: number;
   /** When set, each instance's stdout/stderr is appended to <logDir>/<id>@<version>.log; otherwise discarded. */
   logDir?: string;
+  /**
+   * Ports services are given, inclusive. Default 20000-29999. Keep it clear
+   * of the kernel's ephemeral range (Linux: /proc/sys/net/ipv4/ip_local_port_range);
+   * ports inside that range are skipped, unless the whole range is inside it.
+   */
+  portRange?: { from: number; to: number };
 }
 
 interface Instance {
@@ -60,6 +74,8 @@ interface Instance {
   /** Process group of the last start, until it is known to be empty. Outlives the leader. */
   pgid?: number | undefined;
   exitPromise?: Promise<void>;
+  /** The port of the last start, held until the instance is reaped. */
+  port?: number | undefined;
   baseUrl?: string;
   startedAt?: string;
   exitCode?: number;
@@ -91,15 +107,24 @@ async function groupGone(pgid: number, deadline: number): Promise<boolean> {
 
 const keyOf = (r: InstanceRef): string => `${r.serviceId}@${r.version}`;
 
-function freePort(host: string): Promise<number> {
-  return new Promise((resolvePort, reject) => {
+export const DEFAULT_PORT_RANGE = { from: 20000, to: 29999 } as const;
+
+/** The kernel's own range for port 0 and outgoing connections (Linux), or undefined. */
+function ephemeralRange(): { from: number; to: number } | undefined {
+  try {
+    const [from, to] = readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().split(/\s+/).map(Number);
+    return Number.isInteger(from) && Number.isInteger(to) ? { from: from!, to: to! } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when `port` can be bound on `host` right now. */
+function canBind(port: number, host: string): Promise<boolean> {
+  return new Promise((done) => {
     const srv = createServer();
-    srv.once("error", reject);
-    srv.listen(0, host, () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => resolvePort(port));
-    });
+    srv.once("error", () => done(false));
+    srv.listen(port, host, () => srv.close(() => done(true)));
   });
 }
 
@@ -119,6 +144,7 @@ export class ProcessRuntime implements ServiceRuntimePort {
   readonly #stopGraceMs: number;
   readonly #healthTimeoutMs: number;
   readonly #logDir: string | undefined;
+  readonly #portRange: { from: number; to: number };
   #closing = false;
 
   constructor(options: ProcessRuntimeOptions = {}) {
@@ -127,6 +153,11 @@ export class ProcessRuntime implements ServiceRuntimePort {
     this.#stopGraceMs = options.stopGraceMs ?? 5000;
     this.#healthTimeoutMs = options.defaultHealthTimeoutMs ?? 2000;
     this.#logDir = options.logDir;
+    const range = options.portRange ?? DEFAULT_PORT_RANGE;
+    if (!Number.isInteger(range.from) || !Number.isInteger(range.to) || range.from < 1 || range.to > 65535 || range.from > range.to) {
+      throw new RangeError(`portRange must be whole ports within 1-65535, from <= to (got ${range.from}-${range.to})`);
+    }
+    this.#portRange = range;
   }
 
   install(manifest: ServiceManifest): Promise<Result<InstanceInfo>> {
@@ -273,11 +304,10 @@ export class ProcessRuntime implements ServiceRuntimePort {
     // A previous run whose leader exited may have left helpers behind: reap them first.
     await this.#reap(inst);
     const run = inst.manifest.run!.process;
-    let port: number;
-    try {
-      port = await freePort(this.#host);
-    } catch {
-      return err(new NovaUnavailableError(`could not find a free port for ${keyOf(ref)}`));
+    const port = await this.#freePort();
+    if (port === undefined) {
+      const { from, to } = this.#portRange;
+      return err(new NovaUnavailableError(`could not find a free port in ${from}-${to} for ${keyOf(ref)}`));
     }
     const env: Record<string, string> = {};
     if (process.env["PATH"] !== undefined) env["PATH"] = process.env["PATH"];
@@ -310,6 +340,7 @@ export class ProcessRuntime implements ServiceRuntimePort {
 
     inst.child = child;
     inst.pgid = child.pid;
+    inst.port = port;
     inst.state = "running";
     inst.baseUrl = `http://${this.#host.includes(":") ? `[${this.#host}]` : this.#host}:${port}`;
     inst.startedAt = now();
@@ -353,7 +384,10 @@ export class ProcessRuntime implements ServiceRuntimePort {
     const child = inst.child;
     const pgid = inst.pgid;
     if (inst.state === "running") inst.state = "installed"; // so the exit handler does not record a crash
-    if (pgid === undefined) return;
+    if (pgid === undefined) {
+      inst.port = undefined;
+      return;
+    }
     const exited = child ? inst.exitPromise : undefined;
     const deadline = Date.now() + this.#stopGraceMs;
     if (!signalGroup(pgid, "SIGTERM") && child) child.kill("SIGTERM");
@@ -367,6 +401,33 @@ export class ProcessRuntime implements ServiceRuntimePort {
     await groupGone(pgid, Date.now() + 2000);
     inst.child = undefined;
     inst.pgid = undefined;
+    inst.port = undefined;
+  }
+
+  /**
+   * A port in this runtime's range that no instance of ours holds, outside
+   * the kernel's ephemeral range, and bindable now. Random picks, so two
+   * runtimes on one machine rarely try the same port; undefined when none
+   * is found.
+   */
+  async #freePort(): Promise<number | undefined> {
+    const { from, to } = this.#portRange;
+    const kernel = ephemeralRange();
+    // A range wholly inside the kernel's (a host that gives the kernel nearly
+    // every port) is used anyway: racy as before, but better than no port.
+    const avoid = kernel && !(kernel.from <= from && to <= kernel.to) ? kernel : undefined;
+    const held = new Set([...this.#instances.values()].map((i) => i.port));
+    const size = to - from + 1;
+    const offset = Math.floor(Math.random() * size);
+    let probes = 0;
+    for (let i = 0; i < size && probes < 64; i++) {
+      const port = from + ((offset + i) % size);
+      if (held.has(port)) continue;
+      if (avoid && port >= avoid.from && port <= avoid.to) continue;
+      probes++;
+      if (await canBind(port, this.#host)) return port;
+    }
+    return undefined;
   }
 
   /** Stops `from` (if installed), starts `to`; on failure starts `from` again. */

@@ -24,7 +24,9 @@ export interface FixtureOptions {
   env?: Record<string, string>;
   /**
    * The service starts a helper process that ignores SIGTERM (as a worker or
-   * a shell pipeline might) and reports its address as `helperUrl` on GET /info.
+   * a shell pipeline might) and reports its address as `helperUrl` and its
+   * pid as `helperPid` on GET /info. The helper answers GET / with
+   * "helper <its pid>".
    */
   helper?: boolean;
   /** The service exits on its own (code 4) this long after it starts. */
@@ -68,19 +70,26 @@ async function post(baseUrl: string, path: string): Promise<void> {
   await fetch(new URL(path, baseUrl), { method: "POST", signal: AbortSignal.timeout(2000) }).catch(() => {});
 }
 
-/** True when something answers at `url` within half a second. */
-async function answers(url: string): Promise<boolean> {
+/**
+ * True when the fixture's helper with this pid answers at `url` within half a
+ * second. The helper's port is kernel-picked: once the helper is gone another
+ * process may get the same port, and its answer is not the helper's.
+ */
+async function helperAnswers(url: string, pid: number): Promise<boolean> {
   return fetch(url, { signal: AbortSignal.timeout(500) })
-    .then(async (r) => {
-      await r.body?.cancel();
-      return true;
-    })
+    .then(async (r) => (await r.text()) === `helper ${pid}`)
     .catch(() => false);
 }
 
 async function getInfo(baseUrl: string): Promise<Record<string, unknown>> {
   const res = await fetch(new URL("/info", baseUrl), { signal: AbortSignal.timeout(2000) });
   return (await res.json()) as Record<string, unknown>;
+}
+
+/** GET /info, when the fixture instance `serviceId` is what answers it; otherwise undefined. */
+async function infoOf(baseUrl: string, serviceId: string): Promise<Record<string, unknown> | undefined> {
+  const info = await getInfo(baseUrl).catch(() => undefined);
+  return info?.["serviceId"] === serviceId ? info : undefined;
 }
 
 export function serviceRuntimeContract(name: string, make: () => Promise<RuntimeUnderTest>): void {
@@ -162,7 +171,7 @@ export function serviceRuntimeContract(name: string, make: () => Promise<Runtime
       expect(typeof a.value.startedAt).toBe("string");
       const b = await runtime.start(ref("fx-start", "1.0.0"));
       expect(b.ok && b.value.baseUrl).toBe(a.value.baseUrl);
-      const info = await waitFor("service answers", () => getInfo(a.value.baseUrl!).catch(() => undefined));
+      const info = await waitFor("service answers", () => infoOf(a.value.baseUrl!, "fx-start"));
       expect(info).toMatchObject({ serviceId: "fx-start", version: "1.0.0", greeting: "hello" });
     });
 
@@ -300,11 +309,8 @@ export function serviceRuntimeContract(name: string, make: () => Promise<Runtime
       expect((await runtime.remove(r)).ok).toBe(true);
       const i = await runtime.inspect(r);
       expect(!i.ok && i.error.code).toBe("not-found");
-      // The process is really gone: its port no longer answers.
-      const answered = await fetch(new URL("/healthz", s.ok ? s.value.baseUrl! : ""), { signal: AbortSignal.timeout(500) })
-        .then(() => true)
-        .catch(() => false);
-      expect(answered).toBe(false);
+      // The process is really gone: the service no longer answers at its address.
+      expect(await infoOf(s.ok ? s.value.baseUrl! : "", "fx-remove")).toBeUndefined();
     });
 
     describe("leaves no helper process behind", () => {
@@ -315,92 +321,93 @@ export function serviceRuntimeContract(name: string, make: () => Promise<Runtime
         await runtime.install(fixtures.service({ id, version, helper: true }));
         const s = await runtime.start(ref(id, version));
         expect(s.ok).toBe(true);
-        const info = await waitFor("service answers with its helper", () =>
-          getInfo(s.ok ? s.value.baseUrl! : "").catch(() => undefined),
-        );
+        const info = await waitFor("service answers with its helper", () => infoOf(s.ok ? s.value.baseUrl! : "", id));
         const helperUrl = info["helperUrl"];
+        const helperPid = info["helperPid"];
         expect(typeof helperUrl, "fixture: the service reports its helper").toBe("string");
-        expect(await answers(helperUrl as string), "fixture: the helper runs").toBe(true);
-        return { baseUrl: s.ok ? s.value.baseUrl! : "", helperUrl: helperUrl as string };
+        expect(typeof helperPid, "fixture: the service reports its helper's pid").toBe("number");
+        const helper = { url: helperUrl as string, pid: helperPid as number };
+        expect(await helperAnswers(helper.url, helper.pid), "fixture: the helper runs").toBe(true);
+        return { baseUrl: s.ok ? s.value.baseUrl! : "", helper };
       }
 
-      const gone = (url: string) => waitFor("helper gone", async () => !(await answers(url)), 1000);
+      const gone = (h: { url: string; pid: number }) => waitFor("helper gone", async () => !(await helperAnswers(h.url, h.pid)), 1000);
 
       it("after stop", async () => {
         const { runtime, fixtures } = await setup();
-        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-stop");
+        const { helper } = await startWithHelper(runtime, fixtures, "fx-helper-stop");
         expect((await runtime.stop(ref("fx-helper-stop", "1.0.0"))).ok).toBe(true);
-        await gone(helperUrl);
+        await gone(helper);
       });
 
       it("after the service exited on its own and is then stopped", async () => {
         const { runtime, fixtures } = await setup();
         const r = ref("fx-helper-exit", "1.0.0");
-        const { baseUrl, helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-exit");
+        const { baseUrl, helper } = await startWithHelper(runtime, fixtures, "fx-helper-exit");
         await post(baseUrl, "/exit");
         await waitFor("exited", async () => {
           const i = await runtime.inspect(r);
           return i.ok && i.value.state === "exited";
         });
         expect((await runtime.stop(r)).ok).toBe(true);
-        await gone(helperUrl);
+        await gone(helper);
       });
 
       it("after the service exited on its own and is started again", async () => {
         const { runtime, fixtures } = await setup();
         const r = ref("fx-helper-restart", "1.0.0");
-        const { baseUrl, helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-restart");
+        const { baseUrl, helper } = await startWithHelper(runtime, fixtures, "fx-helper-restart");
         await post(baseUrl, "/exit");
         await waitFor("exited", async () => {
           const i = await runtime.inspect(r);
           return i.ok && i.value.state === "exited";
         });
         expect((await runtime.start(r)).ok).toBe(true);
-        await gone(helperUrl);
+        await gone(helper);
       });
 
       it("after update", async () => {
         const { runtime, fixtures } = await setup();
-        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-update");
+        const { helper } = await startWithHelper(runtime, fixtures, "fx-helper-update");
         const u = await runtime.update(ref("fx-helper-update", "1.0.0"), fixtures.service({ id: "fx-helper-update", version: "2.0.0" }));
         expect(u.ok).toBe(true);
-        await gone(helperUrl);
+        await gone(helper);
       });
 
       it("after rollback", async () => {
         const { runtime, fixtures } = await setup();
         await runtime.install(fixtures.service({ id: "fx-helper-rb", version: "1.0.0" }));
-        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-rb", "2.0.0");
+        const { helper } = await startWithHelper(runtime, fixtures, "fx-helper-rb", "2.0.0");
         const r = await runtime.rollback(ref("fx-helper-rb", "2.0.0"), ref("fx-helper-rb", "1.0.0"));
         expect(r.ok).toBe(true);
-        await gone(helperUrl);
+        await gone(helper);
       });
 
       it("after remove", async () => {
         const { runtime, fixtures } = await setup();
-        const { helperUrl } = await startWithHelper(runtime, fixtures, "fx-helper-remove");
+        const { helper } = await startWithHelper(runtime, fixtures, "fx-helper-remove");
         expect((await runtime.remove(ref("fx-helper-remove", "1.0.0"))).ok).toBe(true);
-        await gone(helperUrl);
+        await gone(helper);
       });
 
       it("after the runtime shuts down (cleanup)", async () => {
         const under = await setup();
-        const { helperUrl } = await startWithHelper(under.runtime, under.fixtures, "fx-helper-close");
+        const { helper } = await startWithHelper(under.runtime, under.fixtures, "fx-helper-close");
         await under.cleanup();
-        await gone(helperUrl);
+        await gone(helper);
       });
 
       it("after shutdown, even when the service had already exited", async () => {
         const under = await setup();
         const r = ref("fx-helper-close-exited", "1.0.0");
-        const { baseUrl, helperUrl } = await startWithHelper(under.runtime, under.fixtures, "fx-helper-close-exited");
+        const { baseUrl, helper } = await startWithHelper(under.runtime, under.fixtures, "fx-helper-close-exited");
         await post(baseUrl, "/exit");
         await waitFor("exited", async () => {
           const i = await under.runtime.inspect(r);
           return i.ok && i.value.state === "exited";
         });
         await under.cleanup();
-        await gone(helperUrl);
+        await gone(helper);
       });
     });
 

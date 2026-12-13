@@ -16,6 +16,13 @@ The manifest's `run.process` section names the command, arguments, working
 directory and extra (non-secret) environment. On start the runtime picks a free
 port on `127.0.0.1`, passes it as `PORT` together with `NOVA_SERVICE_ID` and
 `NOVA_SERVICE_VERSION`, and reaches the service at `http://127.0.0.1:<PORT>`.
+The port comes from the runtime's own range (`portRange`, default
+20000-29999), never from the kernel's ephemeral range (on Linux,
+`/proc/sys/net/ipv4/ip_local_port_range`; ports inside it are skipped). The
+runtime has to release the port before the service can bind it; a port the
+kernel hands out by itself could, in that gap, go to any other process's
+`listen(0)` or outgoing connection, leaving the service unable to bind and its
+base URL pointing at someone else's server.
 A health endpoint that is a path (e.g. `/healthz`) is resolved against that
 base URL; health is one HTTP GET, healthy on any 2xx.
 
@@ -37,9 +44,13 @@ configured, and is discarded otherwise.
   shutdown (SIGKILL, power loss), its child processes keep running and are not
   re-adopted on the next start; the Service Manager starts fresh instances on
   new ports. Clean shutdown (SIGINT/SIGTERM) stops every child.
-- The free port is found by binding port 0 and releasing it before the child
-  binds it, so another process could take it in between; the service then
-  fails its health check and the Service Manager treats it as unhealthy.
+- The free port is checked by binding it and releasing it before the child
+  binds it. Only a process that asks for that exact port number can take it in
+  between (another Nova runtime on the same machine picking the same random
+  port, or software with a fixed port in the range); the service then fails
+  its health check and the Service Manager treats it as unhealthy. If the
+  whole range lies inside the kernel's ephemeral range, it is used anyway and
+  the wider race described above is back: move `portRange` out of it.
 - No resource limits (CPU/RAM) and no filesystem or network sandboxing; the
   manifest's permissions are not enforced by this runtime. A container runtime
   adapter is the place for that.
