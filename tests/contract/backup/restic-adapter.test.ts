@@ -2,7 +2,7 @@
 // restic is started, what a hang, a lock, damage or a hostile repository
 // does, and which restic is accepted.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -354,9 +354,22 @@ describe("locks", () => {
     const copy = join(f.base, "restic_0.20.0");
     copyFileSync(RESTIC, copy);
     chmodSync(copy, 0o755);
-    const byHand = spawn(copy, ["--no-cache", "backup", "--stdin", "--stdin-filename", "x"], { env: { RESTIC_REPOSITORY: f.repoDir, RESTIC_PASSWORD_FILE: f.keyFile }, stdio: ["pipe", "ignore", "ignore"] });
+    // A file just written can be "busy" to exec while another thread forks (ETXTBSY): try again.
+    let byHand!: ChildProcess;
+    let said = "";
+    for (let i = 0; ; i++) {
+      byHand = spawn(copy, ["--no-cache", "backup", "--stdin", "--stdin-filename", "x"], { env: { RESTIC_REPOSITORY: f.repoDir, RESTIC_PASSWORD_FILE: f.keyFile }, stdio: ["pipe", "ignore", "pipe"] });
+      byHand.stderr!.on("data", (c: Buffer) => (said += c.toString()));
+      const started = await new Promise<boolean>((res) => {
+        byHand.once("spawn", () => res(true));
+        byHand.once("error", (e: NodeJS.ErrnoException) => (e.code === "ETXTBSY" && i < 20 ? res(false) : res(true)));
+      });
+      if (started) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const exited = new Promise((res) => byHand.once("close", res));
     try {
-      await vi.waitFor(() => expect(locks(f).length).toBe(1), { timeout: 20_000, interval: 50 });
+      await vi.waitFor(() => expect(locks(f).length, `the copy made no lock; it said: ${said}`).toBe(1), { timeout: 20_000, interval: 50 });
       rmSync(join(f.repoDir, "locks", locks(f)[0]!));
       // Dated before the copy started, as if the clock had stepped: only its name keeps it.
       const held = f.raw().lock({ time: new Date(Date.now() - 3_600_000), hostname: hostname(), pid: byHand.pid!, exclusive: false });
@@ -365,7 +378,7 @@ describe("locks", () => {
       expect(locks(f)).toContain(held);
     } finally {
       byHand.stdin!.end("data\n");
-      await new Promise((res) => byHand.on("exit", res));
+      await exited;
     }
   });
 
