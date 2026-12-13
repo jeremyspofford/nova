@@ -168,9 +168,9 @@ async function checkEngine(name: string, browser: Any): Promise<void> {
 
   if (name === "chromium") {
     await cold.goto(AWAY);
-    await cold.getByText("You can't sign in from here yet").waitFor();
-    assert.equal(await cold.locator("input").count(), 0);
-    ok("away from the hub's machine: no token is asked for");
+    await cold.getByText("Pair this phone").first().waitFor();
+    assert.equal(await cold.locator("input[name=token]").count(), 0);
+    ok("away from the hub's machine: the pairing screen, no token is asked for (pairing itself: phone.ts)");
   }
 
   const typing = await browser.newContext(PHONE);
@@ -225,12 +225,6 @@ async function takeShots(engine: string, browser: Any): Promise<void> {
       await settled(page);
       await page.getByText("Sign in to the hub").first().waitFor();
       await shot("sign-in");
-      if (engine === "chromium") {
-        await page.goto(AWAY);
-        await page.getByText("You can't sign in from here yet").waitFor();
-        await settled(page);
-        await shot("sign-in-elsewhere");
-      }
       await signIn(page);
       await page.goto(`${BASE}#session/${id}`);
       await page.locator(".nova-message").nth(1).waitFor();
