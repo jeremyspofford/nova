@@ -1,10 +1,10 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-13 (restic, review 1 of #41)
+Updated: 2026-12-13 (restic, review 1 of #41; phone pairing)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4).
 
-## Current milestone: the restic adapter (issue #25)
+## Current milestone: the restic adapter (issue #25, PR #41)
 
 Branch `phase1/backup-restic`, worktree `.worktrees/p1-13-restic`. Real backups.
 
@@ -22,9 +22,35 @@ Branch `phase1/backup-restic`, worktree `.worktrees/p1-13-restic`. Real backups.
 - The config `id` of `restic cat config` is the repository id: checked on 0.20.0.
 - Local folders only; a remote is refused at start (D1). New owner decision: D7 (the key's copy).
 
-Next: review, merge, then the interim PWA (Phase 1 item 3a).
+Next: review, merge.
 
-## Merged milestone: the LLM gateway (#35 MERGED c2c59d7)
+## Also current: pairing the owner's phone (owner decision 2026-12-06)
+
+Branch `phase1/phone-pairing`, worktree `.worktrees/p1-15-phone-pairing`, PR #42 against main.
+The owner chose "Pair my phone" (spec 13, Amendments): a code confirmed at the hub's machine, then
+the installed app signs every request with a key it can't give out, until removed at the desk.
+
+- Done: contracts (device kind, phone pairing, `pairingNumber`, signed-request refusal; additive),
+  hub (`PairedPhoneAuth`, desk-only pairing and removal, removal cuts open streams, dev token needs
+  this machine's Host, bad request targets 400), console (pairing screen and states, desk
+  **Phones** page, variant A built; variant B static screenshots `phones-variant-b-*`), tests
+  (contract, hub e2e with attacks, console DOM, `tests/browser/phone.ts`).
+- Not tried: a real iPhone, a real tailnet. This run had no Docker, so `phone.ts` ran in local
+  Chromium only; WebKit last ran for `pwa.ts` on #39.
+- Next: owner picks desk variant A or B; review.
+
+## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)
+
+Branch `phase1/pwa`, worktree `.worktrees/p1-14-pwa`. The hub serves the built console;
+it installs as an app (manifest, icons, service worker, phone layout). Details:
+`apps/console/README.md`, "Served by the hub, and installed"; `tests/browser/pwa.ts`.
+
+- The phone's sign-in: decided by the owner 2026-12-06 and built in `phase1/phone-pairing` (above).
+- Not tried: a real iPhone, a real tailnet.
+- Review 1 of #39: with the keyboard up, pressing Send moved it from under the finger (`phone.ts`: only the
+  visible window moves the shell, never the focus); landscape with the keyboard; a way to remove the worker.
+
+## Merged milestone: the LLM gateway (#35 MERGED c2c59d7, issue #14)
 
 Branch `phase1/llm-gateway`, worktree `.worktrees/p1-11-gateway`. A local model's reply streams
 into the console and is stored. Moved from Codex to Track A by the owner on 2026-12-06.
@@ -49,6 +75,7 @@ then restic. Normal merge gate. Each PR gets a `cross-tool` issue; Codex's part 
 to audit it after merge. All other Track B work stays with Codex. Plan:
 `docs/spec/15-development-plan-and-builder-prompts.md`, "Track reassignments".
 
+Next for Track A: the phone sign-in (#42) and restic (#41), both in review.
 
 ## Recovery page (#27 MERGED 8fdbbaa)
 

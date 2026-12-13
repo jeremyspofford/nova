@@ -15,6 +15,14 @@
 //                      file holds that an unpairing record covers (same device
 //                      id or key fingerprint, paired before it) is not loaded.
 //
+// Phones (kind "phone", owner 2026-12-06): paired the same way, from a pairing
+// the owner started as a phone pairing (one at a time; the claim must say the
+// same kind). A phone signs in as the owner (core/hub/auth.ts PairedPhoneAuth);
+// it sends no heartbeat, gets no peers and is never a peer, and its lastSeenAt
+// is the last signed request, saved at most once a minute. Wrong codes never
+// cancel a phone pairing (the owner's confirmation guards it), and are logged
+// once a minute with a count.
+//
 // Pairings live in memory only: they are short-lived, and a hub restart ends
 // every pairing in progress (the owner starts a new one). A pairing code is
 // kept only as a SHA-256 digest, and only until it is claimed.
@@ -60,7 +68,7 @@ import {
 } from "@nova/contracts/ports/device-registry.port";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import type { HealthStatus, ServiceHealth } from "@nova/contracts/schemas/common";
-import type { DeviceAuthRefusal, DeviceRecord, DeviceReport, HeartbeatResponse, Peer, Presence } from "@nova/contracts/schemas/device";
+import type { DeviceAuthRefusal, DeviceKind, DeviceRecord, DeviceReport, HeartbeatResponse, Peer, Presence } from "@nova/contracts/schemas/device";
 import type { HubIdentity, Pairing, PairingClaimRequest, PairingClaimResponse, PairingStatus } from "@nova/contracts/schemas/pairing";
 import { fingerprintOf, newKeyPair, sha256Hex, signWith, verifySignature, type StoredKeyPair } from "./identity.ts";
 
@@ -116,6 +124,12 @@ const REFUSAL_TEXT: Record<DeviceAuthRefusal["reason"], string> = {
   "bad-signature": "this request's signature does not check out",
 };
 
+/** How often "last used" of a phone is written down at most. */
+const PHONE_SAVE_MS = 60_000;
+
+/** Left out, a machine. */
+const kindOf = (x: { kind?: DeviceKind }): DeviceKind => x.kind ?? "machine";
+
 const HEALTH_RANK: Record<HealthStatus, number> = { healthy: 0, unknown: 1, degraded: 2, unhealthy: 3 };
 
 /** The worst of the checks; "unknown" with none. */
@@ -170,6 +184,9 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   /** reason -> refusals counted since the last line logged for it. */
   readonly #refusals = new Map<string, { since: number; count: number }>();
   #failedClaims = 0;
+  /** A phone was used since devices.json was last written (at #savedAt). */
+  #unsaved = false;
+  #savedAt = 0;
   #timer: NodeJS.Timeout | undefined;
 
   private constructor(options: DeviceRegistryOptions, hubKey: StoredKeyPair) {
@@ -209,9 +226,15 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     return registry;
   }
 
-  /** Stops the presence sweep. */
+  /** Stops the presence sweep; saves when each phone was last used. */
   close(): void {
     clearInterval(this.#timer);
+    if (!this.#unsaved) return;
+    try {
+      this.#save();
+    } catch {
+      // What is lost is a minute of "last used"; a replay is still refused by its time.
+    }
   }
 
   async hubIdentity(): Promise<Result<HubIdentity>> {
@@ -221,6 +244,20 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   // ---- owner side ----
 
   async createPairing(): Promise<Result<NewPairing>> {
+    return this.#startPairing("machine");
+  }
+
+  async createPhonePairing(): Promise<Result<NewPairing>> {
+    this.#expire();
+    for (const e of this.#pairings.values()) {
+      if (kindOf(e.pairing) !== "phone" || (e.pairing.state !== "open" && e.pairing.state !== "claimed")) continue;
+      this.#end(e, "cancelled");
+      this.#log(`pairing ${e.pairing.pairingId} cancelled: another phone pairing is starting`);
+    }
+    return this.#startPairing("phone");
+  }
+
+  async #startPairing(kind: DeviceKind): Promise<Result<NewPairing>> {
     this.#expire();
     const code = randomFrom(CODE_ALPHABET, 8);
     const now = this.#now();
@@ -229,6 +266,7 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     const pairing: Pairing = {
       pairingId,
       state: "open",
+      ...(kind === "phone" ? { kind } : {}),
       createdAt: iso(now),
       expiresAt: iso(now + this.#ttl),
     };
@@ -282,6 +320,7 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
       fingerprint: p.claim.fingerprint,
       pairedAt: iso(this.#now()),
       platform: p.claim.platform,
+      ...(kindOf(p) === "phone" ? { kind: "phone" as const } : {}),
       presence: "offline",
       health: "unknown",
     };
@@ -337,14 +376,20 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     if (!valid.ok) return err(valid.error);
     const req = valid.value;
     const digest = sha256Hex(normalizeCode(req.code));
-    const entry = [...this.#pairings.values()].find((e) => e.codeDigest === digest && e.pairing.state === "open");
+    const kind = kindOf(req);
+    const entry = [...this.#pairings.values()].find((e) => e.codeDigest === digest && e.pairing.state === "open" && kindOf(e.pairing) === kind);
+    if (!entry && kind === "phone") {
+      // Cancels nothing: anyone who can reach the hub could otherwise keep the owner from pairing (the port says why that is safe).
+      this.#countRefusal("wrong-phone-code", "phone pairing refused: wrong or spent code");
+      return deny(WRONG_CODE);
+    }
     if (!entry) {
       this.#failedClaims += 1;
       this.#log(`pairing claim refused: wrong or spent code (${this.#failedClaims} in a row)`);
       if (this.#failedClaims >= MAX_FAILED_CLAIMS) {
         let n = 0;
         for (const e of this.#pairings.values()) {
-          if (e.pairing.state === "open") {
+          if (e.pairing.state === "open" && kindOf(e.pairing) === "machine") {
             this.#end(e, "cancelled");
             n += 1;
           }
@@ -354,7 +399,7 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
       }
       return deny(WRONG_CODE);
     }
-    this.#failedClaims = 0;
+    if (kind === "machine") this.#failedClaims = 0;
     if ([...this.#devices.values()].some((d) => d.record.publicKey === req.publicKey)) {
       this.#end(entry, "cancelled");
       this.#log(`pairing ${entry.pairing.pairingId} cancelled: the claiming key is already paired`);
@@ -373,6 +418,7 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     entry.pairing = {
       pairingId: p.pairingId,
       state: "claimed",
+      ...(p.kind ? { kind: p.kind } : {}),
       createdAt: p.createdAt,
       expiresAt: p.expiresAt,
       claim: { name: req.name, platform: req.platform, fingerprint, claimedAt: iso(this.#now()) },
@@ -444,23 +490,50 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     for (const [n, until] of nonces) if (until < now) nonces.delete(n);
     nonces.set(nonce, now + 2 * SIGNATURE_MAX_SKEW_MS);
     this.#nonces.set(keyId, nonces);
-    if (kind === "device") this.#lastAccepted.set(keyId, Math.max(at, this.#lastAccepted.get(keyId) ?? 0));
+    if (kind === "device") {
+      this.#lastAccepted.set(keyId, Math.max(at, this.#lastAccepted.get(keyId) ?? 0));
+      const d = this.#devices.get(id)!;
+      if (kindOf(d.record) === "phone") this.#phoneUsed(d, at);
+    }
     return ok(caller);
+  }
+
+  /**
+   * A phone sends no heartbeat: each signed request is when it was last used.
+   * Saved at most once a minute, and on close; at once when the phone's clock
+   * runs ahead, as only the saved time then refuses a replay after a crash.
+   */
+  #phoneUsed(d: DeviceEntry, at: number): void {
+    const now = this.#now();
+    d.lastSeen = now;
+    d.record = { ...d.record, lastSeenAt: iso(now) };
+    this.#unsaved = true;
+    if (now - this.#savedAt < PHONE_SAVE_MS && at <= now) return;
+    try {
+      this.#save();
+    } catch (e) {
+      this.#log(`devices.json could not be saved (${(e as NodeJS.ErrnoException).code ?? "error"})`);
+    }
   }
 
   /** A refusal with its reason. Logged once per reason per window, with a count of the ones in between. */
   #refuse(reason: DeviceAuthRefusal["reason"], detail: string): DeviceAuthResult {
     const now = this.#now();
+    this.#countRefusal(reason, `device request refused: ${reason} (${detail})`);
+    const error = new NovaPermissionDeniedError(REFUSAL_TEXT[reason], { reason: "permission" });
+    return { ok: false, error, refusal: { reason, hubTime: iso(now) } };
+  }
+
+  #countRefusal(reason: string, line: string): void {
+    const now = this.#now();
     const w = this.#refusals.get(reason);
     if (w === undefined || now - w.since >= REFUSAL_LOG_WINDOW_MS) {
       const more = w && w.count > 0 ? `; ${w.count} more refused for ${reason} in the ${Math.round((now - w.since) / 1000)} s before` : "";
-      this.#log(`device request refused: ${reason} (${detail})${more}`);
+      this.#log(`${line}${more}`);
       this.#refusals.set(reason, { since: now, count: 0 });
     } else {
       w.count += 1;
     }
-    const error = new NovaPermissionDeniedError(REFUSAL_TEXT[reason], { reason: "permission" });
-    return { ok: false, error, refusal: { reason, hubTime: iso(now) } };
   }
 
   /** Logs the counts of refusals whose window has passed (from the sweep). */
@@ -486,6 +559,7 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
   async heartbeat(deviceId: string, input: unknown): Promise<Result<HeartbeatResponse>> {
     const d = this.#devices.get(deviceId);
     if (!d) return err(new NovaNotFoundError("no such device"));
+    if (kindOf(d.record) === "phone") return deny("a phone is not a machine: it sends no reports");
     const valid = this.#validate.report(input);
     if (!valid.ok) return err(valid.error);
     const report = structuredClone(valid.value);
@@ -499,13 +573,16 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     }
     const now = this.#now();
     // A device can only name peers it may know of.
-    report.reachablePeers = report.reachablePeers.filter((p) => p !== deviceId && this.#devices.has(p));
+    report.reachablePeers = report.reachablePeers.filter((p) => {
+      const peer = this.#devices.get(p);
+      return p !== deviceId && peer !== undefined && kindOf(peer.record) === "machine";
+    });
     d.lastSeen = now;
     d.record = { ...d.record, lastSeenAt: iso(now), lastReport: { reportedAt: iso(now), stale: false, report } };
     this.#save();
     await this.#announce(deviceId, d);
     const peers: Peer[] = [...this.#devices.values()]
-      .filter((o) => o.record.deviceId !== deviceId)
+      .filter((o) => o.record.deviceId !== deviceId && kindOf(o.record) === "machine")
       .map((o) => {
         const r = this.#view(o);
         const base = { deviceId: r.deviceId, name: r.name, fingerprint: r.fingerprint, publicKey: r.publicKey };
@@ -584,6 +661,7 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     e.pairing = {
       pairingId: p.pairingId,
       state,
+      ...(p.kind ? { kind: p.kind } : {}),
       createdAt: p.createdAt,
       expiresAt: p.expiresAt,
       ...(p.claim ? { claim: p.claim } : {}),
@@ -657,6 +735,8 @@ export class FileDeviceRegistry implements DeviceRegistryPort {
     const devices = [...this.#devices.values()].map((d) => this.#view(d));
     const lastAccepted = Object.fromEntries(this.#lastAccepted);
     writePrivate(join(this.#dir, "devices.json"), `${JSON.stringify({ devices, lastAccepted, unpaired: this.#unpaired }, null, 2)}\n`);
+    this.#unsaved = false;
+    this.#savedAt = this.#now();
   }
 }
 

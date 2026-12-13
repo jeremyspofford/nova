@@ -15,6 +15,10 @@ in `.tmp/hub-data/`, service logs in `.tmp/hub-data/logs/`).
 Its local seat answers once the model gateway runs: `npm run llm -- start`
 (`adapters/llm-litellm/README.md`).
 
+It also serves the built console at `/`, without signing in, when the config's
+`console.dir` holds one (`console-files.ts`, `apps/console/README.md`). Those files
+hold nothing of the owner's; everything else still needs a sign-in.
+
 ## API
 
 | Route | |
@@ -39,14 +43,16 @@ Its local seat answers once the model gateway runs: `npm run llm -- start`
 | `GET /api/backup` | owner: `{ status, snapshots }`: the backup status (`schemas/backup-status`: last backup, last restore-proof, last restore, next runs) and the snapshots (ids, times, tags, counts). See "Backups" below |
 | `POST /api/backup/run` | owner: back up now; 201 with the run; 409 while a backup or restore-proof runs; 503 with no engine, or when it cannot be made (a wrong backup key too: never 401, which is the caller's sign-in) |
 | `POST /api/backup/proof` | owner: run the restore-proof now; 200 with `passed` or `failed` and counts |
-| `POST /api/pairings` | owner: start a pairing. Answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
+| `POST /api/pairings` | owner, at the hub's machine: start a pairing. Body `{ "kind": "phone" }` pairs the owner's phone: it answers `{ pairing, code, addresses }` (the `https://` addresses a phone opens Nova at, from `publicHosts`), and starting one ends any other phone pairing in progress. Otherwise a machine; it answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
 | `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
 | `GET /api/pairings/:id` | owner: one pairing, with the claimed key's fingerprint to compare |
 | `POST /api/pairings/:id/confirm` | owner: body `{ "fingerprint": "..." }`, the one novad printed; a different one cancels the pairing |
 | `POST /api/pairings/:id/cancel` | owner |
 | `GET /api/devices` | owner: every paired device (`DeviceRecord`): presence computed when read, health computed by the hub from the report's checks, and the last report (marked `stale` while offline) |
 | `GET /api/devices/:id` | owner |
-| `POST /api/devices/:id/unpair` | owner: the device's key is refused from now on |
+| `POST /api/devices/:id/unpair` | owner: the device's key is refused from now on; a phone's open requests and streams end at once |
+
+The pairing and device routes above are refused (403) from a paired phone and from anywhere but the hub's own machine: a loopback peer, no forwarding or `Tailscale-*` header, and the machine's own name as Host.
 
 Chat data lives under `<dataDir>/chat/` (`sessions/<id>/session.json`, one
 `<message id>.md` per message, `.journal/` with content-free lines, `.tmp/`
@@ -109,7 +115,7 @@ the device's Ed25519 key (`contracts/ports/device-registry.port.ts`). See
 | `POST /api/device/claim` | body `PairingClaimRequest`; 403 for a wrong, spent or expired code |
 | `GET /api/device/pairing` | signed with the claimed key: how the pairing stands |
 | `POST /api/device/heartbeat` | signed: body `DeviceReport`; answers `HeartbeatResponse` (next interval, peers) |
-| `POST /api/device/unpair` | signed: the device leaves |
+| `POST /api/device/unpair` | signed: the device leaves (a phone too: signing out) |
 | `POST /api/device/seats/poll` | signed: body `SeatPollRequest` (the seats the machine offers, its running turns); held up to `seatDriving.pollWaitMs` until there is a command; answers `SeatPollResponse` (start-turn / stop-turn). One poll per device is held; a newer one ends the older |
 | `POST /api/device/seats/events` | signed: body `SeatEventsRequest` (each turn's text, done with usage, usage-limited with a reset time, or failed with a code, numbered per turn); answers `SeatEventsResponse` (turns to stop) |
 
@@ -129,7 +135,9 @@ Pairings in progress live in memory only: a hub restart ends them. After a
 restart every device reads offline until its next heartbeat, and a request
 stamped before the restart (or not after the last request accepted from that
 key before it, kept in `devices.json` as `lastAccepted`) is refused as
-`predates-restart`. Config:
+`predates-restart`. A phone's claim says `"kind": "phone"` and must match the
+pairing; a phone is not a machine: it reports nothing, drives no seat and gets
+no peers (403 on those routes). Config:
 `"devices": { "heartbeatMs", "offlineAfterMs", "pairingTtlMs" }`.
 
 #### Seat driving
@@ -199,7 +207,25 @@ Authorization: Bearer <token>
 and comes straight from this machine (loopback peer, no
 `Forwarded`/`X-Forwarded-*`/`X-Real-IP` header), to a hub that listens on a
 loopback address. No token, wrong token, or a token from an earlier start:
-401. It is a command-line flag only, never a config setting.
+401. The Host asked for must be this machine's own (`127.0.0.1`, `localhost`,
+`[::1]`): `tailscale serve` passes the tailnet name on, so a request through it is
+refused even if every forwarding header were stripped. That is what refuses `tailscale serve --tcp`
+(or `funnel --tcp`), which forwards raw TCP and adds no header at all; never use
+either. It is a command-line flag
+only, never a config setting.
+
+### A paired phone
+
+`PairedPhoneAuth` stands in front: a request signed (`Nova-Device-Sig-V1`, over
+the request target as sent, the body and a single-use nonce) by a phone the
+owner paired is the owner, with the dev sign-in's namespaces, `via:
+"paired-phone"` and its `deviceId` (owner, 2026-12-06; spec 13, Amendments). It
+works without `--dev-auth`, through `tailscale serve`; any other request goes to
+the sign-in behind it. A refused signature is a 401 with the `refusal` reason
+(see Device routes) so the phone can tell a wrong clock from a removal. The hub
+keeps only the phone's public key; nothing it stores or logs signs anything.
+`lastSeenAt` is saved at most once a minute. A signed request from a paired
+machine is not the owner (403).
 
 ```sh
 npm run hub -- --dev-auth

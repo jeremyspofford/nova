@@ -12,7 +12,7 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 
 | Component | Use |
 |---|---|
-| `AppShell` | The frame: desktop sidebar, mobile bottom tab bar. At most 5 destinations; no "More", no hamburger. A destination's `badge` is a small count of things waiting for the owner there. One primary surface (`children`). |
+| `AppShell` | The frame: desktop sidebar, mobile bottom tab bar. At most 5 destinations; no "More", no hamburger. A destination's `badge` is a small count of things waiting for the owner there. One primary surface (`children`); `notice` is one Notice about the app itself above it (a newer version is ready). Call `fitPhone()` once when the app starts: it keeps the shell clear of a phone's keyboard and status bar. |
 | `Header` | Screen title, one quiet meta line, the view's mark (`Orb`), a back link on drill-in pages. |
 | `BackLink` | The link for `Header`'s `back`: a chevron and the place it goes back to ("Sessions"). A real `href`; a plain click calls `onClick` (in-app navigation), a modified click (ctrl, meta, shift, alt, middle) is left to the browser (new tab or window). |
 | `Orb` | The Nova mark: the owner's artwork, once per view. Glows (accent) only while listening/working. |
@@ -22,6 +22,7 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 | `Choices` | One choice from a short list (radio buttons, a `legend`), each option with a status dot and words and one plain line (`detail`). An `unavailable` option is shown muted (dashed edge) with its `detail` in view, and can still be chosen (the hub answers a chosen seat with its own refusal); whatever submits the choice must refuse it. Each radio is named by its label and status and described by its detail, so the detail is announced once. Ids come from React and the option's position, never its value, so they cannot collide. |
 | `Page`, `Section`, `Prose`, `Actions` | The scroll container for a non-chat page; a titled group (a room, scenes). One scroll container per view. `Page`'s `notices` (Notice elements) are compact cards at its top, inside the scroll region. `Prose` is plain text someone wrote (line breaks kept); `Actions` a row of buttons. |
 | `ActivityList` | Background work (Things 3): a title of at most two lines, one line of state, one quiet line of facts with the time at its end. Rows keep their height while their words and time change. Icon buttons sit at the row's end, outside its link; `below` takes a `ConfirmBar` or a `Notice`; `children` are indented under it (a coordinator's subagents). `focusActivity(id)` puts focus on a row. |
+| `Code` | A short code or number to copy to, or compare with, another screen (pairing a phone). |
 | `ConfirmBar` | Asks in place before something that can't be undone. Focus starts on the way out, so Enter twice never confirms; Escape keeps; `returnFocus` says where focus goes when the question goes. With `ended`, there is nothing left to confirm: it says so, at the same height, until it is closed. |
 | `Tile`, `TileGrid` | One device, one tile (Apple Home). Status in plain words. `on` uses the accent; `unavailable` says "No response". |
 | `Button` | `primary` (one per surface at most), `secondary`, `quiet`, `critical` (only to confirm what can't be undone, in a `ConfirmBar`). Text says what happens. Icon-only buttons need `label`. |

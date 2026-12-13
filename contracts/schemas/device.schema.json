@@ -35,6 +35,10 @@
     "platform": {
       "$ref": "#/$defs/Platform"
     },
+    "kind": {
+      "description": "What it is; left out, a machine. Set by the pairing the owner started, never by the device's word.",
+      "$ref": "#/$defs/DeviceKind"
+    },
     "presence": {
       "description": "Computed when read, from lastSeenAt and the offline window: never a cached value.",
       "$ref": "#/$defs/Presence"
@@ -53,6 +57,12 @@
     }
   },
   "$defs": {
+    "DeviceKind": {
+      "title": "DeviceKind",
+      "description": "machine: a computer running novad; it has none of the owner's powers. phone: the owner's phone; its signed requests are the owner's, until the owner removes it (owner, 2026-12-06).",
+      "type": "string",
+      "enum": ["machine", "phone"]
+    },
     "DeviceName": {
       "title": "DeviceName",
       "description": "The name the owner knows the machine by, e.g. 'Dell XPS' or 'work-laptop'. Shown in the console; never put in an event.",

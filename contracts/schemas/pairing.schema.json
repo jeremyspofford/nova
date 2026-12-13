@@ -13,6 +13,7 @@
       "type": "string",
       "enum": ["open", "claimed", "confirmed", "cancelled", "expired"]
     },
+    "kind": { "description": "What the owner is pairing; left out, a machine. Only a claim that says the same kind is accepted.", "$ref": "device.schema.json#/$defs/DeviceKind" },
     "createdAt": { "$ref": "common.schema.json#/$defs/Timestamp" },
     "expiresAt": { "description": "After this the code is refused and an unconfirmed claim lapses.", "$ref": "common.schema.json#/$defs/Timestamp" },
     "claim": { "$ref": "#/$defs/PairingClaim" },
@@ -68,6 +69,7 @@
         "publicKey": { "$ref": "device.schema.json#/$defs/DevicePublicKey" },
         "name": { "$ref": "device.schema.json#/$defs/DeviceName" },
         "platform": { "$ref": "device.schema.json#/$defs/Platform" },
+        "kind": { "description": "What is claiming; left out, a machine (novad). It must be the kind the owner started the pairing for.", "$ref": "device.schema.json#/$defs/DeviceKind" },
         "nonce": { "description": "16 random bytes, base64url: the hub signs it back so novad knows which hub answered.", "type": "string", "minLength": 22, "maxLength": 22, "pattern": "^[A-Za-z0-9_-]{22}$" }
       }
     },

@@ -28,6 +28,7 @@ import type { ChoiceOption, Fact, OrbState, SendHandler, SessionGroupData } from
 import { Fragment } from "react";
 import type { ReactNode } from "react";
 import type { HubProblem } from "./api.ts";
+import { awayFromHub } from "./auth.ts";
 import type { Aside, Conversation } from "./conversation.ts";
 import { clock, HIDDEN_SEAT_WORDS, KIND_WORDS, localTimes, seatLabelOf, seatState, sessionSeatState } from "./view.ts";
 import type { Pick, Seat, SeatMove, Session, WireError } from "./wire.ts";
@@ -52,7 +53,7 @@ export function ProblemPanel({ problem, what, onRetry, notices }: { problem: Hub
     </Button>
   );
   if (problem.kind === "offline") {
-    return <StatePanel kind="error" icon={CloudOff} title="The hub is not answering" body={`Nova couldn't reach the hub to load ${what}. Check that the hub is running, then try again.`} action={retry} notices={notices} />;
+    return <StatePanel kind="error" icon={CloudOff} title="The hub is not answering" body={`Nova couldn't reach the hub to load ${what}. ${awayFromHub() ? "Check that Tailscale is on here and that the hub is running, then try again." : "Check that the hub is running, then try again."}`} action={retry} notices={notices} />;
   }
   if (problem.kind === "signed-out") {
     return (
@@ -90,7 +91,7 @@ export interface SessionsViewProps {
   /** Forgets the sign-in token on this device. */
   onSignOut?: () => void;
   /** Signing out would delete unsent text: says so, and asks. */
-  signOutAsk?: { onSignOut: () => void; onStay: () => void } | null;
+  signOutAsk?: { onSignOut: () => void; onStay: () => void; /** This is a paired phone: to come back it has to be paired again. */ phone?: boolean } | null;
   /** Session files the hub could not read, so they are not in the list; ids only for the owner. */
   unreadable?: { count: number; ids: readonly string[] };
   /** No seat the hub shows this device has a model connected: a session cannot start. */
@@ -139,12 +140,12 @@ export function SessionsView({ groups, loading, problem, hasData, onOpen, onNew,
       reveal
       action={
         <>
-          <Button onClick={signOutAsk.onSignOut}>Sign out and delete it</Button>
+          <Button onClick={signOutAsk.onSignOut}>{signOutAsk.phone ? "Sign out this phone" : "Sign out and delete it"}</Button>
           <Button onClick={signOutAsk.onStay}>Stay signed in</Button>
         </>
       }
     >
-      You have unsent text in this tab. Signing out deletes it.
+      {signOutAsk.phone ? "To sign in again you have to pair this phone again at your desk. Unsent text on it is deleted." : "You have unsent text in this tab. Signing out deletes it."}
     </Notice>
   ) : null;
   if (loading) {
@@ -745,6 +746,30 @@ export function NewSessionView(p: NewSessionViewProps) {
 }
 
 // ---------------------------------------------------------------- Sign in
+
+/** Nova opened, nobody is signed in, and the hub can't be reached (or isn't yet). */
+export function NoHubView({ asking, onRetry }: { asking: boolean; onRetry: () => void }) {
+  return (
+    <>
+      <Header mark={<Orb state={asking ? "idle" : "offline"} />} title="Nova" meta={asking ? "Asking the hub" : "Not connected"} />
+      {asking ? (
+        <StatePanel kind="loading" title="Looking for the hub" />
+      ) : (
+        <StatePanel
+          kind="error"
+          icon={CloudOff}
+          title="The hub is not answering"
+          body={awayFromHub() ? "Check that Tailscale is on here and that the hub is running. Nova keeps trying." : "Check that the hub is running. Nova keeps trying."}
+          action={
+            <Button icon={RefreshCw} onClick={onRetry}>
+              Try again
+            </Button>
+          }
+        />
+      )}
+    </>
+  );
+}
 
 export interface SignInViewProps {
   token: string;
