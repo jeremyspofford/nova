@@ -84,7 +84,9 @@
 //    sends once and stops nothing; Stop is whole, at least 44px on phones, and
 //    Send does not move when it comes or goes; with 1500 messages and a long
 //    reply streaming in, typing and pressing Stop INP <= 200ms; pressed twice
-//    it asks the hub once, and the draft stays.
+//    it asks the hub once, and the draft stays. Also at 1280x800 and 390x844
+//    with one list growing from 9 KB at about 1,000 characters a second,
+//    typing for 10 s of it.
 // opts.only: the gate numbers to run (e.g. [4, 5]); the chat's (1-7, 12, 13) when left out.
 // opts.base: the console's address, when it is not the dev server's.
 async (page, opts = {}) => {
@@ -843,7 +845,7 @@ async (page, opts = {}) => {
       ([token, sid]) => {
         sessionStorage.setItem("nova-hub-token", token);
         const real = window.fetch.bind(window);
-        const g = (window.__gate = { posts: 0, stops: 0, events: {} });
+        const g = (window.__gate = { posts: 0, stops: 0, events: {}, block: sessionStorage.getItem("gate-block") === "1" });
         new PerformanceObserver((l) => {
           for (const e of l.getEntries()) if (e.interactionId) g.events[e.interactionId] = Math.max(g.events[e.interactionId] ?? 0, e.duration);
         }).observe({ type: "event", buffered: true, durationThreshold: 16 });
@@ -881,7 +883,9 @@ async (page, opts = {}) => {
                 let n = 0;
                 const timer = setInterval(() => {
                   // First a lot at once (a reply already long), then as a fast model writes.
-                  say("text", { text: n++ === 0 ? piece.repeat(500) : piece.slice((n * 8) % piece.length, ((n * 8) % piece.length) + 8) });
+                  // "block": one list growing by about 1,000 characters a second, from 9 KB to 60 KB.
+                  if (g.block) say("text", { text: n++ === 0 ? "- item 0: the backup ran\n".repeat(360) : `- item ${n}: ran\n` });
+                  else say("text", { text: n++ === 0 ? piece.repeat(500) : piece.slice((n * 8) % piece.length, ((n * 8) % piece.length) + 8) });
                 }, 10);
                 g.end = () => {
                   clearInterval(timer);
@@ -897,9 +901,11 @@ async (page, opts = {}) => {
       },
       [token, withMessages.id],
     );
-    for (const [w, h] of [[390, 844], [320, 640], [667, 375], [1440, 900]]) {
+    for (const [w, h, block] of [[390, 844], [320, 640], [667, 375], [1440, 900], [1280, 800, true], [390, 844, true]]) {
       await s13.setViewportSize({ width: w, height: h });
       await s13.goto("about:blank");
+      await s13.goto(base);
+      await s13.evaluate((b) => sessionStorage.setItem("gate-block", b ? "1" : "0"), Boolean(block));
       await s13.goto(base + views.chat);
       await s13.locator(".nova-message").nth(1499).waitFor();
       await s13.waitForTimeout(800);
@@ -913,15 +919,16 @@ async (page, opts = {}) => {
       const early = await s13.evaluate(() => ({ posts: window.__gate.posts, stops: window.__gate.stops }));
       await s13.evaluate(() => (window.__gate.events = {}));
       await s13.click("textarea[name=message]");
-      await s13.keyboard.type("my next message", { delay: 60 });
+      // A long list streaming in: typing for 10 s of it.
+      await s13.keyboard.type(block ? "my next message ".repeat(9).trim() : "my next message", { delay: 60 });
       await s13.getByRole("button", { name: "Stop the reply" }).dblclick();
       await s13.waitForTimeout(1500);
       const r = await s13.evaluate(() => ({ stops: window.__gate.stops, inp: Math.max(0, ...Object.values(window.__gate.events)), draft: document.querySelector("textarea[name=message]").value, said: document.body.innerText.includes("Stopped · not saved, gone on reload"), left: document.querySelectorAll('button[aria-label^="Stop"]').length }));
       const after = await box("Send");
       const still = [during, after].every((b) => b && b.x === before.x && b.y === before.y);
       const whole = stop && stop.x >= 0 && stop.x + stop.width <= before.x && stop.y + stop.height <= h && (w > 700 || (stop.width >= 44 && stop.height >= 44));
-      const ok = early.posts === 1 && early.stops === 0 && r.stops === 1 && still && whole && r.inp <= 200 && r.draft === "my next message" && r.said && r.left === 0;
-      result.stop.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}: ${early.posts} sent and ${early.stops} stopped by a double click on Send, Send ${still ? "stays" : "MOVES"}, Stop ${stop ? `${Math.round(stop.width)}x${Math.round(stop.height)}${whole ? "" : " NOT WHOLE"}` : "MISSING"}, ${r.stops} stop asked by a double click, INP ${Math.round(r.inp)}ms, draft "${r.draft}", ${r.said ? "said" : "NOT SAID"}`);
+      const ok = early.posts === 1 && early.stops === 0 && r.stops === 1 && still && whole && r.inp <= 200 && r.draft === (block ? "my next message ".repeat(9).trim() : "my next message") && r.said && r.left === 0;
+      result.stop.push(`${ok ? "ok  " : "FAIL"} ${w}x${h}${block ? ", one long list streaming" : ""}: ${early.posts} sent and ${early.stops} stopped by a double click on Send, Send ${still ? "stays" : "MOVES"}, Stop ${stop ? `${Math.round(stop.width)}x${Math.round(stop.height)}${whole ? "" : " NOT WHOLE"}` : "MISSING"}, ${r.stops} stop asked by a double click, INP ${Math.round(r.inp)}ms, draft "${r.draft}", ${r.said ? "said" : "NOT SAID"}`);
     }
     await s13.close();
   }

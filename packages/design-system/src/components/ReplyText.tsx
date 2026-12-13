@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { children, destination, entity, findUrls, parse, saysWhere, settleEnd } from "../reply/parse.ts";
+import { BIDI_CONTROLS, children, destination, entity, findUrls, parse, saysWhere, settleEnd } from "../reply/parse.ts";
 import type { Node } from "../reply/parse.ts";
 
 export interface ReplyTextProps {
@@ -47,7 +47,8 @@ class Blocks {
   #drawn: ReactNode[] = [];
   #next = 0;
 
-  read(text: string, streaming: boolean): ReactNode[] {
+  read(written: string, streaming: boolean): ReactNode[] {
+    const text = written.replace(BIDI_CONTROLS, "");
     if (!text.startsWith(this.#text)) {
       this.#settled = [];
       this.#from = 0;
@@ -264,7 +265,13 @@ class Draw {
         if (!where) {
           flush();
           // Not a web address: what it says, and where it would have gone, as text.
-          out.push(<bdi key={key}>{label}</bdi>, ` (${url})`);
+          out.push(
+            <bdi key={key}>{label}</bdi>,
+            " ",
+            <bdi key={`${key}u`} dir="ltr">
+              ({url})
+            </bdi>,
+          );
         } else add(<Link key={key} to={url} words={c.name === "Image" ? "" : words}>{label}</Link>);
       } else if (c.name === "Link" || c.name === "Image") {
         // Brackets that are no link.
@@ -306,7 +313,14 @@ function Link({ to, words = to, children }: { to: string; words?: string; childr
       <a className="nova-reply-link" href={where.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={where.href}>
         <bdi>{children}</bdi>
       </a>
-      {saysWhere(words, where) ? null : <span className="nova-reply-host"> ({where.host})</span>}
+      {saysWhere(words, where) ? null : (
+        <>
+          {" "}
+          <bdi dir="ltr" className="nova-reply-host">
+            ({where.host})
+          </bdi>
+        </>
+      )}
     </>
   );
 }

@@ -81,10 +81,10 @@ describe("hostile text", () => {
       ].join("\n\n"),
     );
     expect(el.querySelectorAll("img, script, iframe, style, link, object, embed, svg, video, audio, source, form, input, base, meta")).toHaveLength(0);
-    for (const n of el.querySelectorAll("*")) for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
+    for (const n of el.querySelectorAll("*")) for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level", "dir"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
     expect(el.textContent).toContain("<script>alert(1)</script>");
     const image = [...el.querySelectorAll("a")].find((a) => a.textContent === "Image: secret")!;
-    expect([image.getAttribute("href"), image.nextElementSibling!.textContent]).toEqual(["https://evil.test/p.png?d=secret", " (evil.test)"]);
+    expect([image.getAttribute("href"), image.nextElementSibling!.textContent]).toEqual(["https://evil.test/p.png?d=secret", "(evil.test)"]);
   });
 
   it("a long line of dashes, dots or stars is no nesting: the rest stays formatted", async () => {
@@ -93,6 +93,31 @@ describe("hostile text", () => {
     }
     const deep = await show(`a **b**\n\n${"> ".repeat(30)}c`);
     expect([deep.querySelectorAll("strong").length, deep.textContent!.startsWith("a **b**")]).toEqual([0, true]);
+  });
+
+  it("nothing in a reply turns the text after it around: the site beside a link is the link's", async () => {
+    for (const t of ["\u202e[Sign in](https://moc.elgoog.com/login)", "&#8238;[Sign in](https://moc.elgoog.com/login)", "&#x202E;[Sign in](https://moc.elgoog.com/login)", "\u2067[Sign in](https://moc.elgoog.com/login)\u2069"]) {
+      for (const streaming of [false, true]) {
+        await act(async () => root.render(null));
+        const el = await show(t + " ok", streaming);
+        expect(el.textContent, t).toBe("Sign in (moc.elgoog.com) ok");
+        const host = el.querySelector(".nova-reply-host")!;
+        expect([host.tagName, host.getAttribute("dir")]).toEqual(["BDI", "ltr"]);
+      }
+    }
+    const refused = (await show("\u202e[x](javascript:alert(1))")).querySelectorAll("bdi");
+    expect([...refused].map((b) => [b.getAttribute("dir"), b.textContent])).toEqual([[null, "x"], ["ltr", "(javascript:alert(1))"]]);
+  });
+
+  it("a web address being written is not a link until it is whole", async () => {
+    for (const half of ["See h", "See htt", "See https:/", "See https://exa", "See https://example.com/a", "See (https://example.com/a."]) {
+      await act(async () => root.render(null));
+      const el = await show(half, true);
+      expect([el.querySelectorAll("a").length, el.textContent!.trim()], half).toEqual([0, "See" + (half.startsWith("See (") ? " (" : "")]);
+    }
+    expect((await show("See https://example.com/a and", true)).querySelector("a")!.getAttribute("href")).toBe("https://example.com/a");
+    expect((await show("See https://example.com/b")).querySelector("a")!.getAttribute("href")).toBe("https://example.com/b");
+    expect((await show("Use httpd", true)).textContent).toBe("Use httpd");
   });
 
   it("links: only http(s), never with a name or password in them", async () => {
@@ -262,9 +287,9 @@ describe("a reply's Message", () => {
     await draw("Hel", true);
     const status = host.querySelector("[role=status]")!;
     expect([status.textContent, host.querySelector("article")!.getAttribute("aria-live"), host.querySelector("article")!.getAttribute("aria-busy")]).toEqual(["", "off", "true"]);
-    await draw("Hello\n\n```\nx\n```", false, "Stopped");
+    await draw("Hello\n\n- one\n- two\n\n| a | b |\n|--|--|\n| 5 | 10 |\n\n```\nx\n```", false, "Stopped");
     expect(host.querySelector("[role=status]")).toBe(status);
-    expect(status.textContent).toBe("HelloCodex Stopped");
+    expect(status.textContent).toBe("Hello\none\ntwo\na, b\n5, 10\nCode\nx Stopped");
     expect(host.querySelector("article")!.hasAttribute("aria-busy")).toBe(false);
   });
 });

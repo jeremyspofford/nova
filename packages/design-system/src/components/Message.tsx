@@ -97,6 +97,17 @@ function DeleteControl({ onDelete, whose, bodyId }: { onDelete: () => unknown; w
 
 const MAX_SAID = 3000;
 
+/** What a screen reader is to say of a message: its words, with blocks, items and cells apart ("5, 10", never "510"); buttons left out. */
+function spoken(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return (node as Text).data;
+  if (!(node instanceof Element) || node.tagName === "BUTTON") return "";
+  const parts = [...node.childNodes].map(spoken);
+  const tag = node.tagName;
+  if (tag === "TR") return `\n${parts.filter((p) => p.trim() !== "").join(", ")}\n`;
+  if (tag === "TD" || tag === "TH") return parts.join("");
+  return /^(P|LI|H[1-6]|BLOCKQUOTE|PRE|FIGCAPTION|DIV|UL|OL|TABLE|FIGURE|HR)$/.test(tag) ? `\n${parts.join("")}\n` : parts.join("");
+}
+
 export function Message({ from, time, dateTime, children, panel, note, onDelete, busy = false, elsewhere = false }: MessageProps) {
   const bodyId = useId();
   const body = useRef<HTMLDivElement>(null);
@@ -107,9 +118,7 @@ export function Message({ from, time, dateTime, children, panel, note, onDelete,
   const whole = streamed && !busy;
   useEffect(() => {
     if (!whole || !body.current) return;
-    const copy = body.current.cloneNode(true) as HTMLElement;
-    for (const b of copy.querySelectorAll("button")) b.remove();
-    const text = copy.textContent;
+    const text = spoken(body.current).replace(/\s*\n\s*/g, "\n").trim();
     // A very long one is begun; the rest is in the message.
     setSaid(`${text.length > MAX_SAID ? `${text.slice(0, MAX_SAID)}…` : text} ${note ?? ""}`);
     const t = setTimeout(() => setSaid(""), 5000);

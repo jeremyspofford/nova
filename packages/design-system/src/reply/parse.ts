@@ -78,6 +78,9 @@ const LINE_START = /^[\s>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*/;
  * to change when the rest arrives.
  */
 export function settleEnd(text: string): string {
+  // A web address still being written is no address yet: a click on it would go to a shorter one.
+  const address = /(?:^|[^\p{L}\p{N}])(h(?:t(?:t(?:p(?:s?(?::(?:\/(?:\/\S*)?)?)?)?)?)?)?)$/iu.exec(text);
+  if (address) text = text.slice(0, text.length - address[1]!.length);
   const nl = text.lastIndexOf("\n") + 1;
   const line = text.slice(nl);
   let shown = text.slice(0, nl);
@@ -189,6 +192,9 @@ function closing(s: string, at: number): number {
   return -1;
 }
 
+/** Characters that turn the text after them around ("Sign in (moc.elgoog.com)" shown as "...(moc.google.com)"): a reply never has them. */
+export const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069]/g;
+
 const NAMED: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", hellip: "\u2026", mdash: "\u2014", ndash: "\u2013",
   lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d", laquo: "\u00ab", raquo: "\u00bb", bull: "\u2022", middot: "\u00b7",
@@ -200,6 +206,7 @@ export function entity(written: string): string {
   const name = written.slice(1, -1);
   if (name[0] !== "#") return Object.hasOwn(NAMED, name) ? NAMED[name]! : written;
   const n = /^#x/i.test(name) ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+  if ((n >= 0x202a && n <= 0x202e) || (n >= 0x2066 && n <= 0x2069)) return "";
   return n >= 32 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : written;
 }
 

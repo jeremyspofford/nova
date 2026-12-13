@@ -4,6 +4,9 @@
 
 .nova-unseen { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+/* The line said to a screen reader when a reply is whole: never copied with the message. */
+.nova-message > .nova-unseen { user-select: none; -webkit-user-select: none; }
+
 .nova-message[data-from="nova"] .nova-message-body { width: 100%; }
 .nova-message { position: relative; }
 
