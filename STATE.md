@@ -118,6 +118,10 @@ Review of 8f9b592 fixed: a link's hidden screen-reader text widened the message 
 checks every scroll container); combining marks after a link dropped; the registered name leads the
 chip; a machine can stop its own reply after its message is deleted; punctuation stays in the link box.
 
+Review of 213dca1 fixed: a link table stacks ("column: value") unless every column has 9rem, and
+never scrolls; gate 12 makes tables of 2-24 columns; marks capped at 4 a letter; bold only a certain
+site name; a gap above a line with Delete; drawing backs off after a long draw.
+
 Review of f5becdb fixed: a table with a link never scrolls sideways (fits in equal columns), so no
 link's words show with its chip out of view (gate 12 sweeps every scroll position); stopped and cut-off
 text drawn through settleEnd (unfinished); shared suffixes from an explicit list.
