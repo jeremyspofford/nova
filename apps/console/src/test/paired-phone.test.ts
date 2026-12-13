@@ -1,30 +1,18 @@
 // @vitest-environment happy-dom
-// This device as the owner's phone (phone.ts): the same rules as the hub's, pairing, signed requests, removal.
+// This device as the owner's phone (phone.ts): pairing, signed requests, removal; the desk's Phones page.
+// That its rules are the contract's: tests/contract/device-registry/console-phone.test.ts.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pairingNumber } from "@nova/contracts/ports/device-registry.port";
-import vectors from "../../../../tests/fixtures/device-identity/vectors.json" with { type: "json" };
 import { createHubClient, HubRequestError } from "../api.ts";
 import type { Fetch, PhonesClient } from "../api.ts";
-import { cleanCode, cleanName, numberOf, numberOfFingerprint, Phone, signedMessage } from "../phone.ts";
+import { cleanCode, cleanName, numberOf, Phone, signedMessage } from "../phone.ts";
 import type { KeptKey, KeyStore } from "../phone.ts";
 import { AddPhonePage, PhonesPage } from "../phones.tsx";
 import type { Device, Pairing } from "../wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-describe("the contract's rules, restated", () => {
-  it("the signed message", async () => {
-    const { method, path, keyId, ts, nonce, body, message } = vectors.request;
-    expect(await signedMessage({ method, target: path, keyId, ts, nonce, body })).toBe(message);
-  });
-  it("the number", async () => {
-    expect(await numberOf(vectors.publicKey)).toBe(pairingNumber(vectors.fingerprint));
-    expect(numberOfFingerprint(vectors.fingerprint)).toBe(pairingNumber(vectors.fingerprint));
-    for (const f of ["0000-0000-0000-0000-0000-0000-0000-0000", "ffff-ffff-ffff-ffff-ffff-ffff-ffff-ffff", "0000-0000-0007-0000-0000-0000-0000-0000"]) expect(numberOfFingerprint(f)).toBe(pairingNumber(f));
-  });
-});
 
 it("a code and a name as people type them", () => {
   for (const c of ["k7qm4t2x", " K7QM 4T2X ", "K7QM-4T2X", "k7qm–4t2x"]) expect(cleanCode(c)).toBe("K7QM-4T2X");
@@ -192,7 +180,7 @@ describe("signed in", () => {
 
 describe("at the desk", () => {
   let host: HTMLDivElement;
-  const FP = vectors.fingerprint;
+  const FP = "21fe-31df-a154-a261-626b-f854-046f-d227";
   let pairing: Pairing;
   let phones: Device[];
   let calls: string[];
