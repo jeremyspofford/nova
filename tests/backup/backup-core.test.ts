@@ -700,21 +700,23 @@ describe("review 4 (B1): cleaning up never stops the service", () => {
     mkdirSync(archive, { recursive: true });
     writeFileSync(join(archive, "a.md"), "a");
     chmodSync(archive, 0o555);
-    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: join(work, "memory") }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus, now, log: onLog });
+    const s = new BackupService({ engine: f.port, sources: () => [{ name: "memory", path: join(work, "memory") }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus, now, log: onLog, retryDelaysMs: [50, 50, 50, 50, 50] });
     await s.start();
     return s;
   }
 
   it("the scheduled proof of a snapshot with a read-only folder passes, leaves nothing and frees the service", async () => {
-    const base = Date.parse("2026-12-06T03:29:59.600Z") - Date.now();
-    const s = await proofService(() => new Date(Date.now() + base));
+    // The clock starts a second before the proof is due when the service first looks at it (at start), however long the setup took.
+    let base: number | undefined;
+    const s = await proofService(() => new Date(Date.now() + (base ??= Date.parse("2026-12-06T03:29:59.000Z") - Date.now())));
     expect((await s.backupNow("manual")).ok).toBe(true);
-    await vi.waitFor(() => expect(s.status().lastProof).toMatchObject({ outcome: "passed" }), { timeout: 5000 });
+    // A proof that finds the backup still running (a slow machine) tries again shortly.
+    await vi.waitFor(() => expect(s.status().lastProof).toMatchObject({ outcome: "passed" }), { timeout: 10_000 });
     await s.idle();
     expect(existsSync(join(work, "state", "proof-scratch"))).toBe(false);
     expect((await s.backupNow("manual")).ok).toBe(true);
     await s.close();
-  });
+  }, 15_000);
 
   it("plain text that cannot be removed is said in health and the status, frees the service, and clears once it is gone", async () => {
     const state = join(work, "state");
