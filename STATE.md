@@ -92,6 +92,10 @@ Review of 8f9b592 fixed: a link's hidden screen-reader text widened the message 
 checks every scroll container); combining marks after a link dropped; the registered name leads the
 chip; a machine can stop its own reply after its message is deleted; punctuation stays in the link box.
 
+Review of f5becdb fixed: a table with a link never scrolls sideways (fits in equal columns), so no
+link's words show with its chip out of view (gate 12 sweeps every scroll position); stopped and cut-off
+text drawn through settleEnd (unfinished); shared suffixes from an explicit list.
+
 Next: review, merge.
 
 ## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)

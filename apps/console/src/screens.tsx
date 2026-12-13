@@ -466,6 +466,8 @@ interface RowProps {
   dateTime?: string | undefined;
   note?: string | undefined;
   busy?: boolean;
+  /** Nova's text stopped part-way (stopped, cut off, cut short): its unfinished end is not drawn as finished. */
+  unfinished?: boolean;
   elsewhere?: boolean;
   /** The stored message to delete. */
   messageId?: string;
@@ -495,19 +497,20 @@ function rowsOf(c: Conversation, offline: boolean, now: Date): (RowProps & { key
       note: aside ? asideNote(aside, offline) : m.id === failedId && c.failure ? failureNote(c.failure.error) : m.cutShort ? "Cut short · reached its longest reply" : undefined,
       elsewhere: m.role === "owner" && c.sentHere !== undefined && !c.sentHere.has(m.id),
       messageId: m.id,
+      ...(m.cutShort ? { unfinished: true } : {}),
     });
-    if (aside?.partial) add(`reply:${m.id}`, { text: aside.partial.text, from: "nova", time: clock(aside.partial.at, now), dateTime: aside.partial.at, note: partialNote(aside) });
+    if (aside?.partial) add(`reply:${m.id}`, { text: aside.partial.text, from: "nova", time: clock(aside.partial.at, now), dateTime: aside.partial.at, note: partialNote(aside), unfinished: true });
   }
   if (c.streaming) add(`reply:${c.streamingOf ?? ""}`, { text: c.streaming, from: "nova", time: clock(now.toISOString(), now), note: "Replying", busy: true });
-  if (c.partial) add("partial", { text: c.partial.text, from: "nova", time: clock(c.partial.at, now), dateTime: c.partial.at, note: "Stopped part-way · not saved" });
+  if (c.partial) add("partial", { text: c.partial.text, from: "nova", time: clock(c.partial.at, now), dateTime: c.partial.at, note: "Stopped part-way · not saved", unfinished: true });
   return rows;
 }
 
 /** One message. Drawn again only when something about it changed: a long session is not redrawn for each word of a reply. */
-const Row = memo(function Row({ text, from, time, dateTime, note, busy = false, elsewhere = false, messageId, onDelete }: RowProps & { onDelete: (messageId: string) => Promise<unknown> }) {
+const Row = memo(function Row({ text, from, time, dateTime, note, busy = false, unfinished = false, elsewhere = false, messageId, onDelete }: RowProps & { onDelete: (messageId: string) => Promise<unknown> }) {
   return (
     <Message from={from} time={time} {...(dateTime !== undefined ? { dateTime } : {})} {...(note !== undefined ? { note } : {})} busy={busy} elsewhere={elsewhere} {...(messageId !== undefined ? { onDelete: () => onDelete(messageId) } : {})}>
-      {from === "owner" ? <Paragraphs text={text} /> : <ReplyText text={text} streaming={busy} />}
+      {from === "owner" ? <Paragraphs text={text} /> : <ReplyText text={text} streaming={busy} unfinished={unfinished} />}
     </Message>
   );
 });

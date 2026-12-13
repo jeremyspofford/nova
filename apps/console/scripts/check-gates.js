@@ -820,6 +820,7 @@ async (page, opts = {}) => {
     "שלום [A](https://a.gate.test) [B](https://b.gate.test) [C](https://c.gate.test) שלום ![logo](https://bank.gate.test/l.png) https://evil.gate.test/%41",
     `- ${"שלום ".repeat(5)}[Bank of the very long name](https://bank.gate.test) ${"שלום ".repeat(3)}[Sign in to your account](https://evil.gate.test/login) שלום`,
     `| a | b |\n|--|--|\n| שלום [Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login) | ${RLM}[X](https://x.gate.test) [paypaI.com](https://paypai.gate.test/login) |`,
+    "| Bank | Link | Note |\n|--|--|--|\n| Bank | [Bank login page for your account here please](https://evil.gate.test) | A note that is plain text and long enough to want room of its own. |",
     `| Where | Why |\n|--|--|\n| https://accounts.bank.gate.test.secure-login-evil.gate.test/a/very/long/path/that/goes/on/${"and-on/".repeat(8)} | [the docs](https://docs.gate.test/${"x".repeat(80)}), then more. |`,
     "See [the manual](https://docs.gate.test/x). And https://accounts.bank.gate.test.secure-login-evil.gate.test/login, then \u0338[Bank](https://bank.gate.test)\u20dd\u0489 ok.",
     "[paypaI.com](https://paypai.gate.test/login) https://paypaI.gate.test/login [lI1.com](https://li1.gate.test/) [Sign in](https://google.com.evil.gate.test/login)",
@@ -866,10 +867,11 @@ async (page, opts = {}) => {
           // On each line: right after a link's words comes its own chip or nothing, and right before a chip, its own words or nothing of another link.
           beside: (() => {
             const items = [...l.querySelectorAll(".nova-reply a")].flatMap((a, i) => [
-              ...[...a.querySelector(":scope > bdi").getClientRects()].map((r, k, all) => ({ i, r, kind: k === all.length - 1 ? "end" : "words" })),
-              ...[...a.querySelectorAll(".nova-reply-site")].flatMap((c) => [...c.getClientRects()].slice(0, 1).map((r) => ({ i, r, kind: "chip" }))),
+              ...[...a.querySelector(":scope > bdi").getClientRects()].map((r, k, all) => ({ i, r, kind: k === all.length - 1 ? "end" : "words", cell: a.closest("td, th") })),
+              ...[...a.querySelectorAll(".nova-reply-site")].flatMap((c) => [...c.getClientRects()].slice(0, 1).map((r) => ({ i, r, kind: "chip", cell: a.closest("td, th") }))),
             ]);
-            const sameLine = (x, y) => x.r.top < y.r.bottom && x.r.bottom > y.r.top;
+            // On one line and in one table cell, if in a table: another column is not beside.
+            const sameLine = (x, y) => x.r.top < y.r.bottom && x.r.bottom > y.r.top && x.cell === y.cell;
             const site = (i) => new URL(l.querySelectorAll(".nova-reply a")[i].href).host;
             return items.flatMap((x) => {
               if (x.kind === "end") {
@@ -891,12 +893,38 @@ async (page, opts = {}) => {
             return [...l.querySelectorAll(".nova-reply *")].filter((e) => !e.closest(".nova-reply-site") && (getComputedStyle(e).backgroundColor === fill || e.tagName.toLowerCase() === "svg")).map((e) => `${e.tagName.toLowerCase()} "${e.textContent.slice(0, 30)}"`);
           })(),
           links: l.querySelectorAll(".nova-reply a").length,
+          // In every reply's own scroller (tables, code), at every sideways position: when any of a link's words
+          // are in view, its whole site chip is too.
+          cut: (() => {
+            const out = [];
+            let looked = 0;
+            for (const box of l.querySelectorAll(".nova-reply-table, .nova-reply-code pre")) {
+              const as = [...box.querySelectorAll("a")];
+              if (as.length === 0) continue;
+              const was = box.scrollLeft;
+              const max = box.scrollWidth - box.clientWidth;
+              for (let x = 0; ; x = Math.min(max, x + 4)) {
+                box.scrollLeft = x;
+                const b = box.getBoundingClientRect();
+                const view = { left: b.left + box.clientLeft, right: b.left + box.clientLeft + box.clientWidth };
+                for (const a of as) {
+                  const words = [...a.querySelector(":scope > bdi").getClientRects()].some((r) => r.width > 0 && r.right > view.left + 0.5 && r.left < view.right - 0.5);
+                  const chip = a.querySelector(".nova-reply-site").getBoundingClientRect();
+                  looked++;
+                  if (words && (chip.left < view.left - 0.5 || chip.right > view.right + 0.5)) out.push(`${new URL(a.href).host} at ${x}px: chip ${Math.round(chip.left)}-${Math.round(chip.right)} outside ${Math.round(view.left)}-${Math.round(view.right)}`);
+                }
+                if (x >= max) break;
+              }
+              box.scrollLeft = was;
+            }
+            return { looked, out: [...new Set(out.map((o) => o.replace(/ at \d+px.*/, "")))].map((host) => out.find((o) => o.startsWith(host))) };
+          })(),
         };
       });
       page.off("request", watch);
       await page.unrouteAll({ behavior: "ignoreErrors" });
-      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
-      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
+      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.cut.out.length === 0 && r.cut.looked > 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
+      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it, ${r.cut.looked} looks at links in scrolled tables${r.cut.out.length ? `; CHIP OUT OF VIEW: ${r.cut.out.join(", ")}` : ""}${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });

@@ -9,6 +9,11 @@ export interface ReplyTextProps {
   text: string;
   /** More of it is coming. */
   streaming?: boolean;
+  /**
+   * It stopped part-way and nothing more is coming (stopped, cut off): its unfinished end is drawn as
+   * while it was being written (a half-typed address is no link, an empty item no bullet).
+   */
+  unfinished?: boolean;
 }
 
 /**
@@ -25,10 +30,10 @@ export interface ReplyTextProps {
  * change any more), what is not known yet waits (reply/parse.ts, settleEnd),
  * and text is added to what is there, so a selection in it stays.
  */
-export const ReplyText = memo(function ReplyText({ text, streaming = false }: ReplyTextProps) {
+export const ReplyText = memo(function ReplyText({ text, streaming = false, unfinished = false }: ReplyTextProps) {
   const blocks = useRef<Blocks>(null);
   blocks.current ??= new Blocks();
-  return <div className="nova-reply">{blocks.current.read(text, streaming)}</div>;
+  return <div className="nova-reply">{blocks.current.read(text, streaming, unfinished)}</div>;
 });
 
 /** Quotes and lists inside each other, at most; deeper ones are plain text. */
@@ -48,24 +53,24 @@ class Blocks {
   #drawn: ReactNode[] = [];
   #next = 0;
 
-  read(written: string, streaming: boolean): ReactNode[] {
+  read(written: string, streaming: boolean, unfinished = false): ReactNode[] {
     const text = written.replace(BIDI_CONTROLS, "");
     if (!text.startsWith(this.#text)) {
       this.#settled = [];
       this.#from = 0;
     } else if (streaming && text.length < this.#next) return this.#drawn;
-    this.#drawn = this.#read(text, streaming);
+    this.#drawn = this.#read(text, streaming, unfinished);
     // One very long list or table is drawn again only once it is a good bit longer, so that all of them together cost no more than a few.
     const last = text.length - this.#from;
     this.#next = last > LONG_BLOCK ? text.length + last / 20 : 0;
     return this.#drawn;
   }
 
-  #read(text: string, streaming: boolean): ReactNode[] {
+  #read(text: string, streaming: boolean, unfinished: boolean): ReactNode[] {
     this.#text = text;
     this.#grows ||= streaming;
     const rest = text.slice(this.#from);
-    const shown = streaming ? settleEnd(rest) : rest;
+    const shown = streaming || unfinished ? settleEnd(rest) : rest;
     const tree = parse(shown);
     if (!tree) return [...this.#settled, <Plain key={this.#settled.length} text={shown} />];
     const top = children(tree.topNode);
@@ -115,6 +120,8 @@ const MARKS = new Set(["EmphasisMark", "HeaderMark", "QuoteMark", "ListMark", "C
 class Draw {
   readonly #src: string;
   readonly #grows: boolean;
+  /** Links drawn so far: a table with any never scrolls sideways (that could cut a link's site off while its words show). */
+  #links = 0;
   constructor(src: string, grows: boolean) {
     this.#src = src;
     this.#grows = grows;
@@ -190,23 +197,32 @@ class Draw {
       .map((c) => c.trim())
       .filter((c) => c !== "")
       .map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "end") : undefined));
-    return (
+    const links = this.#links;
+    const top = head ? cells(head).map((c, i) => <th key={i} scope="col" data-align={align[i]}>{c ? this.inline(c) : null}</th>) : null;
+    const rows = n.getChildren("TableRow").map((r, j) => (
+      <tr key={j}>
+        {cells(r).map((c, i) => (
+          <td key={i} data-align={align[i]}>{c ? this.inline(c) : null}</td>
+        ))}
+      </tr>
+    ));
+    // A table with a link fits the width (its cells wrap) and never scrolls: scrolled, it could show a link's words with its site out of view.
+    return this.#links > links ? (
+      <div key={key} className="nova-reply-table" data-links="">
+        <table>
+          <thead>
+            <tr>{top}</tr>
+          </thead>
+          <tbody>{rows}</tbody>
+        </table>
+      </div>
+    ) : (
       <div key={key} className="nova-reply-table" role="region" aria-label="Table" tabIndex={0}>
         <table>
           <thead>
-            <tr>
-              {head ? cells(head).map((c, i) => <th key={i} scope="col" data-align={align[i]}>{c ? this.inline(c) : null}</th>) : null}
-            </tr>
+            <tr>{top}</tr>
           </thead>
-          <tbody>
-            {n.getChildren("TableRow").map((r, j) => (
-              <tr key={j}>
-                {cells(r).map((c, i) => (
-                  <td key={i} data-align={align[i]}>{c ? this.inline(c) : null}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
+          <tbody>{rows}</tbody>
         </table>
       </div>
     );
@@ -237,6 +253,7 @@ class Draw {
           if (text !== "") out.push(this.#grows ? <Grow key={out.length} text={text} /> : text);
         } else {
           afterLink = false;
+          this.#links++;
           out.push(<Link key={out.length} to={piece.url}>{piece.url}</Link>);
           afterLink = true;
         }
@@ -292,7 +309,10 @@ class Draw {
         if (!where) {
           // Not a web address: what it says, and where it would have gone, as text.
           add(<Refused key={key} url={url}>{label}</Refused>, true);
-        } else add(<Link key={key} to={url}>{label}</Link>, true);
+        } else {
+          this.#links++;
+          add(<Link key={key} to={url}>{label}</Link>, true);
+        }
       } else if (c.name === "Link" || c.name === "Image") {
         // Brackets that are no link.
         if (depth < 20 && c.name === "Link" && c.firstChild && c.lastChild) {
@@ -357,12 +377,14 @@ function Refused({ url, after, children }: { url: string; after?: string; childr
   );
 }
 
-/** Second-level names under which anyone registers ("bank.co.uk"): the registered name is then three labels. */
-const SHARED = new Set(["co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "gob", "nic", "mil", "ltd", "plc", "sch"]);
+/** Known suffixes under which anyone registers ("bank.co.uk"): the registered name is then three labels. Anything else: two. */
+const SHARED = new Set(
+  "co.uk org.uk me.uk ltd.uk plc.uk ac.uk gov.uk net.uk sch.uk com.au net.au org.au edu.au gov.au co.nz org.nz net.nz govt.nz ac.nz co.jp ne.jp or.jp ac.jp go.jp co.kr or.kr ac.kr go.kr co.in net.in org.in gov.in ac.in co.za org.za gov.za ac.za co.il org.il ac.il gov.il com.br net.br org.br gov.br com.mx org.mx gob.mx com.ar gob.ar com.cn net.cn org.cn gov.cn edu.cn com.hk org.hk gov.hk edu.hk com.tw org.tw gov.tw edu.tw com.sg org.sg gov.sg edu.sg com.my gov.my com.tr gov.tr org.tr edu.tr com.ua gov.ua co.id go.id ac.id com.ph gov.ph com.vn gov.vn co.th go.th ac.th com.pk gov.pk com.ng gov.ng co.ke com.eg gov.eg com.sa gov.sa".split(" "),
+);
 
 /**
  * A site split where a reader should look first: the registered name ("evil.com", "bank.co.uk", with its
- * port) and what comes before it. Not a public-suffix list: a cheap rule that errs towards fewer labels.
+ * port) and what comes before it. Not the whole public-suffix list: a short list of shared suffixes, and otherwise the last two labels (fewer, never more).
  */
 export function siteParts(host: string): { before: string; name: string } {
   const port = /(:\d+)$/.exec(host)?.[1] ?? "";
@@ -370,7 +392,7 @@ export function siteParts(host: string): { before: string; name: string } {
   if (bare.startsWith("[") || /^[\d.]+$/.test(bare)) return { before: "", name: host };
   const dot = bare.endsWith(".") ? "." : "";
   const labels = (dot ? bare.slice(0, -1) : bare).split(".");
-  const n = labels.length >= 3 && labels.at(-1)!.length === 2 && SHARED.has(labels.at(-2)!) ? 3 : 2;
+  const n = labels.length >= 3 && SHARED.has(labels.slice(-2).join(".").toLowerCase()) ? 3 : 2;
   if (labels.length <= n) return { before: "", name: host };
   return { before: `${labels.slice(0, -n).join(".")}.`, name: `${labels.slice(-n).join(".")}${dot}${port}` };
 }

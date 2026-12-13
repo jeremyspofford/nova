@@ -35,8 +35,6 @@
    words); a long one wraps inside its own box. Its own containing block, so what is only for screen
    readers inside it never widens anything. */
 .nova-reply-linked { display: inline-block; max-width: 100%; position: relative; }
-/* In a table, which scrolls sideways inside itself, a link is never narrowed so far that its site leaves its words. */
-.nova-reply-table :is(.nova-reply-linked, .nova-reply-link, .nova-reply-site, .nova-reply-site-before, .nova-reply-site-name) { max-width: none; white-space: nowrap; flex-wrap: nowrap; }
 
 /* The site a link opens: inside the link, in a pill with a link glyph that no reply text can make
    (a reply has no icons and no accent fill; its code is a bordered grey box). The registered name is
@@ -92,6 +90,13 @@
 .nova-reply-table :is(th, td)[data-align="center"] { text-align: center; }
 .nova-reply-table th { font-weight: var(--nova-weight-medium); color: var(--nova-color-text-muted); white-space: nowrap; }
 .nova-reply-table tbody tr { border-top: 1px solid var(--nova-color-border); }
+/* A table with a link never scrolls sideways (scrolled, a link's words could show with its site out of
+   view): it fits the width in equal columns, whatever any cell holds, and a word too long for its
+   column breaks. */
+.nova-reply-table[data-links] { overflow-x: visible; }
+.nova-reply-table[data-links] table { table-layout: fixed; width: 100%; }
+.nova-reply-table[data-links] :is(th, td) { min-width: 0; max-width: none; overflow-wrap: break-word; }
+.nova-reply-table[data-links] th { white-space: normal; }
 .nova-reply-code pre:focus-visible, .nova-reply-table:focus-visible { outline: 2px solid var(--nova-color-accent); outline-offset: -2px; }
 
 /* The composer's two buttons leave little room on a small phone: the placeholder stays on its one line. */

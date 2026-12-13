@@ -214,8 +214,6 @@ interface Answering {
   seatId?: string;
   /** Its last event is in. */
   ended: boolean;
-  /** That event is the stored reply. */
-  replied: boolean;
   over: Promise<void>;
 }
 
@@ -402,13 +400,13 @@ export class ChatService {
     return out;
   }
 
-  /** Stops the reply to this message of the session, if one is being written, and waits for it to have ended. */
   /** Who sent the message whose reply is being written now, in this session; undefined when none is. */
   answeringAuthor(session: ChatSession, messageId: string): Actor | undefined {
     const a = this.#answering.get(messageId);
     return a && a.sessionId === session.id ? { ...a.author } : undefined;
   }
 
+  /** Stops the reply to this message of the session, if one is being written, and waits for it to have ended. */
   async stopReply(session: ChatSession, messageId: string): Promise<Result<{ state: StopState }>> {
     const a = this.#answering.get(messageId);
     if (a && a.sessionId === session.id) {
@@ -422,7 +420,7 @@ export class ChatService {
     }
     const l = await this.#o.store.listMessages(session);
     if (!l.ok) return l;
-    if (a?.replied || l.value.some((m) => m.role === "agent" && m.inReplyTo === messageId)) return ok({ state: "finished" });
+    if (l.value.some((m) => m.role === "agent" && m.inReplyTo === messageId)) return ok({ state: "finished" });
     if (this.#stopped.has(messageId) && (a || l.value.some((m) => m.id === messageId))) return ok({ state: "stopped" });
     return l.value.some((m) => m.id === messageId && m.role === "owner") ? ok({ state: "none" }) : err(new NovaNotFoundError("no message with that id to reply to in this session"));
   }
@@ -566,7 +564,7 @@ export class ChatService {
   /** Wraps the reply so it always ends with exactly one "reply" or "error" event, whatever is thrown. */
   async *#reply(session: ChatSession, owner: ChatMessageRecord, history: ChatMessageRecord[], viewer: SeatViewer, signal: AbortSignal | undefined, ready: () => Promise<void>): AsyncGenerator<ChatEvent> {
     let over = () => {};
-    const a: Answering = { sessionId: session.id, author: owner.provenance.author, stop: new AbortController(), ended: false, replied: false, over: new Promise((r) => (over = r)) };
+    const a: Answering = { sessionId: session.id, author: owner.provenance.author, stop: new AbortController(), ended: false, over: new Promise((r) => (over = r)) };
     this.#answering.set(owner.id, a);
     const stopped = (): ChatEvent => {
       remember(this.#stopped, owner.id);
@@ -576,7 +574,6 @@ export class ChatService {
     try {
       for await (const e of this.#replyInner(session, owner, history, viewer, either, a, ready)) {
         if (e.type === "reply" || e.type === "error") a.ended = true;
-        a.replied = e.type === "reply";
         yield e.type === "error" && a.stop.signal.aborted ? stopped() : e;
         if (a.ended) return;
       }

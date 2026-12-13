@@ -95,7 +95,7 @@ describe("hostile text", () => {
     expect(el.querySelectorAll("svg").length).toBe(el.querySelectorAll("a").length);
     for (const n of el.querySelectorAll("*")) {
       if (ours(n) && n.closest("svg")) continue;
-      for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level", "dir"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
+      for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level", "data-links", "dir"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
     }
     expect(el.textContent).toContain("<script>alert(1)</script>");
     const image = [...el.querySelectorAll("a")].find((a) => a.textContent!.startsWith("Image: secret"))!;
@@ -209,6 +209,10 @@ describe("hostile text", () => {
       ["bank.com", "", "bank.com"],
       ["www.bank.co.uk", "www.", "bank.co.uk"],
       ["evil.co", "", "evil.co"],
+      // Only the known shared suffixes take three labels: "co.de" is somebody's own name.
+      ["paypal.co.de", "paypal.", "co.de"],
+      ["paypal.com.evil", "paypal.", "com.evil"],
+      ["shop.bank.com.au", "shop.", "bank.com.au"],
       ["a.b.evil.io:8443", "a.b.", "evil.io:8443"],
       ["bank.com.", "", "bank.com."],
       ["x.bank.com.", "x.", "bank.com."],
@@ -217,6 +221,28 @@ describe("hostile text", () => {
       ["[::1]:8443", "", "[::1]:8443"],
       ["intranet", "", "intranet"],
     ] as const) expect(siteParts(host), host).toEqual({ before, name });
+  });
+
+  it("a table with a link fits the width and never scrolls: scrolled, a link's words could show with its site out of view", async () => {
+    const el = await show("| a | b |\n|--|--|\n| [Bank login page for your account here please](https://evil.com) | x |\n\n| c |\n|--|\n| plain |");
+    const [linked, plain] = [...el.querySelectorAll(".nova-reply-table")];
+    expect([linked!.hasAttribute("data-links"), linked!.getAttribute("tabindex"), linked!.getAttribute("role")]).toEqual([true, null, null]);
+    expect([plain!.hasAttribute("data-links"), plain!.getAttribute("tabindex"), plain!.getAttribute("role")]).toEqual([false, "0", "region"]);
+    expect(seen(linked!.querySelector("td")!)).toBe("Bank login page for your account here please[evil.com]");
+  });
+
+  it("text that stopped part-way (unfinished) is drawn as while it was being written: no empty item, no link to half an address", async () => {
+    const draw = async (text: string, unfinished: boolean) => {
+      await act(async () => root.render(createElement(ReplyText, { text, unfinished })));
+      return host.querySelector(".nova-reply")!;
+    };
+    expect([...(await draw("Two:\n\n- one\n- ", true)).querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one"]);
+    await act(async () => root.render(null));
+    const half = await draw("See **this** and https://docs.exa", true);
+    expect([half.querySelectorAll("a").length, half.querySelectorAll("strong").length]).toEqual([0, 1]);
+    // Finished, the same text is drawn as it is.
+    await act(async () => root.render(null));
+    expect((await draw("See **this** and https://docs.exa", false)).querySelectorAll("a")).toHaveLength(1);
   });
 
   it("right after a link: marks that would paint over its site are dropped, and its punctuation stays in its box", async () => {

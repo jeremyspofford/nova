@@ -134,6 +134,20 @@ describe("stopping a reply", () => {
     expect(stopButton()!.getAttribute("aria-label")).toBe("Stop the reply");
   });
 
+  it("part-way, its unfinished end is not drawn as finished: no empty item at its end", async () => {
+    await open();
+    await ask();
+    say("text", { text: "See https://docs.example.com/a and:\n\n- one\n- " });
+    await drawn();
+    await press(stopButton()!);
+    await settle();
+    const [, part] = [...host.querySelectorAll(".nova-message")];
+    expect(part!.querySelector(".nova-message-note")!.textContent).toBe("Stopped · not saved, gone on reload");
+    const body = part!.querySelector(".nova-message-body")!;
+    expect([...body.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one"]);
+    expect(body.querySelectorAll("a")).toHaveLength(1);
+  });
+
   it("before the first word", async () => {
     await open();
     await ask();
