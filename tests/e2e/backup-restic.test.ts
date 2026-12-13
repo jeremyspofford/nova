@@ -4,7 +4,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -265,6 +265,62 @@ describe("the hub with restic", () => {
     expect(dataTree()).toEqual(before);
     await startHub();
     expect((await api<{ body: string }>(`/api/memory/${id}`)).body.body).toContain("9c9c");
+  });
+
+  it("a restore killed outright while restic writes: the hub does not start, nor remove what restic writes, until restic has ended (issue #49)", async () => {
+    await startHub();
+    const id = await writeMemory("kept 4b4b");
+    for (let i = 0; i < 6; i++) writeFileSync(join(dataDir, "services", `big-${i}`), randomBytes(50 * 1024 * 1024));
+    expect((await backUp()).status).toBe(201);
+    await stopHub();
+    const before = dataTree();
+    const child = spawn(process.execPath, [join(ROOT, "core/hub/composition-root/restore.ts"), "--config", configFile()], { stdio: ["pipe", "pipe", "pipe"] });
+    child.stdout!.on("data", (c: Buffer) => {
+      said += c.toString();
+      if (c.toString().includes('Type the word "restore"')) child.stdin!.write("restore\n");
+    });
+    const exited = new Promise((r) => child.on("exit", r));
+    const staged = () => (existsSync(stateDir()) ? readdirSync(stateDir()).filter((n) => n.startsWith("restore-")) : []);
+    await until("restic writing", () => staged().some((d) => readdirSync(join(stateDir(), d), { recursive: true }).some((n) => String(n).includes("big-"))));
+    const [restic] = resticOf(child.pid!);
+    expect(restic).toBeDefined();
+    // restic is held where it is (it is still running), and the restore is killed: no Ctrl-C, no note.
+    process.kill(restic!, "SIGSTOP");
+    child.kill("SIGKILL");
+    await exited;
+    const staging = staged();
+    try {
+      const refused = spawnSync(process.execPath, [join(ROOT, "core/hub/composition-root/main.ts"), "--config", configFile(), "--dev-auth"], { encoding: "utf8", timeout: 60_000 });
+      said += refused.stdout + refused.stderr;
+      expect(refused.status).not.toBe(0);
+      expect(refused.stdout + refused.stderr).toMatch(new RegExp(`the restore that held the data lock is gone, but a backup program it started \\(restic, process ${restic}\\) still runs`));
+      expect(staged()).toEqual(staging);
+    } finally {
+      process.kill(restic!, "SIGKILL");
+      process.kill(restic!, "SIGCONT");
+    }
+    await until("restic gone", () => !alive(restic!));
+    await startHub();
+    expect(staged()).toEqual([]);
+    expect(dataTree()).toEqual(before);
+    expect((await api<{ body: string }>(`/api/memory/${id}`)).body.body).toContain("4b4b");
+  });
+
+  it.skipIf(process.getuid!() === 0)("a backup folder the hub may not write to: the backup fails at once, and health and the reply say why (issue #49)", async () => {
+    await startHub();
+    expect((await backUp()).status).toBe(201);
+    chmodSync(join(repository, "locks"), 0o555);
+    try {
+      const started = Date.now();
+      const r = await backUp();
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(r.status).toBe(503);
+      expect(JSON.stringify(r.body)).toContain("the hub may not write to the backup folder");
+      expect(await backupHealth()).toMatchObject({ status: "degraded", message: expect.stringContaining("the hub may not write to the backup folder") });
+    } finally {
+      chmodSync(join(repository, "locks"), 0o755);
+    }
+    expect((await backUp()).status).toBe(201);
   });
 
   it("restic is missing or too old: the hub starts and says what to do", async () => {

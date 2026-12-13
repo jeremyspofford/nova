@@ -12,7 +12,7 @@ import { buildManifest, checkTree, pathKey, unstablePaths } from "@nova/core/bac
 import { nextDailyAt } from "@nova/core/backup/schedule";
 import { BackupService } from "@nova/core/backup/service";
 import { mountPointsIn, mountsUnder, openFolders, placeTree, removeTree, unrestorable } from "@nova/core/backup/folders";
-import { acquireDataLock, clearDataLock, ENGINE_RUNNING_FILE, inspectDataLock, lockIdentity, recordEngineStillRunning, takeoverFile } from "@nova/core/backup/lock";
+import { acquireDataLock, clearDataLock, ENGINE_RUNNING_FILE, ENGINE_RUNS_DIR, inspectDataLock, lockIdentity, recordEngineStillRunning, takeoverFile } from "@nova/core/backup/lock";
 import { cannotReplace, checkStagedTree, putBackRestoredFile, recoverInterruptedRestore } from "@nova/core/backup/restore";
 import { backupSettingProblems } from "@nova/core/hub/composition-root/backup";
 import { parseHubConfig } from "@nova/core/hub/composition-root/config";
@@ -201,6 +201,58 @@ describe("the data lock (one holder: the hub or a restore)", () => {
     expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringContaining(ENGINE_RUNNING_FILE) } });
   });
 
+  it("the restore's note: a process of that number that started at another time, or of another boot, has ended; one in another pid namespace counts as running", () => {
+    mkdirSync(dir(), { recursive: true });
+    const deadRestore = (token: string) => writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token, startedAt: new Date().toISOString(), ...lockIdentity() }));
+    const note = (n: object) => writeFileSync(join(dir(), ENGINE_RUNNING_FILE), JSON.stringify({ bootId: lockIdentity().bootId, pidNs: lockIdentity().pidNs, ...n }));
+    const takes = () => {
+      const t = acquireDataLock(dir(), "hub");
+      if (t.ok) t.value.release();
+      return t.ok;
+    };
+    deadRestore("n1");
+    note({ processes: [{ pid: process.pid, procStart: "1" }] }); // this number is another program now
+    expect(takes()).toBe(true);
+    expect(existsSync(join(dir(), ENGINE_RUNNING_FILE))).toBe(false);
+    deadRestore("n2");
+    note({ bootId: "00000000-0000-0000-0000-000000000000", processes: [{ pid: process.pid, procStart: null }] });
+    expect(takes()).toBe(true);
+    deadRestore("n3");
+    note({ pidNs: "pid:[1]", processes: [{ pid: 2 ** 22 + 1, procStart: "1" }] });
+    expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringContaining("in another pid namespace") } });
+  });
+
+  it("a dead hub's or restore's lock is not taken over, nor cleared, while a backup program it started still runs, with or without the restore's note (issue #49)", async () => {
+    mkdirSync(join(dir(), ENGINE_RUNS_DIR), { recursive: true });
+    const stuck = spawn("sleep", ["60"]);
+    await new Promise((r) => stuck.on("spawn", r));
+    const started = Number(readFileSync(`/proc/${stuck.pid}/stat`, "utf8").split(") ")[1]!.split(" ")[19]);
+    const run = (r: object) => writeFileSync(join(dir(), ENGINE_RUNS_DIR, `${stuck.pid}.json`), JSON.stringify({ boot: lockIdentity().bootId, pidNamespace: lockIdentity().pidNs, pid: stuck.pid, started, ...r }));
+    run({});
+    for (const holder of ["restore", "hub"]) {
+      writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder, pid: 2 ** 22 + 12345, token: `e-${holder}`, startedAt: new Date().toISOString(), ...lockIdentity() }));
+      const words = new RegExp(`the ${holder} that held the data lock is gone, but a backup program it started \\(restic, process ${stuck.pid}\\) still runs`);
+      expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringMatching(words) } });
+      expect(acquireDataLock(dir(), "restore")).toMatchObject({ ok: false, error: { message: expect.stringMatching(words) } });
+      expect(clearDataLock(dir(), { confirmed: true })).toMatchObject({ ok: false, error: { message: expect.stringMatching(words) } });
+    }
+    // Another pid namespace of this boot: cannot be told, so it holds.
+    run({ pidNamespace: "pid:[1]" });
+    expect(acquireDataLock(dir(), "hub")).toMatchObject({ ok: false, error: { message: expect.stringContaining("in another pid namespace") } });
+    // Another boot: gone.
+    run({ boot: "00000000-0000-0000-0000-000000000000" });
+    let t = acquireDataLock(dir(), "hub");
+    expect(t.ok).toBe(true);
+    if (t.ok) t.value.release();
+    run({});
+    writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "restore", pid: 2 ** 22 + 12345, token: "e-last", startedAt: new Date().toISOString(), ...lockIdentity() }));
+    stuck.kill("SIGKILL");
+    await new Promise((r) => stuck.on("exit", r));
+    t = acquireDataLock(dir(), "hub");
+    expect(t.ok).toBe(true);
+    if (t.ok) t.value.release();
+  });
+
   it("clearDataLock removes a lock whose holder is dead, never a live one", () => {
     mkdirSync(dir(), { recursive: true });
     writeFileSync(join(dir(), "data.lock"), JSON.stringify({ holder: "hub", pid: process.pid, token: "t5", startedAt: new Date().toISOString(), ...lockIdentity() }));
@@ -354,6 +406,23 @@ describe("BackupService", () => {
     expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("the backup disk is full") });
     full = false;
     expect(await s.backupNow("manual")).toMatchObject({ ok: false, error: { message: "the backup repository cannot be reached (unavailable)" } });
+    s.close();
+  });
+
+  it("a backup disk that cannot be written is said as such, before whether it is full (issue #49)", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src, { recursive: true });
+    const failing = { ...f.port, init: () => f.port.init(), open: () => f.port.open(), snapshots: () => f.port.snapshots(), backup: async () => err(new NovaUnavailableError("restic failed (exit 1)")) } as unknown as BackupPort;
+    let shut: "read-only" | "no-permission" | undefined = "read-only";
+    const s = new BackupService({ engine: failing, diskFull: async () => true, cannotWrite: async () => shut, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus });
+    await s.start();
+    expect(await s.backupNow("manual")).toMatchObject({ ok: false, error: { message: expect.stringMatching(/^the backup disk can only be read, so nothing is being backed up: mount it writable again/) } });
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("the backup disk can only be read") });
+    shut = "no-permission";
+    expect(await s.backupNow("manual")).toMatchObject({ ok: false, error: { message: expect.stringMatching(/^the hub may not write to the backup folder/) } });
+    shut = undefined;
+    expect(await s.backupNow("manual")).toMatchObject({ ok: false, error: { message: expect.stringMatching(/^the backup disk is full/) } });
     s.close();
   });
 

@@ -7,7 +7,7 @@
 // TypeScript writer; and each command the page names is run.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { NovaUnavailableError } from "@nova/contracts/errors/errors";
 import { err } from "@nova/contracts/errors/result";
 import type { BackupPort } from "@nova/contracts/ports/backup.port";
-import { acquireDataLock } from "@nova/core/backup/lock";
+import { acquireDataLock, ENGINE_RUNNING_FILE, ENGINE_RUNS_DIR, lockIdentity } from "@nova/core/backup/lock";
 import { restoreFromBackup } from "@nova/core/backup/restore";
 import { hubBackupSources, hubDeletionCarriers } from "@nova/core/hub/composition-root/backup";
 import { buildHub, type Hub } from "@nova/core/hub/composition-root/build";
@@ -805,4 +805,69 @@ describe("novad recovery: only the page, no pairing", () => {
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain("the page has no sign-in");
   });
+});
+
+describe("a cancelled restore whose backup program did not end (issue #49)", () => {
+  for (const noteFails of [false, true]) {
+    it(`it says so and keeps the lock; the hub does not take it over until the program has ended${noteFails ? ", also when its note cannot be written" : ""}`, async () => {
+      const m = await machine(join(work, noteFails ? "stuck-nonote" : "stuck"));
+      try {
+        expect(await m.owner("/api/backup/run")).toMatchObject({ outcome: "ok" });
+        await m.stopHub();
+        const stuck = spawn("sleep", ["60"]);
+        await new Promise((r) => stuck.on("spawn", r));
+        const started = Number(readFileSync(`/proc/${stuck.pid}/stat`, "utf8").split(") ")[1]!.split(" ")[19]);
+        let interrupt = () => {};
+        let cancelled = () => {};
+        const done = new Promise<void>((r) => (cancelled = r));
+        const engine = m.engine;
+        m.engine = new Proxy(engine, {
+          get: (t, k) => {
+            const v =
+              k === "restore"
+                ? async (o: Parameters<BackupPort["restore"]>[0]) => {
+                    if (o.paths) return engine.restore(o);
+                    // The engine records the program it runs (as restic does), then is interrupted while it writes.
+                    mkdirSync(join(m.stateDir, ENGINE_RUNS_DIR), { recursive: true });
+                    writeFileSync(join(m.stateDir, ENGINE_RUNS_DIR, `${stuck.pid}.json`), JSON.stringify({ boot: lockIdentity().bootId, pidNamespace: lockIdentity().pidNs, pid: stuck.pid, started }));
+                    mkdirSync(join(m.stateDir, "restore-5e7c"));
+                    interrupt();
+                    cancelled();
+                    return new Promise(() => {});
+                  }
+                : t[k as keyof BackupPort];
+            return typeof v === "function" ? v.bind(t) : v;
+          },
+        });
+        const output = new PassThrough();
+        let out = "";
+        output.on("data", (c: Buffer) => (out += c.toString("utf8")));
+        const stopEngine = () => {
+          if (noteFails) writeFileSync(join(m.stateDir, ENGINE_RUNNING_FILE), ""), chmodSync(join(m.stateDir, ENGINE_RUNNING_FILE), 0o400);
+          return [stuck.pid!];
+        };
+        void restoreCommand({ config: m.config, engine: () => m.engine, input: Readable.from(["restore\n"]), output, stopEngine, interrupts: (cleanUp) => ((interrupt = cleanUp), () => {}) });
+        await done;
+        m.engine = engine;
+        expect(out).toContain(`Stopped, but the backup program (restic, process ${stuck.pid}) did not end`);
+        expect(out).not.toContain("Nothing was changed");
+        expect(existsSync(join(m.stateDir, "restore-5e7c"))).toBe(true);
+        if (!noteFails) expect(JSON.parse(readFileSync(join(m.stateDir, ENGINE_RUNNING_FILE), "utf8"))).toMatchObject({ processes: [{ pid: stuck.pid }] });
+        // This process is the restore that holds the lock: make it the lock of one that is gone.
+        const lockFile = join(m.stateDir, "data.lock");
+        const held = JSON.parse(readFileSync(lockFile, "utf8")) as Record<string, unknown>;
+        expect(held).toMatchObject({ holder: "restore" });
+        writeFileSync(lockFile, JSON.stringify({ ...held, pid: 2 ** 22 + 12345, procStart: undefined }));
+        if (noteFails) rmSync(join(m.stateDir, ENGINE_RUNNING_FILE), { force: true }); // it was never written
+        await expect(m.startHub()).rejects.toThrow(new RegExp(`restic, process ${stuck.pid}\\).*nothing starts on the data until it has ended`));
+        expect(existsSync(join(m.stateDir, "restore-5e7c"))).toBe(true);
+        stuck.kill("SIGKILL");
+        await new Promise((r) => stuck.on("exit", r));
+        await m.startHub();
+        expect(existsSync(join(m.stateDir, "restore-5e7c"))).toBe(false);
+      } finally {
+        await m.stopHub();
+      }
+    });
+  }
 });

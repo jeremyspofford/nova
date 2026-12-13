@@ -450,6 +450,8 @@ var codeWords = map[string]string{
 	"no-snapshot":        "there was no backup to check",
 	"enospc":             "the disk is full",
 	"disk-full":          "the backup disk is full; make room on it",
+	"read-only":          "the backup disk can only be read",
+	"no-permission":      "the hub may not write to the backup folder",
 	"erofs":              "the disk can only be read",
 	"eio":                "the disk has errors",
 	"eacces":             "the hub may not read or write a file it needs",

@@ -3,6 +3,7 @@
 // does, and which restic is accepted.
 
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -305,6 +306,31 @@ describe("locks", () => {
     expect(readdirSync(f.runDir)).toEqual([]);
   });
 
+  it("a restic of Nova killed by a signal leaves its lock, and its record: the next call removes the lock (issue #49)", async () => {
+    const f = await repo();
+    const big = folder();
+    for (let i = 0; i < 4; i++) writeFileSync(join(big, `big-${i}`), randomBytes(50 * 1024 * 1024));
+    const running = f.port.backup({ sources: [{ name: "data", path: big }] });
+    const resticNow = () =>
+      readdirSync("/proc").filter((n) => /^\d+$/.test(n)).map(Number).filter((pid) => {
+        try {
+          const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+          return stat.includes("(restic)") && Number(stat.slice(stat.lastIndexOf(")") + 4).split(" ")[0]) === process.pid;
+        } catch {
+          return false;
+        }
+      });
+    await vi.waitFor(() => expect(resticNow().length === 1 && locks(f).length === 1).toBe(true), { timeout: 20_000, interval: 20 });
+    const [pid] = resticNow();
+    process.kill(pid!, "SIGKILL");
+    expect(code(await running)).not.toBe("ok");
+    expect(locks(f)).toHaveLength(1);
+    expect(readdirSync(f.runDir)).toEqual([`${pid}.json`]);
+    expect(code(await f.port.forget({ last: 1 }))).toBe("ok");
+    expect(locks(f)).toEqual([]);
+    expect(readdirSync(f.runDir)).toEqual([]);
+  });
+
   it("one whose number another program has by now, started after the lock, or of an earlier boot and dated before this one, is removed", async () => {
     const before = (bootTime() ?? Date.now()) - 3_600_000;
     for (const [r, time] of [
@@ -319,15 +345,30 @@ describe("locks", () => {
     }
   });
 
+  it("a record of an earlier boot does not remove a lock made since this boot, even when no process has its number (issue #49)", async () => {
+    const f = await repo();
+    const pid = await deadPid();
+    recordRun(f, { pid, boot: "00000000-0000-0000-0000-000000000000", started: 1 });
+    const since = f.raw().lock({ time: new Date((bootTime() ?? 0) + 60_000), hostname: hostname(), pid, exclusive: true });
+    expect(code(await backup(f))).toBe("conflict");
+    expect(locks(f)).toEqual([since]);
+  });
+
   it("a restic run by hand that has the number of a restic Nova ran before keeps its lock: the call is a conflict", async () => {
     // Reproduces issue #46 item 1: forget() removed this live lock.
-    for (const r of [{ started: 1 }, { boot: "00000000-0000-0000-0000-000000000000" }]) {
+    for (const r of [{ started: 1 }, { boot: "00000000-0000-0000-0000-000000000000" }, { started: 1, lockAge: 3_600_000 }]) {
       const f = await repo();
       const byHand = spawn(RESTIC, ["--no-cache", "backup", "--stdin", "--stdin-filename", "x"], { env: { RESTIC_REPOSITORY: f.repoDir, RESTIC_PASSWORD_FILE: f.keyFile }, stdio: ["pipe", "ignore", "ignore"] });
       try {
         await vi.waitFor(() => expect(locks(f).length).toBe(1), { timeout: 20_000, interval: 50 });
-        const [held] = locks(f);
-        recordRun(f, { pid: byHand.pid!, ...r });
+        let [held] = locks(f);
+        const { lockAge, ...record } = { lockAge: 0, ...r };
+        if (lockAge > 0) {
+          // As if the clock had stepped forward since: its lock looks older than the process (issue #49).
+          rmSync(join(f.repoDir, "locks", held!));
+          held = f.raw().lock({ time: new Date(Date.now() - lockAge), hostname: hostname(), pid: byHand.pid!, exclusive: false });
+        }
+        recordRun(f, { pid: byHand.pid!, ...record });
         expect(code(await f.port.forget({ last: 1 }))).toBe("conflict");
         expect(code(await backup(f))).toBe("ok"); // a backup shares the lock
         expect(locks(f)).toContain(held);
@@ -402,6 +443,15 @@ describe("not damage", () => {
     expect(await f.port.open()).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining("never finished (it has no key)") } });
     rmSync(join(f.repoDir, "keys"), { recursive: true });
     expect(await f.port.open()).toMatchObject({ ok: false, error: { message: expect.stringContaining("never finished") } });
+  });
+
+  it("one that holds backups but lost its keys is not called unfinished (issue #49)", async () => {
+    const f = await repo();
+    expect(code(await f.port.backup({ sources: [{ name: "data", path: folder() }] }))).toBe("ok");
+    for (const k of readdirSync(join(f.repoDir, "keys"))) renameSync(join(f.repoDir, "keys", k), join(f.base, `key-away-${k}`));
+    const r = await f.port.open();
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error.message).not.toContain("never finished");
   });
 
   it("a repository unplugged during a restore is not there, not damaged", async () => {
