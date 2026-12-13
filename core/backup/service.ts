@@ -134,6 +134,8 @@ export interface BackupServiceOptions {
   diskFull?: () => Promise<boolean>;
   /** Why there is no engine, in plain words (no path, no location): said by health and the log. */
   noEngine?: string;
+  /** Something about the engine health says beside everything else (restic not checked against its release). */
+  engineNote?: string;
   /** The data sources, as they are now. Each folder must be there (the hub makes them all when it starts): a missing one fails the backup, so it is never left out quietly. */
   sources: () => BackupSource[];
   stateDir: string;
@@ -594,6 +596,7 @@ export class BackupService {
     }
     const hard = s.lastBackup?.outcome === "ok" ? (s.lastBackup.hardLinks ?? 0) : 0;
     if (hard > 0) notes.push(`${hard} hard-linked file(s) in the backed-up folders: a restore brings each name back as its own copy`);
+    if (this.#o.engineNote) notes.push(this.#o.engineNote);
     const withNotes = (m: string) => [m, ...notes].join("; ");
     if (s.leftovers) notes.push(leftoverWords(s.leftovers as Leftover[]));
     const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message: withNotes(message) });

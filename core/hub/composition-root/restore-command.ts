@@ -32,7 +32,7 @@ import type { BackupPort, BackupSnapshot } from "@nova/contracts/ports/backup.po
 import { validateBackupStatus } from "@nova/shared/backup-status-validator";
 import { hubKeyIn, readEmpty, runsEmpty, writeEmpty } from "../../backup/empty.ts";
 import { findLeftovers, findReplacedFolders, leftoverWords, mountsUnder, prepareStagedTree, removeTree, sourcePlaces, systemMountPoints } from "../../backup/folders.ts";
-import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, type DataLock, type LockState } from "../../backup/lock.ts";
+import { acquireDataLock, clearDataLock, describeUnreadableLock, inspectDataLock, recordEngineStillRunning, type DataLock, type LockState } from "../../backup/lock.ts";
 import { cancelRestore, cannotReplace, noteRestoredFiles, putBackRestoredFile, putBackWords, recoverInterruptedRestore, restoreFromBackup, restoreInterrupted } from "../../backup/restore.ts";
 import { checkRepository, knownRepository, rememberRepository, repositoryWords } from "../../backup/repository.ts";
 import { engineError, lostData } from "../../backup/service.ts";
@@ -58,7 +58,7 @@ export interface RestoreCommandOptions {
   useRepository?: boolean;
   engine?: BackupEngineFactory;
   /** Stops what the engine runs and waits until it has; answers whether it has. Default: the installed engine's. */
-  stopEngine?: () => boolean;
+  stopEngine?: () => number[];
   input: Readable;
   output: Writable;
   /** Subscribes to the signals that stop the command; answers how to unsubscribe. Default: none (a signal kills the process). */
@@ -543,8 +543,11 @@ async function withLock(
       unsubscribe = o.interrupts?.(() => {
         // restic writes in its own process group, so Ctrl-C does not reach it: it is stopped, and
         // waited for, before anything it wrote is removed and before the lock is let go.
-        if (!(o.stopEngine ?? stopEngine)()) {
-          say("\nStopped, but the backup program (restic) did not end: is a disk not answering? Nothing of your data was replaced. What it was writing stays in the backup state folder (restore-*), a plain-text copy of part of your data, and the data lock stays so the hub does not start meanwhile. Once restic has ended, run this command again with --clear-lock; the hub's next start removes that copy.");
+        const running = (o.stopEngine ?? stopEngine)();
+        if (running.length > 0) {
+          // The lock stays, and nothing takes it over (nor --clear-lock) while these run (core/backup/lock.ts).
+          recordEngineStillRunning(stateDir, running);
+          say(`\nStopped, but the backup program (restic, process ${running.join(", ")}) did not end: is a disk not answering? Nothing of your data was replaced. What it was writing stays in the backup state folder (restore-*), a plain-text copy of part of your data. The hub does not start until restic has ended; then it starts as usual and removes that copy.`);
           return;
         }
         say(`\n${words}`);

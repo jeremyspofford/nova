@@ -57,18 +57,25 @@ export type BackupEngineFactory = (config: BackupConfig) => BackupPort | NoEngin
 /** In the backup state folder: the restic processes running (adapters/backup-restic/src/run.ts). */
 export const RESTIC_RUNS = "restic-runs";
 
+/** Engines whose program was not checked against its release (said by health). */
+const unverifiedEngines = new WeakMap<BackupPort, string>();
+
 /** The installed engine: restic. */
 export const installedBackupEngine: BackupEngineFactory = (config) => {
   const found = findRestic(config.restic);
-  return "problem" in found ? found : new ResticBackup({ restic: found.path, repository: config.repository, passwordFile: config.passwordFile, runDir: join(config.stateDir, RESTIC_RUNS) });
+  if ("problem" in found) return found;
+  const engine = new ResticBackup({ restic: found.path, repository: config.repository, passwordFile: config.passwordFile, runDir: join(config.stateDir, RESTIC_RUNS) });
+  if (found.unverified) unverifiedEngines.set(engine, found.unverified);
+  return engine;
 };
 
 /**
  * Stops whatever the installed engine is running for this process, and waits
- * until it has (blocking, a few seconds at most). Answers whether it has: a
- * cancelled restore removes what the engine wrote only after this.
+ * until it has (blocking, a few seconds at most). Answers the processes that
+ * did not end: a cancelled restore removes what the engine wrote only after
+ * they have.
  */
-export const stopEngine = (): boolean => stopRestic();
+export const stopEngine = (): number[] => stopRestic();
 
 /** Below this much free room the backup disk counts as full: restic writes in pieces of about 16 MiB. */
 export const FULL_BELOW_BYTES = 256 * 1024 * 1024;
@@ -86,9 +93,11 @@ export async function diskFull(folder: string, below = FULL_BELOW_BYTES): Promis
 }
 
 /** What a factory answered, sorted. */
-export function chosenEngine(made: ReturnType<BackupEngineFactory>): { engine?: BackupPort; noEngine?: string } {
+export function chosenEngine(made: ReturnType<BackupEngineFactory>): { engine?: BackupPort; noEngine?: string; engineNote?: string } {
   if (made === undefined) return {};
-  return "problem" in made ? { noEngine: made.problem } : { engine: made };
+  if ("problem" in made) return { noEngine: made.problem };
+  const note = unverifiedEngines.get(made);
+  return note ? { engine: made, engineNote: note } : { engine: made };
 }
 
 export function hubBackupSources(config: HubConfig): BackupSource[] {

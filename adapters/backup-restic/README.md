@@ -60,21 +60,22 @@ It says what it will replace and waits for you to type `restore`. What it replac
 
 **On a new machine:** install Nova and do step 1. Save the key from your password manager as `~/.config/nova/backup-key` (then `chmod 600` it). Connect the backup disk, write the hub config with the same `backup` settings, and restore **before** you start the hub.
 
-**Without Nova:** any restic can read the backups, with the key. This puts the files in a new folder, under their old full paths:
+**Without Nova:** any restic can read the backups, with the key. `npm run restic:install` does not put restic on your PATH, so the commands here name it by its full path (on a machine without Nova, use any restic 0.20.0 or newer instead). This puts the files in a new folder, under their old full paths:
 
 ```sh
-restic -r /mnt/backup/nova --password-file ~/.config/nova/backup-key snapshots
-restic -r /mnt/backup/nova --password-file ~/.config/nova/backup-key restore <id> --target ~/nova-restored
+~/.local/share/nova-restic/0.20.0/restic -r /mnt/backup/nova --password-file ~/.config/nova/backup-key snapshots
+~/.local/share/nova-restic/0.20.0/restic -r /mnt/backup/nova --password-file ~/.config/nova/backup-key restore <id> --target ~/nova-restored
 ```
 
 **Careful:** a backup holds everything as it was that day. Restored this way, an older backup brings back memories and messages you deleted since, and nothing removes them again. `npm run hub:restore` removes them: it reads the deletions recorded after that backup. Without Nova, use the newest backup, and check by hand what was deleted since an older one.
 
 ## When something is wrong
 
-`/health` and the recovery page say what. Two cases need restic itself (add `-r` and `--password-file` as above):
+`/health` and the recovery page say what. Some cases need restic itself: below, `restic` stands for `~/.local/share/nova-restic/0.20.0/restic -r /mnt/backup/nova --password-file ~/.config/nova/backup-key`, as above.
 
-- **The last backup failed (conflict):** another restic is using the folder, or left its lock there. Nova removes a lock itself only when it is sure the program that made it has ended: a restic Nova started on this machine (it notes each in `restic-runs` in the backup state folder), since this start of the machine, that is no longer running. A lock of anything else stays: another machine or container (even with the same name), or restic run by hand. If nothing is using the folder any more: `restic unlock`.
+- **The last backup failed (conflict):** another restic is using the folder, or left its lock there. Nova removes a lock itself only when it is sure the program that made it has ended: a restic Nova started on this machine (it notes each in `restic-runs` in the backup state folder) that is no longer running, and no other program now running under its process number could have made the lock. One from before the machine last started is removed only if it is dated before that start. A lock of anything else stays: another machine or container (even with the same name), or restic run by hand. If nothing is using the folder any more: `restic unlock`.
 - **The backup disk is full:** nothing is backed up, and backups go on by themselves once there is room. Make room on it, or move the folder to a bigger disk and change `backup.repository`. To make room by removing old backups (this needs some room itself; delete something else from the disk first if it says the disk is full): `restic forget --tag nova-backup --keep-last 3 --prune`.
+- **The backup disk can only be read** (or the hub may not write to the backup folder): every backup fails at once and `/health` says so; restoring still works. Mount the disk writable again, or fix the folder's permissions.
 - **The repository is damaged:** `restic check --read-data` says what. If one backup cannot be read, Nova stops making and restoring backups rather than skip it, because it may record something you deleted. See [restic's guide](https://restic.readthedocs.io/en/stable/077_troubleshooting.html).
 
 If the hub was killed in the moment it first made the folder, the folder stays unusable ("not there"). It holds no backup yet: move it away and restart the hub.
@@ -82,7 +83,8 @@ If the hub was killed in the moment it first made the folder, the folder stays u
 ## How it works
 
 - **The key and the folder's path** reach restic through its environment, not its command line, and restic gets almost nothing else of the hub's environment. Neither appears in a log, an error or the status file; restic's own error messages are never passed on.
-- **Ctrl-C during a restore** stops restic and waits until it has ended before removing what it wrote. If it does not end (a disk that stopped answering), it says so, and leaves that copy in the backup state folder and the data lock in place; once restic has ended, `npm run hub:restore -- --config <your hub config> --clear-lock`, and the hub's next start removes the copy.
+- **Ctrl-C during a restore** stops restic and waits until it has ended before removing what it wrote. If it does not end (a disk that stopped answering), it says so and notes restic's process in the backup state folder (`restore-engine-running.json`): until that process has ended, the hub does not start and `--clear-lock` refuses, because restic may still be writing a plain-text copy there. Once it has ended, the hub starts as usual and removes the copy.
+- **Which restic:** the one `backup.restic` names, else the installed one, else one on the PATH. Only the installed one was checked against restic's release; for any other, only the version is checked, and `/health` says so.
 - **Time limits:** 15 seconds to look at the folder, 3 hours for a backup or restore. A disk that hangs delays the hub's start by about 20 seconds.
 - **A backup that missed a file is not kept.** A file that cannot be read fails the backup.
 - **Before a restore writes anything,** the whole backup is checked for entries that could write elsewhere (`src/snapshot.ts`). restic 0.20.0 checks this too, which is why older ones are refused.

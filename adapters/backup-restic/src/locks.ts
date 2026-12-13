@@ -1,9 +1,13 @@
 // restic's locks. A restic that was killed leaves its lock in the repository,
 // and one left by a prune or a check stops every later backup. A lock is
 // removed only when it is certain that the process that made it has ended:
-// one Nova started (it has a run record, run.ts) on this machine, since
-// this boot, in this pid namespace, and no process with its number and
-// start time is there now; or one of an earlier boot of this machine.
+// - Nova started a restic with that number on this machine (it has a run
+//   record, run.ts), in this pid namespace, and that process is gone: no
+//   process has the number now, or the one that has it started after the lock
+//   was made, so it cannot have made it (a number is reused: a restic run by
+//   hand may have it now, with a lock of its own);
+// - or the record is of an earlier boot, and the lock is dated before this
+//   boot began (a lock made since then is someone else's).
 // Anything else (another machine, a container, restic run by hand, a hostname
 // that happens to match) stays, and the call that met it is a conflict.
 // restic's own `unlock` also removes any lock older than half an hour, also of
@@ -17,16 +21,51 @@ import { startTicks, thisBoot, thisPidNamespace, type RunRecord } from "./run.ts
 export interface ResticLock {
   hostname: string;
   pid: number;
+  /** When restic made it, ms since the epoch. */
+  time: number;
 }
 
 export function parseLock(text: string): ResticLock | undefined {
   try {
-    const l = JSON.parse(text) as Partial<ResticLock>;
-    if (typeof l.hostname !== "string" || !Number.isSafeInteger(l.pid) || l.pid! <= 0) return undefined;
-    return { hostname: l.hostname, pid: l.pid! };
+    const l = JSON.parse(text) as { hostname?: unknown; pid?: unknown; time?: unknown };
+    const time = typeof l.time === "string" ? Date.parse(l.time) : NaN;
+    if (typeof l.hostname !== "string" || !Number.isSafeInteger(l.pid) || (l.pid as number) <= 0 || !Number.isFinite(time)) return undefined;
+    return { hostname: l.hostname, pid: l.pid as number, time };
   } catch {
     return undefined;
   }
+}
+
+/** Clock ticks per second in /proc (USER_HZ: 100 on every Linux ABI). */
+const TICKS = 100;
+/** How much later than its lock a process must have started to be certain it did not make it: /proc's boot time is in whole seconds. */
+const MARGIN_MS = 3000;
+
+/** When this boot began, ms since the epoch; undefined when it cannot be told. */
+export function bootTime(): number | undefined {
+  try {
+    const m = /^btime (\d+)$/m.exec(readFileSync("/proc/stat", "utf8"));
+    return m ? Number(m[1]) * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the process that has this number now (if one does) may have made a lock dated `time`. */
+function mayHaveMade(pid: number, time: number): boolean {
+  const ticks = startTicks(pid);
+  if (ticks === undefined) {
+    // No such process here, or it cannot be looked at.
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== "ESRCH";
+    }
+  }
+  const boot = bootTime();
+  if (boot === undefined) return true;
+  return boot + (ticks * 1000) / TICKS <= time + MARGIN_MS;
 }
 
 function readRecord(file: string): RunRecord | undefined {
@@ -45,11 +84,20 @@ export function lockIsDead(lock: ResticLock, runDir: string | undefined): boolea
   const r = readRecord(join(runDir, `${lock.pid}.json`));
   const boot = thisBoot();
   if (!r || r.pid !== lock.pid || boot === undefined) return false;
-  // The record is this machine's (runDir is on it): another boot means that process is gone.
-  if (r.boot !== boot) return true;
-  if (r.pidNamespace !== thisPidNamespace()) return false;
-  return startTicks(lock.pid) !== r.started;
+  if (r.boot !== boot) {
+    // That restic is gone with its boot; a lock made since this boot began is not its.
+    const began = bootTime();
+    if (began === undefined || lock.time >= began) return false;
+  } else {
+    if (r.pidNamespace !== thisPidNamespace()) return false;
+    // Nova's restic still runs: its lock is live.
+    if (startTicks(lock.pid) === r.started) return false;
+  }
+  return !mayHaveMade(lock.pid, lock.time);
 }
+
+/** The restic a record is of has ended (another boot, or no process of its number and start in this namespace). */
+const recordEnded = (r: RunRecord): boolean => r.boot !== thisBoot() || (r.pidNamespace === thisPidNamespace() && startTicks(r.pid) !== r.started);
 
 /** Removes the records of processes that have ended (a hub or a restore that was killed leaves them). */
 export function dropEndedRecords(runDir: string): void {
@@ -62,6 +110,6 @@ export function dropEndedRecords(runDir: string): void {
   for (const n of names) {
     const file = join(runDir, n);
     const r = /^\d+\.json$/.test(n) ? readRecord(file) : undefined;
-    if (r && lockIsDead({ hostname: hostname(), pid: r.pid }, runDir)) rmSync(file, { force: true });
+    if (r && recordEnded(r)) rmSync(file, { force: true });
   }
 }

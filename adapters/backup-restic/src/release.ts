@@ -47,7 +47,13 @@ function older(a: number[], b: number[]): boolean {
 }
 
 /** The restic to use: the one the config names, else the one Nova installed, else one on the PATH. Or why there is none, in plain words. */
-export function findRestic(configured?: string): { path: string } | { problem: string } {
+/**
+ * The restic to run. `unverified`, in plain words, when it is not the copy
+ * `npm run restic:install` downloaded and checked against its release's
+ * checksum (one named by backup.restic, or found on the PATH): only its
+ * version is checked.
+ */
+export function findRestic(configured?: string): { path: string; unverified?: string } | { problem: string } {
   let path = configured;
   if (path !== undefined) {
     if (!runnable(path)) return { problem: `restic, the backup program, is not where backup.restic says: remove that setting and ${INSTALL}` };
@@ -66,5 +72,6 @@ export function findRestic(configured?: string): { path: string } | { problem: s
   const have = parts(version ?? "");
   if (!have) return { problem: `restic, the backup program, does not run: ${INSTALL}` };
   if (older(have, parts(RESTIC_MINIMUM)!)) return { problem: `restic, the backup program, is too old (${have.join(".")}; Nova needs ${RESTIC_MINIMUM} or newer): ${INSTALL}` };
-  return { path };
+  if (path === installedRestic()) return { path };
+  return { path, unverified: `the restic in use ${configured !== undefined ? "is the one backup.restic names" : "was found on the PATH"}, not the one npm run restic:install checks against its release, so only its version (${have.join(".")}) was checked` };
 }

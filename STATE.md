@@ -1,10 +1,28 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-13 (restic, review 1 of #41; phone pairing)
+Updated: 2026-12-13 (restic follow-ups, #46)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203).
 
-## Current milestone: the restic adapter (issue #25, PR #41)
+## Current milestone: restic data-safety follow-ups (issue #46)
+
+Branch `fix/restic-lock-pid-reuse`, worktree `.worktrees/fix-restic-locks`, PR to main.
+
+- 1 (reproduced on main with a real hand-run restic, fixed): a lock is kept while a process that
+  started before it has its pid; a record from an earlier boot removes only locks dated before
+  this boot.
+- 2: a backup folder restic cannot write to (read-only disk, permissions) fails each locking call
+  at once in plain words, and health says so; a restore still reads it.
+- 3: a cancelled restore whose restic did not end notes its processes
+  (`restore-engine-running.json`); the hub does not take the lock over, nor `--clear-lock` clear
+  it, until they have ended.
+- 4, 5: a repository with no key says "never finished", not a wrong key; one unplugged during a
+  restore is "not there", not damage.
+- 6, 7: README commands use the installed restic's full path; health notes a restic that is not
+  the checked install.
+- Not tried: a real read-only mount (EROFS needs root; tested with permissions and restic's words).
+
+## Merged milestone: the restic adapter (#41 MERGED 4dce203, issue #25)
 
 Branch `phase1/backup-restic`, worktree `.worktrees/p1-13-restic`. Real backups.
 
@@ -22,9 +40,8 @@ Branch `phase1/backup-restic`, worktree `.worktrees/p1-13-restic`. Real backups.
 - The config `id` of `restic cat config` is the repository id: checked on 0.20.0.
 - Local folders only; a remote is refused at start (D1). New owner decision: D7 (the key's copy).
 
-Next: review, merge.
 
-## Also current: pairing the owner's phone (owner decision 2026-12-06)
+## Merged milestone: pairing the owner's phone (#42 MERGED b44589e)
 
 Branch `phase1/phone-pairing`, worktree `.worktrees/p1-15-phone-pairing`, PR #42 against main.
 The owner chose "Pair my phone" (spec 13, Amendments): a code confirmed at the hub's machine, then

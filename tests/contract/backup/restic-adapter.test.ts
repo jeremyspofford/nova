@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { repositoryProblem, ResticBackup } from "@nova/adapter-backup-restic/backup";
 import { findRestic, RESTIC_VERSION } from "@nova/adapter-backup-restic/release";
+import { bootTime } from "@nova/adapter-backup-restic/locks";
 import { startTicks, thisBoot, thisPidNamespace, type RunRecord } from "@nova/adapter-backup-restic/run";
 import { fastResticFixture, restic, RESTIC } from "./restic-fixture.ts";
 import { readTree } from "./suite.ts";
@@ -63,6 +64,9 @@ describe("the restic program", () => {
     expect(findRestic(fake(`echo '{"version":"0.19.1"}'`))).toMatchObject({ problem: expect.stringMatching(/too old \(0\.19\.1; Nova needs 0\.20\.0 or newer\).*npm run restic:install/) });
     expect(findRestic(fake("echo restic 0.16.4 compiled with go1.21"))).toMatchObject({ problem: expect.stringContaining("too old (0.16.4") });
     for (const v of ["0.20.0", "0.20.3", "0.21.0", "1.0.0"]) expect(findRestic(fake(`echo '{"version":"${v}"}'`))).toHaveProperty("path");
+    // Only the installed copy was checked against its release; any other says so.
+    expect(findRestic(fake(`echo '{"version":"0.20.3"}'`))).toMatchObject({ unverified: "the restic in use is the one backup.restic names, not the one npm run restic:install checks against its release, so only its version (0.20.3) was checked" });
+    expect(findRestic(RESTIC)).toEqual({ path: RESTIC });
     expect(RESTIC_VERSION).toBe("0.20.0");
   });
 
@@ -203,6 +207,31 @@ describe("what is backed up", () => {
     expect(!r.ok && r.error.message).toBe(`some files could not be read; the incomplete backup ${kept} could not be removed and is still listed (restic forget ${kept} removes it)`);
   });
 
+  it.skipIf(process.getuid!() === 0)("a backup folder restic cannot write to fails at once, in plain words, and health says so; a restore still reads it", async () => {
+    const f = await repo();
+    const s = await f.port.backup({ sources: [{ name: "data", path: folder() }] });
+    if (!s.ok) throw s.error;
+    chmodSync(join(f.repoDir, "locks"), 0o555);
+    try {
+      const started = Date.now();
+      for (const r of [await f.port.backup({ sources: [{ name: "data", path: folder() }] }), await f.port.forget({ last: 1 }), await f.port.verify()]) {
+        expect(r).toMatchObject({ ok: false, error: { code: "unavailable", message: "the hub may not write to the backup folder; check its permissions" } });
+      }
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(await f.port.health()).toMatchObject({ status: "unhealthy", message: "the hub may not write to the backup folder; check its permissions" });
+      const t = fresh("t");
+      mkdirSync(t);
+      expect(code(await f.port.restore({ snapshotId: s.value.id, target: t }))).toBe("ok");
+    } finally {
+      chmodSync(join(f.repoDir, "locks"), 0o755);
+    }
+  });
+
+  it("restic's own words for a read-only disk are said plainly", async () => {
+    const port = new ResticBackup({ restic: fake(`echo '{"message_type":"exit_error","code":1,"message":"Fatal: unable to create lock in backend: open /the/location/locks/x: read-only file system"}' >&2; exit 1`), repository: "/the/location", passwordFile: key() });
+    expect(await port.backup({ sources: [{ name: "data", path: folder() }] })).toMatchObject({ ok: false, error: { message: "the backup disk can only be read" } });
+  });
+
   it("a full disk is said plainly", async () => {
     const port = new ResticBackup({ restic: fake(`echo '{"message_type":"exit_error","code":1,"message":"Fatal: unable to save snapshot: write /the/location/data/ab/x: no space left on device"}' >&2; exit 1`), repository: "/the/location", passwordFile: key() });
     const r = await port.backup({ sources: [{ name: "data", path: folder() }] });
@@ -276,13 +305,36 @@ describe("locks", () => {
     expect(readdirSync(f.runDir)).toEqual([]);
   });
 
-  it("one whose number another program has by now, or of an earlier boot of this machine, is removed", async () => {
-    for (const r of [{ pid: process.pid, started: 1 }, { pid: process.pid, boot: "00000000-0000-0000-0000-000000000000" }]) {
+  it("one whose number another program has by now, started after the lock, or of an earlier boot and dated before this one, is removed", async () => {
+    const before = (bootTime() ?? Date.now()) - 3_600_000;
+    for (const [r, time] of [
+      [{ pid: process.pid, started: 1 }, new Date(Date.now() - 3_600_000)], // this test started later
+      [{ pid: process.pid, boot: "00000000-0000-0000-0000-000000000000" }, new Date(before)],
+    ] as const) {
       const f = await repo();
       recordRun(f, r);
-      f.raw().lock({ time: new Date(), hostname: hostname(), pid: process.pid, exclusive: true });
+      f.raw().lock({ time, hostname: hostname(), pid: process.pid, exclusive: true });
       expect(code(await backup(f))).toBe("ok");
       expect(locks(f)).toEqual([]);
+    }
+  });
+
+  it("a restic run by hand that has the number of a restic Nova ran before keeps its lock: the call is a conflict", async () => {
+    // Reproduces issue #46 item 1: forget() removed this live lock.
+    for (const r of [{ started: 1 }, { boot: "00000000-0000-0000-0000-000000000000" }]) {
+      const f = await repo();
+      const byHand = spawn(RESTIC, ["--no-cache", "backup", "--stdin", "--stdin-filename", "x"], { env: { RESTIC_REPOSITORY: f.repoDir, RESTIC_PASSWORD_FILE: f.keyFile }, stdio: ["pipe", "ignore", "ignore"] });
+      try {
+        await vi.waitFor(() => expect(locks(f).length).toBe(1), { timeout: 20_000, interval: 50 });
+        const [held] = locks(f);
+        recordRun(f, { pid: byHand.pid!, ...r });
+        expect(code(await f.port.forget({ last: 1 }))).toBe("conflict");
+        expect(code(await backup(f))).toBe("ok"); // a backup shares the lock
+        expect(locks(f)).toContain(held);
+      } finally {
+        byHand.stdin!.end("data\n");
+        await new Promise((res) => byHand.on("exit", res));
+      }
     }
   });
 
@@ -340,6 +392,28 @@ describe("a damaged repository", () => {
     expect(await f.port.verify()).toEqual({ ok: true, value: { ok: false } });
     expect(code(await f.port.open())).toBe(what === "config" || what === "keys" ? "upstream-error" : "ok");
     expect(code(await f.port.snapshots())).toBe(["config", "keys", "snapshots"].includes(what) ? "upstream-error" : "ok");
+  });
+});
+
+describe("not damage", () => {
+  it("a repository whose making was cut off before it had a key says so, not that the key is wrong", async () => {
+    const f = await repo();
+    for (const k of readdirSync(join(f.repoDir, "keys"))) renameSync(join(f.repoDir, "keys", k), join(f.base, `key-away-${k}`));
+    expect(await f.port.open()).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining("never finished (it has no key)") } });
+    rmSync(join(f.repoDir, "keys"), { recursive: true });
+    expect(await f.port.open()).toMatchObject({ ok: false, error: { message: expect.stringContaining("never finished") } });
+  });
+
+  it("a repository unplugged during a restore is not there, not damaged", async () => {
+    const f = await repo();
+    const s = await f.port.backup({ sources: [{ name: "data", path: folder() }] });
+    if (!s.ok) throw s.error;
+    const away = join(f.base, "unplugged");
+    const unplug = fake(`for a; do if [ "$a" = restore ]; then mv '${f.repoDir}' '${away}'; echo '{"message_type":"exit_error","code":1,"message":"Fatal: LoadRaw(<data/ab>): ciphertext verification failed"}' >&2; exit 1; fi; done\nexec '${RESTIC}' "$@"`);
+    const port = new ResticBackup({ restic: unplug, repository: f.repoDir, passwordFile: f.keyFile });
+    const t = fresh("t");
+    mkdirSync(t);
+    expect(await port.restore({ snapshotId: s.value.id, target: t })).toMatchObject({ ok: false, error: { code: "unavailable", message: "there is no backup repository there" } });
   });
 });
 
