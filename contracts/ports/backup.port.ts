@@ -1,6 +1,6 @@
 // Backup port: an encrypted, versioned backup repository ("Backups &
 // restore" in docs/spec/13-build-vs-integrate-map-v3.md). restic is the
-// engine (INTEGRATE); its adapter (adapters/backup-restic/) is Track B's.
+// engine (INTEGRATE), behind adapters/backup-restic/.
 // Nova builds what sits on top (core/backup/): what is backed up, the
 // schedule, the restore-proof (a scheduled test restore checked against a
 // manifest), restore with deletions honoured, and the recovery page.

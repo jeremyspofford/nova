@@ -93,6 +93,9 @@ const KEEP_ALL_MS = 7 * 86_400_000;
 /** A run dated this much later than now: the clock was moved back. */
 const CLOCK_SLACK_MS = 3600_000;
 
+/** What a full backup disk is, and the way out. */
+const DISK_FULL = "the backup disk is full, so nothing is being backed up: make room on it (or connect a bigger one); backups go on by themselves at the next backup. Removing old backups needs some room too (see adapters/backup-restic/README.md)";
+
 /** The state folder's note that a deletion waits for its backup (an ISO time, nothing else). */
 export const AFTER_DELETE_PENDING = "after-delete-pending";
 
@@ -127,6 +130,10 @@ export function engineError(e: NovaError): NovaError {
 export interface BackupServiceOptions {
   /** The engine. Absent: backups are set up but no engine is installed; nothing is backed up and health says so. */
   engine?: BackupPort;
+  /** Whether the disk the backups go to is full; asked when a backup failed as unavailable. */
+  diskFull?: () => Promise<boolean>;
+  /** Why there is no engine, in plain words (no path, no location): said by health and the log. */
+  noEngine?: string;
   /** The data sources, as they are now. Each folder must be there (the hub makes them all when it starts): a missing one fails the backup, so it is never left out quietly. */
   sources: () => BackupSource[];
   stateDir: string;
@@ -255,7 +262,7 @@ export class BackupService {
       await this.#check();
       this.#watch();
     } else {
-      this.#log("backup: backups are set up but no backup engine is installed; nothing is being backed up");
+      this.#log(`backup: nothing is being backed up: ${this.#o.noEngine ?? "backups are set up but no backup engine is installed"}`);
     }
     this.#schedule();
     this.#save();
@@ -457,6 +464,11 @@ export class BackupService {
       writePrivate(join(meta, META_FILES.unstable), JSON.stringify(this.#knownUnstable()));
       const snap = await engine.backup({ sources: [...sources, { name: META_SOURCE, path: meta }], tags: [trigger] });
       if (!snap.ok) {
+        if (snap.error.code === "unavailable" && (await this.#o.diskFull?.().catch(() => false))) {
+          this.#log("backup: failed (disk-full)");
+          done({ outcome: "failed", code: "disk-full" });
+          return err(new NovaUnavailableError(DISK_FULL));
+        }
         this.#log(`backup: failed (${snap.error.code})`);
         done({ outcome: "failed", code: snap.error.code });
         return err(engineError(snap.error));
@@ -585,7 +597,7 @@ export class BackupService {
     const withNotes = (m: string) => [m, ...notes].join("; ");
     if (s.leftovers) notes.push(leftoverWords(s.leftovers as Leftover[]));
     const degraded = (message: string): ServiceHealth => ({ status: "degraded", checkedAt, message: withNotes(message) });
-    if (s.engine === "missing") return degraded("backups are set up but no backup engine is installed, so nothing is being backed up");
+    if (s.engine === "missing") return degraded(this.#o.noEngine ? `nothing is being backed up: ${this.#o.noEngine}` : "backups are set up but no backup engine is installed, so nothing is being backed up");
     const made = s.repository?.createdAt;
     if (made && this.#now().getTime() - Date.parse(made) < NEW_REPOSITORY_MS) notes.push(`a new backup repository was made on ${made.slice(0, 10)}; if you had backups before, check that the right backup disk is connected`);
     if (s.repository && s.repository.state !== "ready") return degraded(repositoryWords[s.repository.state]);
@@ -598,6 +610,7 @@ export class BackupService {
     }
     const last = s.lastBackup;
     if (!last) return degraded(s.snapshots === 0 ? "no backup has been made yet" : s.lastRestore?.outcome === "ok" ? "no backup has been made since the restore" : `no backup has been made from here yet; the backup repository holds ${s.snapshots}`);
+    if (last.outcome === "failed" && last.code === "disk-full") return degraded(DISK_FULL);
     if (last.outcome === "failed") return degraded(`the last backup failed (${last.code === "source-missing" ? "source-missing: a data folder is not there; is its disk connected?" : (last.code ?? "error")})`);
     const ahead = [last.finishedAt, s.lastProof?.finishedAt, s.provenSnapshot?.provenAt].some((t) => t !== undefined && Date.parse(t) > this.#now().getTime() + CLOCK_SLACK_MS);
     if (ahead) return degraded("the last backup or restore-proof is dated in the future: the clock was moved back, so whether one is overdue cannot be told until the next one");

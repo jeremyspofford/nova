@@ -1,10 +1,30 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-13 (phone pairing)
+Updated: 2026-12-13 (restic, review 1 of #41; phone pairing)
 
 Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4).
 
-## Current milestone: pairing the owner's phone (owner decision 2026-12-06)
+## Current milestone: the restic adapter (issue #25, PR #41)
+
+Branch `phase1/backup-restic`, worktree `.worktrees/p1-13-restic`. Real backups.
+
+- `adapters/backup-restic/`: the adapter, `npm run restic:install` (pinned 0.20.0, sha256 checked;
+  CI runs it). How to turn backups on, restore and what is not verified: its README.
+- Passes the whole contract suite on real restic. The whole wipe and restore, a new machine and
+  a gone repository run on it too (`tests/e2e/backup-restore-restic.test.ts`; the rest of that
+  file tests core, on the reference engine), and on the hub as started by hand
+  (`tests/e2e/backup-restic.test.ts`: missing repository, wrong key, killed in a backup, hang,
+  Ctrl-C while restic writes a restore).
+- Review 1 of #41: Ctrl-C stops restic and waits before removing its plain text (was real: the
+  test failed 3/3 without); a restic lock is removed only with a run record of this boot and pid
+  namespace; an incomplete snapshot that cannot be forgotten is said; a full disk is said;
+  a wrong backup key on `POST /api/backup/run` is 503, not 401.
+- The config `id` of `restic cat config` is the repository id: checked on 0.20.0.
+- Local folders only; a remote is refused at start (D1). New owner decision: D7 (the key's copy).
+
+Next: review, merge.
+
+## Also current: pairing the owner's phone (owner decision 2026-12-06)
 
 Branch `phase1/phone-pairing`, worktree `.worktrees/p1-15-phone-pairing`, PR #42 against main.
 The owner chose "Pair my phone" (spec 13, Amendments): a code confirmed at the hub's machine, then
@@ -80,7 +100,7 @@ then restic. Normal merge gate. Each PR gets a `cross-tool` issue; Codex's part 
 to audit it after merge. All other Track B work stays with Codex. Plan:
 `docs/spec/15-development-plan-and-builder-prompts.md`, "Track reassignments".
 
-Next for Track A: the phone sign-in once the owner rules, and restic.
+Next for Track A: the phone sign-in (#42) and restic (#41), both in review.
 
 ## Recovery page (#27 MERGED 8fdbbaa)
 
@@ -113,7 +133,6 @@ Next for Track A: the phone sign-in once the owner rules, and restic.
 
 ### Next
 
-- Build the restic adapter (#25, now Track A), wire it, re-run the e2e on it.
 - Owner decision items D1-D6 (design note).
 
 ## Merged milestone: console follow-ups (#33 MERGED b07090c)

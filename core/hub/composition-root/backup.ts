@@ -26,7 +26,11 @@
 // encrypts; the repository key is in passwordFile, read only by the engine.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { statfs } from "node:fs/promises";
 import { ok } from "@nova/contracts/errors/result";
+import { ResticBackup } from "@nova/adapter-backup-restic/backup";
+import { findRestic } from "@nova/adapter-backup-restic/release";
+import { stopRestic } from "@nova/adapter-backup-restic/run";
 import type { EventBusPort } from "@nova/contracts/ports/event-bus.port";
 import { memoryValidators, validateJournalEntry } from "@nova/shared/memory-validator";
 import { validateDeviceRecord } from "@nova/shared/device-validator";
@@ -42,15 +46,50 @@ import { deviceCarrier } from "../../devices/restore-deletions.ts";
 import { makeMemoryCarrier } from "../../memory/restore-deletions.ts";
 import type { BackupConfig, HubConfig } from "./config.ts";
 
-/** Builds the backup engine for a config, or undefined when none is installed. */
-export type BackupEngineFactory = (config: BackupConfig) => BackupPort | undefined;
+/** Why there is no engine, in plain words for the owner. */
+export interface NoEngine {
+  problem: string;
+}
+
+/** Builds the backup engine for a config, or says why there is none. */
+export type BackupEngineFactory = (config: BackupConfig) => BackupPort | NoEngine | undefined;
+
+/** In the backup state folder: the restic processes running (adapters/backup-restic/src/run.ts). */
+export const RESTIC_RUNS = "restic-runs";
+
+/** The installed engine: restic. */
+export const installedBackupEngine: BackupEngineFactory = (config) => {
+  const found = findRestic(config.restic);
+  return "problem" in found ? found : new ResticBackup({ restic: found.path, repository: config.repository, passwordFile: config.passwordFile, runDir: join(config.stateDir, RESTIC_RUNS) });
+};
 
 /**
- * The installed engine. None yet: adapters/backup-restic/ (Track B) is wired
- * here when it lands (cross-tool issue #25). Until then backups are "set up, no engine", and health
- * and the recovery page say so.
+ * Stops whatever the installed engine is running for this process, and waits
+ * until it has (blocking, a few seconds at most). Answers whether it has: a
+ * cancelled restore removes what the engine wrote only after this.
  */
-export const installedBackupEngine: BackupEngineFactory = () => undefined;
+export const stopEngine = (): boolean => stopRestic();
+
+/** Below this much free room the backup disk counts as full: restic writes in pieces of about 16 MiB. */
+export const FULL_BELOW_BYTES = 256 * 1024 * 1024;
+
+/** Whether the disk a folder is on has less room than that; false when it cannot be told within a few seconds (a disk that hangs). */
+export async function diskFull(folder: string, below = FULL_BELOW_BYTES): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const look = statfs(folder).then((s) => s.bavail * s.bsize < below, () => false);
+  const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), 5000)));
+  try {
+    return await Promise.race([look, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What a factory answered, sorted. */
+export function chosenEngine(made: ReturnType<BackupEngineFactory>): { engine?: BackupPort; noEngine?: string } {
+  if (made === undefined) return {};
+  return "problem" in made ? { noEngine: made.problem } : { engine: made };
+}
 
 export function hubBackupSources(config: HubConfig): BackupSource[] {
   const sources: BackupSource[] = [
@@ -168,7 +207,8 @@ const real = (p: string) => {
  * file must be a file owned by this user that group and others cannot read,
  * outside every backed-up folder (a key inside the backup it opens protects
  * nothing) and outside the state folder; the state folder must not be inside
- * a backed-up folder; backed-up folders must not hold each other. The key
+ * a backed-up folder; backed-up folders must not hold each other, nor the
+ * repository. The key
  * file is never read here, and no message names the repository.
  */
 export function backupSettingProblems(config: HubConfig): string[] {
@@ -191,8 +231,12 @@ export function backupSettingProblems(config: HubConfig): string[] {
   for (const s of sources) {
     if (inside(key, real(s.path)) || inside(b.passwordFile, s.path)) problems.push(`backup.passwordFile is inside the backed-up "${s.name}" folder`);
     if (inside(b.stateDir, s.path)) problems.push(`backup.stateDir is inside the backed-up "${s.name}" folder`);
+    // By the paths alone: looking at a disk that hangs would hang the hub.
+    if (inside(b.repository, s.path) || inside(s.path, b.repository)) problems.push(`backup.repository and the backed-up "${s.name}" folder must not be inside each other`);
     for (const t of sources) if (s !== t && inside(s.path, t.path)) problems.push(`the "${s.name}" folder is inside the "${t.name}" folder; each is backed up on its own`);
   }
+  if (inside(b.repository, b.stateDir) || inside(b.stateDir, b.repository)) problems.push("backup.repository and backup.stateDir must not be inside each other");
+  if (inside(b.passwordFile, b.repository)) problems.push("backup.passwordFile is inside the backup repository: the key must not lie beside what it opens");
   if (inside(b.passwordFile, b.stateDir)) problems.push("backup.passwordFile is inside backup.stateDir");
   return problems;
 }

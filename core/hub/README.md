@@ -42,7 +42,7 @@ hold nothing of the owner's; everything else still needs a sign-in.
 | `POST /api/sessions/:id/messages/:mid/stop` | stops the reply being written to that message, at its source, and waits for it to have ended (5 s at most). It names the message, so it never stops a later reply. No body; the same principals as posting, except that a paired machine may stop only the reply to a message it sent itself (403 otherwise: it gains none of the owner's powers); the owner and the owner's paired phone stop any. Answers `{ state }`: `stopped` (nothing of it is stored; its stream ends with an `error` that says `stopped: true`; asked again, the same answer), `finished` (the whole reply was stored first), `none` (no reply was being written) or `stopping` (told to, not ended yet). The journal notes `message.reply-stopped` |
 | `DELETE /api/sessions/:id/messages/:mid` | real deletion: the message's file is removed first; the journal then keeps its id and who deleted it (actor kind and id), retried, and a line that still fails is logged (the delete took effect and answers 200). The same principals as posting: a `user` principal is 403, like memory DELETE |
 | `GET /api/backup` | owner: `{ status, snapshots }`: the backup status (`schemas/backup-status`: last backup, last restore-proof, last restore, next runs) and the snapshots (ids, times, tags, counts). See "Backups" below |
-| `POST /api/backup/run` | owner: back up now; 201 with the run; 409 while a backup or restore-proof runs; 503 with no engine |
+| `POST /api/backup/run` | owner: back up now; 201 with the run; 409 while a backup or restore-proof runs; 503 with no engine, or when it cannot be made (a wrong backup key too: never 401, which is the caller's sign-in) |
 | `POST /api/backup/proof` | owner: run the restore-proof now; 200 with `passed` or `failed` and counts |
 | `POST /api/pairings` | owner, at the hub's machine: start a pairing. Body `{ "kind": "phone" }` pairs the owner's phone: it answers `{ pairing, code, addresses }` (the `https://` addresses a phone opens Nova at, from `publicHosts`), and starting one ends any other phone pairing in progress. Otherwise a machine; it answers the pairing code (shown once), the hub's identity and the `novad pair` command to copy, with the address the owner reached the hub at (https when the connection, the browser's Origin, or a local TLS proxy's `X-Forwarded-Proto` says so) |
 | `GET /api/pairings` | owner: pairings waiting for a claim or a confirmation |
@@ -76,8 +76,8 @@ agents, devices and services every night, checks the newest backup by restoring 
 scratch folder (the restore-proof), backs up a minute after a deletion, and reports it all
 as the `backup` component of `/health` and in `<stateDir>/backup-status.json`. The hub
 refuses to start if the key file is readable by group or others or sits inside a
-backed-up folder. No engine is installed in this build yet (restic is Track B's), so a
-hub with `backup` set says "nothing is being backed up".
+backed-up folder. The backups are made by restic; how to turn them on is in
+`adapters/backup-restic/README.md`. Without restic the hub starts, and health says so.
 
 Restore runs with the hub stopped, on the hub machine:
 
