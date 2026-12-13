@@ -23,6 +23,13 @@ const show = async (text: string, streaming = false) => {
   await act(async () => root.render(createElement(ReplyText, { text, streaming })));
   return host.querySelector<HTMLElement>(".nova-reply")!;
 };
+/** What is drawn, with each link's site chip as "[site]" and what only a screen reader hears left out. */
+const seen = (el: Element) => {
+  const c = el.cloneNode(true) as Element;
+  for (const u of c.querySelectorAll(".nova-unseen")) u.remove();
+  for (const site of c.querySelectorAll(".nova-reply-site")) site.replaceWith(`[${site.textContent}]`);
+  return c.textContent!.replaceAll("\u00a0", " ");
+};
 const tags = (el: Element) => [...el.children].map((c) => c.tagName.toLowerCase());
 
 describe("formatting", () => {
@@ -64,7 +71,7 @@ describe("formatting", () => {
 
   it("anything else shows as written", async () => {
     for (const t of ["~~gone~~", "a[0] and b[1]", "[x][y]", "2 * 3 * 4", "snake_case_name", "[ ] to do", "Title\n===", "$x^2$", "a & b &unknown; c", "[ref]: http://x.y"]) {
-      expect((await show(t)).textContent!.replace(" (x.y)", ""), t).toBe(t);
+      expect(seen(await show(t)).replace("[x.y]", ""), t).toBe(t);
     }
     expect((await show("a &amp; b &#169; &lt;i&gt; \\*c\\*")).textContent).toBe("a & b © <i> *c*");
   });
@@ -81,11 +88,17 @@ describe("hostile text", () => {
         "&lt;img src=x&gt; `<img src=x>`\n\n```html\n<img src=https://evil.test>\n```",
       ].join("\n\n"),
     );
-    expect(el.querySelectorAll("img, script, iframe, style, link, object, embed, svg, video, audio, source, form, input, base, meta")).toHaveLength(0);
-    for (const n of el.querySelectorAll("*")) for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level", "dir"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
+    // The only drawing: the link glyph of each link's site, ours.
+    const ours = (n: Element) => n.closest(".nova-reply-site") !== null;
+    expect([...el.querySelectorAll("img, script, iframe, style, link, object, embed, svg, video, audio, source, form, input, base, meta")].filter((n) => !ours(n))).toHaveLength(0);
+    expect(el.querySelectorAll("svg").length).toBe(el.querySelectorAll("a").length);
+    for (const n of el.querySelectorAll("*")) {
+      if (ours(n) && n.closest("svg")) continue;
+      for (const a of n.attributes) expect(["class", "href", "target", "rel", "referrerpolicy", "title", "type", "aria-label", "tabindex", "role", "data-level", "data-long", "dir"], `${n.tagName} ${a.name}`).toContain(a.name.toLowerCase());
+    }
     expect(el.textContent).toContain("<script>alert(1)</script>");
-    const image = [...el.querySelectorAll("a")].find((a) => a.textContent === "Image: secret")!;
-    expect([image.getAttribute("href"), image.nextElementSibling!.textContent]).toEqual(["https://evil.test/p.png?d=secret", "(evil.test)"]);
+    const image = [...el.querySelectorAll("a")].find((a) => a.textContent!.startsWith("Image: secret"))!;
+    expect([image.getAttribute("href"), seen(image)]).toEqual(["https://evil.test/p.png?d=secret", "Image: secret[evil.test]"]);
   });
 
   it("a long line of dashes, dots or stars is no nesting: the rest stays formatted", async () => {
@@ -96,27 +109,27 @@ describe("hostile text", () => {
     expect([deep.querySelectorAll("strong").length, deep.textContent!.startsWith("a **b**")]).toEqual([0, true]);
   });
 
-  it("nothing in a reply turns the text after it around: the site beside a link is the link's", async () => {
+  it("nothing in a reply turns the text after it around: the site in a link is the link's", async () => {
     for (const t of ["\u202e[Sign in](https://moc.elgoog.com/login)", "&#8238;[Sign in](https://moc.elgoog.com/login)", "&#x202E;[Sign in](https://moc.elgoog.com/login)", "\u2067[Sign in](https://moc.elgoog.com/login)\u2069"]) {
       for (const streaming of [false, true]) {
         await act(async () => root.render(null));
         const el = await show(t + " ok", streaming);
-        expect(el.textContent!.replaceAll("\u00a0", " "), t).toBe("Sign in (moc.elgoog.com) ok");
-        const host = el.querySelector(".nova-reply-host")!;
-        expect([host.tagName, host.getAttribute("dir")]).toEqual(["BDI", "ltr"]);
+        expect(seen(el), t).toBe("Sign in[moc.elgoog.com] ok");
+        const site = el.querySelector("a .nova-reply-site")!;
+        expect([site.getAttribute("dir"), site.closest("bdi[dir=ltr]")!.className]).toEqual(["ltr", "nova-reply-linked"]);
       }
     }
     // Direction marks too: invisible, and enough to turn neighbours around.
     for (const mark of ["\u200f", "\u200e", "\u061c", "&#8207;", "&#x61C;"]) {
       await act(async () => root.render(null));
       const el = await show(`${mark}[Bank](https://bank.com) [Sign in](https://evil.test/login)${mark}`);
-      expect(el.textContent!.replaceAll("\u00a0", " "), mark).toBe("Bank (bank.com) Sign in (evil.test)");
+      expect(seen(el), mark).toBe("Bank[bank.com] Sign in[evil.test]");
     }
-    // Each link and the site it opens are one piece, drawn left to right, joined so a line never ends between them.
+    // Each link, with its site inside it, is one piece drawn left to right.
     const both = await show("שלום [Bank](https://bank.com) [Sign in](https://evil.test/login) שלום");
-    expect([...both.querySelectorAll("a")].map((a) => [a.parentElement!.tagName, a.parentElement!.getAttribute("dir"), a.parentElement!.textContent])).toEqual([
-      ["BDI", "ltr", "Bank\u00a0(bank.com)"],
-      ["BDI", "ltr", "Sign in\u00a0(evil.test)"],
+    expect([...both.querySelectorAll("a")].map((a) => [a.parentElement!.tagName, a.parentElement!.getAttribute("dir"), seen(a)])).toEqual([
+      ["BDI", "ltr", "Bank[bank.com]"],
+      ["BDI", "ltr", "Sign in[evil.test]"],
     ]);
     const refused = (await show("\u202e[x](javascript:alert(1))")).querySelectorAll("bdi");
     expect([...refused].map((b) => [b.getAttribute("dir"), b.textContent])).toEqual([["ltr", "x\u00a0(javascript:alert(1))"], [null, "x"], ["ltr", "(javascript:alert(1))"]]);
@@ -141,64 +154,65 @@ describe("hostile text", () => {
     }
   });
 
-  it("links: a new tab that learns nothing; the site is said whenever the words don't", async () => {
+  it("links: a new tab that learns nothing, and the site it opens always drawn in it", async () => {
     const one = async (t: string) => {
+      await act(async () => root.render(null));
       const el = await show(t);
       const a = el.querySelector("a")!;
       expect([a.target, a.rel, a.getAttribute("referrerpolicy")]).toEqual(["_blank", "noopener noreferrer", "no-referrer"]);
       expect(a.title).toBe(a.getAttribute("href"));
-      return el.textContent!.replaceAll("\u00a0", " ");
+      expect(a.querySelectorAll(".nova-reply-site"), t).toHaveLength(1);
+      return seen(el);
     };
-    expect(await one("See https://docs.test/a_b_(c). Ok")).toBe("See https://docs.test/a_b_(c). Ok");
-    expect(await one("[https://docs.test/](https://docs.test/)")).toBe("https://docs.test/");
-    expect(await one("[docs.test](https://docs.test)")).toBe("docs.test");
-    expect(await one("[docs](https://docs.test/x)")).toBe("docs (docs.test)");
-    expect(await one("[https://bank.com](https://evil.test)")).toBe("https://bank.com (evil.test)");
-    // A Cyrillic "а": it reads as bank.com, and is not.
-    expect(await one("https://bаnk.com")).toBe("https://bаnk.com (xn--bnk-6cd.com)");
-    expect(await one("[**docs**](https://docs.test)")).toBe("docs (docs.test)");
-    expect(await one("[bank.com‮](https://evil.test)")).toContain("(evil.test)");
+    expect(await one("See https://docs.test/a_b_(c). Ok")).toBe("See https://docs.test/a_b_(c)[docs.test]. Ok");
+    expect(await one("[https://docs.test/](https://docs.test/)")).toBe("https://docs.test/[docs.test]");
+    expect(await one("[docs.test](https://docs.test)")).toBe("docs.test[docs.test]");
+    expect(await one("[docs](https://docs.test/x)")).toBe("docs[docs.test]");
+    expect(await one("[https://bank.com](https://evil.test)")).toBe("https://bank.com[evil.test]");
+    // A Cyrillic "а": it reads as bank.com, and is not. The site is the one the browser opens.
+    expect(await one("https://bаnk.com")).toBe("https://bаnk.com[xn--bnk-6cd.com]");
+    // A capital I reads as a small l: the site is drawn as the browser will open it, in small letters.
+    expect(await one("[paypaI.com](https://paypai.com/login)")).toBe("paypaI.com[paypai.com]");
+    expect(await one("See https://paypaI.com/login")).toBe("See https://paypaI.com/login[paypai.com]");
+    expect(await one("[lI1.com](https://li1.com/)")).toBe("lI1.com[li1.com]");
+    expect(await one("| a |\n|--|\n| [paypaI.com](https://paypai.com/login) |")).toBe("apaypaI.com[paypai.com]");
+    // What is drawn is not read for a site at all: escapes, entities, emphasis, code, percent signs, "@".
+    expect(await one("[evil.test\\@bank.com](https://evil.test/@bank.com)")).toBe("evil.test@bank.com[evil.test]");
+    expect(await one("[bank\\.com](https://bank/.com)")).toBe("bank.com[bank]");
+    expect(await one("[bank&#46;com](https://bank/.com)")).toBe("bank.com[bank]");
+    expect(await one("See https://bank.com%2eevil.test/login")).toBe("See https://bank.com%2eevil.test/login[bank.com.evil.test]");
+    // The whole site, as opened: no usual port, an unusual one kept, a trailing dot kept, IDN as punycode.
+    expect(await one("[x](https://bank.com:443)")).toBe("x[bank.com]");
+    expect(await one("[x](https://bank.com:8443)")).toBe("x[bank.com:8443]");
+    expect(await one("[x](https://bank.com.)")).toBe("x[bank.com.]");
+    expect(await one("[x](https://bänk.com)")).toBe("x[xn--bnk-qla.com]");
+    // Words that say a site in brackets are only words: the real site is the chip, inside the link.
+    expect(await one("> [evil.example](https://evil.example/) (bank.com)")).toBe("evil.example[evil.example] (bank.com)");
   });
 
-  it("a link's words say where it goes only when the site drawn in them is exactly the one it opens", async () => {
-    const drawn = async (t: string) => {
-      await act(async () => root.render(null));
-      const el = await show(t);
-      return [el.textContent!.replaceAll("\u00a0", " "), el.querySelector("a")!.getAttribute("href")];
-    };
-    // What is drawn, not what is written: escapes, entities, emphasis and code are taken out before it is read.
-    expect(await drawn("[evil.test\\@bank.com](https://evil.test/@bank.com)")).toEqual(["evil.test@bank.com (evil.test)", "https://evil.test/@bank.com"]);
-    expect(await drawn("[bank\\.com](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
-    expect(await drawn("[bank&#46;com](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
-    expect(await drawn("[bank`.com`](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
-    expect(await drawn("[ban**k.com**](https://bank/.com)")).toEqual(["bank.com (bank)", "https://bank/.com"]);
-    // Browsers read the address again: "%2e" is a dot.
-    expect(await drawn("See https://bank.com%2eevil.test/login")).toEqual(["See https://bank.com%2eevil.test/login (bank.com.evil.test)", "https://bank.com.evil.test/login"]);
-    expect(await drawn("[bank.com%2eevil.test](https://bank.com%2eevil.test)")).toEqual(["bank.com%2eevil.test (bank.com.evil.test)", "https://bank.com.evil.test/"]);
-    // The whole site, nothing less and nothing more.
-    for (const [t, host] of [
-      ["[bank.com](https://bank.com.evil.test)", "bank.com.evil.test"],
-      ["[bank.com](https://evil-bank.com)", "evil-bank.com"],
-      ["[bank.com.](https://bank.com)", "bank.com"],
-      ["[bank.com](https://bank.com.)", "bank.com."],
-      ["[bank.com:443](https://bank.com)", "bank.com"],
-      ["[bank.com](https://bank.com:8443)", "bank.com:8443"],
-      ["[b\u200bank.com](https://bank.com)", "bank.com"],
-      ["[bаnk.com](https://xn--bnk-6cd.com)", "xn--bnk-6cd.com"],
-      ["[bänk.com](https://bänk.com)", "xn--bnk-qla.com"],
-      ["[evil.test/@bank.com](https://evil.test/@bank.com)", "evil.test"],
-      ["[ bank.com ](https://evil.test)", "evil.test"],
-    ]) expect((await drawn(t!))[0], t).toMatch(new RegExp(` \\(${host!.replaceAll(".", "\\.")}\\)$`));
-    // And when they say it, nothing is added: upper case, a scheme, a path, a port that is there.
-    for (const t of ["[Bank.COM](https://bank.com/login)", "[HTTPS://bank.com/a](https://bank.com/b)", "[bank.com:8443](https://bank.com:8443)", "[xn--bnk-6cd.com](https://bаnk.com)", "See https://Bank.com/login now"]) {
-      expect((await drawn(t))[0], t).not.toMatch(/\)$|\) now$/);
-    }
+  it("a link's site: a screen reader hears it in the link's name; a line breaks in it only after a dot", async () => {
+    const el = await show("[Sign in](https://google.com.evil.example:8443/login)");
+    const a = el.querySelector("a")!;
+    // The name read out is the link's text: its words, then its site (the glyph is not read).
+    expect(a.textContent).toBe("Sign in, google.com.evil.example:8443");
+    expect(a.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
+    const site = a.querySelector(".nova-reply-site")!;
+    expect([...site.querySelectorAll(".nova-reply-site-part")].map((p) => p.textContent)).toEqual(["google.", "com.", "evil.", "example:8443"]);
+    expect(site.querySelectorAll("wbr")).toHaveLength(3);
   });
 
-  it("spaces around a link's words are not part of it, and spaces in them are one", async () => {
+  it("Markdown marks in a link's words are drawn as formatting, and the site still follows inside the link", async () => {
+    const el = await show("[**bold** _it_ `code` \\*not\\*](https://x.test/a)");
+    const a = el.querySelector("a")!;
+    expect([a.querySelectorAll("strong").length, a.querySelectorAll("em").length, a.querySelectorAll("code").length]).toEqual([1, 1, 1]);
+    expect(seen(a)).toBe("bold it code *not*[x.test]");
+    expect(a.lastElementChild!.className).toBe("nova-reply-site");
+  });
+
+  it("spaces around a link's words are not part of it", async () => {
     const el = await show("Go [   the    manual   ](https://docs.test/x) now");
-    expect(el.querySelector("a")!.textContent).toBe("the    manual");
-    expect(el.textContent).toBe("Go the    manual\u00a0(docs.test) now");
+    expect(el.querySelector("a > bdi")!.textContent).toBe("the    manual");
+    expect(seen(el)).toBe("Go the    manual[docs.test] now");
   });
 
   const big = 100_000;

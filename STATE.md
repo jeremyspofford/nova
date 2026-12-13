@@ -65,6 +65,12 @@ Review of 342aca9 fixed: a link and its "(site)" are one left-to-right piece, so
 can't put a site beside the wrong link (gate 12 checks it on screen); direction marks dropped; a
 paired machine can't stop a reply to a message no longer listed.
 
+Review of 3ea5377 (new approach, coordinator): every link always shows the site it opens in a chip
+inside the link (link glyph, accent fill; nothing a reply writes looks like it), and the link with its
+chip is one inline-block box, so its site never sits beside other words. saysWhere is gone. Gate 12
+checks chips by on-screen position and that nothing else has the chip's look. New screenshots:
+apps/console/screenshots/chat-reply-links{,-before}-{phone,desktop}-{light,dark}.png.
+
 Next: review, merge.
 
 ## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)

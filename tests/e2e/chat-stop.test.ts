@@ -60,6 +60,7 @@ let root: string;
 let server: Server | undefined;
 let p: Provider;
 let store: ChatStore;
+let seats: SeatRegistry;
 let chat: ChatService;
 let sid: string;
 let base: string;
@@ -69,7 +70,7 @@ beforeEach(async () => {
   p = new Provider();
   logs = [];
   store = await ChatStore.open({ root, validateJournal: validateJournalEntry });
-  const seats = new SeatRegistry({ seats: [SEAT], defaultSeatId: SEAT.id, connected: () => true });
+  seats = new SeatRegistry({ seats: [SEAT], defaultSeatId: SEAT.id, connected: () => true });
   chat = new ChatService({ store, seats, providers: () => p });
   const r = await chat.createSession(["personal"], { kind: "owner", id: "jeremy" }, { namespace: "personal", project: "general" });
   if (!r.ok) throw r.error;
@@ -180,6 +181,23 @@ it("a repeat of the same Send after a stop hears that it was stopped, and runs n
   const res = await fetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Once", sendId: a.sendId }) });
   expect(await res.text()).toMatch(/event: error\ndata: .*"stopped":true/);
   expect(p.calls).toHaveLength(1);
+});
+
+it("something that breaks as a reply is stopped is a stop, not a seat failure: the seat is not left out", async () => {
+  // What the reply reads first (here the soul) fails just after Stop: the stop is the reason, and the seat did nothing wrong.
+  let asked = () => {};
+  const reading = new Promise<void>((r) => (asked = r));
+  let breakIt: (e: Error) => void = () => {};
+  chat = new ChatService({ store, seats, providers: () => p, soul: () => (asked(), new Promise((_, fail) => (breakIt = fail))) });
+  const res = fetch(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Cut", sendId: "send-0123456789-cut" }) });
+  await reading;
+  const id = (await list()).find((m) => m.text === "Cut")!.id;
+  const stopping = stop(id);
+  await new Promise((r) => setTimeout(r, 50));
+  breakIt(Object.assign(new Error("disk gone"), { code: "EIO" }));
+  expect((await stopping).body).toEqual({ state: "stopped" });
+  expect(await (await res).text()).toMatch(/event: error\ndata: .*"stopped":true/);
+  expect(seats.availability(SEAT.id)).toEqual({ state: "available" });
 });
 
 it("only for whoever may send here", async () => {

@@ -235,18 +235,6 @@ export function destination(written: string): Destination | null {
   }
 }
 
-/**
- * Whether a link's own words, as drawn, already say where it goes, so that "(site)" need not follow
- * them. Only when in no doubt: visible ASCII only (nothing invisible, no letters that only look like
- * others), no "\\", "%" or "@" anywhere, and the site written in them, lower-cased, is exactly the
- * one the link opens, port and trailing dot included.
- */
-export function saysWhere(drawn: string, to: Destination): boolean {
-  if (!/^[\x21-\x7e]{1,2000}$/.test(drawn) || /[\\%@]/.test(drawn)) return false;
-  const site = /^(?:https?:\/\/)?([^/?#]*)/i.exec(drawn)![1]!.toLowerCase();
-  return site !== "" && site === to.host;
-}
-
 /** The web addresses written out in plain text. */
 export function findUrls(text: string): { from: number; to: number }[] {
   const out: { from: number; to: number }[] = [];

@@ -28,6 +28,14 @@ describe("the conversation as the reply stream goes", () => {
     expect(c.partial).toEqual({ text: "Half a", at: "2026-12-06T05:22:00.000Z" });
     expect(c.streaming).toBeNull();
   });
+  it("a stopped reply is no failure: the part written stays on screen, nothing is said to have gone wrong", () => {
+    const stoppedError = { code: "unavailable", message: "The reply was stopped.", retryable: true };
+    const c = run([{ type: "owner-message", message: ownerMessage }, { type: "text", text: "Half a" }, { type: "error", error: stoppedError, stopped: true }]);
+    expect(c).toMatchObject({ failure: null, working: false, streaming: null, partial: { text: "Half a", at: "2026-12-06T05:22:00.000Z" }, messages: [ownerMessage] });
+    // An earlier failure goes too: what happened last is that it was stopped.
+    const after = run([{ type: "owner-message", message: ownerMessage }, noSeat, { type: "error", error: stoppedError, stopped: true }]);
+    expect(after.failure).toBeNull();
+  });
   it("the next message clears the last failure", () => {
     const failed = run([{ type: "owner-message", message: ownerMessage }, noSeat]);
     const next = run([{ type: "owner-message", message: { ...ownerMessage, id: "m-3" } }], failed);

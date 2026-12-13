@@ -81,8 +81,10 @@
 //    page never scrolls sideways (the code and the table do, inside
 //    themselves), text contrast >= 4.5:1. And links amid right-to-left text
 //    (an invisible mark, Hebrew, Arabic with its digits, neighbours, an
-//    image, a list wrapping, a table): on screen, each "(site)" is right
-//    after the link that opens it.
+//    image, a list wrapping, a table), look-alike letters (paypaI, lI1) and a
+//    fake "(site)" typed after a link, in and out of a quote: on screen, each
+//    link's own site chip is drawn inside the link, and nothing else in a
+//    reply has the chip's fill or any drawing.
 // 13. Stop (the hub's stream simulated in the page): a double click on Send
 //    sends once and stops nothing; Stop is whole, at least 44px on phones, and
 //    Send does not move when it comes or goes; with 1500 messages and a long
@@ -808,7 +810,8 @@ async (page, opts = {}) => {
     `A ${"longword".repeat(80)}`,
   ].join("\n\n");
   const WIDE = `## A plan\n\nFirst **this**, then \`that\`:\n\n1. one\n2. two\n\n\`\`\`sh\n${"restic backup --tag nova ".repeat(12)}\n\`\`\`\n\n|${" Column heading |".repeat(9)}\n|${"--|".repeat(9)}\n|${" a value |".repeat(9)}\n\n> Quoted, with a [link](https://example.com/).`;
-  // Right-to-left text around links: each "(site)" must still be drawn right after the link that opens it.
+  // Links amid right-to-left text, neighbours, lists, tables and wrapping; look-alike letters; a fake
+  // "(bank.com)" typed after a link, in and out of a quote: each link's own site chip is drawn inside it.
   const RLM = "\u200f";
   const BIDI = [
     `${RLM}[Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login)${RLM}`,
@@ -816,7 +819,10 @@ async (page, opts = {}) => {
     "مرحبا ١٢٣ [Bank](https://bank.gate.test) ٤٥٦ [Sign in](https://evil.gate.test/login) ٧٨٩",
     "שלום [A](https://a.gate.test) [B](https://b.gate.test) [C](https://c.gate.test) שלום ![logo](https://bank.gate.test/l.png) https://evil.gate.test/%41",
     `- ${"שלום ".repeat(5)}[Bank of the very long name](https://bank.gate.test) ${"שלום ".repeat(3)}[Sign in to your account](https://evil.gate.test/login) שלום`,
-    `| a | b |\n|--|--|\n| שלום [Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login) | ${RLM}[X](https://x.gate.test) [Y](https://y.gate.test) |`,
+    `| a | b |\n|--|--|\n| שלום [Bank](https://bank.gate.test) [Sign in](https://evil.gate.test/login) | ${RLM}[X](https://x.gate.test) [paypaI.com](https://paypai.gate.test/login) |`,
+    "[paypaI.com](https://paypai.gate.test/login) https://paypaI.gate.test/login [lI1.com](https://li1.gate.test/) [Sign in](https://google.com.evil.gate.test/login)",
+    "[evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
+    "> [evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
   ].join("\n\n");
   for (const [w, h] of run(12) ? [[320, 640], [390, 844], [667, 375], [1440, 900]] : []) {
     for (const theme of ["light", "dark"]) {
@@ -838,24 +844,53 @@ async (page, opts = {}) => {
           sideways: document.documentElement.scrollWidth - innerWidth + (l.scrollWidth - l.clientWidth),
           wide: inner.filter((e) => e.scrollWidth > e.clientWidth).length,
           past: inner.some((e) => e.getBoundingClientRect().right > innerWidth),
-          odd: l.querySelectorAll("img, script, iframe, style, object, embed, a:not([href^='http']), .nova-reply svg").length,
+          odd: l.querySelectorAll("img, script, iframe, style, object, embed, a:not([href^='http']), .nova-reply svg:not(.nova-reply-site svg)").length,
           strong: l.querySelectorAll(".nova-reply strong").length,
           title: document.title,
-          // For every "(site)" drawn: the link drawn right before it on its line, and the site that link opens.
-          misplaced: [...l.querySelectorAll(".nova-reply-host")].flatMap((host) => {
-            const at = host.getClientRects()[0];
-            const links = [...l.querySelectorAll(".nova-reply a")].flatMap((a) => [...a.getClientRects()].map((r) => ({ site: new URL(a.href).host, r })));
-            const before = links.filter((k) => Math.abs(k.r.top - at.top) < 6 && k.r.right <= at.left + 1).sort((x, y) => y.r.right - x.r.right)[0];
-            const said = host.textContent.slice(1, -1);
-            return before?.site === said && at.left - before.r.right <= 12 ? [] : [`(${said}) after ${before?.site ?? "no link"}`];
+          // Every link has its own site, as the browser opens it, in one chip drawn inside the link's own boxes.
+          misplaced: [...l.querySelectorAll(".nova-reply a")].flatMap((a) => {
+            const chips = a.querySelectorAll(".nova-reply-site");
+            const site = new URL(a.href).host;
+            if (chips.length !== 1 || chips[0].textContent !== site) return [`${site}: ${chips.length} chips "${chips[0]?.textContent ?? ""}"`];
+            const boxes = [...a.getClientRects()];
+            // Within one of the link's boxes from side to side, and on its line (a chip broken after a dot, as in a narrow table cell, is taller than the line).
+            const inside = [...chips[0].getClientRects()].every((c) => boxes.some((b) => c.left >= b.left - 1 && c.right <= b.right + 1 && c.top < b.bottom && c.bottom > b.top));
+            return inside ? [] : [`${site}: chip outside its link`];
           }),
-          sites: l.querySelectorAll(".nova-reply-host").length,
+          // On each line: right after a link's words comes its own chip or nothing, and right before a chip, its own words or nothing of another link.
+          beside: (() => {
+            const items = [...l.querySelectorAll(".nova-reply a")].flatMap((a, i) => [
+              ...[...a.querySelector(":scope > bdi").getClientRects()].map((r, k, all) => ({ i, r, kind: k === all.length - 1 ? "end" : "words" })),
+              ...[...a.querySelectorAll(".nova-reply-site")].flatMap((c) => [...c.getClientRects()].slice(0, 1).map((r) => ({ i, r, kind: "chip" }))),
+            ]);
+            const sameLine = (x, y) => x.r.top < y.r.bottom && x.r.bottom > y.r.top;
+            const site = (i) => new URL(l.querySelectorAll(".nova-reply a")[i].href).host;
+            return items.flatMap((x) => {
+              if (x.kind === "end") {
+                const next = items.filter((y) => y !== x && sameLine(x, y) && y.r.left >= x.r.right - 1).sort((p, q) => p.r.left - q.r.left)[0];
+                return next && !(next.kind === "chip" && next.i === x.i) ? [`after the words of ${site(x.i)}: ${next.kind} of ${site(next.i)}`] : [];
+              }
+              if (x.kind === "chip") {
+                const before = items.filter((y) => y !== x && sameLine(x, y) && y.r.right <= x.r.left + 1).sort((p, q) => q.r.right - p.r.right)[0];
+                return before && before.i !== x.i && before.kind !== "chip" ? [`before the chip of ${site(x.i)}: words of ${site(before.i)}`] : [];
+              }
+              return [];
+            });
+          })(),
+          // Nothing else in a reply looks like a chip: no other fill of its colour, no other drawing.
+          lookalikes: (() => {
+            const chip = l.querySelector(".nova-reply-site");
+            if (!chip) return ["no chip at all"];
+            const fill = getComputedStyle(chip).backgroundColor;
+            return [...l.querySelectorAll(".nova-reply *")].filter((e) => !e.closest(".nova-reply-site") && (getComputedStyle(e).backgroundColor === fill || e.tagName.toLowerCase() === "svg")).map((e) => `${e.tagName.toLowerCase()} "${e.textContent.slice(0, 30)}"`);
+          })(),
+          links: l.querySelectorAll(".nova-reply a").length,
         };
       });
       page.off("request", watch);
       await page.unrouteAll({ behavior: "ignoreErrors" });
-      const ok = r.sideways <= 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.sites >= 20;
-      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.sites} sites each right after its own link${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}`);
+      const ok = r.sideways <= 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
+      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.links} links each with its own site chip inside it${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });

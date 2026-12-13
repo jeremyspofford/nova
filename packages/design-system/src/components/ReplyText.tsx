@@ -1,6 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { BIDI_CONTROLS, children, destination, entity, findUrls, parse, saysWhere, settleEnd } from "../reply/parse.ts";
+import { BIDI_CONTROLS, children, destination, entity, findUrls, parse, settleEnd } from "../reply/parse.ts";
 import type { Node } from "../reply/parse.ts";
 
 export interface ReplyTextProps {
@@ -275,11 +276,7 @@ class Draw {
               <bdi dir="ltr">({url})</bdi>
             </bdi>,
           );
-        } else {
-          // Words that say where the link goes are only the words drawn: not if anything in them is drawn otherwise than written.
-          const drawn = c.name === "Link" && !/[\\&*_`<>[\]!~]/.test(words) ? words.replace(/\s+/g, " ") : "";
-          add(<Link key={key} to={url} words={drawn}>{label}</Link>);
-        }
+        } else add(<Link key={key} to={url}>{label}</Link>);
       } else if (c.name === "Link" || c.name === "Image") {
         // Brackets that are no link.
         if (depth < 20 && c.name === "Link" && c.firstChild && c.lastChild) {
@@ -311,26 +308,41 @@ function linked(text: string): (string | { url: string })[] {
   return out;
 }
 
-/** A link out. `words`: its own words exactly as drawn ("" for none that say where), when they are not the address. */
-function Link({ to, words = to, children }: { to: string; words?: string; children: ReactNode }) {
+/**
+ * A link out, always with the site it opens drawn inside it: a chip with a link glyph that nothing a
+ * reply can write looks like (a reply makes no icons and no accent fills). The link, its words and
+ * its site are one left-to-right piece, so no text around it can move the site next to another link;
+ * a screen reader hears the site as part of the link's name.
+ */
+function Link({ to, children }: { to: string; children: ReactNode }) {
   const where = destination(to);
   if (!where) return children;
-  // The link and the site it opens are one piece, drawn left to right: whatever is around them (right-to-left words,
-  // other links), "(site)" sits right after its own link, on the same line.
   return (
     <bdi dir="ltr" className="nova-reply-linked">
       <a className="nova-reply-link" href={where.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={where.href}>
         <bdi>{children}</bdi>
+        <span className="nova-unseen">, </span>
+        <Site host={where.host} />
       </a>
-      {saysWhere(words, where) ? null : (
-        <>
-          {"\u00a0"}
-          <bdi dir="ltr" className="nova-reply-host">
-            ({where.host})
-          </bdi>
-        </>
-      )}
     </bdi>
+  );
+}
+
+/** The site a link opens, as the browser will (punycode, a port that is not the usual one): it breaks only after a dot. */
+function Site({ host }: { host: string }) {
+  const parts = host.split(/(?<=\.)/);
+  return (
+    <span className="nova-reply-site" dir="ltr">
+      <Link2 aria-hidden="true" focusable="false" />
+      {parts.map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 ? <wbr /> : null}
+          <span className="nova-reply-site-part" data-long={part.length > 24 || undefined}>
+            {part}
+          </span>
+        </Fragment>
+      ))}
+    </span>
   );
 }
 

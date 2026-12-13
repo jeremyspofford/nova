@@ -30,7 +30,37 @@
 
 .nova-reply-link { white-space: normal; color: inherit; text-decoration: underline; text-decoration-color: var(--nova-color-border-strong); text-underline-offset: 3px; }
 .nova-reply-link:hover { text-decoration-color: currentcolor; }
-.nova-reply-host { color: var(--nova-color-text-muted); }
+/* A link with its site, or a refused link with its address: one box, never broken across lines
+   among the text around it (so its site can never end up beside other words); a long one wraps
+   inside its own box. */
+.nova-reply-linked { display: inline-block; max-width: 100%; }
+/* In a table, which scrolls sideways inside itself, a link is never narrowed so far that its site leaves its words. */
+.nova-reply-table :is(.nova-reply-linked, .nova-reply-link, .nova-reply-site, .nova-reply-site-part) { max-width: none; white-space: nowrap; }
+
+/* The site a link opens: inside the link, in a pill with a link glyph that no reply text can make
+   (a reply has no icons and no accent fill; its code is a bordered grey box). Whole unless it is
+   wider than the line, then broken only after a dot. Not underlined. */
+.nova-reply-site {
+  display: inline-block;
+  max-width: 100%;
+  margin-left: var(--nova-space-1);
+  padding: 0 var(--nova-space-1-5);
+  border-radius: var(--nova-radius-full);
+  background: var(--nova-color-accent-soft);
+  color: var(--nova-color-accent-text);
+  font-family: var(--nova-font-sans);
+  font-size: var(--nova-text-xs-size);
+  line-height: var(--nova-text-xs-line);
+  font-weight: var(--nova-weight-medium);
+  font-style: normal;
+  white-space: normal;
+  overflow-wrap: normal;
+  text-indent: 0;
+  vertical-align: 1px;
+}
+.nova-reply-site svg { width: 0.95em; height: 0.95em; margin-right: var(--nova-space-0-5); vertical-align: -0.15em; stroke-width: 2.25; }
+.nova-reply-site-part { white-space: nowrap; }
+.nova-reply-site-part[data-long] { white-space: normal; overflow-wrap: anywhere; }
 
 .nova-reply code { font-family: var(--nova-font-mono); font-size: 0.875em; }
 .nova-reply :not(pre) > code { padding: 1px var(--nova-space-1); border-radius: var(--nova-radius-sm); background: var(--nova-color-surface); border: 1px solid var(--nova-color-border); white-space: pre-wrap; }
