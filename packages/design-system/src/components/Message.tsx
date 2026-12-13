@@ -100,7 +100,7 @@ const MAX_SAID = 3000;
 /** What a screen reader is to say of a message: its words, with blocks, items and cells apart ("5, 10", never "510"); buttons left out. */
 function spoken(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return (node as Text).data;
-  if (!(node instanceof Element) || node.tagName === "BUTTON") return "";
+  if (!(node instanceof Element) || node.tagName === "BUTTON" || node.getAttribute("aria-hidden") === "true") return "";
   const parts = [...node.childNodes].map(spoken);
   const tag = node.tagName;
   if (tag === "TR") return `\n${parts.filter((p) => p.trim() !== "").join(", ")}\n`;

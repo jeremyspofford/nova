@@ -204,6 +204,11 @@ function closing(s: string, at: number): number {
 /** Characters that turn the text after them around ("Sign in (moc.elgoog.com)" shown as "...(moc.google.com)"): a reply never has them. */
 export const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
+/** Combining marks kept on one letter: enough for any script's accents; a longer run is one unbreakable, ever-wider glyph. */
+export const MARKS_MAX = 4;
+/** The combining marks past `MARKS_MAX` on one letter (or on nothing). */
+export const MARKS_OVER = new RegExp(`(?<=\\p{M}{${MARKS_MAX}})\\p{M}+`, "gu");
+
 const NAMED: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", hellip: "\u2026", mdash: "\u2014", ndash: "\u2013",
   lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d", laquo: "\u00ab", raquo: "\u00bb", bull: "\u2022", middot: "\u00b7",
@@ -216,6 +221,8 @@ export function entity(written: string): string {
   if (name[0] !== "#") return Object.hasOwn(NAMED, name) ? NAMED[name]! : written;
   const n = /^#x/i.test(name) ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
   if (n === 0x061c || n === 0x200e || n === 0x200f || (n >= 0x202a && n <= 0x202e) || (n >= 0x2066 && n <= 0x2069)) return "";
+  // A combining mark written as an entity could stack past MARKS_MAX unseen: dropped.
+  if (/^\p{M}$/u.test(String.fromCodePoint(n >= 0 && n <= 0x10ffff ? n : 0))) return "";
   return n >= 32 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : written;
 }
 

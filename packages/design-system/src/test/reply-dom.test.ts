@@ -176,7 +176,7 @@ describe("hostile text", () => {
     expect(await one("[paypaI.com](https://paypai.com/login)")).toBe("paypaI.com[paypai.com]");
     expect(await one("See https://paypaI.com/login")).toBe("See https://paypaI.com/login[paypai.com]");
     expect(await one("[lI1.com](https://li1.com/)")).toBe("lI1.com[li1.com]");
-    expect(await one("| a |\n|--|\n| [paypaI.com](https://paypai.com/login) |")).toBe("apaypaI.com[paypai.com]");
+    expect(await one("| a |\n|--|\n| [paypaI.com](https://paypai.com/login) |")).toBe("aa: paypaI.com[paypai.com]");
     // What is drawn is not read for a site at all: escapes, entities, emphasis, code, percent signs, "@".
     expect(await one("[evil.test\\@bank.com](https://evil.test/@bank.com)")).toBe("evil.test@bank.com[evil.test]");
     expect(await one("[bank\\.com](https://bank/.com)")).toBe("bank.com[bank]");
@@ -191,7 +191,7 @@ describe("hostile text", () => {
     expect(await one("> [evil.example](https://evil.example/) (bank.com)")).toBe("evil.example[evil.example] (bank.com)");
   });
 
-  it("a link's site: a screen reader hears it in the link's name; a line breaks in it only after a dot", async () => {
+  it("a link's site: a screen reader hears it in the link's name; a line breaks in it only after a dot; bold only when certain", async () => {
     const el = await show("[Sign in](https://google.com.evil.example:8443/login)");
     const a = el.querySelector("a")!;
     // The name read out is the link's text: its words, then its site (the glyph is not read).
@@ -199,27 +199,34 @@ describe("hostile text", () => {
     expect(a.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
     // Its registered name in bold, unbroken; what comes before it breaks only after a dot.
     const site = a.querySelector(".nova-reply-site")!;
-    expect([site.querySelector(".nova-reply-site-before")!.textContent, site.querySelector(".nova-reply-site-name")!.textContent]).toEqual(["google.com.", "evil.example:8443"]);
-    expect(site.querySelectorAll("wbr")).toHaveLength(1);
+    // Nothing bold (its registered name is not certain); it breaks only after a dot.
+    expect([site.querySelector(".nova-reply-site-before")!.textContent, site.querySelector(".nova-reply-site-name")]).toEqual(["google.com.evil.example:8443", null]);
+    expect(site.querySelectorAll("wbr")).toHaveLength(3);
+    const sure = (await show("[Sign in](https://www.bank.co.uk/)")).querySelector(".nova-reply-site")!;
+    expect([sure.querySelector(".nova-reply-site-before")!.textContent, sure.querySelector(".nova-reply-site-name")!.textContent]).toEqual(["www.", "bank.co.uk"]);
   });
 
   it("a site is read from its registered name: the part a reader is told to look at first", () => {
     for (const [host, before, name] of [
-      ["accounts.bank.com.secure-login-evil.com", "accounts.bank.com.", "secure-login-evil.com"],
+      // Certain: two labels, or three under a known shared suffix.
       ["bank.com", "", "bank.com"],
-      ["www.bank.co.uk", "www.", "bank.co.uk"],
       ["evil.co", "", "evil.co"],
-      // Only the known shared suffixes take three labels: "co.de" is somebody's own name.
-      ["paypal.co.de", "paypal.", "co.de"],
-      ["paypal.com.evil", "paypal.", "com.evil"],
+      ["bank.co.uk", "", "bank.co.uk"],
+      ["www.bank.co.uk", "www.", "bank.co.uk"],
       ["shop.bank.com.au", "shop.", "bank.com.au"],
-      ["a.b.evil.io:8443", "a.b.", "evil.io:8443"],
       ["bank.com.", "", "bank.com."],
-      ["x.bank.com.", "x.", "bank.com."],
       ["xn--bnk-6cd.com", "", "xn--bnk-6cd.com"],
       ["192.168.1.20:8080", "", "192.168.1.20:8080"],
       ["[::1]:8443", "", "[::1]:8443"],
       ["intranet", "", "intranet"],
+      // Not certain without the public-suffix list (the name may be three labels): nothing bold.
+      ["accounts.bank.com.secure-login-evil.com", "accounts.bank.com.secure-login-evil.com", ""],
+      ["paypal.com.es", "paypal.com.es", ""],
+      ["x.github.io", "x.github.io", ""],
+      ["paypal.co.de", "paypal.co.de", ""],
+      ["a.b.evil.io:8443", "a.b.evil.io:8443", ""],
+      ["x.bank.com.", "x.bank.com.", ""],
+      ["co.uk", "co.uk", ""],
     ] as const) expect(siteParts(host), host).toEqual({ before, name });
   });
 
@@ -228,7 +235,20 @@ describe("hostile text", () => {
     const [linked, plain] = [...el.querySelectorAll(".nova-reply-table")];
     expect([linked!.hasAttribute("data-links"), linked!.getAttribute("tabindex"), linked!.getAttribute("role")]).toEqual([true, null, null]);
     expect([plain!.hasAttribute("data-links"), plain!.getAttribute("tabindex"), plain!.getAttribute("role")]).toEqual([false, "0", "region"]);
-    expect(seen(linked!.querySelector("td")!)).toBe("Bank login page for your account here please[evil.com]");
+    // Stacked until it is known that every column has room (no layout here): each cell under its column's name, which
+    // is not read again (the cell is in its column for a screen reader: table roles kept whatever it is drawn as).
+    expect(linked!.hasAttribute("data-stacked")).toBe(true);
+    expect(seen(linked!.querySelector("td")!)).toBe("a: Bank login page for your account here please[evil.com]");
+    expect(linked!.querySelector(".nova-reply-cell-label")!.getAttribute("aria-hidden")).toBe("true");
+    expect([...linked!.querySelectorAll("table, thead, tbody, tr, th, td")].map((e) => e.getAttribute("role"))).toEqual(["table", "rowgroup", "row", "columnheader", "columnheader", "rowgroup", "row", "cell", "cell"]);
+  });
+
+  it("combining marks: at most four on one letter, or on none, however they are written", async () => {
+    const many = "\u0301".repeat(300);
+    const el = await show(`a${many} b &#x301;&#x301;&#x301;&#x301;&#x301;&#x301; ${many}`);
+    expect([...el.textContent!.matchAll(/\p{M}/gu)]).toHaveLength(8);
+    // Vietnamese: two marks on a letter, kept.
+    expect((await show("Vie\u0323\u0302t")).textContent).toBe("Vie\u0323\u0302t");
   });
 
   it("text that stopped part-way (unfinished) is drawn as while it was being written: no empty item, no link to half an address", async () => {

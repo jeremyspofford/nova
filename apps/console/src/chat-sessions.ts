@@ -71,8 +71,22 @@ const STORED = "nova-sends";
 const ASK_MS = 3000;
 /** How long a Send takes before Stop is offered for it. */
 const SLOW_MS = 1000;
-/** A reply's text is drawn at most this often. */
-const DRAW_MS = 80;
+/** A reply's text is drawn at most this often... */
+export const DRAW_MS = 80;
+/** ...and, however slow drawing it is (a long reply, a slow phone), at least this often. */
+export const DRAW_MAX_MS = 1000;
+/** A draw this long holds up a tap or a key noticeably (a "long task"). */
+const LONG_DRAW_MS = 50;
+
+/**
+ * The wait before a reply's text is drawn again, after a draw that took `took` ms. After a long draw, three
+ * times as long as it took, so that drawing takes at most a quarter of the time and a tap or a key waits on
+ * at most one draw at a time; it comes back down a little at a time once draws are quick.
+ */
+export function nextDrawGap(gap: number, took: number): number {
+  if (took >= LONG_DRAW_MS) return Math.min(DRAW_MAX_MS, Math.max(gap, 3 * took));
+  return Math.max(DRAW_MS, gap * 0.8);
+}
 
 function storedAttempts(): Map<string, Attempt> {
   try {
@@ -105,8 +119,9 @@ export class ChatSessions {
   readonly #streams = new Map<string, number>();
   readonly #sending = new Map<string, Sending>();
   /** Set while a reply's text waits to be drawn (or was, just now). */
-  #drawing: ReturnType<typeof setTimeout> | null = null;
+  #drawing: Promise<void> | null = null;
   #undrawn = false;
+  #drawGap = DRAW_MS;
   readonly #listeners = new Set<() => void>();
   #version = 0;
 
@@ -394,11 +409,18 @@ export class ChatSessions {
 
   #drawText(): void {
     this.#undrawn = false;
+    const start = performance.now();
     this.#changed();
-    this.#drawing = setTimeout(() => {
+    // React draws what changed in a microtask queued by #changed: this one comes after it, so it sees how long that took.
+    const wait = new Promise<void>((r) => queueMicrotask(r)).then(() => {
+      this.#drawGap = nextDrawGap(this.#drawGap, performance.now() - start);
+      return new Promise<void>((r) => setTimeout(r, this.#drawGap));
+    });
+    this.#drawing = wait;
+    void wait.then(() => {
       this.#drawing = null;
       if (this.#undrawn) this.#drawText();
-    }, DRAW_MS);
+    });
   }
 
   #stream(id: string, by: 1 | -1): void {

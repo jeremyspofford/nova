@@ -75,7 +75,7 @@
 //    failed, or may have, is said in the header without scrolling, and leads
 //    to why. Simulated with page.route.
 // 12. Formatted replies (the list simulated with page.route), at 320x640,
-//    390x844, 667x375 and 1440x900, light and dark: a hostile reply (HTML,
+//    390x844, 667x375, 1280x800 and 1440x900, light and dark: a hostile reply (HTML,
 //    script links, images) and one with wide code and a wide table. Nothing is
 //    asked of any other address, no element of its own making appears, the
 //    page never scrolls sideways (the code and the table do, inside
@@ -84,7 +84,12 @@
 //    image, a list wrapping, a table), look-alike letters (paypaI, lI1) and a
 //    fake "(site)" typed after a link, in and out of a quote: on screen, each
 //    link's own site chip is drawn inside the link, and nothing else in a
-//    reply has the chip's fill or any drawing.
+//    reply has the chip's fill or any drawing. Tables with links, made for 2
+//    to 24 columns (links first, middle and last; long words and short), also
+//    at 1280x800: whenever any of a link's words are in view across (inside
+//    everything that clips it, tables and code scrolled to every position),
+//    its whole chip is; no cell of a table with links is under 6rem wide; no
+//    control's tap area is over a link; combining marks never widen the page.
 // 13. Stop (the hub's stream simulated in the page): a double click on Send
 //    sends once and stops nothing; Stop is whole, at least 44px on phones, and
 //    Send does not move when it comes or goes; with 1500 messages and a long
@@ -826,12 +831,32 @@ async (page, opts = {}) => {
     "[paypaI.com](https://paypai.gate.test/login) https://paypaI.gate.test/login [lI1.com](https://li1.gate.test/) [Sign in](https://google.com.evil.gate.test/login)",
     "[evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
     "> [evil.example](https://evil.gate.test/) (bank.gate.test) `bank.gate.test`",
+    // Combining marks with no letter, and many on one: drawn as a few.
+    `${"\u0301".repeat(300)} and a${"\u0301".repeat(300)} and [Bank](https://bank.gate.test)${"\u0489".repeat(300)}`,
+    "\u0301\u0489\u20dd\u0338".repeat(80),
   ].join("\n\n");
-  for (const [w, h] of run(12) ? [[320, 640], [390, 844], [667, 375], [1440, 900]] : []) {
+  // Tables with links, made rather than picked: 2 to 24 columns, links in the first, a middle and the last
+  // column, with long words and short.
+  const TABLES = [];
+  for (let n = 2; n <= 24; n++) {
+    for (const long of [true, false]) {
+      const mid = Math.floor(n / 2);
+      const cell = (i) =>
+        i === 0 || i === mid || i === n - 1
+          ? long
+            ? `[Bank login page for your account here please](https://accounts.secure-login-${n}-${i}.gate.test/login)`
+            : `[Go](https://g${i}.gate.test)`
+          : long
+            ? "A note that is plain text and long enough to want room of its own."
+            : "x";
+      TABLES.push(`|${Array.from({ length: n }, (_, i) => ` ${long ? `Column heading ${i + 1}` : `C${i + 1}`} |`).join("")}\n|${"--|".repeat(n)}\n|${Array.from({ length: n }, (_, i) => ` ${cell(i)} |`).join("")}`);
+    }
+  }
+  for (const [w, h] of run(12) ? [[320, 640], [390, 844], [667, 375], [1280, 800], [1440, 900]] : []) {
     for (const theme of ["light", "dark"]) {
       await page.setViewportSize({ width: w, height: h });
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-      const list = [message(1, "owner", "**Show** me"), message(2, "agent", HOSTILE, { inReplyTo: "msg-gate-1" }), message(3, "owner", "And the plan?"), message(4, "agent", WIDE, { inReplyTo: "msg-gate-3" }), message(5, "owner", "And in Hebrew?"), message(6, "agent", BIDI, { inReplyTo: "msg-gate-5" })];
+      const list = [message(1, "owner", "**Show** me"), message(2, "agent", HOSTILE, { inReplyTo: "msg-gate-1" }), message(3, "owner", "And the plan?"), message(4, "agent", WIDE, { inReplyTo: "msg-gate-3" }), message(5, "owner", "And in Hebrew?"), message(6, "agent", BIDI, { inReplyTo: "msg-gate-5" }), message(7, "owner", "And as tables?"), message(8, "agent", TABLES.join("\n\n"), { inReplyTo: "msg-gate-7" })];
       await page.route("**/api/sessions/*/messages", (r) => (r.request().method() === "GET" ? r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ messages: list }) }) : r.continue()));
       const asked = [];
       const watch = (r) => new URL(r.url()).origin !== new URL(base).origin && !r.url().startsWith("data:") && asked.push(r.url());
@@ -893,38 +918,70 @@ async (page, opts = {}) => {
             return [...l.querySelectorAll(".nova-reply *")].filter((e) => !e.closest(".nova-reply-site") && (getComputedStyle(e).backgroundColor === fill || e.tagName.toLowerCase() === "svg")).map((e) => `${e.tagName.toLowerCase()} "${e.textContent.slice(0, 30)}"`);
           })(),
           links: l.querySelectorAll(".nova-reply a").length,
-          // In every reply's own scroller (tables, code), at every sideways position: when any of a link's words
-          // are in view, its whole site chip is too.
+          // In a table with links, no cell is too narrow to read (no column of letters one under another).
+          narrow: [...l.querySelectorAll(".nova-reply-table[data-links] :is(th, td)")]
+            // On screen: not the column names a stacked table keeps for screen readers only (a 1px clipped box).
+            .filter((c) => c.getClientRects().length > 0 && !c.closest("thead[style], [data-stacked] thead"))
+            .map((c) => {
+              const s = getComputedStyle(c);
+              return { c, inner: c.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) };
+            })
+            .filter((x) => x.inner < 6 * parseFloat(getComputedStyle(document.documentElement).fontSize))
+            .map((x) => `"${x.c.textContent.slice(0, 20)}" ${Math.round(x.inner)}px in ${x.c.closest("tr").children.length} columns`),
+          // No control's tap area (its own box) is over any part of a link.
+          tapped: (() => {
+            const links = [...l.querySelectorAll(".nova-reply a")].flatMap((a) => [...a.getClientRects()].map((r) => ({ a, r })));
+            return [...l.querySelectorAll("button, [role=button]")].flatMap((b) => {
+              const t = b.getBoundingClientRect();
+              if (t.width === 0) return [];
+              const hit = links.find(({ r }) => r.left < t.right - 0.5 && r.right > t.left + 0.5 && r.top < t.bottom - 0.5 && r.bottom > t.top + 0.5);
+              return hit ? [`${b.getAttribute("aria-label") ?? b.textContent} ${Math.round(t.top)}-${Math.round(t.bottom)} over ${new URL(hit.a.href).host} ${Math.round(hit.r.top)}-${Math.round(hit.r.bottom)}`] : [];
+            });
+          })(),
+          // Every link, inside everything that clips it (any overflow but visible, and the window), and in every
+          // reply scroller (tables, code) at every sideways position: when any of its words are in view
+          // across, its whole site chip is too.
           cut: (() => {
             const out = [];
             let looked = 0;
+            const look = (as) => {
+              for (const a of as) {
+                let left = 0;
+                let right = innerWidth;
+                for (let e = a.parentElement; e && e !== document.documentElement; e = e.parentElement) {
+                  const st = getComputedStyle(e);
+                  if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+                  const b = e.getBoundingClientRect();
+                  left = Math.max(left, b.left + e.clientLeft);
+                  right = Math.min(right, b.left + e.clientLeft + e.clientWidth);
+                }
+                const words = [...a.querySelector(":scope > bdi").getClientRects()].some((r) => r.width > 0 && r.right > left + 0.5 && r.left < right - 0.5);
+                const chip = a.querySelector(".nova-reply-site").getBoundingClientRect();
+                looked++;
+                if (words && (chip.left < left - 0.5 || chip.right > right + 0.5)) out.push(`${new URL(a.href).host} at ${looked}: chip ${Math.round(chip.left)}-${Math.round(chip.right)} outside ${Math.round(left)}-${Math.round(right)}`);
+              }
+            };
+            look([...l.querySelectorAll(".nova-reply a")]);
             for (const box of l.querySelectorAll(".nova-reply-table, .nova-reply-code pre")) {
               const as = [...box.querySelectorAll("a")];
-              if (as.length === 0) continue;
-              const was = box.scrollLeft;
               const max = box.scrollWidth - box.clientWidth;
+              if (as.length === 0 || max <= 0) continue;
+              const was = box.scrollLeft;
               for (let x = 0; ; x = Math.min(max, x + 4)) {
                 box.scrollLeft = x;
-                const b = box.getBoundingClientRect();
-                const view = { left: b.left + box.clientLeft, right: b.left + box.clientLeft + box.clientWidth };
-                for (const a of as) {
-                  const words = [...a.querySelector(":scope > bdi").getClientRects()].some((r) => r.width > 0 && r.right > view.left + 0.5 && r.left < view.right - 0.5);
-                  const chip = a.querySelector(".nova-reply-site").getBoundingClientRect();
-                  looked++;
-                  if (words && (chip.left < view.left - 0.5 || chip.right > view.right + 0.5)) out.push(`${new URL(a.href).host} at ${x}px: chip ${Math.round(chip.left)}-${Math.round(chip.right)} outside ${Math.round(view.left)}-${Math.round(view.right)}`);
-                }
+                look(as);
                 if (x >= max) break;
               }
               box.scrollLeft = was;
             }
-            return { looked, out: [...new Set(out.map((o) => o.replace(/ at \d+px.*/, "")))].map((host) => out.find((o) => o.startsWith(host))) };
+            return { looked, out: [...new Set(out.map((o) => o.replace(/ at \d+.*/, "")))].map((host) => out.find((o) => o.startsWith(`${host} `))) };
           })(),
         };
       });
       page.off("request", watch);
       await page.unrouteAll({ behavior: "ignoreErrors" });
-      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.cut.out.length === 0 && r.cut.looked > 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
-      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it, ${r.cut.looked} looks at links in scrolled tables${r.cut.out.length ? `; CHIP OUT OF VIEW: ${r.cut.out.join(", ")}` : ""}${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
+      const ok = r.sideways <= 0 && r.scrollers.length === 0 && !r.past && r.wide >= (w < 1000 ? 2 : 1) && r.odd === 0 && r.strong === 1 && r.title === "Nova" && asked.length === 0 && c.ratio >= 4.5 && r.misplaced.length === 0 && r.cut.out.length === 0 && r.cut.looked > 0 && r.narrow.length === 0 && r.tapped.length === 0 && r.beside.length === 0 && r.lookalikes.length === 0 && r.links >= 30;
+      result.replies.push(`${ok ? "ok  " : "FAIL"} ${theme} ${w}x${h}: sideways ${r.sideways}px, ${r.wide} scrolling inside themselves, ${r.odd} odd elements, asked elsewhere [${asked.join(", ")}], title "${r.title}", lowest contrast ${c.ratio.toFixed(2)}:1 ("${c.text}"), ${r.scrollers.length ? `SCROLLING SIDEWAYS: ${r.scrollers.join(", ")}; ` : ""}${r.links} links each with its own site chip inside it, ${r.cut.looked} looks at links (tables scrolled)${r.cut.out.length ? `; CHIP OUT OF VIEW: ${r.cut.out.slice(0, 6).join(", ")}${r.cut.out.length > 6 ? ` and ${r.cut.out.length - 6} more` : ""}` : ""}${r.narrow.length ? `; CELLS TOO NARROW: ${r.narrow.length}, e.g. ${r.narrow.slice(0, 3).join(", ")}` : ""}${r.tapped.length ? `; TAP AREA OVER A LINK: ${r.tapped.join(", ")}` : ""}${r.misplaced.length ? `; MISPLACED: ${r.misplaced.join(", ")}` : ""}${r.beside.length ? `; BESIDE THE WRONG LINK: ${r.beside.join(", ")}` : ""}${r.lookalikes.length ? `; LOOKS LIKE A CHIP: ${r.lookalikes.join(", ")}` : ""}`);
     }
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });

@@ -1,7 +1,24 @@
-import { cloneElement, isValidElement, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { BIDI_CONTROLS, children, destination, entity, findUrls, parse, settleEnd } from "../reply/parse.ts";
+import {
+  BIDI_CONTROLS,
+  MARKS_OVER,
+  children,
+  destination,
+  entity,
+  findUrls,
+  parse,
+  settleEnd,
+} from "../reply/parse.ts";
 import type { Node } from "../reply/parse.ts";
 
 export interface ReplyTextProps {
@@ -30,10 +47,18 @@ export interface ReplyTextProps {
  * change any more), what is not known yet waits (reply/parse.ts, settleEnd),
  * and text is added to what is there, so a selection in it stays.
  */
-export const ReplyText = memo(function ReplyText({ text, streaming = false, unfinished = false }: ReplyTextProps) {
+export const ReplyText = memo(function ReplyText({
+  text,
+  streaming = false,
+  unfinished = false,
+}: ReplyTextProps) {
   const blocks = useRef<Blocks>(null);
   blocks.current ??= new Blocks();
-  return <div className="nova-reply">{blocks.current.read(text, streaming, unfinished)}</div>;
+  return (
+    <div className="nova-reply">
+      {blocks.current.read(text, streaming, unfinished)}
+    </div>
+  );
 });
 
 /** Quotes and lists inside each other, at most; deeper ones are plain text. */
@@ -54,7 +79,7 @@ class Blocks {
   #next = 0;
 
   read(written: string, streaming: boolean, unfinished = false): ReactNode[] {
-    const text = written.replace(BIDI_CONTROLS, "");
+    const text = written.replace(BIDI_CONTROLS, "").replace(MARKS_OVER, "");
     if (!text.startsWith(this.#text)) {
       this.#settled = [];
       this.#from = 0;
@@ -72,7 +97,11 @@ class Blocks {
     const rest = text.slice(this.#from);
     const shown = streaming || unfinished ? settleEnd(rest) : rest;
     const tree = parse(shown);
-    if (!tree) return [...this.#settled, <Plain key={this.#settled.length} text={shown} />];
+    if (!tree)
+      return [
+        ...this.#settled,
+        <Plain key={this.#settled.length} text={shown} />,
+      ];
     const top = children(tree.topNode);
     const out = [...this.#settled];
     const draw = new Draw(shown, this.#grows);
@@ -102,8 +131,10 @@ function Grow({ text, block = false }: { text: string; block?: boolean }) {
     const node = el.firstChild as Text | null;
     if (!node || el.childNodes.length > 1) el.textContent = text;
     else if (node.data !== text) {
-      if (text.startsWith(node.data)) node.appendData(text.slice(node.data.length));
-      else if (node.data.startsWith(text)) node.deleteData(text.length, node.data.length - text.length);
+      if (text.startsWith(node.data))
+        node.appendData(text.slice(node.data.length));
+      else if (node.data.startsWith(text))
+        node.deleteData(text.length, node.data.length - text.length);
       else node.data = text;
     }
   }, [text]);
@@ -114,7 +145,13 @@ function Grow({ text, block = false }: { text: string; block?: boolean }) {
   );
 }
 
-const MARKS = new Set(["EmphasisMark", "HeaderMark", "QuoteMark", "ListMark", "CodeMark"]);
+const MARKS = new Set([
+  "EmphasisMark",
+  "HeaderMark",
+  "QuoteMark",
+  "ListMark",
+  "CodeMark",
+]);
 
 /** Draws one piece of text's parsed nodes. */
 class Draw {
@@ -133,7 +170,10 @@ class Draw {
 
   block(n: Node, key: number, depth: number): ReactNode {
     if (depth > MAX_DEPTH) return <p key={key}>{this.#of(n)}</p>;
-    const inner = () => children(n).filter((c) => !MARKS.has(c.name)).map((c, i) => this.block(c, i, depth + 1));
+    const inner = () =>
+      children(n)
+        .filter((c) => !MARKS.has(c.name))
+        .map((c, i) => this.block(c, i, depth + 1));
     switch (n.name) {
       case "Paragraph":
         return <p key={key}>{this.inline(n)}</p>;
@@ -156,8 +196,18 @@ class Draw {
       case "FencedCode":
       case "CodeBlock": {
         const info = n.getChild("CodeInfo");
-        const code = n.getChildren("CodeText").map((c) => this.#of(c)).join("");
-        return <Code key={key} lang={info ? this.#of(info) : ""} code={code.endsWith("\n") ? code.slice(0, -1) : code} grows={this.#grows} />;
+        const code = n
+          .getChildren("CodeText")
+          .map((c) => this.#of(c))
+          .join("");
+        return (
+          <Code
+            key={key}
+            lang={info ? this.#of(info) : ""}
+            code={code.endsWith("\n") ? code.slice(0, -1) : code}
+            grows={this.#grows}
+          />
+        );
       }
       case "Table":
         return this.#table(n, key);
@@ -196,40 +246,99 @@ class Draw {
       .split("|")
       .map((c) => c.trim())
       .filter((c) => c !== "")
-      .map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "end") : undefined));
+      .map((c) =>
+        c.endsWith(":") ? (c.startsWith(":") ? "center" : "end") : undefined,
+      );
     const links = this.#links;
-    const top = head ? cells(head).map((c, i) => <th key={i} scope="col" data-align={align[i]}>{c ? this.inline(c) : null}</th>) : null;
-    const rows = n.getChildren("TableRow").map((r, j) => (
-      <tr key={j}>
-        {cells(r).map((c, i) => (
-          <td key={i} data-align={align[i]}>{c ? this.inline(c) : null}</td>
-        ))}
-      </tr>
+    const heads = head ? cells(head) : [];
+    const top = heads.map((c, i) => (
+      <th key={i} scope="col" data-align={align[i]}>
+        {c ? this.inline(c) : null}
+      </th>
     ));
-    // A table with a link fits the width (its cells wrap) and never scrolls: scrolled, it could show a link's words with its site out of view.
-    return this.#links > links ? (
-      <div key={key} className="nova-reply-table" data-links="">
-        <table>
-          <thead>
-            <tr>{top}</tr>
-          </thead>
-          <tbody>{rows}</tbody>
-        </table>
-      </div>
-    ) : (
-      <div key={key} className="nova-reply-table" role="region" aria-label="Table" tabIndex={0}>
-        <table>
-          <thead>
-            <tr>{top}</tr>
-          </thead>
-          <tbody>{rows}</tbody>
-        </table>
-      </div>
+    const body = n
+      .getChildren("TableRow")
+      .map((r) => cells(r).map((c) => (c ? this.inline(c) : null)));
+    if (this.#links === links) {
+      return (
+        <div
+          key={key}
+          className="nova-reply-table"
+          role="region"
+          aria-label="Table"
+          tabIndex={0}
+        >
+          <table>
+            <thead>
+              <tr>{top}</tr>
+            </thead>
+            <tbody>
+              {body.map((row, j) => (
+                <tr key={j}>
+                  {row.map((d, i) => (
+                    <td key={i} data-align={align[i]}>
+                      {d}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    // A table with a link never scrolls (scrolled, it could show a link's words with its site out of view). Its rows
+    // are drawn stacked, each cell under its column's name, unless every column has room (LinkTable).
+    const label = heads.map((c) =>
+      c ? this.inline(c, c.from, c.to, false) : null,
+    );
+    const cols = Math.max(heads.length, ...body.map((row) => row.length));
+    return (
+      <LinkTable key={key} cols={cols}>
+        <thead role="rowgroup">
+          <tr role="row">
+            {top.map((th) => cloneElement(th, { role: "columnheader" }))}
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          {body.map((row, j) => {
+            return (
+              <tr key={j} role="row">
+                {row.map((d, i) => (
+                  <td
+                    key={i}
+                    role="cell"
+                    data-align={align[i]}
+                    data-empty={d === null || d.length === 0 ? "" : undefined}
+                  >
+                    {label[i]?.length ? (
+                      <span
+                        className="nova-reply-cell-label"
+                        aria-hidden="true"
+                      >
+                        {label[i]}
+                        {": "}
+                      </span>
+                    ) : null}
+                    {d}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
+        </tbody>
+      </LinkTable>
     );
   }
 
   /** The formatted text of a node, or of the part `from`-`to` of it. */
-  inline(n: Node, from = n.from, to = n.to, links = true, depth = 0): ReactNode[] {
+  inline(
+    n: Node,
+    from = n.from,
+    to = n.to,
+    links = true,
+    depth = 0,
+  ): ReactNode[] {
     const out: ReactNode[] = [];
     // Neighbouring pieces of text are one, so that it can grow.
     let said = "";
@@ -239,7 +348,9 @@ class Draw {
       if (!afterLink) return text;
       afterLink = false;
       const rest = text.replace(/^\p{M}+/u, "");
-      const punct = /^[.,;:!?)\]}"'\u2019\u201d\u00bb\u2026]{1,8}/.exec(rest)?.[0];
+      const punct = /^[.,;:!?)\]}"'\u2019\u201d\u00bb\u2026]{1,8}/.exec(
+        rest,
+      )?.[0];
       const last = out.at(-1);
       if (!punct || !isValidElement<{ after?: string }>(last)) return rest;
       out[out.length - 1] = cloneElement(last, { after: punct });
@@ -250,11 +361,18 @@ class Draw {
       for (const piece of links ? linked(said) : [said]) {
         if (typeof piece === "string") {
           const text = follow(piece);
-          if (text !== "") out.push(this.#grows ? <Grow key={out.length} text={text} /> : text);
+          if (text !== "")
+            out.push(
+              this.#grows ? <Grow key={out.length} text={text} /> : text,
+            );
         } else {
           afterLink = false;
           this.#links++;
-          out.push(<Link key={out.length} to={piece.url}>{piece.url}</Link>);
+          out.push(
+            <Link key={out.length} to={piece.url}>
+              {piece.url}
+            </Link>,
+          );
           afterLink = true;
         }
       }
@@ -263,7 +381,8 @@ class Draw {
     let pos = from;
     const until = (end: number) => {
       // A line's indent and quote marks are not part of what it says.
-      if (end > pos) said += this.#src.slice(pos, end).replace(/\n[ \t]+/g, "\n");
+      if (end > pos)
+        said += this.#src.slice(pos, end).replace(/\n[ \t]+/g, "\n");
     };
     for (const c of children(n)) {
       if (c.from < from || c.to > to) continue;
@@ -279,22 +398,42 @@ class Draw {
       if (c.name === "QuoteMark") {
         while (pos < to && this.#src[pos] === " ") pos++;
       } else if (c.name === "HeaderMark") {
-        if (c.from === from) while (pos < to && (this.#src[pos] === " " || this.#src[pos] === "\t")) pos++;
+        if (c.from === from)
+          while (
+            pos < to &&
+            (this.#src[pos] === " " || this.#src[pos] === "\t")
+          )
+            pos++;
         else said = said.trimEnd();
       } else if (MARKS.has(c.name)) continue;
       else if (c.name === "Escape") said += this.#src[c.from + 1] ?? "";
       else if (c.name === "Entity") said += entity(this.#of(c));
       else if (c.name === "HardBreak") {
         said += "\n";
-        while (pos < to && (this.#src[pos] === " " || this.#src[pos] === "\t")) pos++;
-      } else if (depth < 20 && c.name === "Emphasis") add(<em key={key}>{this.inline(c, c.from, c.to, links, depth + 1)}</em>);
-      else if (depth < 20 && c.name === "StrongEmphasis") add(<strong key={key}>{this.inline(c, c.from, c.to, links, depth + 1)}</strong>);
+        while (pos < to && (this.#src[pos] === " " || this.#src[pos] === "\t"))
+          pos++;
+      } else if (depth < 20 && c.name === "Emphasis")
+        add(
+          <em key={key}>{this.inline(c, c.from, c.to, links, depth + 1)}</em>,
+        );
+      else if (depth < 20 && c.name === "StrongEmphasis")
+        add(
+          <strong key={key}>
+            {this.inline(c, c.from, c.to, links, depth + 1)}
+          </strong>,
+        );
       else if (c.name === "InlineCode") {
-        let code = this.#src.slice(c.firstChild!.to, c.lastChild!.from).replace(/\n[ \t]*/g, " ");
-        if (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") code = code.slice(1, -1);
+        let code = this.#src
+          .slice(c.firstChild!.to, c.lastChild!.from)
+          .replace(/\n[ \t]*/g, " ");
+        if (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "")
+          code = code.slice(1, -1);
         if (n.name === "TableCell") code = code.replaceAll("\\|", "|");
         add(<code key={key}>{this.#grows ? <Grow text={code} /> : code}</code>);
-      } else if ((c.name === "Link" || c.name === "Image") && c.getChild("URL")) {
+      } else if (
+        (c.name === "Link" || c.name === "Image") &&
+        c.getChild("URL")
+      ) {
         const marks = c.getChildren("LinkMark");
         let [a, b] = [marks[0]!.to, marks[1]!.from];
         // Spaces around a link's words are not part of it.
@@ -304,21 +443,40 @@ class Draw {
         if (url.startsWith("<")) url = url.slice(1, -1);
         url = url.replace(/\\([!-/:-@[-`{-~])/g, "$1").replaceAll("&amp;", "&");
         const words = this.#src.slice(a, b);
-        const label = words.trim() === "" ? [c.name === "Image" ? "Image" : url] : c.name === "Image" ? [`Image: ${words}`] : this.inline(c, a, b, false, depth + 1);
+        const label =
+          words.trim() === ""
+            ? [c.name === "Image" ? "Image" : url]
+            : c.name === "Image"
+              ? [`Image: ${words}`]
+              : this.inline(c, a, b, false, depth + 1);
         const where = links ? destination(url) : null;
         if (!where) {
           // Not a web address: what it says, and where it would have gone, as text.
-          add(<Refused key={key} url={url}>{label}</Refused>, true);
+          add(
+            <Refused key={key} url={url}>
+              {label}
+            </Refused>,
+            true,
+          );
         } else {
           this.#links++;
-          add(<Link key={key} to={url}>{label}</Link>, true);
+          add(
+            <Link key={key} to={url}>
+              {label}
+            </Link>,
+            true,
+          );
         }
       } else if (c.name === "Link" || c.name === "Image") {
         // Brackets that are no link.
         if (depth < 20 && c.name === "Link" && c.firstChild && c.lastChild) {
           const marks = c.getChildren("LinkMark");
           said += "[";
-          add(<span key={key}>{this.inline(c, marks[0]!.to, marks[1]!.from, links, depth + 1)}</span>);
+          add(
+            <span key={key}>
+              {this.inline(c, marks[0]!.to, marks[1]!.from, links, depth + 1)}
+            </span>,
+          );
           said += this.#src.slice(marks[1]!.from, c.to);
         } else said += this.#of(c);
       } else said += this.#of(c);
@@ -350,12 +508,27 @@ function linked(text: string): (string | { url: string })[] {
  * site and the punctuation right after it are one left-to-right box, so no text around it can move
  * the site next to another link; a screen reader hears the site as part of the link's name.
  */
-function Link({ to, after, children }: { to: string; after?: string; children: ReactNode }) {
+function Link({
+  to,
+  after,
+  children,
+}: {
+  to: string;
+  after?: string;
+  children: ReactNode;
+}) {
   const where = destination(to);
   if (!where) return children;
   return (
     <bdi dir="ltr" className="nova-reply-linked">
-      <a className="nova-reply-link" href={where.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={where.href}>
+      <a
+        className="nova-reply-link"
+        href={where.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        referrerPolicy="no-referrer"
+        title={where.href}
+      >
         <bdi>{children}</bdi>
         <span className="nova-unseen">, </span>
         <Site host={where.host} />
@@ -366,7 +539,15 @@ function Link({ to, after, children }: { to: string; after?: string; children: R
 }
 
 /** A link that is no web address: what it says, and where it would have gone, as text. */
-function Refused({ url, after, children }: { url: string; after?: string; children: ReactNode }) {
+function Refused({
+  url,
+  after,
+  children,
+}: {
+  url: string;
+  after?: string;
+  children: ReactNode;
+}) {
   return (
     <bdi dir="ltr" className="nova-reply-linked">
       <bdi>{children}</bdi>
@@ -377,24 +558,72 @@ function Refused({ url, after, children }: { url: string; after?: string; childr
   );
 }
 
+/** Room a table column needs for a link: a site chip and a few words beside it, in rem. */
+const COLUMN_REM = 9;
+
+/**
+ * A table with a link in it. It never scrolls sideways: its columns share the width, when each has `COLUMN_REM`;
+ * otherwise each row is drawn as lines of "column: value" (`data-stacked`), so no column is ever too narrow for a site.
+ */
+function LinkTable({ cols, children }: { cols: number; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [stacked, setStacked] = useState(true);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const fit = () => {
+      const rem =
+        parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setStacked(el.clientWidth < cols * COLUMN_REM * rem);
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [cols]);
+  return (
+    <div
+      ref={box}
+      className="nova-reply-table"
+      data-links=""
+      data-cols={cols}
+      data-stacked={stacked ? "" : undefined}
+    >
+      <table role="table">{children}</table>
+    </div>
+  );
+}
+
 /** Known suffixes under which anyone registers ("bank.co.uk"): the registered name is then three labels. Anything else: two. */
 const SHARED = new Set(
-  "co.uk org.uk me.uk ltd.uk plc.uk ac.uk gov.uk net.uk sch.uk com.au net.au org.au edu.au gov.au co.nz org.nz net.nz govt.nz ac.nz co.jp ne.jp or.jp ac.jp go.jp co.kr or.kr ac.kr go.kr co.in net.in org.in gov.in ac.in co.za org.za gov.za ac.za co.il org.il ac.il gov.il com.br net.br org.br gov.br com.mx org.mx gob.mx com.ar gob.ar com.cn net.cn org.cn gov.cn edu.cn com.hk org.hk gov.hk edu.hk com.tw org.tw gov.tw edu.tw com.sg org.sg gov.sg edu.sg com.my gov.my com.tr gov.tr org.tr edu.tr com.ua gov.ua co.id go.id ac.id com.ph gov.ph com.vn gov.vn co.th go.th ac.th com.pk gov.pk com.ng gov.ng co.ke com.eg gov.eg com.sa gov.sa".split(" "),
+  "co.uk org.uk me.uk ltd.uk plc.uk ac.uk gov.uk net.uk sch.uk com.au net.au org.au edu.au gov.au co.nz org.nz net.nz govt.nz ac.nz co.jp ne.jp or.jp ac.jp go.jp co.kr or.kr ac.kr go.kr co.in net.in org.in gov.in ac.in co.za org.za gov.za ac.za co.il org.il ac.il gov.il com.br net.br org.br gov.br com.mx org.mx gob.mx com.ar gob.ar com.cn net.cn org.cn gov.cn edu.cn com.hk org.hk gov.hk edu.hk com.tw org.tw gov.tw edu.tw com.sg org.sg gov.sg edu.sg com.my gov.my com.tr gov.tr org.tr edu.tr com.ua gov.ua co.id go.id ac.id com.ph gov.ph com.vn gov.vn co.th go.th ac.th com.pk gov.pk com.ng gov.ng co.ke com.eg gov.eg com.sa gov.sa".split(
+    " ",
+  ),
 );
 
 /**
- * A site split where a reader should look first: the registered name ("evil.com", "bank.co.uk", with its
- * port) and what comes before it. Not the whole public-suffix list: a short list of shared suffixes, and otherwise the last two labels (fewer, never more).
+ * A site split where a reader should look first: its registered name ("evil.com", "bank.co.uk", with its
+ * port), drawn in bold, and what comes before it. Only when that is certain: a name of two labels, or three
+ * under a known shared suffix. Without the whole public-suffix list nothing else is ("x.github.io",
+ * "paypal.com.es": the name may be three labels), so then nothing is bold (`name` is "").
  */
 export function siteParts(host: string): { before: string; name: string } {
   const port = /(:\d+)$/.exec(host)?.[1] ?? "";
   const bare = host.slice(0, host.length - port.length);
-  if (bare.startsWith("[") || /^[\d.]+$/.test(bare)) return { before: "", name: host };
+  if (bare.startsWith("[") || /^[\d.]+$/.test(bare))
+    return { before: "", name: host };
   const dot = bare.endsWith(".") ? "." : "";
   const labels = (dot ? bare.slice(0, -1) : bare).split(".");
-  const n = labels.length >= 3 && SHARED.has(labels.slice(-2).join(".").toLowerCase()) ? 3 : 2;
-  if (labels.length <= n) return { before: "", name: host };
-  return { before: `${labels.slice(0, -n).join(".")}.`, name: `${labels.slice(-n).join(".")}${dot}${port}` };
+  const shared =
+    labels.length >= 2 && SHARED.has(labels.slice(-2).join(".").toLowerCase());
+  if (labels.length <= 2 && !shared) return { before: "", name: host };
+  if (labels.length === 3 && shared) return { before: "", name: host };
+  if (labels.length > 3 && shared)
+    return {
+      before: `${labels.slice(0, -3).join(".")}.`,
+      name: `${labels.slice(-3).join(".")}${dot}${port}`,
+    };
+  return { before: host, name: "" };
 }
 
 /**
@@ -407,8 +636,16 @@ function Site({ host }: { host: string }) {
   return (
     <span className="nova-reply-site" dir="ltr">
       <Link2 aria-hidden="true" focusable="false" />
-      {before ? <span className="nova-reply-site-before">{before.split(/(?<=\.)/).flatMap((part, i) => (i > 0 ? [<wbr key={`w${i}`} />, part] : [part]))}</span> : null}
-      <span className="nova-reply-site-name">{name}</span>
+      {before ? (
+        <span className="nova-reply-site-before">
+          {before
+            .split(/(?<=\.)/)
+            .flatMap((part, i) =>
+              i > 0 ? [<wbr key={`w${i}`} />, part] : [part],
+            )}
+        </span>
+      ) : null}
+      {name ? <span className="nova-reply-site-name">{name}</span> : null}
     </span>
   );
 }
@@ -416,11 +653,23 @@ function Site({ host }: { host: string }) {
 /** Lines of code kept together: as more arrive, only the last of these is drawn again. */
 const LINES = 40;
 
-function Code({ lang, code, grows }: { lang: string; code: string; grows: boolean }) {
+function Code({
+  lang,
+  code,
+  grows,
+}: {
+  lang: string;
+  code: string;
+  grows: boolean;
+}) {
   const name = /^[\w+#.-]{1,24}/.exec(lang)?.[0] ?? "";
   const lines = code.split("\n");
   const parts: string[] = [];
-  for (let i = 0; i < lines.length; i += LINES) parts.push(lines.slice(i, i + LINES).join("\n") + (i + LINES < lines.length ? "\n" : ""));
+  for (let i = 0; i < lines.length; i += LINES)
+    parts.push(
+      lines.slice(i, i + LINES).join("\n") +
+        (i + LINES < lines.length ? "\n" : ""),
+    );
   return (
     <figure className="nova-reply-code">
       <figcaption>
@@ -428,7 +677,17 @@ function Code({ lang, code, grows }: { lang: string; code: string; grows: boolea
         <Copy text={code} />
       </figcaption>
       <pre tabIndex={0} aria-label={name ? `Code, ${name}` : "Code"}>
-        <code>{parts.map((p, i) => (grows ? <Grow key={i} text={p} block /> : <span key={i} className="nova-code-lines">{p}</span>))}</code>
+        <code>
+          {parts.map((p, i) =>
+            grows ? (
+              <Grow key={i} text={p} block />
+            ) : (
+              <span key={i} className="nova-code-lines">
+                {p}
+              </span>
+            ),
+          )}
+        </code>
       </pre>
     </figure>
   );
