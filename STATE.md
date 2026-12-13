@@ -82,6 +82,58 @@ the installed app signs every request with a key it can't give out, until remove
   Chromium only; WebKit last ran for `pwa.ts` on #39.
 - Next: owner picks desk variant A or B; review.
 
+## Milestone: formatted replies, and Stop (PR #40, in review)
+
+Branch `phase1/console-replies`, worktree `.worktrees/p1-12-replies`.
+
+- Nova's replies as formatted text: the design system's `ReplyText` (parser: `@lezer/markdown`,
+  pinned; README says why). Never HTML, nothing in a reply is loaded. Adds 74 KB (25 KB gzipped) of JS.
+- Stop: `POST /api/sessions/:id/messages/:mid/stop` (additive), `message.reply-stopped` in the
+  journal. The part already written stays on screen until a reload and is never stored. That a
+  reply was stopped is in the hub's memory: after a hub restart it reads "no reply".
+- `apps/console/scripts/check-gates.js`: gates 12 (hostile and wide replies) and 13 (Stop).
+
+Review of 599ea60 fixed: the site beside a link is drawn left to right and a reply's direction
+controls are dropped (B1); screen readers hear blocks and cells apart (N1); the spoken line is never
+copied (N2); a web address is a link once whole (N7). Typing while one long block streams (N3):
+key delay <= 40 ms here (main: up to 2.2 s at 4x CPU slowdown). Follow-up (N4-N6): formatting
+off past 8,000 characters in one paragraph, 25+ spaced dashes make the reply plain, link titles
+and code-fence info dropped.
+
+Review of 339a140 fixed: a link's words say where it goes only if the site drawn in them is
+exactly the one it opens (B1); a paired machine stops only replies to its own messages; spaces
+around a link's words are dropped; focus after Stop is tested; the "[" scan while streaming is bounded.
+
+Review of 342aca9 fixed: a link and its "(site)" are one left-to-right piece, so right-to-left text
+can't put a site beside the wrong link (gate 12 checks it on screen); direction marks dropped; a
+paired machine can't stop a reply to a message no longer listed.
+
+Review of 3ea5377 (new approach, coordinator): every link always shows the site it opens in a chip
+inside the link (link glyph, accent fill; nothing a reply writes looks like it), and the link with its
+chip is one inline-block box, so its site never sits beside other words. saysWhere is gone. Gate 12
+checks chips by on-screen position and that nothing else has the chip's look. New screenshots:
+apps/console/screenshots/chat-reply-links{,-before}-{phone,desktop}-{light,dark}.png.
+
+Review of 8f9b592 fixed: a link's hidden screen-reader text widened the message list (gate 12 now
+checks every scroll container); combining marks after a link dropped; the registered name leads the
+chip; a machine can stop its own reply after its message is deleted; punctuation stays in the link box.
+
+Review of 0063c08 fixed: stacked tables keep their column names as plain words (no hidden
+link for Tab); code in link words is plain; a link waits for the ">" of "<address>"; journal and
+event agree on stopped vs failed; a gap after a link. The desktop typing INP of 560-632ms is
+headless Chromium showing typing only with other changes (main: 4248ms typing alone there);
+headed it is 16ms. Gate 13 asks the hub for a long list (opts.fakeCli) and checks that.
+
+Review of 213dca1 fixed: a link table stacks ("column: value") unless every column has 9rem, and
+never scrolls; gate 12 makes tables of 2-24 columns; marks capped at 4 a letter; bold only a certain
+site name; a gap above a line with Delete; drawing backs off after a long draw.
+
+Review of f5becdb fixed: a table with a link never scrolls sideways (fits in equal columns), so no
+link's words show with its chip out of view (gate 12 sweeps every scroll position); stopped and cut-off
+text drawn through settleEnd (unfinished); shared suffixes from an explicit list.
+
+Next: review, merge.
+
 ## Merged milestone: the interim phone app (#39 MERGED 98d7df4, Phase 1 item 3a)
 
 Branch `phase1/pwa`, worktree `.worktrees/p1-14-pwa`. The hub serves the built console;
@@ -105,9 +157,6 @@ into the console and is stored. Moved from Codex to Track A by the owner on 2026
 - Core: a reply cut at the length limit is stored with `cutShort`, and the console says so.
 - Dev config: the local seat is now `local-gemma` (`gemma4:latest`, installed here).
 
-Seen on the way, not done here:
-the console shows a reply's Markdown as plain characters; it has no Stop button (leaving the page
-stops a reply after 10 s).
 
 ## Track reassignment (owner, 2026-12-06): for both builder sessions
 
