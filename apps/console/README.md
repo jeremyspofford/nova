@@ -28,6 +28,44 @@ console's dev origins are in the hub's `allowedOrigins`
 (`core/hub/composition-root/hub.dev.json`). Every request with a body is
 `Content-Type: application/json`.
 
+## Served by the hub, and installed
+
+`npm run build -w @nova/console`, then start the hub: it serves the console at
+its own address (`http://127.0.0.1:7300/`; `console.dir` in the hub config). A new
+build is served after the hub's next start.
+
+The built console can be installed (`pwa.ts`, the interim phone app, spec 15 item 3a):
+
+- **Service worker** (`service-worker.js`): keeps the app's own files, so it opens
+  at once and, without the hub, opens to "The hub is not answering". It touches and
+  keeps nothing else: no API answer, no stream, no offline data.
+- **Updates**: each build is a new worker; it checks every file's hash, takes over
+  and deletes the old copy. The app looks at each opening, each time it comes to
+  the front and hourly, then offers "Reload" (`src/app-update.ts`).
+- **If the worker ever goes wrong**: `npm run build -w @nova/console -- --mode remove-worker`,
+  and start the hub again. Each phone that then opens Nova (close it fully and open
+  it twice) drops its copy and loads from the hub; the next ordinary build brings
+  the worker back. A hub started without a built console is not that switch: it
+  answers 401 for `/sw.js`, so phones keep the app they have until one is built.
+- **Icons**: `public/icons/`, the owner's artwork (`packages/design-system/scripts/app-icons.py`).
+- **Away from the hub's machine nobody can sign in yet.** The only sign-in is the
+  dev token, which the hub takes only from its own machine and never through a
+  proxy such as `tailscale serve` (`core/hub/auth.ts`). So elsewhere the console
+  says that and asks for no token (`awayFromHub`, `src/auth.ts`).
+
+On the phone, for when there is a sign-in for it (not tried yet; no iPhone or
+tailnet was available to the build):
+
+1. On the hub's machine: add `"publicHosts": ["<machine>.<tailnet>.ts.net"]` under
+   `listen` in the hub config, build the console, start the hub.
+2. On the same machine: `tailscale serve --bg 7300` (the tailnet needs MagicDNS and
+   HTTPS certificates on). Never `tailscale funnel`: that is the public internet,
+   and the hub refuses what comes through it.
+3. On the iPhone, with Tailscale on: open `https://<machine>.<tailnet>.ts.net/` in
+   Safari, Share, Add to Home Screen, "Open as Web App" on, Add.
+
+Checked in WebKit and Chromium by `tests/browser/pwa.ts` (how to run it is at its top).
+
 ## What it shows
 
 - **Sessions**: grouped by machine, newest first; each row is the seat, the

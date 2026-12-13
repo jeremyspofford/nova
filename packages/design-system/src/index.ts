@@ -5,6 +5,7 @@ export { ActivityList, focusActivity } from "./components/ActivityList.tsx";
 export type { ActivityListProps, ActivityRowData } from "./components/ActivityList.tsx";
 export { AppShell } from "./components/AppShell.tsx";
 export type { AppShellProps, Destination } from "./components/AppShell.tsx";
+export { fitPhone } from "./phone.ts";
 export { BackLink } from "./components/BackLink.tsx";
 export type { BackLinkProps } from "./components/BackLink.tsx";
 export { Button } from "./components/Button.tsx";

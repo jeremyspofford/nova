@@ -12,7 +12,7 @@ Design references: `docs/spec/18-ui-reference-board.md`. Gates:
 
 | Component | Use |
 |---|---|
-| `AppShell` | The frame: desktop sidebar, mobile bottom tab bar. At most 5 destinations; no "More", no hamburger. A destination's `badge` is a small count of things waiting for the owner there. One primary surface (`children`). |
+| `AppShell` | The frame: desktop sidebar, mobile bottom tab bar. At most 5 destinations; no "More", no hamburger. A destination's `badge` is a small count of things waiting for the owner there. One primary surface (`children`); `notice` is one Notice about the app itself above it (a newer version is ready). Call `fitPhone()` once when the app starts: it keeps the shell clear of a phone's keyboard and status bar. |
 | `Header` | Screen title, one quiet meta line, the view's mark (`Orb`), a back link on drill-in pages. |
 | `BackLink` | The link for `Header`'s `back`: a chevron and the place it goes back to ("Sessions"). A real `href`; a plain click calls `onClick` (in-app navigation), a modified click (ctrl, meta, shift, alt, middle) is left to the browser (new tab or window). |
 | `Orb` | The Nova mark: the owner's artwork, once per view. Glows (accent) only while listening/working. |

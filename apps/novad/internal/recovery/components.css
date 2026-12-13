@@ -33,9 +33,16 @@ html, body {
 
 /* ---------- AppShell ---------- */
 
+/* The shell is the window, edge to edge: never a computed height (browsers
+   disagree on the number), and the document behind it cannot scroll. Only
+   while a phone's keyboard covers part of the window does phone.ts move the
+   two edges. Insets keep content clear of the clock, the notch and the home
+   indicator in the installed app; the tab bar has the bottom one. */
+html:has(.nova-shell), html:has(.nova-shell) body { overflow: hidden; overscroll-behavior: none; }
 .nova-shell {
   position: fixed;
-  inset: 0;
+  inset: var(--nova-keyboard-top, 0px) 0 var(--nova-keyboard-bottom, 0px);
+  padding: var(--nova-status-bar, env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   display: grid;
   grid-template-columns: var(--nova-layout-sidebar-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -160,6 +167,11 @@ html, body {
   .nova-tab { position: relative; }
   .nova-tab .nova-badge { position: absolute; top: var(--nova-space-1); left: calc(50% + var(--nova-space-2)); }
   .nova-tab[aria-current="page"] { color: var(--nova-color-accent-text); }
+  /* Typing on a phone: the conversation gets the tab bar's room. */
+  [data-nova-keyboard] .nova-tabbar { display: none; }
+}
+@media (min-width: 761px) {
+  .nova-shell { padding-bottom: env(safe-area-inset-bottom, 0px); }
 }
 
 /* ---------- Header ---------- */
@@ -951,8 +963,10 @@ html, body {
    height (390x500): the frame gives the content more room. The tab bar is
    compact (icon beside label, still a 44px target), the back link sits in
    the header's row, the header's meta stays on one line, a notice keeps its
-   action on the same row, and the composer's bottom padding is smaller. */
-@media (max-width: 760px) and (max-height: 520px) {
+   action on the same row, and the composer's bottom padding is smaller. A
+   modern phone on its side is wider than the phone layout (852x393): it is
+   known by its height and the finger. */
+@media (max-width: 760px) and (max-height: 520px), (pointer: coarse) and (max-height: 520px) {
   .nova-tabbar { height: calc(var(--nova-size-control) + env(safe-area-inset-bottom, 0px)); }
   .nova-tab { flex-direction: row; gap: var(--nova-space-1-5); }
   /* Icon and label side by side: the badge goes after the label. */
@@ -972,6 +986,18 @@ html, body {
   .nova-composer { padding-bottom: var(--nova-space-1); }
   .nova-composer-feedback, .nova-composer-hint { margin-top: var(--nova-space-1); }
   .nova-composer-field { padding-top: var(--nova-space-1-5); padding-bottom: var(--nova-space-1-5); min-height: calc(var(--nova-size-control) + 2 * var(--nova-space-1-5) + 2px); }
+  /* With the keyboard up as well, some 165px are left: the header's title and the whole field stay,
+     the quiet lines and the app's own notice wait until it closes. */
+  [data-nova-keyboard] .nova-state { padding-top: 0; padding-bottom: 0; }
+  [data-nova-keyboard] .nova-header-meta, [data-nova-keyboard] .nova-composer-hint, [data-nova-keyboard] .nova-main > .nova-notice { display: none; }
+}
+/* On a wide one the back link is not shown: the header keeps the page's side margins. */
+@media (min-width: 761px) and (pointer: coarse) and (max-height: 520px) {
+  .nova-header { padding-left: var(--nova-space-6); padding-right: var(--nova-space-6); }
+}
+/* iOS zooms the page into a field whose text is under 16px, also on a phone on its side. */
+@media (pointer: coarse) {
+  .nova-composer textarea, .nova-field-input { font-size: 16px; }
 }
 /* Narrow as well (a phone with its keyboard open): the back link and an action leave the title little room. */
 @media (max-width: 420px) and (max-height: 520px) {

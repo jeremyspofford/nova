@@ -1,5 +1,6 @@
 // The hub's HTTP API (node:http). Every request is authenticated through the
-// request-auth port first; default deny. Routes:
+// request-auth port first; default deny (the console's own files, which hold
+// nothing of the owner's, are the one exception). Routes:
 //
 //   GET  /health                       hub + component + per-service health summary
 //   GET  /api/services                 every installed service (ServiceRecord[])
@@ -32,6 +33,7 @@
 // /api/memory/search and /api/memory/scan can never shadow a record.
 //   DELETE /api/memory/:id[?namespace=]              real deletion; returns the tombstone
 //   /api/seats, /api/sessions...                     chat and seats: see chat-routes.ts
+//   GET  /, /assets/..., /icons/..., /sw.js, ...     the console's files, without signing in: console-files.ts
 //   GET /api/backup, POST /api/backup/run|proof      backups, the owner only: see backup-routes.ts
 //
 // Memory is scoped to the signed-in principal's namespaces: a record outside
@@ -78,6 +80,8 @@
 // - An Origin header must be the hub's own origin or one in the configured
 //   allow-list (the console's). Otherwise 403. Allowed origins get CORS
 //   answers (preflight included); no other origin does.
+// - A request Tailscale Funnel brought in from the public internet is refused
+//   (403): the hub is for the tailnet only.
 // - A request body must be Content-Type: application/json (415 otherwise),
 //   which a cross-site form or no-cors fetch cannot send.
 //
@@ -105,6 +109,7 @@ import { namespaceMatches } from "./event-bus.ts";
 import { actorOf, HttpError, parseJson, readBody, readJson, send, sendError, STATUS_BY_CODE } from "./http.ts";
 import { seatsRoute, sessionsRoute, type ChatRoutesOptions } from "./chat-routes.ts";
 import { backupRoute } from "./backup-routes.ts";
+import { serveConsole, type ConsoleFiles } from "./console-files.ts";
 import type { BackupService } from "../backup/service.ts";
 import type { ServiceRecord } from "@nova/contracts/schemas/service-record";
 import type { Result } from "@nova/contracts/errors/result";
@@ -137,6 +142,8 @@ export interface HubServerOptions {
   chat?: Omit<ChatRoutesOptions, "maxBodyBytes" | "log">;
   /** Device registry; without it the pairing and device routes answer 404. */
   devices?: DeviceRegistryPort;
+  /** The built console (console-files.ts), served without signing in. */
+  console?: ConsoleFiles;
   /** Backups; without it the /api/backup routes answer 404. */
   backup?: BackupService;
   /** Called after a memory or a chat message was deleted, or a machine unpaired, through the API (backups use it to back up soon after). */
@@ -249,6 +256,7 @@ export function createHubServer(options: HubServerOptions): Server {
     const port = req.socket.localPort;
     const loopbackHost = port !== undefined && ["127.0.0.1", "localhost", "[::1]"].some((h) => host === `${h}:${port}`);
     if (!loopbackHost && !publicHosts.has(host)) throw refused(421, "this hub does not answer to that host name");
+    if (req.headers["tailscale-funnel-request"] !== undefined) throw refused(403, "this hub is not for the public internet: turn Tailscale Funnel off (tailscale funnel reset)");
     if (req.headers["sec-fetch-site"] === "cross-site") throw refused(403, "cross-site requests are refused");
     const origin = req.headers.origin;
     if (origin === undefined) return "";
@@ -451,6 +459,7 @@ export function createHubServer(options: HubServerOptions): Server {
       res.end();
       return;
     }
+    if (options.console && serveConsole(options.console, req, res, url.pathname)) return;
     if (url.pathname.startsWith("/api/device/") && options.devices) return deviceRoute(req, res, url, method, options.devices);
     const auth = await options.auth.authenticate({
       method,

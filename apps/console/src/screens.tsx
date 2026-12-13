@@ -28,6 +28,7 @@ import type { ChoiceOption, Fact, OrbState, SendHandler, SessionGroupData } from
 import { Fragment } from "react";
 import type { ReactNode } from "react";
 import type { HubProblem } from "./api.ts";
+import { awayFromHub } from "./auth.ts";
 import type { Aside, Conversation } from "./conversation.ts";
 import { clock, HIDDEN_SEAT_WORDS, KIND_WORDS, localTimes, seatLabelOf, seatState, sessionSeatState } from "./view.ts";
 import type { Pick, Seat, SeatMove, Session, WireError } from "./wire.ts";
@@ -52,7 +53,7 @@ export function ProblemPanel({ problem, what, onRetry, notices }: { problem: Hub
     </Button>
   );
   if (problem.kind === "offline") {
-    return <StatePanel kind="error" icon={CloudOff} title="The hub is not answering" body={`Nova couldn't reach the hub to load ${what}. Check that the hub is running, then try again.`} action={retry} notices={notices} />;
+    return <StatePanel kind="error" icon={CloudOff} title="The hub is not answering" body={`Nova couldn't reach the hub to load ${what}. ${awayFromHub() ? "Check that Tailscale is on here and that the hub is running, then try again." : "Check that the hub is running, then try again."}`} action={retry} notices={notices} />;
   }
   if (problem.kind === "signed-out") {
     return (
@@ -745,6 +746,40 @@ export function NewSessionView(p: NewSessionViewProps) {
 }
 
 // ---------------------------------------------------------------- Sign in
+
+/** Nova opened, nobody is signed in, and the hub can't be reached (or isn't yet). */
+export function NoHubView({ asking, onRetry }: { asking: boolean; onRetry: () => void }) {
+  return (
+    <>
+      <Header mark={<Orb state={asking ? "idle" : "offline"} />} title="Nova" meta={asking ? "Asking the hub" : "Not connected"} />
+      {asking ? (
+        <StatePanel kind="loading" title="Looking for the hub" />
+      ) : (
+        <StatePanel
+          kind="error"
+          icon={CloudOff}
+          title="The hub is not answering"
+          body={awayFromHub() ? "Check that Tailscale is on here and that the hub is running. Nova keeps trying." : "Check that the hub is running. Nova keeps trying."}
+          action={
+            <Button icon={RefreshCw} onClick={onRetry}>
+              Try again
+            </Button>
+          }
+        />
+      )}
+    </>
+  );
+}
+
+/** Nova opened on a phone or another machine, where the hub's only sign-in so far does not work. */
+export function SignInElsewhereView() {
+  return (
+    <>
+      <Header mark={<Orb />} title="Nova" meta="Not signed in" />
+      <StatePanel kind="empty" icon={LockKeyhole} title="You can't sign in from here yet" body="Nova reached your hub. For now the hub only lets you sign in from a browser on its own machine." />
+    </>
+  );
+}
 
 export interface SignInViewProps {
   token: string;

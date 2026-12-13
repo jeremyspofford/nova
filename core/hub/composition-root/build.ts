@@ -60,6 +60,7 @@ import { deviceValidators } from "@nova/shared/device-validator";
 import { validateEvent } from "@nova/shared/event-validator";
 import { validateRun } from "@nova/shared/run-validator";
 import { AgentRuntime } from "../../agents/runtime.ts";
+import { readConsole } from "../console-files.ts";
 import { createHubServer } from "../server.ts";
 import { FileMemoryStore } from "../../memory/file-store.ts";
 import { GrepIndex } from "../../memory/grep-index.ts";
@@ -322,7 +323,11 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
   const connected = seats.list().filter((s) => seats.isConnected(s.id)).length;
   log(`hub: chat at ${config.chat.root}; ${seats.list().length} seat(s), default ${seats.defaultSeatId ?? "none"}, ${connected} connected to a model provider`);
 
+  const consoleFiles = config.console ? readConsole(config.console.dir) : undefined;
+  if (config.console && !consoleFiles) log(`hub: the console is not built, so it is not served (npm run build -w @nova/console, then start the hub again)`);
+
   const server = createHubServer({
+    ...(consoleFiles ? { console: consoleFiles } : {}),
     services: manager,
     auth,
     bus,
