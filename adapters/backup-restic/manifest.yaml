@@ -13,7 +13,7 @@ upstream:
   url: https://github.com/restic/restic
 implements:
   - port: backup
-    contractVersion: 1.0.0
+    contractVersion: 1.1.0
 capabilities:
   - { name: backup.forget, optional: true, supported: true }
 permissions:

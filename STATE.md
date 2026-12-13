@@ -1,10 +1,23 @@
 # STATE — Track A (Claude builder)
 
-Updated: 2026-12-13 (restic follow-ups, #49)
+Updated: 2026-12-13 (restic follow-ups, #51)
 
-Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203), #48 (aa102e9).
+Merged to main: #1-#7, #8 (e1c9a1b), #13, #16, #18, #22 (4c9f393), #23 (25578e8), #26 (051f06c), #27 (8fdbbaa), #29 (aebe955), #33 (b07090c), #30 (4e83da9), #34 (204a32f), #35 (c2c59d7), #39 (98d7df4), #42 (b44589e), #41 (4dce203), #48 (aa102e9), #50 (2f48d56).
 
-## Current milestone: restic follow-ups (issue #49)
+## Current milestone: restic follow-ups (issue #51)
+
+Branch `fix/restic-followups-50`, worktree `.worktrees/fix-restic-50`, PR to main.
+
+- 1: after a power cut an empty run record no longer stops the hub: a lock of an earlier boot skips
+  the check, unreadable records older than this boot do not count, the rest say "may still run";
+  records are fsynced.
+- 2: the run record is the port's `BackupEngineRun` (backup.port 1.1.0); round trip tested.
+- 4, 5: `cannotWrite` is asynchronous and asks `locks`. 6: a record is dropped only when every lock
+  was read and its own is gone; a crashed restic (exit 2) keeps it. 7: a renamed restic counts.
+  8: a killed restic, and a repository that lost its keys, are said as such. 9: recovery page
+  words tested; core README names `engine-runs`. 3: documented (removed by hand).
+
+## Merged milestone: restic follow-ups (#50 MERGED 2f48d56, issue #49)
 
 Branch `fix/restic-followups-49`, worktree `.worktrees/fix-restic-49`, PR to main.
 

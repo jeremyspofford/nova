@@ -5,7 +5,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -323,12 +323,50 @@ describe("locks", () => {
     await vi.waitFor(() => expect(resticNow().length === 1 && locks(f).length === 1).toBe(true), { timeout: 20_000, interval: 20 });
     const [pid] = resticNow();
     process.kill(pid!, "SIGKILL");
-    expect(code(await running)).not.toBe("ok");
+    expect(await running).toMatchObject({ ok: false, error: { message: "restic was stopped before it finished (SIGKILL)" } });
     expect(locks(f)).toHaveLength(1);
     expect(readdirSync(f.runDir)).toEqual([`${pid}.json`]);
     expect(code(await f.port.forget({ last: 1 }))).toBe("ok");
     expect(locks(f)).toEqual([]);
     expect(readdirSync(f.runDir)).toEqual([]);
+  });
+
+  it("a restic that crashed (an exit code of none of its own) keeps its record too; a record stays while locks could not be listed (issue #51)", async () => {
+    const f = await repo();
+    const crashing = new ResticBackup({ restic: fake(`for a; do [ "$a" = backup ] && exit 2; done\nexec '${RESTIC}' "$@"`), repository: f.repoDir, passwordFile: f.keyFile, runDir: f.runDir });
+    expect(code(await crashing.backup({ sources: [{ name: "data", path: folder() }] }))).toBe("unavailable");
+    expect(readdirSync(f.runDir)).toHaveLength(1);
+    // Its process is gone, but the locks cannot be listed: its record is kept, it may be the one a lock needs.
+    const [crashed] = readdirSync(f.runDir);
+    const pid = Number(crashed!.slice(0, -5));
+    f.raw().lock({ time: new Date(), hostname: hostname(), pid, exclusive: true });
+    const blind = new ResticBackup({ restic: fake(`for a; do [ "$a" = list ] && exit 1; done\nexec '${RESTIC}' "$@"`), repository: f.repoDir, passwordFile: f.keyFile, runDir: f.runDir });
+    expect(code(await blind.backup({ sources: [{ name: "data", path: folder() }] }))).toBe("conflict");
+    expect(readdirSync(f.runDir)).toContain(crashed);
+    // Once they can be listed, the lock goes, and the record with it.
+    expect(code(await f.port.backup({ sources: [{ name: "data", path: folder() }] }))).toBe("ok");
+    expect(locks(f)).toEqual([]);
+    expect(readdirSync(f.runDir)).toEqual([]);
+  });
+
+  it("a restic under another name (a renamed copy) still counts as a restic: its lock stays (issue #51)", async () => {
+    const f = await repo();
+    const copy = join(f.base, "restic_0.20.0");
+    copyFileSync(RESTIC, copy);
+    chmodSync(copy, 0o755);
+    const byHand = spawn(copy, ["--no-cache", "backup", "--stdin", "--stdin-filename", "x"], { env: { RESTIC_REPOSITORY: f.repoDir, RESTIC_PASSWORD_FILE: f.keyFile }, stdio: ["pipe", "ignore", "ignore"] });
+    try {
+      await vi.waitFor(() => expect(locks(f).length).toBe(1), { timeout: 20_000, interval: 50 });
+      rmSync(join(f.repoDir, "locks", locks(f)[0]!));
+      // Dated before the copy started, as if the clock had stepped: only its name keeps it.
+      const held = f.raw().lock({ time: new Date(Date.now() - 3_600_000), hostname: hostname(), pid: byHand.pid!, exclusive: false });
+      recordRun(f, { pid: byHand.pid!, started: 1 });
+      expect(code(await f.port.forget({ last: 1 }))).toBe("conflict");
+      expect(locks(f)).toContain(held);
+    } finally {
+      byHand.stdin!.end("data\n");
+      await new Promise((res) => byHand.on("exit", res));
+    }
   });
 
   it("one whose number another program has by now, started after the lock, or of an earlier boot and dated before this one, is removed", async () => {
@@ -450,7 +488,7 @@ describe("not damage", () => {
     expect(code(await f.port.backup({ sources: [{ name: "data", path: folder() }] }))).toBe("ok");
     for (const k of readdirSync(join(f.repoDir, "keys"))) renameSync(join(f.repoDir, "keys", k), join(f.base, `key-away-${k}`));
     const r = await f.port.open();
-    expect(r.ok).toBe(false);
+    expect(r).toMatchObject({ ok: false, error: { code: "upstream-error", details: { cause: { summary: "integrity" } } } });
     expect(!r.ok && r.error.message).not.toContain("never finished");
   });
 
