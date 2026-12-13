@@ -4,6 +4,7 @@ Run all of them locally with `npm run ci`.
 
 | Check | Command | Enforces (docs/architecture/14-repo-structure-and-contracts.md) |
 |---|---|---|
+| Tests leave no temp folders | `node infra/ci/temp-guard.ts npm test` (also wraps `npm run test:novad`) | Runs the tests with `TMPDIR` set to a fresh folder of their own and fails if anything is left in it. Tests make temp folders with `tempDir()` from `tests/support/temp.ts`, which removes them after each test file, passed or failed; Go tests use `t.TempDir()` |
 | Import boundaries | `npm run check:boundaries` | Rule 1 (inward dependencies; core imports contracts only; only `core/hub/composition-root/` imports adapters or `packages/shared`) and rule 5 (no adapter→adapter, no service→service) |
 | Generated contract types | `npm run check:contracts-gen` | Stack: schemas are the truth; the `.ts` next to each `contracts/**/*.schema.json` must match what `npm run contracts:gen` produces |
 | Contract drift | `npm run check:contracts` | Rule 4: every contract's API is snapshotted in `contracts/api/`; a change without an updated snapshot and a version in `contracts/versions.json` fails. Barrel `index` modules carry no version, so they may hold re-exports only (`export * from`, `export { } from`, `export {}`); anything else in one fails |

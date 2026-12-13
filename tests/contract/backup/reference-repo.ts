@@ -16,8 +16,7 @@
 // held in an error or a message.
 
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { NovaConflictError, NovaInvalidInputError, NovaNotFoundError, NovaPermissionDeniedError, NovaUnavailableError, NovaUpstreamError, type NovaError } from "@nova/contracts/errors/errors";
 import { err, ok, type Result } from "@nova/contracts/errors/result";
@@ -31,6 +30,7 @@ import type {
   VerifyReport,
 } from "@nova/contracts/ports/backup.port";
 import type { ServiceHealth } from "@nova/contracts/schemas/common";
+import { tempDir } from "../../support/temp.ts";
 
 const SERVICE = "backup-reference";
 const KEY_CHECK = "nova-backup-reference-key-check";
@@ -433,7 +433,7 @@ function info(s: SnapshotFile): BackupSnapshot {
 export async function referenceFixture(
   options: { unsafeRestore?: boolean } = {},
 ): Promise<{ port: ReferenceBackupRepo; repoDir: string; key: string; keyFile: string; withKey(key: string): ReferenceBackupRepo; plantSnapshot(entries: Parameters<ReferenceBackupRepo["plantSnapshot"]>[0]): Promise<string> }> {
-  const base = mkdtempSync(join(tmpdir(), "nova-backup-ref-"));
+  const base = tempDir("nova-backup-ref-");
   const repoDir = join(base, "repo");
   const key = randomBytes(18).toString("base64url");
   let n = 0;

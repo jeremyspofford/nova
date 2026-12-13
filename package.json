@@ -23,7 +23,7 @@
     "contracts:api": "node infra/ci/contract-api.ts --write",
     "check:contracts": "node infra/ci/contract-api.ts --check",
     "check:contracts-semver": "node infra/ci/contract-semver.ts",
-    "ci": "npm run typecheck && npm test && npm run test:novad && npm run check:boundaries && npm run check:contracts-gen && npm run check:contracts",
+    "ci": "npm run typecheck && node infra/ci/temp-guard.ts npm test && node infra/ci/temp-guard.ts npm run test:novad && npm run check:boundaries && npm run check:contracts-gen && npm run check:contracts",
     "hub": "node core/hub/composition-root/main.ts",
     "restic:install": "node adapters/backup-restic/install.ts",
     "llm": "node adapters/llm-litellm/gateway/cli.ts",

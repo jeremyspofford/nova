@@ -27,8 +27,7 @@
 // Each obligation is also exported as a check returning its violations, so
 // tests/contract/agent-worker/broken.test.ts can prove a broken worker fails.
 
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { NovaConflictError, NovaError, NovaNotSupportedError, type JsonValue } from "@nova/contracts/errors/errors";
@@ -37,6 +36,7 @@ import type { AgentWorker, WorkContext, WorkStep } from "@nova/contracts/ports/a
 import type { Run } from "@nova/contracts/schemas/run";
 import { FakeWorkspaces, harness, settle, SESSION } from "../../agents/support.ts";
 import { waitFor } from "../wait.ts";
+import { tempDir } from "../../support/temp.ts";
 
 export interface WorkerScenario {
   input?: JsonValue;
@@ -92,7 +92,7 @@ function contextFor(subject: WorkerSubject, scenario: WorkerScenario, signal: Ab
     checkpoint: undefined,
     answers: [],
     ...(seat ? { seat: { id: "seat-a", provider: seat.providers?.[0] ?? "anthropic", machine: "hub" } } : {}),
-    ...(subject.worker.requires?.workspace ? { workspace: { ref: "ws-contract", path: mkdtempSync(join(tmpdir(), "nova-worker-ws-")) } } : {}),
+    ...(subject.worker.requires?.workspace ? { workspace: { ref: "ws-contract", path: tempDir("nova-worker-ws-") } } : {}),
     signal,
     spawnSubagent: async () => err(new NovaNotSupportedError("the worker contract suite runs no subagents", "agents.subagents")),
     awaitSubagent: async () => err(new NovaNotSupportedError("the worker contract suite runs no subagents", "agents.subagents")),
