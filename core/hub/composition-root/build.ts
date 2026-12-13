@@ -38,7 +38,7 @@
 //                       What the machine reports (CLI missing, usage limit) is the seat's
 //                       availability, and the picker says why in plain words.
 //   backup           -> core/backup BackupService when config.backup is set; the engine from
-//                       installedBackupEngine (none yet: adapters/backup-restic/ is Track B's),
+//                       installedBackupEngine (restic, adapters/backup-restic/),
 //                       or BuildOptions.backupEngine (tests hand in the reference repository).
 //                       The hub takes <stateDir>/data.lock (core/backup/lock.ts) before it opens
 //                       any store and holds it until close(): it does not start while a restore
@@ -85,7 +85,7 @@ import { BackupService } from "../../backup/service.ts";
 import { acquireDataLock, type DataLock } from "../../backup/lock.ts";
 import { restoreInterrupted } from "../../backup/restore.ts";
 import { removeRestoringLeftovers, removeStagingLeftovers } from "../../backup/folders.ts";
-import { backupSettingProblems, hubBackupSources, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, startsEmpty, type BackupEngineFactory } from "./backup.ts";
+import { backupSettingProblems, chosenEngine, diskFull, hubBackupSources, hubSchemaCheck, installedBackupEngine, soulOutsideBackup, startsEmpty, type BackupEngineFactory } from "./backup.ts";
 
 export interface BuildOptions {
   /** Switch on dev sign-in. Only honoured when the hub listens on a loopback address. */
@@ -107,7 +107,7 @@ export interface BuildOptions {
    * hand in the reference client.
    */
   providers?: ProviderResolver;
-  /** The backup engine for config.backup. Default: the installed one (none yet). Tests hand in the reference repository. */
+  /** The backup engine for config.backup. Default: the installed one (restic). Tests hand in the reference repository. */
   backupEngine?: BackupEngineFactory;
 }
 
@@ -170,10 +170,8 @@ async function buildHubLocked(config: HubConfig, options: BuildOptions, log: (l:
     const b = config.backup;
     const soulFile = soulOutsideBackup(config);
     backup = new BackupService({
-      ...(() => {
-        const engine = (options.backupEngine ?? installedBackupEngine)(b);
-        return engine ? { engine } : {};
-      })(),
+      ...chosenEngine((options.backupEngine ?? installedBackupEngine)(b)),
+      diskFull: () => diskFull(b.repository),
       sources: () => hubBackupSources(config),
       stateDir: b.stateDir,
       schedule: { backupAt: b.backupAt, proofAt: b.proofAt, timeZone: b.timeZone },

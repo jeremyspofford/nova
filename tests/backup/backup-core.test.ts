@@ -118,15 +118,15 @@ describe("backup settings", () => {
     const key = join(work, "key");
     writeFileSync(key, "k\n", { mode: 0o644 });
     chmodSync(key, 0o644);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: key }))).toEqual(["backup.passwordFile can be read by group or others: chmod 600 it"]);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: key }))).toEqual(["backup.passwordFile can be read by group or others: chmod 600 it"]);
     chmodSync(key, 0o600);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: key }))).toEqual([]);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: key }))).toEqual([]);
     mkdirSync(join(work, "hub", "memory"), { recursive: true });
     const inside = join(work, "hub", "memory", "key");
     writeFileSync(inside, "k\n", { mode: 0o600 });
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: inside }))).toEqual(['backup.passwordFile is inside the backed-up "memory" folder']);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: join(work, "nope") }))).toEqual(["backup.passwordFile does not exist or cannot be checked"]);
-    expect(backupSettingProblems(configWith({ repository: "r", passwordFile: key, stateDir: join(work, "hub", "chat", "state") }))).toEqual(['backup.stateDir is inside the backed-up "chat" folder']);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: inside }))).toEqual(['backup.passwordFile is inside the backed-up "memory" folder']);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: join(work, "nope") }))).toEqual(["backup.passwordFile does not exist or cannot be checked"]);
+    expect(backupSettingProblems(configWith({ repository: "/srv/backup", passwordFile: key, stateDir: join(work, "hub", "chat", "state") }))).toEqual(['backup.stateDir is inside the backed-up "chat" folder']);
   });
 });
 
@@ -319,6 +319,22 @@ describe("BackupService", () => {
     s.close();
   });
 
+  it("a full backup disk is said plainly, with the way out, in the reply and in health", async () => {
+    const f = await referenceFixture();
+    const src = join(work, "memory");
+    mkdirSync(src, { recursive: true });
+    const failing = { ...f.port, init: () => f.port.init(), open: () => f.port.open(), snapshots: () => f.port.snapshots(), backup: async () => err(new NovaUnavailableError("restic failed (exit 1)")) } as unknown as BackupPort;
+    let full = true;
+    const s = new BackupService({ engine: failing, diskFull: async () => full, sources: () => [{ name: "memory", path: src }], stateDir: join(work, "state"), schedule: { backupAt: "03:00", proofAt: "03:30", timeZone: "UTC" }, validateStatus: validateBackupStatus });
+    await s.start();
+    const r = await s.backupNow("manual");
+    expect(r).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringMatching(/^the backup disk is full, so nothing is being backed up: make room on it/) } });
+    expect(await s.health()).toMatchObject({ status: "degraded", message: expect.stringContaining("the backup disk is full") });
+    full = false;
+    expect(await s.backupNow("manual")).toMatchObject({ ok: false, error: { message: "the backup repository cannot be reached (unavailable)" } });
+    s.close();
+  });
+
   it("a proof with no snapshot fails with no-snapshot", async () => {
     const { s } = await service();
     expect(await s.proofNow()).toMatchObject({ ok: true, value: { outcome: "failed", code: "no-snapshot" } });
@@ -342,11 +358,11 @@ describe("the restore command without what it needs", () => {
     expect(await run(parseHubConfig({ dataDir: join(work, "hub") }, work))).toMatchObject({ code: 2, out: expect.stringContaining("Backups are not set up") });
   });
 
-  it("no engine installed in this build: says so, restores nothing", async () => {
+  it("restic not where the config says: says so, restores nothing", async () => {
     const key = join(work, "key");
     writeFileSync(key, "k\n", { mode: 0o600 });
-    const r = await run(parseHubConfig({ dataDir: join(work, "hub"), backup: { repository: "/srv/x", passwordFile: key, timeZone: "UTC" } }, work));
-    expect(r).toMatchObject({ code: 2, out: expect.stringContaining("No backup engine is installed in this build yet") });
+    const r = await run(parseHubConfig({ dataDir: join(work, "hub"), backup: { repository: "/srv/x", passwordFile: key, restic: join(work, "no-restic"), timeZone: "UTC" } }, work));
+    expect(r).toMatchObject({ code: 2, out: expect.stringContaining("Nothing was restored: restic, the backup program, is not where backup.restic says") });
   });
 });
 

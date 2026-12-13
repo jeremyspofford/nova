@@ -1,8 +1,8 @@
 # core/backup
 
 Nova's side of backups ("Backups & restore" in `docs/spec/13-build-vs-integrate-map-v3.md`).
-The engine is a `BackupPort` adapter (`contracts/ports/backup.port.ts`; restic, Track B's
-`adapters/backup-restic/`). Design and decision items: `docs/plans/phase1-backup-restore.md`.
+The engine is a `BackupPort` adapter (`contracts/ports/backup.port.ts`; restic,
+`adapters/backup-restic/`, whose README is how to turn backups on). Design and decision items: `docs/plans/phase1-backup-restore.md`.
 
 | File | What |
 |---|---|

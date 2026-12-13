@@ -1,7 +1,8 @@
 // Backup routes (docs/plans/phase1-backup-restore.md), the signed-in owner only:
 //
 //   GET  /api/backup          { status: BackupStatus, health: { status, message? } as /health says it, snapshots: [{ id, time, sources, tags, files, bytes }] }
-//   POST /api/backup/run      back up now: 201 BackupRun; 409 while a backup or proof runs
+//   POST /api/backup/run      back up now: 201 BackupRun; 409 while a backup or proof runs; 503 when it
+//                             cannot be made (a wrong backup key too: it is not the caller's sign-in)
 //   POST /api/backup/proof    run the restore-proof now: 200 ProofRun (passed or failed); 409 while busy
 //
 // There is no restore route: a restore replaces the hub's data, so it runs
@@ -9,10 +10,13 @@
 // recovery page (novad) shows how.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { NovaPermissionDeniedError } from "@nova/contracts/errors/errors";
+import { NovaPermissionDeniedError, type NovaError } from "@nova/contracts/errors/errors";
 import type { Principal } from "@nova/contracts/ports/request-auth.port";
 import type { BackupService } from "../backup/service.ts";
 import { HttpError, readBody, send, sendError } from "./http.ts";
+
+/** A backup key that does not open the repository is the hub's trouble, not the caller's sign-in: never 401, which signs the console out. */
+const engineStatus = (e: NovaError): number | undefined => (e.code === "permission-denied" ? 503 : undefined);
 
 export async function backupRoute(
   req: IncomingMessage,
@@ -33,7 +37,7 @@ export async function backupRoute(
     await readBody(req, maxBodyBytes, false);
     const r = await backup.backupNow("manual");
     if (r.ok) send(res, 201, r.value);
-    else sendError(res, r.error);
+    else sendError(res, r.error, engineStatus(r.error));
     return true;
   }
   if (rest.length === 1 && rest[0] === "proof" && method === "POST") {

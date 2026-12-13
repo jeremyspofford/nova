@@ -449,6 +449,7 @@ var codeWords = map[string]string{
 	"repository-older":   "the newest backups were gone from their place",
 	"no-snapshot":        "there was no backup to check",
 	"enospc":             "the disk is full",
+	"disk-full":          "the backup disk is full; make room on it",
 	"erofs":              "the disk can only be read",
 	"eio":                "the disk has errors",
 	"eacces":             "the hub may not read or write a file it needs",
