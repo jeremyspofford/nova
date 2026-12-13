@@ -15,6 +15,14 @@
 //                      file holds that an unpairing record covers (same device
 //                      id or key fingerprint, paired before it) is not loaded.
 //
+// Phones (kind "phone", owner 2026-12-06): paired the same way, from a pairing
+// the owner started as a phone pairing (one at a time; the claim must say the
+// same kind). A phone signs in as the owner (core/hub/auth.ts PairedPhoneAuth);
+// it sends no heartbeat, gets no peers and is never a peer, and its lastSeenAt
+// is the last signed request, saved at most once a minute. Wrong codes never
+// cancel a phone pairing (the owner's confirmation guards it), and are logged
+// once a minute with a count.
+//
 // Pairings live in memory only: they are short-lived, and a hub restart ends
 // every pairing in progress (the owner starts a new one). A pairing code is
 // kept only as a SHA-256 digest, and only until it is claimed.

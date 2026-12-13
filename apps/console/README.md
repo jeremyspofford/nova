@@ -43,13 +43,18 @@ The built console can be installed (`pwa.ts`, the interim phone app, spec 15 ite
   and deletes the old copy. The app looks at each opening, each time it comes to
   the front and hourly, then offers "Reload" (`src/app-update.ts`).
 - **Icons**: `public/icons/`, the owner's artwork (`packages/design-system/scripts/app-icons.py`).
-- **Away from the hub's machine nobody can sign in yet.** The only sign-in is the
-  dev token, which the hub takes only from its own machine and never through a
-  proxy such as `tailscale serve` (`core/hub/auth.ts`). So elsewhere the console
-  says that and asks for no token (`awayFromHub`, `src/auth.ts`).
+- **Away from the hub's machine, the phone is paired** (owner, 2026-12-06; spec 13,
+  Amendments). The dev token works only on the hub's own machine, never through a
+  proxy such as `tailscale serve` (`core/hub/auth.ts`), so it is never asked for
+  elsewhere (`awayFromHub`, `src/auth.ts`). Instead the phone makes an Ed25519 key
+  that can't be read back out (WebCrypto, kept in IndexedDB; iOS 17 or newer) and
+  signs every request with it (`src/phone.ts`). No cookie, no token: nothing to
+  copy, and no other page can borrow it. The owner adds, sees and removes phones
+  under **Phones** at the hub's machine (`src/phones.tsx`); a phone can't. Removed,
+  a phone is signed out at once and forgets its key, drafts and what it showed.
 
-On the phone, for when there is a sign-in for it (not tried yet; no iPhone or
-tailnet was available to the build):
+On the iPhone, from nothing (checked in Chromium at an iPhone's size against a
+stand-in for `tailscale serve`; not yet on a real iPhone or tailnet):
 
 1. On the hub's machine: add `"publicHosts": ["<machine>.<tailnet>.ts.net"]` under
    `listen` in the hub config, build the console, start the hub.
@@ -58,8 +63,15 @@ tailnet was available to the build):
    and the hub refuses what comes through it.
 3. On the iPhone, with Tailscale on: open `https://<machine>.<tailnet>.ts.net/` in
    Safari, Share, Add to Home Screen, "Open as Web App" on, Add.
+4. At the hub's machine, sign in to the console (`http://127.0.0.1:7300/`), choose
+   **Phones**, then **Add a phone**: it shows a code that works once, for ten minutes.
+5. Open Nova from its new Home Screen icon (not in Safari: the two sign in
+   separately), type the code, keep or change the name, **Pair**.
+6. Both screens show a six-digit number. If they match, **Add this phone** at the
+   desk. The phone opens to Sessions; start one and chat.
 
-Checked in WebKit and Chromium by `tests/browser/pwa.ts` (how to run it is at its top).
+Checked in WebKit and Chromium by `tests/browser/pwa.ts`, and pairing by
+`tests/browser/phone.ts` (how to run them is at their top).
 
 ## What it shows
 
