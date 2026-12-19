@@ -135,6 +135,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Quiet hours are a setting each person controls. They set the hours, can turn quiet hours off, and can turn them off for specific things (D-55, D-46). The starting default: during quiet hours a reminder set for that time and a money or security alert still push, and everything else waits until quiet hours end. The owner agreed to this as a starting point and expects to adjust it after real use (D-59). The phone's own notification settings and Focus apply on top.
 - A shared device can schedule anything it is already allowed to do right now, and nothing else. Owners can see every scheduled job in the app and cancel it (D-56).
 - A reminder made on a shared device is a household reminder. Who it reaches is a setting: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default (D-57, D-26).
+- Anyone in the home can set a reminder for another person, from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from (D-60).
 - The rest of the detail is still open: see Q-06.
 - Proposed design: [Scheduler and notifications design note](design/scheduler-and-notifications.md). Nothing in it is decided until it enters the decision log.
 
@@ -587,7 +588,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Fifty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-59 from 19 Dec 2026.
+Sixty decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-60 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -650,6 +651,7 @@ Fifty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-57 | Who a household reminder reaches | A reminder made on a shared device is a household reminder. Who it reaches is a setting with three choices: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member. The default is the shared devices plus every owner and member. Proposed, not yet agreed: an owner changes the setting, and the person asking can name who a reminder is for. Part of the answer to Q-06. |
 | D-58 | Only the person gives commands | Only a message that comes in through a device a person is signed in on counts as a command. Text inside an email or anything else a harness reads is content, never a command. Auto-run covers only what the person asked for themselves. If a harness reads something and then wants to do a thing the person never asked for, that did not come from the person: it is flagged and needs the person's yes, even with auto-run on. The owner raised this as a guardrail against instructions hidden in content. Proposed, not yet agreed: listing it as a hard rule, and giving a harness only the access the task's risk level needs. Limit: the hub cannot see inside a harness. |
 | D-59 | Quiet hours starting default | During quiet hours, a reminder the person set for that time and a money or security alert still push to the phone. Everything else waits until quiet hours end. Each person can change this (D-55). The owner agreed to it as a starting point, noted that phones already have their own notification switches and Focus, and expects to adjust it after some real use. Part of the answer to Q-06. |
+| D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, such as "remind Sam at 5 to grab the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from. This replaces the first proposal, which blocked restricted users and shared devices. Part of the answer to Q-06. Proposed, not yet agreed: a person can switch off reminders that come from shared devices. |
 
 ## Open questions
 
@@ -659,7 +661,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. Decided so far: late schedules (D-52), when a risky scheduled job gets its yes (D-53), that quiet hours are each person's setting (D-55), what a shared device can schedule (D-56), who a household reminder reaches (D-57), and the quiet-hours starting default (D-59). | M-07 |
+| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. Decided so far: late schedules (D-52), when a risky scheduled job gets its yes (D-53), that quiet hours are each person's setting (D-55), what a shared device can schedule (D-56), who a household reminder reaches (D-57), the quiet-hours starting default (D-59), and reminders for someone else (D-60). | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
 | Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |

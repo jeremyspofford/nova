@@ -35,7 +35,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Hub address | Closed. D-36 and D-37. |
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
-| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1 to 4 are answered (D-52, D-53, D-55 to D-57, D-59). Question 5 is asked and not yet answered, with a widened proposal. Question 6 has not been asked. Record each answer in the spec as a decision and in the note's approval record. |
+| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1 to 5 are answered (D-52, D-53, D-55 to D-57, D-59, D-60). Question 6, splitting M-07, is asked and not yet answered. After it, the choices still marked Proposed go to the owner as a set. Record each answer in the spec as a decision and in the note's approval record. |
 | Policy | Not opened as a scope. Two decisions landed early. The auto-run setting, which changes HR-12 (D-54): off by default, owner only and for themselves, never on a shared device. And the rule that only a signed-in person's own message is a command (D-58). |
 
 ## Next scopes, suggested order

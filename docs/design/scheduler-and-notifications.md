@@ -75,7 +75,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | 17 | Risky jobs | **Decided (D-53):** read and act jobs run unattended. A change-setup or destructive job gets its yes when it is scheduled, from the person who schedules it, and then runs at its time without asking again. With auto-run on for that person (D-54), no yes is needed at all. **Still Proposed:** the yes at setup covers every repeat of a repeating job; changing what the job does needs a new yes; Nova tells the person each time a risky scheduled job has run | The owner's reason: asking for something at a set time is the request, so the approval belongs at that moment. Consequence: the yes covers the instruction, not what it will match on the day. "Delete the old backup files" approved on Monday deletes whatever counts as old on Friday. |
 | 18 | Who can change or cancel | **Decided (D-56):** owners can see every scheduled job in the app and cancel it. **Still Proposed:** the person who made a schedule can change or cancel it, as in D-48. A reminder's text is private to its person, like private memory | Matches the task rules and the memory rules. Jobs act on the home, so owners see them all. |
 | 19 | Shared devices | **Decided (D-56, D-57):** a shared device can schedule anything it is already allowed to do right now, and nothing else. A reminder made on a shared device is a household reminder. Who it reaches is a setting: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default. **Still Proposed:** an owner changes that setting, and the person asking can name who a reminder is for | The owner's reason: blocking schedules from a shared device takes away what a smart home should do, such as "turn off the kitchen lights in 30 minutes" said to the kitchen speaker. A prank schedule is handled by owners seeing and cancelling every scheduled job. What a shared device may do at all is Q-04. |
-| 20 | Reminders for someone else | Anyone in the home can set a reminder for another person, such as "remind Sam at 5 to collect the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it is from. A person can switch off reminders that come from shared devices | Revised on 19 Dec 2026. The first proposal blocked restricted users and shared devices. The owner's reasoning on D-56 applies here too: a limit like that takes away normal home use, such as a child reminding a parent. Saying who it is from is the guard. |
+| 20 | Reminders for someone else | **Decided (D-60):** anyone in the home can set a reminder for another person, such as "remind Sam at 5 to collect the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it is from. **Still Proposed:** a person can switch off reminders that come from shared devices | Revised on 19 Dec 2026. The first proposal blocked restricted users and shared devices. The owner's reasoning on D-56 applies here too: a limit like that takes away normal home use, such as a child reminding a parent. Saying who it is from is the guard. |
 
 ### Reaching the person
 
@@ -121,7 +121,7 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 2. Risky scheduled jobs (choice 17). Answered on 19 Dec 2026: D-53.
 3. Quiet hours (choices 22 and 23). Answered on 19 Dec 2026: D-55 and D-59. The default is a starting point to revisit after real use.
 4. Household reminders from a shared device (choice 19). Answered on 19 Dec 2026: D-56 and D-57.
-5. Reminders for someone else (choice 20). Asked on the voice call on 19 Dec 2026 in its first form, then widened. Not yet answered.
+5. Reminders for someone else (choice 20). Answered on 19 Dec 2026: D-60.
 6. Splitting M-07 (choice 34).
 
 Then the remaining choices as a set.
@@ -181,6 +181,7 @@ All Proposed. They join the Settings table in the spec (D-46).
 - A person changes their quiet hours, turns them off, and exempts one kind of notice, all in the app (D-55).
 - Said to a shared device, "turn off the kitchen lights in 30 minutes" is scheduled and runs. "Delete the old backups on Friday" said to the same device is refused (D-56).
 - A household reminder reaches the shared devices and every owner and member by default, and only the shared devices once the setting is narrowed (D-57).
+- "Remind Sam at 5 to collect the parcel", said by any person or to a shared device, lands in Sam's conversation, pushes to Sam's devices and names who or which device it came from (D-60).
 - With quiet hours on, a For-your-information notice at 2 AM sends no push and appears in the morning summary. A reminder set for 6 AM still pushes.
 - No push is ever sent without a visible notification.
 
@@ -216,3 +217,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | Auto-run limits, by voice | Yes to: off by default, only an owner can turn it on and only for themselves, never on a shared device | D-54 |
 | 19 Dec 2026 | 4. Household reminders from a shared device (choice 19), by voice | Not as proposed. The owner rejected the ban on scheduling from a shared device: it can schedule whatever it may do right now. On who a household reminder reaches, the owner asked for a choice, and agreed to the default of the shared devices plus every owner and member | D-56, D-57 |
 | 19 Dec 2026 | 3. Quiet hours default (choice 23), typed | "I think so", with two notes: phones have their own notification switches and Focus, and it will take some use to know exactly how it should work. Recorded as the starting default, to revisit after real use | D-59 |
+| 19 Dec 2026 | 5. Reminders for someone else (choice 20), typed | Yes to the widened proposal: anyone in the home, from their own device or a shared one, and the reminder says who or which device it came from. The switch for turning off reminders from shared devices was not asked and stays Proposed | D-60 |
