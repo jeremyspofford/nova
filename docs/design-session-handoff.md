@@ -35,7 +35,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Hub address | Closed. D-36 and D-37. |
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
-| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1 to 5 are answered (D-52, D-53, D-55 to D-57, D-59, D-60). Question 6, splitting M-07, is asked and not yet answered. After it, the choices still marked Proposed go to the owner as a set. Record each answer in the spec as a decision and in the note's approval record. |
+| Reminders and the scheduler | Nearly closed. The six questions are answered (D-52, D-53, D-55 to D-57, D-59 to D-61). The choices still marked Proposed in `docs/design/scheduler-and-notifications.md` have been put to the owner as a set. When he approves them, record that in the spec and the note's approval record, rewrite C-09 from the note, and close Q-06. |
 | Policy | Not opened as a scope. Two decisions landed early. The auto-run setting, which changes HR-12 (D-54): off by default, owner only and for themselves, never on a shared device. And the rule that only a signed-in person's own message is a command (D-58). |
 
 ## Next scopes, suggested order
@@ -46,7 +46,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 
 ## Waiting for the owner's yes
 
-- The order of milestones M-01 to M-11.
+- The order of the milestones, apart from the two positions decided in D-61.
 - Defaults marked Proposed in the Settings section of the spec.
 - The live task view's layout and the OpenTelemetry event format (C-05).
 - What happens to the worktree of a failed or cancelled coding job (D-51).

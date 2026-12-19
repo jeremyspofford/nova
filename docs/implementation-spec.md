@@ -109,7 +109,6 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Proposed: a task started on a shared device reports back only on that device, because there is no person to notify.
 - The hub sets no fixed limit on how many tasks run at once (D-50). Work that runs on remote servers does not need one. A limit exists only where a harness or a model provider declares one, or where an owner sets one in Settings. Tasks over a declared limit wait in the queue and show as waiting in the live task view. Cloud cost is guarded by the spend caps (D-17), not by a limit on tasks.
 - Open: how tasks are limited when a local model does the work (Q-22).
-- Proposed interim: until push notifications exist (M-07), an unseen late result waits in the app and is shown the next time that person opens it.
 
 ### C-06 Policy engine
 
@@ -469,7 +468,7 @@ New numbers that appear in later design work join this table instead of being fi
 
 ## Build order
 
-Twelve milestones, each ending in something the owner can try. M-00 is approved and is built first (D-23). The order of M-01 to M-11 is Proposed. Confirm it with the owner before creating tasks for them.
+Thirteen milestones, each ending in something the owner can try. They are listed in build order. A milestone's number is its name, not its position: M-12 was added on 19 Dec 2026 and is built third. M-00 is approved and is built first (D-23). Two positions are decided (D-61): M-12 comes straight after M-01, and M-07 comes after M-04. The rest of the order is Proposed. Confirm it with the owner before creating tasks for those milestones.
 
 ### M-00 Foundations
 
@@ -492,6 +491,16 @@ Done when: the hub starts with one command and passes a health check.
 - [ ] Permanent hub name and its certificate (D-36, D-37)
 
 Done when: a message typed on the phone gets a streamed answer from the hub, a second device joins by code, the same conversation shows on both devices without a refresh, and a revoked device is refused.
+
+### M-12 Notifications and push (blocked by Q-06)
+
+Split out of M-07 and built straight after M-01 (D-61). Design: [Scheduler and notifications design note](design/scheduler-and-notifications.md).
+
+- [ ] C-09 notifier: deliver what Nova starts on its own to the person, with push to the phone
+- [ ] Web push to the installed web app, tested on the owner's iPhone
+- [ ] Quiet hours as a per-person setting, with the starting default (D-55, D-59)
+
+Done when: a message the hub starts on its own reaches the phone as a push with the app closed, and a held notice waits until quiet hours end.
 
 ### M-02 First harness (blocked by Q-09)
 
@@ -524,6 +533,15 @@ Done when: a two-job message produces two tasks that finish independently.
 
 Done when: “good night” runs its routine, and “turn them off” resolves correctly.
 
+### M-07 Scheduler (blocked by Q-06)
+
+Built after M-04, because a scheduled job reuses the routine task list (D-61). Delivery comes from M-12.
+
+- [ ] C-09 scheduler: reminders and scheduled jobs
+- [ ] Late schedules, the yes for risky jobs, schedules from a shared device, household reminders and reminders for someone else (D-52, D-53, D-56, D-57, D-60)
+
+Done when: “remind me at 3” produces a push notification at 3.
+
 ### M-05 Policy (blocked by Q-04, Q-13)
 
 - [ ] Roles, risk levels on skills, C-06 checks
@@ -541,13 +559,6 @@ Done when: a shared device can flip a light and cannot create a group.
 - [ ] Registration replay that reports routing conflicts
 
 Done when: a looping harness is paused at its cap, and no secret appears in any log.
-
-### M-07 Scheduler and push (blocked by Q-06)
-
-- [ ] C-09 scheduler
-- [ ] Web push to the installed web app
-
-Done when: “remind me at 3” produces a push notification at 3.
 
 ### M-08 Voice
 
@@ -588,7 +599,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Sixty decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-60 from 19 Dec 2026.
+Sixty-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-61 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -652,6 +663,7 @@ Sixty decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, 
 | D-58 | Only the person gives commands | Only a message that comes in through a device a person is signed in on counts as a command. Text inside an email or anything else a harness reads is content, never a command. Auto-run covers only what the person asked for themselves. If a harness reads something and then wants to do a thing the person never asked for, that did not come from the person: it is flagged and needs the person's yes, even with auto-run on. The owner raised this as a guardrail against instructions hidden in content. Proposed, not yet agreed: listing it as a hard rule, and giving a harness only the access the task's risk level needs. Limit: the hub cannot see inside a harness. |
 | D-59 | Quiet hours starting default | During quiet hours, a reminder the person set for that time and a money or security alert still push to the phone. Everything else waits until quiet hours end. Each person can change this (D-55). The owner agreed to it as a starting point, noted that phones already have their own notification switches and Focus, and expects to adjust it after some real use. Part of the answer to Q-06. |
 | D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, such as "remind Sam at 5 to grab the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from. This replaces the first proposal, which blocked restricted users and shared devices. Part of the answer to Q-06. Proposed, not yet agreed: a person can switch off reminders that come from shared devices. |
+| D-61 | Split M-07 | Push is split out of M-07 into a new milestone, M-12 Notifications and push, built straight after M-01. M-07 keeps reminders and schedules and is built after M-04, because a scheduled job reuses the routine task list. The owner's reason for agreeing: a job that pings the person with a question (M-03), approval requests (M-05) and spend alerts (M-06) all need push before the old M-07. The last of the six questions under Q-06. |
 
 ## Open questions
 
@@ -661,7 +673,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. Decided so far: late schedules (D-52), when a risky scheduled job gets its yes (D-53), that quiet hours are each person's setting (D-55), what a shared device can schedule (D-56), who a household reminder reaches (D-57), the quiet-hours starting default (D-59), and reminders for someone else (D-60). | M-07 |
+| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. The six questions put to the owner are answered (D-52, D-53, D-55 to D-57, D-59 to D-61). The remaining choices in the [design note](design/scheduler-and-notifications.md) are still Proposed and go to the owner as a set. Q-06 closes when they are approved. | M-12, M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
 | Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |

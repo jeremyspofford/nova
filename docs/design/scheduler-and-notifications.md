@@ -1,6 +1,6 @@
 # Scheduler and notifications: design note
 
-Status: Proposed, apart from the choices listed in the approval record at the end. Nothing in this note is decided until it enters the decision log in `docs/implementation-spec.md`. It proposes an answer to Q-06, which blocks M-07.
+Status: Proposed, apart from the choices listed in the approval record at the end. Nothing in this note is decided until it enters the decision log in `docs/implementation-spec.md`. It proposes an answer to Q-06, which blocks M-12 and M-07.
 
 Written 19 Dec 2026 against `docs/implementation-spec.md` at commit `1bfc0eb`. Outside facts were checked against the sources at the end on that date.
 
@@ -111,7 +111,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 
 | # | Choice | Proposal | Why |
 | --- | --- | --- | --- |
-| 34 | Split M-07 | Build the notifier and push (choices 21 to 33) straight after M-01. Build the scheduler (choices 1 to 20) after M-04, because it reuses the routine task list | The phone ping in D-45 (M-03), approvals (M-05) and spend alerts (M-06) all need push before M-07 as ordered today (audit MJ-11). |
+| 34 | Split M-07 | **Decided (D-61):** the notifier and push (choices 21 to 33) become a new milestone, M-12, built straight after M-01. The scheduler (choices 1 to 20) stays M-07 and is built after M-04, because it reuses the routine task list | The phone ping in D-45 (M-03), approvals (M-05) and spend alerts (M-06) all need push before M-07 as it was ordered (audit MJ-11). |
 
 ## Questions for the owner
 
@@ -122,7 +122,7 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 3. Quiet hours (choices 22 and 23). Answered on 19 Dec 2026: D-55 and D-59. The default is a starting point to revisit after real use.
 4. Household reminders from a shared device (choice 19). Answered on 19 Dec 2026: D-56 and D-57.
 5. Reminders for someone else (choice 20). Answered on 19 Dec 2026: D-60.
-6. Splitting M-07 (choice 34).
+6. Splitting M-07 (choice 34). Answered on 19 Dec 2026: D-61.
 
 Then the remaining choices as a set.
 
@@ -164,7 +164,7 @@ All Proposed. They join the Settings table in the spec (D-46).
 ## What this changes elsewhere, once approved
 
 - C-09 in the spec is rewritten as two halves, and Q-06 closes.
-- The interim line under C-05 about results waiting in the app until push exists goes away if choice 34 is approved.
+- The interim line under C-05 about results waiting in the app until push exists was removed, because push now comes before M-03 (D-61).
 - The router needs a built-in target for the scheduler (choice 8). That depends on audit B-1, the next scope.
 - The done check for C-04 uses a reminder as its second job. It can only pass once the scheduler exists (audit, minor items).
 
@@ -218,3 +218,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | 4. Household reminders from a shared device (choice 19), by voice | Not as proposed. The owner rejected the ban on scheduling from a shared device: it can schedule whatever it may do right now. On who a household reminder reaches, the owner asked for a choice, and agreed to the default of the shared devices plus every owner and member | D-56, D-57 |
 | 19 Dec 2026 | 3. Quiet hours default (choice 23), typed | "I think so", with two notes: phones have their own notification switches and Focus, and it will take some use to know exactly how it should work. Recorded as the starting default, to revisit after real use | D-59 |
 | 19 Dec 2026 | 5. Reminders for someone else (choice 20), typed | Yes to the widened proposal: anyone in the home, from their own device or a shared one, and the reminder says who or which device it came from. The switch for turning off reminders from shared devices was not asked and stays Proposed | D-60 |
+| 19 Dec 2026 | 6. Splitting M-07 (choice 34), typed | Yes: push moves up to straight after M-01 as M-12, and reminders and schedules come after M-04 as M-07 | D-61 |

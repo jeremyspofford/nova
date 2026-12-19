@@ -240,6 +240,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-58 | Only you give commands | Only a message from a device you are signed in on is a command. Anything a harness wants to do that you never asked for is flagged and needs your yes, even with auto-run on. |
 | D-59 | Quiet hours default | During quiet hours your own reminders and money or security alerts still buzz. Everything else waits. A starting point, to adjust after real use. |
 | D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, from their own device or a shared one. It says who or which device it came from. |
+| D-61 | Build order | Push to the phone is built early, right after the chat app works. Reminders and schedules are built after routines. |
 
 ## Still open
 
