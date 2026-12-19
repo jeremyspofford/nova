@@ -23,7 +23,7 @@ Devices at the top only send messages and show replies. The hub in the middle de
 
 ![Message routing: 8 steps, 2 decisions](diagrams/message-routing.png)
 
-Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval.
+Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval. You hear each result as it lands, without waiting for the slowest job, and a live page in the app shows every task, its status and its result.
 
 ## What lives in the hub
 
@@ -213,15 +213,17 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-34 | Staying signed in | A device stays signed in until it is revoked. |
 | D-35 | Harness identity | Each harness gets its own key at install. Calls are signed both ways, and revoking the key cuts it off. |
 | D-36 | Hub address | One permanent name on a domain you own. |
+| D-37 | Address wiring | A public name that points at the hub's private address. The certificate renews itself. The name lists both hub machines, so promoting the standby changes nothing. |
+| D-38 | Results | You hear each result as it lands. |
+| D-39 | Live task view | A page in the app shows every task, what it is doing, its status and its result. |
 
 ## Still open
 
 Two topics were parked on purpose, and the rest are questions nobody has answered yet.
 
-- [ ] **Task tracker.** How one message with several jobs is tracked, and when you hear each result.
+- [ ] **Task tracker.** What happens to the other jobs when one fails, cancelling a job, and where a question or a late result goes.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
-- [ ] **How the hub's address is wired.** How the name points at the hub privately, how its certificate renews, and how it follows a move to the standby. A proposal is in the spec.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
 - [ ] **More than one owner.** Whether a hub can have a second owner.
 - [ ] **Jev.** What it outputs today (a label, or a label with a score), which decides how it fits in the router.

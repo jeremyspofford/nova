@@ -90,6 +90,9 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 
 - Job: one run per user message, one or more tasks per run. Dispatch tasks in parallel without waiting on each other, follow each to a final state, relay needs-input questions to the user and answers back.
 - Done when: a slow task does not delay a fast one; open tasks survive a hub restart because they live in the database.
+- Results are delivered as they land, quick ones first. Nova never waits for the slowest task before answering (D-38).
+- The hub publishes every task and every state change as a live event, and a page in the app draws them as a visual log (D-39). Proposed layout: one card per request, tasks as boxes with lines for what waits on what, colour for status, and a tap on a box for its input, result, time and cost. Proposed: events are also recorded in the OpenTelemetry format, so an existing trace viewer can be pointed at them for deep debugging.
+- Proposed: a task may wait on another task, for example "find the file, then email it". Everything else runs in parallel.
 - Detail still open: see Q-05.
 
 ### C-06 Policy engine
@@ -204,7 +207,7 @@ Every message, typed or spoken, takes these twelve steps in order.
 8. **Spend check.** Tasks that need cloud model calls are checked against the caps (C-13).
 9. **Dispatch.** Tasks go out in parallel over A2A. Each carries only the memory facts and secrets it needs (C-05, C-12).
 10. **Track.** The task tracker follows each task. A needs-input question is relayed to the user and the answer returned.
-11. **Deliver.** Each result reaches the client as it lands, passed through or polished. If the request was spoken, the reply goes through TextToSpeech.
+11. **Deliver.** Each result reaches the client as it lands (D-38), passed through or polished. If the request was spoken, the reply goes through TextToSpeech.
 12. **Record.** Write the audit entry. Save any escalated or user-corrected message as a new routing example for the correct harness, so the router improves.
 
 No match at step 5 or 6 takes the no-match path: say so plainly, look for a published harness, then offer to build one (D-13). Never send the message to the nearest harness as a guess.
@@ -336,17 +339,20 @@ This is the only join flow. The new device always shows the code and a signed-in
 
 Decided (D-36): the hub is reached at one permanent name, a subdomain of a domain the owner controls. The name is configuration and is not written in this repo.
 
-Proposed, not yet approved (Q-16):
+How it is wired, approved by the owner (D-37):
 
-- The name is in public DNS and points at the hub's address on the private network. Anyone can look the name up. Only devices on the private network can reach it, so HR-14 holds.
-- The certificate is issued by proving control of the domain through DNS, so the hub never has to be reachable from the internet. That needs an API token for the DNS host, kept in the secrets manager, and an internet connection at renewal.
+- The name is in public DNS and points at the hub's address on the private network. Anyone can look the name up. Only devices on the private network can reach it, so HR-14 holds. The owner accepts that the name itself is publicly visible.
+- The certificate is issued and renewed by proving control of the domain through DNS, so the hub never has to be reachable from the internet. That needs an API token for the DNS host, kept in the secrets manager, and an internet connection at renewal.
 - With a standby, the name lists the addresses of both machines and only the active hub answers. Promoting the standby then changes nothing in DNS and works with the internet down. Both machines need the certificate and its key.
+- Reference deployment: the private address is the hub's Tailscale address, the DNS host is Cloudflare, its API token is kept in 1Password, and the two machines are the Beelink and the Dell.
+
+Proposed:
+
 - A user with no domain falls back to the private network's own name for the hub. That name belongs to one machine, so it supports a single hub and no standby.
 
 Not verified:
 
-- That the installed web app on an iPhone moves to the second address quickly when the first refuses the connection.
-- That a publicly visible name, including its entry in public certificate logs, is acceptable to the owner. Hiding the name needs DNS that only answers on the private network, which is more setup on every device.
+- That the installed web app on an iPhone moves to the second address quickly when the first refuses the connection. M-09 tests it before the standby is relied on.
 
 ## Reliability
 
@@ -421,13 +427,14 @@ Design: [M-00 design note](design/m-00-foundations.md), approved by the owner (D
 
 Done when: the hub starts with one command and passes a health check.
 
-### M-01 Chat path (blocked by Q-16)
+### M-01 Chat path
 
 - [ ] First, prove passkey sign-in inside the installed web app on the owner's iPhone
 - [ ] Sign-in and enrolment: claim the hub, passkeys, join by code, revoke a device, recovery codes and the reset command (D-28 to D-32)
 - [ ] C-01 API with a streaming connection
 - [ ] Progressive web app client, installable to the home screen (D-03)
 - [ ] Private network access through Tailscale (HR-14)
+- [ ] Permanent hub name and its certificate (D-36, D-37)
 
 Done when: a message typed on the phone gets a streamed answer from the hub, a second device joins by code, and a revoked device is refused.
 
@@ -445,6 +452,8 @@ Done when: “turn on the living room lights” works with zero language model c
 - [ ] Confidence score and gap check; escalate or ask (HR-11)
 - [ ] C-04 planner
 - [ ] C-05 task tracker with parallel dispatch and needs-input relay
+- [ ] Results delivered as they land (D-38)
+- [ ] Live task view page in the app (D-39)
 
 Done when: a two-job message produces two tasks that finish independently.
 
@@ -492,6 +501,7 @@ Done when: a spoken command and its spoken reply work through any harness.
 - [ ] StorageTarget implementations; encrypted backup; tested restore
 - [ ] Database replication to a standby; hub address list in clients and harnesses
 - [ ] Manual promote with fencing of the old primary
+- [ ] Check on the owner's iPhone that the app reaches the standby's address after a promote (D-37)
 
 Done when: the primary is unplugged, an owner promotes the standby, and the phone keeps working.
 
@@ -518,7 +528,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Thirty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-36 from 19 Dec 2026.
+Thirty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-39 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -557,17 +567,20 @@ Thirty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-33 | Guests | No guest devices and no guest pass. Visitors use the shared devices already in the home, which treat whoever is speaking as an unknown user at guest level. |
 | D-34 | Staying signed in | A signed-in device stays signed in until it is revoked. No expiry and no periodic re-login. |
 | D-35 | Harness identity | Each harness gets its own key at install approval. Calls between the hub and the harness are signed both ways. The key is tied to the harness's declared permissions, and revoking it cuts the harness off. |
-| D-36 | Hub address | The hub is reached at one permanent name, a subdomain of a domain the owner controls. It never changes, because passkeys (D-28) are tied to it. How it is wired is Q-16. |
+| D-36 | Hub address | The hub is reached at one permanent name, a subdomain of a domain the owner controls. It never changes, because passkeys (D-28) are tied to it. How it is wired is D-37. |
+| D-37 | Hub address wiring | The name is in public DNS and points at the hub's private-network address. The certificate renews by DNS proof of domain control, with the DNS host's API token kept in the secrets manager. The name lists both hub machines and only the active one answers, so a promote changes nothing in DNS. The owner accepts that the name is publicly visible. Resolves Q-16. |
+| D-38 | Results as they land | For a message with several jobs, Nova reports each result as soon as it is ready and does not wait for the slowest job. |
+| D-39 | Live task view | The app has a page that shows task flows as they happen: tasks as they are created, what each is doing, its status and its result. It is a visual log. The layout and the event format are Proposed under C-05. |
 
 ## Open questions
 
-Thirteen questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-16 by D-37. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | Task tracker detail: when the user hears each result, how dependent tasks are ordered, what happens to siblings when one fails. Parked by the owner for a later session. | M-03 |
+| Q-05 | Task tracker detail still open after D-38 and D-39: how a task that waits on another is ordered, what happens to the other tasks when one fails, cancelling a running task, and where a question or a late result goes. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
@@ -576,5 +589,4 @@ Thirteen questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q
 | Q-11 | Key management and recovery for the built-in vault. | M-06 |
 | Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |
 | Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
-| Q-16 | How the hub's permanent name (D-36) is wired: how it points at the hub privately, how its certificate is issued and renewed, and how it follows a promote to the standby (D-15). A mechanism is Proposed under Hub address and waits for the owner's approval. | M-01 |
 | Q-21 | Whether a ModelProvider can use the owner's paid subscription sign-in instead of an API key, as an option per provider. The owner wants both to be possible. Each provider's own terms decide whether it is allowed, and they must be checked before anything is built. | Later work |

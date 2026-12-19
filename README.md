@@ -13,4 +13,4 @@ This repo is a fresh build from the design docs. No code exists yet.
 
 ## Status
 
-Milestone M-00 (Foundations) has not started. Its design is approved (D-23) and no open question blocks it. The stack is Python with FastAPI on PostgreSQL with pgvector (D-21), and Claude is the first model provider (D-22). M-01 is blocked by Q-16 (how the hub's permanent address is wired). The order of M-01 to M-11 is still Proposed and needs the owner to confirm it.
+Milestone M-00 (Foundations) has not started. Its design is approved (D-23) and no open question blocks it. The stack is Python with FastAPI on PostgreSQL with pgvector (D-21), and Claude is the first model provider (D-22). No open question blocks M-01. The order of M-01 to M-11 is still Proposed and needs the owner to confirm it.
