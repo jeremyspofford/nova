@@ -1,6 +1,6 @@
 # Scheduler and notifications: design note
 
-Status: Proposed, apart from the choices listed in the approval record at the end. Nothing in this note is decided until it enters the decision log in `docs/implementation-spec.md`. It proposes an answer to Q-06, which blocks M-12 and M-07.
+Status: Approved by the owner on 19 Dec 2026 as a set of starting defaults (D-52 to D-62), except choice 4, which is open as Q-23. The approval record at the end says which answer settled which choice. Q-06 is closed.
 
 Written 19 Dec 2026 against `docs/implementation-spec.md` at commit `1bfc0eb`. Outside facts were checked against the sources at the end on that date.
 
@@ -14,7 +14,7 @@ Written 19 Dec 2026 against `docs/implementation-spec.md` at commit `1bfc0eb`. O
 ## What this does not cover
 
 - Calendar and to-do apps. Those are harnesses.
-- Triggers from a sensor, the sun or a location. Those belong to the harness that knows them (choice 4).
+- Triggers other than a clock time, such as sunset or a door opening. Choice 4 kept them out and the owner did not accept that. See Q-23.
 - Speaking a reminder aloud. That arrives with voice in M-08 and uses the same path (choice 21).
 - Native app notifications. Those arrive with the native apps.
 - Email or text message delivery.
@@ -38,9 +38,9 @@ flowchart TD
     A --> PH["Your phone buzzes with the app closed"]
 ```
 
-## Choices that need your approval
+## Choices
 
-Thirty-four choices. The ones that are matters of taste are asked one at a time in chat, as six questions (see Questions for the owner). The rest follow from rules already in the spec and are approved as a set at the end.
+Thirty-four choices. The ones that are matters of taste were asked one at a time, as six questions (see Questions for the owner). The rest were approved as a set (D-62). Choice 4 is the exception and is open.
 
 ### What a schedule is
 
@@ -49,7 +49,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | 1 | Where reminders live | Nova keeps its own reminders and schedules in the hub database. A calendar or to-do app is a harness, added later | The hub must be able to start a conversation with no harness installed (C-09). A web app has no way to write into the phone's own reminders app. |
 | 2 | Two kinds | A reminder: Nova says something to a person. A scheduled job: Nova does something, such as a routine | One mechanism covers "remind me at 3" and "every weekday at 6:30 turn on the coffee maker". |
 | 3 | What a scheduled job stores | Its task list, worked out once when the schedule is made, in the same shape as a routine (C-08) | Firing needs no model call (HR-10) and still works with the internet down for local harnesses (HR-15). |
-| 4 | What can trigger a schedule | Dates and clock times only. A trigger that depends on a sensor, the sun or where someone is belongs to the harness that knows it, for example a Home Assistant automation | Same split as D-12: the harness owns its system, the hub owns the person's side. Keeps HR-02. |
+| 4 | What can trigger a schedule | **Not approved. Open as Q-23.** The proposal was dates and clock times only, with any trigger that depends on a sensor, the sun or a location left to the harness that knows it, for example a Home Assistant automation. The owner asked what happens for people who have no Home Assistant and still want something to happen at sunset or when a door opens | The proposal followed D-12 and HR-02. It was wrong about sunset, which is arithmetic on the date and the home's location and needs no hardware. It was too narrow about the door: some harness has to see the door, but the rule can live in the hub, where it works with any harness and can span more than one. |
 | 5 | One-off and repeating | "At 3", "in 20 minutes", "tomorrow at 9", "every weekday at 6:30". A repeat is stored as an iCalendar repeat rule (RFC 5545) | It is the format calendars use, so a calendar harness can exchange schedules later. |
 | 6 | Time zones | Each person has a home time zone, a setting that defaults to the hub's. A repeat keeps its local clock time through daylight saving changes. A time the clock change skips fires at the next valid minute. A time that happens twice fires once | "6:30 every weekday" must stay 6:30. |
 | 7 | Reading the time | Rules first with a date parser, a model only when the rules cannot read it (HR-10). Nova always says back the time it understood. If a time could mean two things, Nova asks (HR-11). A bare "at 3" means the next 3 o'clock outside the person's quiet hours | Cheap, works offline, and a wrong time is caught at once. |
@@ -63,7 +63,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | 10 | Never twice | Each firing is written once under a key of schedule plus due time. The database refuses a second row with that key | A restart, a retry or a promote cannot fire the same occurrence twice. |
 | 11 | Which hub fires | Only the serving hub. A standby never fires | Follows the fencing rule under Standby and promote. |
 | 12 | How exact | A due schedule starts within 5 seconds on the hub. How fast the push then arrives is up to the push service | States what the hub can promise. |
-| 13 | Late firings | **Decided (D-52):** when the hub was down at the due time, a reminder is still delivered, marked with the time it was due. A scheduled job runs only if it is no more than 15 minutes late. Otherwise it is skipped and the person is told. The 15 minutes is a setting, also per schedule. **Still Proposed:** a repeat fires once at most for the gap, and several late reminders arrive as one message | A late reminder is still useful. A late action can be wrong, such as lights coming on at 2 AM. |
+| 13 | Late firings | **Decided (D-52):** when the hub was down at the due time, a reminder is still delivered, marked with the time it was due. A scheduled job runs only if it is no more than 15 minutes late. Otherwise it is skipped and the person is told. The 15 minutes is a setting, also per schedule. **Approved in the set (D-62):** a repeat fires once at most for the gap, and several late reminders arrive as one message | A late reminder is still useful. A late action can be wrong, such as lights coming on at 2 AM. |
 | 14 | A job that fails | The normal task rules: retries where the harness allows them, then the person is told (D-40 to D-43) | No second set of rules. |
 
 ### Who may do what
@@ -72,10 +72,10 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | --- | --- | --- | --- |
 | 15 | Whose it is | A schedule belongs to the person who made it and runs as that person. Their role is checked when it is made and again each time it fires (C-06). If the role no longer allows the job, or the person is removed, the schedule pauses and an owner is told | A role can change between making and firing. |
 | 16 | Device on a firing | A firing carries its owner's user ID and the ID of a built-in device named scheduler, and records the device the schedule was made on. A schedule made on a shared device keeps that device's lower ceiling (D-31) | Keeps HR-04 true with nobody at a device. |
-| 17 | Risky jobs | **Decided (D-53):** read and act jobs run unattended. A change-setup or destructive job gets its yes when it is scheduled, from the person who schedules it, and then runs at its time without asking again. With auto-run on for that person (D-54), no yes is needed at all. **Still Proposed:** the yes at setup covers every repeat of a repeating job; changing what the job does needs a new yes; Nova tells the person each time a risky scheduled job has run | The owner's reason: asking for something at a set time is the request, so the approval belongs at that moment. Consequence: the yes covers the instruction, not what it will match on the day. "Delete the old backup files" approved on Monday deletes whatever counts as old on Friday. |
-| 18 | Who can change or cancel | **Decided (D-56):** owners can see every scheduled job in the app and cancel it. **Still Proposed:** the person who made a schedule can change or cancel it, as in D-48. A reminder's text is private to its person, like private memory | Matches the task rules and the memory rules. Jobs act on the home, so owners see them all. |
-| 19 | Shared devices | **Decided (D-56, D-57):** a shared device can schedule anything it is already allowed to do right now, and nothing else. A reminder made on a shared device is a household reminder. Who it reaches is a setting: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default. **Still Proposed:** an owner changes that setting, and the person asking can name who a reminder is for | The owner's reason: blocking schedules from a shared device takes away what a smart home should do, such as "turn off the kitchen lights in 30 minutes" said to the kitchen speaker. A prank schedule is handled by owners seeing and cancelling every scheduled job. What a shared device may do at all is Q-04. |
-| 20 | Reminders for someone else | **Decided (D-60):** anyone in the home can set a reminder for another person, such as "remind Sam at 5 to collect the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it is from. **Still Proposed:** a person can switch off reminders that come from shared devices | Revised on 19 Dec 2026. The first proposal blocked restricted users and shared devices. The owner's reasoning on D-56 applies here too: a limit like that takes away normal home use, such as a child reminding a parent. Saying who it is from is the guard. |
+| 17 | Risky jobs | **Decided (D-53):** read and act jobs run unattended. A change-setup or destructive job gets its yes when it is scheduled, from the person who schedules it, and then runs at its time without asking again. With auto-run on for that person (D-54), no yes is needed at all. **Approved in the set (D-62):** the yes at setup covers every repeat of a repeating job; changing what the job does needs a new yes; Nova tells the person each time a risky scheduled job has run | The owner's reason: asking for something at a set time is the request, so the approval belongs at that moment. Consequence: the yes covers the instruction, not what it will match on the day. "Delete the old backup files" approved on Monday deletes whatever counts as old on Friday. |
+| 18 | Who can change or cancel | **Decided (D-56):** owners can see every scheduled job in the app and cancel it. **Approved in the set (D-62):** the person who made a schedule can change or cancel it, as in D-48. A reminder's text is private to its person, like private memory | Matches the task rules and the memory rules. Jobs act on the home, so owners see them all. |
+| 19 | Shared devices | **Decided (D-56, D-57):** a shared device can schedule anything it is already allowed to do right now, and nothing else. A reminder made on a shared device is a household reminder. Who it reaches is a setting: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default. **Approved in the set (D-62):** an owner changes that setting, and the person asking can name who a reminder is for | The owner's reason: blocking schedules from a shared device takes away what a smart home should do, such as "turn off the kitchen lights in 30 minutes" said to the kitchen speaker. A prank schedule is handled by owners seeing and cancelling every scheduled job. What a shared device may do at all is Q-04. |
+| 20 | Reminders for someone else | **Decided (D-60):** anyone in the home can set a reminder for another person, such as "remind Sam at 5 to collect the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it is from. **Approved in the set (D-62):** a person can switch off reminders that come from shared devices | Revised on 19 Dec 2026. The first proposal blocked restricted users and shared devices. The owner's reasoning on D-56 applies here too: a limit like that takes away normal home use, such as a child reminding a parent. Saying who it is from is the guard. |
 
 ### Reaching the person
 
@@ -83,7 +83,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | --- | --- | --- | --- |
 | 21 | One path | Everything Nova starts on its own goes the same way. First the message is written into the person's conversation (D-49), which every open device shows live. Then a push goes to that person's devices. The conversation is the record. A push is a nudge with a short text and a link | One place to reason about delivery. Covers reminders, questions (D-45), late results, approvals and alerts. |
 | 22 | Four kinds of notice | Set for a time, Needs you, Alert, For your information. See the table below | Push timing and quiet hours can differ by kind, with no rule per feature. |
-| 23 | Quiet hours | **Decided (D-55, D-59):** quiet hours are a setting each person controls. They set the hours, can turn quiet hours off, and can turn them off for specific things. Starting default when on: Set-for-a-time and Alert notices still push, and Needs-you and For-your-information notices wait until quiet hours end. The owner agreed to this as a starting point and expects to adjust it after real use. **Still Proposed:** off until someone sets them. For-your-information notices arrive as one summary. A specific thing means a kind of notice or a single schedule. The first build keeps quiet hours small: one window per person and one switch per kind of notice. Everything is in the conversation the whole time | Nothing a person asked for at a set time is swallowed, and money and security alerts are not delayed. The owner noted that phones already have their own notification switches and Focus, and that the right behaviour will only be clear after some use. |
+| 23 | Quiet hours | **Decided (D-55, D-59):** quiet hours are a setting each person controls. They set the hours, can turn quiet hours off, and can turn them off for specific things. Starting default when on: Set-for-a-time and Alert notices still push, and Needs-you and For-your-information notices wait until quiet hours end. The owner agreed to this as a starting point and expects to adjust it after real use. **Approved in the set (D-62):** off until someone sets them. For-your-information notices arrive as one summary. A specific thing means a kind of notice or a single schedule. The first build keeps quiet hours small: one window per person and one switch per kind of notice. Everything is in the conversation the whole time | Nothing a person asked for at a set time is swallowed, and money and security alerts are not delayed. The owner noted that phones already have their own notification switches and Focus, and that the right behaviour will only be clear after some use. |
 | 24 | Which devices | Every device of that person with notifications switched on. Seeing a message on one device marks it seen on all | Person first (D-49). |
 | 25 | After a reminder fires | It is finished. Snooze moves it to a new time, by a button in the app or by saying so. No "done" state and no repeating until answered in the first build | The smallest thing that works. Repeating until answered can be added as a setting later. |
 | 26 | What a push shows | The due time and the text: "3:00 PM: call the dentist". A per-person setting hides the text on the lock screen. Never a secret (HR-09) | The due time makes a late push explain itself. |
@@ -124,7 +124,7 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 5. Reminders for someone else (choice 20). Answered on 19 Dec 2026: D-60.
 6. Splitting M-07 (choice 34). Answered on 19 Dec 2026: D-61.
 
-Then the remaining choices as a set.
+The remaining choices were approved as a set on 19 Dec 2026 (D-62), except choice 4.
 
 ## Limits to accept
 
@@ -139,7 +139,7 @@ These come from how phones work, not from a choice above.
 
 ## Data model changes
 
-All Proposed. Names are a starting point, as in the spec.
+Approved in the set (D-62) and now in the spec. Names are a starting point, as in the spec.
 
 | Table | Change | Key fields |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ All Proposed. Names are a starting point, as in the spec.
 
 ## Settings added
 
-All Proposed. They join the Settings table in the spec (D-46).
+Approved in the set (D-62). They are in the Settings table in the spec (D-46).
 
 | Setting | Default | Scope |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ All Proposed. They join the Settings table in the spec (D-46).
 
 ## What this changes elsewhere, once approved
 
-- C-09 in the spec is rewritten as two halves, and Q-06 closes.
+- C-09 in the spec is rewritten as two halves, and Q-06 is closed (D-62).
 - The interim line under C-05 about results waiting in the app until push exists was removed, because push now comes before M-03 (D-61).
 - The router needs a built-in target for the scheduler (choice 8). That depends on audit B-1, the next scope.
 - The done check for C-04 uses a reminder as its second job. It can only pass once the scheduler exists (audit, minor items).
@@ -219,3 +219,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | 3. Quiet hours default (choice 23), typed | "I think so", with two notes: phones have their own notification switches and Focus, and it will take some use to know exactly how it should work. Recorded as the starting default, to revisit after real use | D-59 |
 | 19 Dec 2026 | 5. Reminders for someone else (choice 20), typed | Yes to the widened proposal: anyone in the home, from their own device or a shared one, and the reminder says who or which device it came from. The switch for turning off reminders from shared devices was not asked and stays Proposed | D-60 |
 | 19 Dec 2026 | 6. Splitting M-07 (choice 34), typed | Yes: push moves up to straight after M-01 as M-12, and reminders and schedules come after M-04 as M-07 | D-61 |
+| 19 Dec 2026 | The remaining choices as a set, typed | Yes to all of it as starting defaults, after a ten-line summary of the parts a person would notice. The owner did not go through the choices one by one. Choice 4 was not accepted: the owner asked about sunset and a door opening for people without Home Assistant | D-62, Q-23 |

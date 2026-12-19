@@ -128,15 +128,38 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 
 ### C-09 Scheduler and notifications
 
-- Job: let the hub start a conversation: reminders, scheduled routines, approval prompts, spend alerts. Deliver by push to the client.
-- A reminder that came due while the hub was down is still delivered when the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting, and a single schedule can have its own value (D-52, D-46).
-- A change-setup or destructive scheduled job gets its yes when it is scheduled, from the person who schedules it. It then runs at its time without asking again (D-53, HR-12).
-- Quiet hours are a setting each person controls. They set the hours, can turn quiet hours off, and can turn them off for specific things (D-55, D-46). The starting default: during quiet hours a reminder set for that time and a money or security alert still push, and everything else waits until quiet hours end. The owner agreed to this as a starting point and expects to adjust it after real use (D-59). The phone's own notification settings and Focus apply on top.
+- Job: let the hub start a conversation: reminders, scheduled jobs, approval prompts, spend alerts, questions from paused jobs and late results. It has two halves. The scheduler decides when something starts. The notifier decides how it reaches a person.
+- Design: [Scheduler and notifications design note](design/scheduler-and-notifications.md), approved by the owner (D-52 to D-62). The note holds the full detail and the done checks.
+
+Scheduler:
+
+- Nova keeps its own reminders and schedules in the hub database. Calendar and to-do apps are harnesses, added later.
+- Two kinds of schedule. A reminder: Nova says something to a person. A scheduled job: Nova does something. A scheduled job stores a task list in the same shape as a routine (C-08), worked out once when the schedule is made, so firing needs no model call (HR-10) and local harnesses still run with the internet down (HR-15).
+- A time is one-off or repeating. A repeat keeps its local clock time through daylight saving changes. Each person has a home time zone.
+- Nova always says back the time it understood, and asks when a time could mean two things (HR-11). A bare "at 3" means the next 3 o'clock outside the person's quiet hours.
+- The timer is the `schedules` table. The hub claims each due row and puts the work on the task queue (D-41). Each firing is recorded once under its schedule and due time, so a restart, a retry or a promote cannot fire it twice. Only the serving hub fires. A due schedule starts within 5 seconds.
+- A firing joins the message lifecycle at the policy check (step 7), as a run for the person who owns the schedule. It carries that person's user ID and the ID of a built-in device named scheduler (HR-04).
+- A schedule belongs to the person who made it and runs as that person. Their role is checked when it is made and again each time it fires (C-06). If the role no longer allows the job, or the person is removed, the schedule pauses and an owner is told.
+- A reminder that came due while the hub was down is still delivered when the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting, and a single schedule can have its own value (D-52, D-46). After an outage a repeating schedule fires once at most, and several late reminders arrive as one message.
+- A change-setup or destructive scheduled job gets its yes when it is scheduled, from the person who schedules it. It then runs at its time without asking again (D-53, HR-12). That one yes covers every repeat of a repeating job. Changing what the job does needs a new yes. Nova tells the person each time a risky scheduled job has run.
 - A shared device can schedule anything it is already allowed to do right now, and nothing else. Owners can see every scheduled job in the app and cancel it (D-56).
-- A reminder made on a shared device is a household reminder. Who it reaches is a setting: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default (D-57, D-26).
+- A reminder made on a shared device is a household reminder. Who it reaches is a setting an owner changes: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default (D-57, D-26).
 - Anyone in the home can set a reminder for another person, from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from (D-60).
-- The rest of the detail is still open: see Q-06.
-- Proposed design: [Scheduler and notifications design note](design/scheduler-and-notifications.md). Nothing in it is decided until it enters the decision log.
+- People manage schedules by chat or voice and on a Schedules page in the app. To the router the scheduler is a built-in target with its own skills and example phrases. A reminder's text is private to its person.
+- A reminder fires once and is finished. Snooze moves it to a new time.
+- A scheduled job that looks something up delivers its answer. One that acts stays silent when it works and speaks when it fails.
+- Open: what can trigger a schedule besides a clock time, such as sunset or a door opening (Q-23).
+
+Notifier:
+
+- Everything Nova starts on its own takes one path. It is written to the person's conversation first (D-49), then pushed to each of that person's devices that has notifications on. Seeing it on one device marks it seen on all.
+- Four kinds of notice: Set for a time, Needs you, Alert, and For your information. They differ in when they push. The table is in the design note.
+- Quiet hours are a setting each person controls, off until someone sets them. They set the hours, can turn quiet hours off, and can turn them off for specific things (D-55, D-46). The starting default: during quiet hours a reminder set for that time and a money or security alert still push, and everything else waits until quiet hours end. The owner agreed to this as a starting point and expects to adjust it after real use (D-59). The phone's own notification settings and Focus apply on top.
+- A push shows the due time and the text. A per-person setting hides the text on the lock screen. A push never carries a secret (HR-09).
+- Push is standard Web Push from the hub to the installed web app, through the phone maker's push service. The hub only makes outgoing connections, so HR-14 holds. The content is encrypted on the hub. Every push shows a notification, and push is never used to sync data silently. Use a maintained Web Push library.
+- One push subscription per device, stored in the database and tied to the hub's permanent name (D-36). The push signing key lives in the secrets manager, and both hub machines hold the same key (D-37).
+- No internet means no push. The message still shows in any open app, and the push follows from the task queue when the connection returns.
+- Done when: the done checks in the design note pass.
 
 ### C-10 Voice layer
 
@@ -244,7 +267,7 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | --- | --- | --- |
 | users | People who can talk to Nova | id, name, role |
 | devices | Registered clients and workers | id, kind (personal, shared, worker), user (required; a shared device points at the general household user), capabilities, device credential, revoked at |
-| conversations, messages | Chat history per user, shared by all of that user's devices (D-49) | user, device it came from, text, timestamps, seen at |
+| conversations, messages | Chat history per user, shared by all of that user's devices (D-49) | user, device it came from, text, timestamps, seen at, kind of notice, pushed at |
 | memory\_items | Facts | owner (a user or the shared space), text, source |
 | harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap, key, revoked at |
 | skills | Skills per harness | harness, name, description, risk level, recognises a repeat |
@@ -253,7 +276,9 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | runs | One per user message | user, device, message, status |
 | tasks | One per job in a run. This table is also the task queue (D-41) | run, target, A2A task ID, state, attempts, next attempt at, acknowledged at, last error, stored result, timestamps |
 | approvals | Pending and past approvals | task, requester, approver, outcome |
-| schedules | Reminders and timed routines | user, when, what to run |
+| schedules | Reminders and scheduled jobs (C-09) | owner (a person or the household user), made by (user and device), kind (reminder or job), text, task list, kind of trigger (a clock time for now, see Q-23), due time or repeat rule with local time and zone, next due, late limit, what it reports, status |
+| schedule\_firings | One row per firing, so nothing fires twice | schedule, due at, fired at, outcome, run. Unique on schedule plus due at |
+| push\_subscriptions | Where to push for each device | device, address at the push service, keys, created, last success, ended at |
 | secrets | Encrypted secrets | name, scope (which harnesses), ciphertext |
 | spend\_ledger | Model cost per call | harness, provider, cost, timestamp |
 | audit\_log | Append-only record | user, device, action, harness, approver, timestamp |
@@ -461,8 +486,11 @@ Behaviour that is a matter of preference is a setting, not a constant in code (D
 | Daily spend caps | Open | Hub-wide and per harness, owner only | D-17 |
 | How late a scheduled job may still run | 15 minutes | Per person, and per schedule | D-52 |
 | Auto-run: risky actions run with no yes | Off | An owner, for themselves. Proposed: also per harness | D-54 |
-| Who a household reminder reaches | The shared devices plus every owner and member | Hub-wide. Proposed: changed by an owner | D-57 |
-| Quiet hours: the hours, on or off, and which things they hold back | Proposed: off until set. When on, a reminder and a money or security alert still push and the rest waits, as a starting point | Per person | D-55, D-59 |
+| Who a household reminder reaches | The shared devices plus every owner and member | Hub-wide, changed by an owner | D-57, D-62 |
+| Quiet hours: the hours, on or off, and which things they hold back | Off until set. When on, a reminder and a money or security alert still push and the rest waits, as a starting point | Per person | D-55, D-59, D-62 |
+| Home time zone | The hub's time zone | Per person | D-62 |
+| Hide the text of a push on the lock screen | Off | Per person | D-62 |
+| How long the push service keeps an undelivered push | 24 hours | Hub-wide | D-62 |
 
 New numbers that appear in later design work join this table instead of being fixed in code.
 
@@ -492,7 +520,7 @@ Done when: the hub starts with one command and passes a health check.
 
 Done when: a message typed on the phone gets a streamed answer from the hub, a second device joins by code, the same conversation shows on both devices without a refresh, and a revoked device is refused.
 
-### M-12 Notifications and push (blocked by Q-06)
+### M-12 Notifications and push
 
 Split out of M-07 and built straight after M-01 (D-61). Design: [Scheduler and notifications design note](design/scheduler-and-notifications.md).
 
@@ -533,9 +561,9 @@ Done when: a two-job message produces two tasks that finish independently.
 
 Done when: “good night” runs its routine, and “turn them off” resolves correctly.
 
-### M-07 Scheduler (blocked by Q-06)
+### M-07 Scheduler
 
-Built after M-04, because a scheduled job reuses the routine task list (D-61). Delivery comes from M-12.
+Built after M-04, because a scheduled job reuses the routine task list (D-61). Delivery comes from M-12. Clock-time schedules only until Q-23 is answered, and the build must leave room for other kinds of trigger.
 
 - [ ] C-09 scheduler: reminders and scheduled jobs
 - [ ] Late schedules, the yes for risky jobs, schedules from a shared device, household reminders and reminders for someone else (D-52, D-53, D-56, D-57, D-60)
@@ -599,7 +627,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Sixty-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-61 from 19 Dec 2026.
+Sixty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-62 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -657,23 +685,23 @@ Sixty-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 20
 | D-52 | Late schedules | When the hub was down at the time something was due: a reminder is still delivered once the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting that can also be set per schedule. First answer to Q-06. |
 | D-53 | Yes for a risky scheduled job | A scheduled job that changes setup or is destructive gets its yes when it is scheduled, from the person who schedules it. It then runs at its time without asking again. The owner's reason: asking for something at a set time is the request, so the approval belongs at that moment. The owner chose this over the proposal to ask when the job comes due. Second answer to Q-06. |
 | D-54 | Auto-run | A setting lets destructive actions and setup changes run with no yes. The owner asked for a way to bypass that approval, such as an auto-run or no-approvals mode. HR-12 now names auto-run as its one exception, which changes the part of D-27 that said the yes always stays. Agreed limits: it is off by default, only an owner can turn it on and only for themselves, and it never applies on a shared device. Proposed, not yet agreed: it can be limited to chosen harnesses, and each task it lets through is marked in the audit log. |
-| D-55 | Quiet hours are each person's setting | Each person can set their quiet hours, turn quiet hours off, and turn them off for specific things. Follows D-46. Part of the answer to Q-06. The starting default is D-59. Still Proposed: quiet hours are off until someone sets them, and that a specific thing means a kind of notice or a single schedule. |
+| D-55 | Quiet hours are each person's setting | Each person can set their quiet hours, turn quiet hours off, and turn them off for specific things. Follows D-46. Part of the answer to Q-06. The starting default is D-59. Approved later in D-62: quiet hours are off until someone sets them, and a specific thing means a kind of notice or a single schedule. |
 | D-56 | Scheduling from a shared device | A shared device can schedule anything it is already allowed to do right now, and nothing it is not. It can turn lights on now, so it can schedule lights. It cannot delete things or change setup now, so it cannot schedule those. Owners can see every scheduled job in the app and cancel it. The owner's reason: blocking schedules from a shared device takes away what a smart home should be able to do. This replaces the proposal that a shared device could not schedule jobs. Part of the answer to Q-06. |
-| D-57 | Who a household reminder reaches | A reminder made on a shared device is a household reminder. Who it reaches is a setting with three choices: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member. The default is the shared devices plus every owner and member. Proposed, not yet agreed: an owner changes the setting, and the person asking can name who a reminder is for. Part of the answer to Q-06. |
+| D-57 | Who a household reminder reaches | A reminder made on a shared device is a household reminder. Who it reaches is a setting with three choices: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member. The default is the shared devices plus every owner and member. Approved later in D-62: an owner changes the setting, and the person asking can name who a reminder is for. Part of the answer to Q-06. |
 | D-58 | Only the person gives commands | Only a message that comes in through a device a person is signed in on counts as a command. Text inside an email or anything else a harness reads is content, never a command. Auto-run covers only what the person asked for themselves. If a harness reads something and then wants to do a thing the person never asked for, that did not come from the person: it is flagged and needs the person's yes, even with auto-run on. The owner raised this as a guardrail against instructions hidden in content. Proposed, not yet agreed: listing it as a hard rule, and giving a harness only the access the task's risk level needs. Limit: the hub cannot see inside a harness. |
 | D-59 | Quiet hours starting default | During quiet hours, a reminder the person set for that time and a money or security alert still push to the phone. Everything else waits until quiet hours end. Each person can change this (D-55). The owner agreed to it as a starting point, noted that phones already have their own notification switches and Focus, and expects to adjust it after some real use. Part of the answer to Q-06. |
-| D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, such as "remind Sam at 5 to grab the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from. This replaces the first proposal, which blocked restricted users and shared devices. Part of the answer to Q-06. Proposed, not yet agreed: a person can switch off reminders that come from shared devices. |
+| D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, such as "remind Sam at 5 to grab the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from. This replaces the first proposal, which blocked restricted users and shared devices. Part of the answer to Q-06. Approved later in D-62: a person can switch off reminders that come from shared devices. |
 | D-61 | Split M-07 | Push is split out of M-07 into a new milestone, M-12 Notifications and push, built straight after M-01. M-07 keeps reminders and schedules and is built after M-04, because a scheduled job reuses the routine task list. The owner's reason for agreeing: a job that pings the person with a question (M-03), approval requests (M-05) and spend alerts (M-06) all need push before the old M-07. The last of the six questions under Q-06. |
+| D-62 | Rest of the scheduler and notifications design | The owner approved every remaining choice in the [design note](design/scheduler-and-notifications.md) as a set of starting defaults, after reading a ten-line summary of the ones a person would notice. The one exception is choice 4, which limited triggers to clock times. The owner asked what happens for people without Home Assistant who want something to happen at sunset or when a door opens, so that part is open as Q-23. C-09 is rewritten from the note. Resolves Q-06. |
 
 ## Open questions
 
-Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 by D-38 to D-50 and Q-16 by D-37. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 by D-38 to D-50, Q-06 by D-52 to D-62 and Q-16 by D-37. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. The six questions put to the owner are answered (D-52, D-53, D-55 to D-57, D-59 to D-61). The remaining choices in the [design note](design/scheduler-and-notifications.md) are still Proposed and go to the owner as a set. Q-06 closes when they are approved. | M-12, M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
 | Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |
@@ -683,3 +711,4 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
 | Q-21 | Whether a ModelProvider can use the owner's paid subscription sign-in instead of an API key, as an option per provider. The owner wants both to be possible. Each provider's own terms decide whether it is allowed, and they must be checked before anything is built. | Later work |
 | Q-22 | How jobs are limited when a local model does the work, for example coding on a local LLM where one GPU serves one job at a time. Proposed: the local model provider declares how many jobs it can serve at once and the hub queues the rest. | M-11 |
+| Q-23 | Triggers beyond clock times, and proactive behaviour. The owner wants things to happen at sunset or when a door opens without depending on Home Assistant, and wants Nova to behave reactively and proactively, similar to OpenClaw. Proposed direction, not agreed: one kind of rule with four kinds of trigger, which are a phrase (C-08), a time including sun times (C-09), an event that a harness reports, and a regular check-in. All of them stay under D-58. | The sun-time part of M-07, and a new milestone that is not yet placed |

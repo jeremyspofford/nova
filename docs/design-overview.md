@@ -25,6 +25,30 @@ Devices at the top only send messages and show replies. The hub in the middle de
 
 Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval. You hear each result as it lands, without waiting for the slowest job, and a live page in the app shows every task, its status and its result. If one job fails, the others still go through. Nova retries the failed one, waiting longer each time, and after the last try it tells you what failed and why. A harness that cannot tell it has seen a job before gets one try only, so nothing is ever done twice. You can cancel a running job by voice or by tapping it, and Nova tells you what it had already done. A job that needs your answer pauses, pings your phone with the question and waits a day before it gives up, while the other jobs keep running. That wait, like the other wait times and limits, is a setting you can change.
 
+## Reminders and schedules
+
+Nova can start a conversation on its own. A reminder says something to you. A scheduled job does something, like a routine that runs at a set time.
+
+```mermaid
+flowchart TD
+    U["You: remind me at 3 to call the dentist"] --> S[("Hub saves the schedule")]
+    S --> T{{"3:00 PM: the scheduler finds it due"}}
+    T -->|"Reminder: say something"| N["Notifier"]
+    T -->|"Scheduled job: do something"| P["Policy check, then the harness"]
+    P --> N
+    N --> C["Your conversation, live on every open device"]
+    N --> X["Encrypted push"]
+    X --> A["Apple or Google push service"]
+    A --> PH["Your phone buzzes with the app closed"]
+```
+
+- **Nothing fires twice, and a late one explains itself.** If the hub was off, a missed reminder still arrives, marked late. A job more than 15 minutes late is skipped, and you are told.
+- **A risky job asks once.** You say yes when you set it up, and it runs on time. That yes covers every repeat. Nova tells you each time one has run.
+- **Your conversation first, then your phone.** The push travels through Apple or Google, encrypted so they cannot read it. With no internet there is no push, though any open Nova app still shows the message.
+- **Quiet hours are yours to set.** By default your own reminders and money or security alerts still buzz, and the rest waits.
+- **Shared devices can schedule whatever they can already do.** A reminder set on one is for the household. Anyone can set a reminder for someone else, and it says who it came from.
+- **Still open:** what can trigger a schedule besides a clock time, such as sunset or a door opening.
+
 ## What lives in the hub
 
 The core stays small on purpose. Every feature beyond this list is a harness.
@@ -241,13 +265,14 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-59 | Quiet hours default | During quiet hours your own reminders and money or security alerts still buzz. Everything else waits. A starting point, to adjust after real use. |
 | D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, from their own device or a shared one. It says who or which device it came from. |
 | D-61 | Build order | Push to the phone is built early, right after the chat app works. Reminders and schedules are built after routines. |
+| D-62 | Rest of the scheduler | The remaining reminder, schedule and push behaviour is approved as starting defaults. What can trigger a schedule besides a clock time is still open. |
 
 ## Still open
 
 Two topics were parked on purpose, and the rest are questions nobody has answered yet.
 
 - [ ] **Local model capacity.** How jobs are limited when a local model does the work, for example coding on a local LLM.
-- [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
+- [ ] **Triggers and proactive behaviour.** Making things happen at sunset or when a door opens without depending on Home Assistant, and having Nova check in on its own.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
 - [ ] **More than one owner.** Whether a hub can have a second owner.
