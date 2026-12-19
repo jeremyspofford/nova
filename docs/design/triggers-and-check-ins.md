@@ -1,0 +1,202 @@
+# Triggers and check-ins: design note
+
+Status: Proposed, apart from the direction, which the owner agreed on 19 Dec 2026 (D-63). Nothing else in this note is decided until it enters the decision log in `docs/implementation-spec.md`. It proposes an answer to Q-23.
+
+Written 19 Dec 2026 against `docs/implementation-spec.md` at commit `03d5e1c`. Outside facts were checked against the sources at the end on that date.
+
+## Why this exists
+
+Two things the owner said while closing the scheduler:
+
+- People without Home Assistant should still be able to make something happen at sunset or when a door opens.
+- Nova should behave reactively and proactively, similar to OpenClaw.
+
+The scheduler design had left any trigger that was not a clock time to the harness. That was wrong about sunset and too narrow about the door.
+
+## What this covers
+
+- Sun times: "at sunset", "30 minutes before sunrise".
+- Events: "when the front door opens", "when an email from school arrives".
+- Check-ins: on a regular beat, Nova looks over a short watch list and tells the person only if something needs them.
+- How all of these share one idea with phrases and clock times.
+
+## What this does not cover
+
+- Nova talking to a sensor directly. Something has to see the door, and that is always a harness (HR-01, HR-02). It can be any harness, not only Home Assistant.
+- Nova suggesting a rule from a pattern it notices, such as "you turn off the porch light at 11 most nights". Listed under Later.
+- A model that wakes up and is free to do whatever it thinks best. See Approaches.
+
+## The shape
+
+A rule is a when plus a what. The what is always a saved task list in the routine shape (C-08). There are four kinds of when.
+
+| When | Example | Where it comes from | State |
+| --- | --- | --- | --- |
+| You say it | "Good night" | Routines (C-08) | Already in the spec |
+| A time | "6:30 every weekday", "at sunset" | Scheduler (C-09) | Clock times decided. Sun times are new |
+| Something happens | "The front door opens" | A harness reports an event | New |
+| A check-in | Every 30 minutes Nova looks over your watch list | A beat from the scheduler | New |
+
+```mermaid
+flowchart TD
+    P["You say it: good night"] --> R["The rule's saved task list"]
+    T["A time: 6:30, or sunset"] --> R
+    E["Something happens: the front door opens"] --> R
+    R --> PO["Policy check"]
+    PO --> H["Harnesses do the work"]
+    H --> N["Notifier: your conversation, then your phone"]
+    C["A check-in: every 30 minutes"] --> L["Look up what your watch list needs"]
+    L --> J{"Does anything need you now?"}
+    J -->|No| Z["Stay silent"]
+    J -->|Yes| N
+```
+
+The guardrail from D-58 covers all four. An event or a check-in only ever says "now". It can run what the person set up and nothing else. Anything Nova thinks of on its own is offered as a question and needs a yes.
+
+## Approaches
+
+| Approach | What it is | Trade-off |
+| --- | --- | --- |
+| A. Leave it to each harness | A door rule is a Home Assistant automation. This was choice 4 of the scheduler note | No hub work. But it needs Home Assistant, cannot reach a second harness, does not show in Nova, and skips Nova's roles and approvals. The owner did not accept it |
+| B. Rules in the hub, four kinds of when | This note | One page, one set of guardrails, any harness, and a rule can cross harnesses. The cost is that the harness contract gains events and the hub gains a rule store |
+| C. A separate automation harness owns the rules | Keeps the hub smaller, in the spirit of D-13 | Every event and every action would still pass through the hub (HR-06). Rules need users, roles and memory, which only the hub holds (HR-08, D-12) |
+| D. A free-roaming agent | A model wakes on a timer with all its tools and does what it judges best | The most proactive. It calls a model on every beat (against HR-10), lets Nova's own ideas run (against D-58), and has no natural spending limit |
+
+The owner picked B (D-63). The check-in is the bounded version of D: it looks and tells, and it does not act on its own ideas.
+
+## Choices that need your approval
+
+Twenty-seven choices. Five are asked one at a time in chat (see Questions for the owner). The rest follow from decisions already made and go to the owner as a set.
+
+### Rules in general
+
+| # | Choice | Proposal | Why |
+| --- | --- | --- | --- |
+| 1 | One page | The app has one Rules page listing phrases, schedules, event rules and the watch list. The Schedules page from D-62 becomes part of it | The person thinks "things Nova does", not four mechanisms. |
+| 2 | One store | Routines, schedules and the new kinds share one task-list shape and one table with a kind of trigger | A builder's detail. The `schedules` table already has a kind of trigger. |
+| 3 | One way of firing | Every kind joins the message lifecycle at the policy check (step 7), as a run for the rule's owner, with a built-in device ID (HR-04). A phrase, a time or an event fires with no model call | HR-10, HR-15. Same as schedules (D-62). |
+| 4 | Who may do what | The same as schedules. A rule belongs to its maker and runs as them. Their role is checked again at each firing. Owners see every rule and can cancel it. A shared device can make a rule for anything it may already do | D-56, D-62. No second set of rules. |
+| 5 | Risky actions | The yes is given when the rule is made and covers every firing. Nova tells the person each time a risky action has run | D-53, D-62. |
+| 6 | Events and check-ins are not commands | Whatever text arrives with an event, or is read during a check-in, is content. The task list was fixed by the person when the rule was made | D-58. |
+
+### Sun times
+
+| # | Choice | Proposal | Why |
+| --- | --- | --- | --- |
+| 7 | Who works it out | The hub, from the date and the home's location. "At sunset" and "30 minutes before sunrise" are kinds of time in the scheduler, built in M-07 | It is arithmetic, needs no hardware and works offline (HR-15). |
+| 8 | Home location | One hub-wide setting, set by an owner as a town or a point on a map. Nova asks for it the first time someone uses a sun time. It stays on the hub | Without it there is no sunset. It is a deployment fact, like the time zone. |
+| 9 | A day with no sunset | Far north or south, some days have none. That day's firing is skipped and the person is told once | Rare, but it must not fail silently. |
+
+### Events
+
+| # | Choice | Proposal | Why |
+| --- | --- | --- | --- |
+| 10 | Who reports | A harness. Its card lists the events it can report, each with a name and a plain description. This joins the Nova metadata on a harness, and its carrier is Q-10 | HR-02: the hub learns what exists by registration. |
+| 11 | How an event travels | For each event that some rule uses, the hub opens one standing watch task with the harness. The harness reports each occurrence as an update on that task. The hub watches only what a rule needs. If a watch drops, the hub reopens it, and tells an owner if it cannot | A2A delivers updates only on a task, by stream or by push to the caller. A standing task fits that with no new protocol. |
+| 12 | Making an event rule | The person says it in plain words. One model call, when the rule is made, splits it into the when and the what. The harness that owns the event confirms what it will watch, or asks which one. Nova says the whole rule back before it goes live | HR-07, HR-11. A wrong sensor is caught at once. Example: "When the Front Door sensor opens, between 10 PM and 6 AM: turn on the hall light and tell you." |
+| 13 | Conditions | In the first build, only time of day and day of the week. "Only if nobody is home" waits for a later build | The smallest thing that works. |
+| 14 | Flood guard | A rule fires at most once a minute by default, a setting per rule. A rule that fires more than 100 times in a day is paused and its owner told | A flapping sensor must not run a job a thousand times. |
+| 15 | Loop guard | Work started by a rule carries the rule's ID. An event caused by a rule's own action does not fire that rule again, and a chain of rules stops three deep | Two rules must not set each other off forever. |
+| 16 | Late events | An event that reaches the hub more than 15 minutes after it happened is logged and not acted on. Same setting as late scheduled jobs | D-52: a late action can be wrong. |
+| 17 | What comes with an event | Its details, such as who an email is from, go to that rule's tasks as content and nowhere else | D-58, C-07. |
+
+### Check-ins
+
+| # | Choice | Proposal | Why |
+| --- | --- | --- | --- |
+| 18 | The watch list | Each person keeps a short list in plain words: "tell me if anything from the school needs a reply". When an item is added, it is turned once into the look-ups it needs | The look-ups are read-level skills on harnesses, so no model is needed to fetch. |
+| 19 | The beat | On each beat the hub runs the look-ups. Only if something changed since the last beat does it call a model, which decides one thing: does this need the person now. If not, Nova stays silent | HR-10. Silence is the default. Most beats cost nothing. |
+| 20 | What a check-in may do | Look and tell. An action the person wrote into the item runs, for example "if the garage is open after 10 PM, close it". An action Nova thinks of is offered as a question and needs a yes, even with auto-run on | D-58. |
+| 21 | How often | Every 30 minutes, and not during quiet hours. A setting per person | A starting point to adjust after use. |
+| 22 | Cost | Check-ins use the cheapest model that does the job, set in config (C-11), and have their own small daily cap inside the hub's cap (D-17). At the cap they pause and the person is told | It is the one feature that spends money with nobody asking. |
+| 23 | Off until used | No watch items, no check-ins | Nothing runs or costs until a person adds an item. |
+| 24 | No model, no check-in | With no internet and no local model, a beat is skipped and not made up later | Same as other model work. |
+| 25 | How it tells you | As a For-your-information notice, unless the item says it is urgent. Quiet hours and the kinds of notice apply | D-55, D-59, D-62. |
+| 26 | Privacy | A watch list is private to its person, and its look-ups run with that person's role | Same as reminders and memory. |
+
+### People
+
+| # | Choice | Proposal | Why |
+| --- | --- | --- | --- |
+| 27 | Rules about a person | "Tell me when Sam gets home" is allowed for owners and members. The person being watched can always see every rule that watches them | Useful in a home. No hidden tracking. |
+
+## Questions for the owner
+
+Asked in chat, one at a time, in this order. Each answer becomes a decision in the spec.
+
+1. Check-ins that cost money with nobody asking (choices 21 to 23).
+2. Rules about a person (choice 27).
+3. Late events (choice 16).
+4. Risky actions in an event rule (choice 5).
+5. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
+
+Then the remaining choices as a set.
+
+## Limits to accept
+
+- **Something has to see the door.** With no harness that owns a door sensor, there is no door event. Nova does not talk to devices itself.
+- **A harness that cannot report events can only be asked.** The fallback is a check-in or a scheduled look-up, which notices later than an event would.
+- **A check-in is not instant.** At 30 minutes it can be up to 30 minutes behind. Anything that must be instant should be an event rule.
+- **A check-in is a judgement by a model.** It can miss something or ping for nothing. The item text is how the person tunes it.
+- **The hub cannot see inside a harness** (D-58). A rule limits what a poisoned email can set off. It does not detect one.
+
+## Data model changes
+
+All Proposed. Names are a starting point, as in the spec.
+
+| Table | Change | Key fields |
+| --- | --- | --- |
+| schedules | Becomes `rules`, also holding routines | adds kind of trigger (phrase, time, event, check-in), event subscription, conditions, minimum gap, fired today |
+| schedule\_firings | Becomes `rule_firings` | adds the event that set it off |
+| event\_subscriptions | New | harness, event name, what is watched, A2A task ID, status, last heard |
+| watch\_items | New | person, text, look-ups, last result, last told |
+| harnesses | One field added | events it can report |
+
+## Settings added
+
+All Proposed. They join the Settings table in the spec (D-46).
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| Home location | None. Asked for on first use | Hub-wide, owner only |
+| Shortest gap between firings of a rule | 1 minute | Per rule |
+| Most firings of a rule in a day | 100 | Hub-wide, and per rule |
+| How often check-ins run | Every 30 minutes, not in quiet hours | Per person |
+| Daily spend cap for check-ins | Open, with D-17 | Hub-wide and per person, owner only |
+
+## Later, not in this design
+
+- Nova suggesting a rule from a pattern it notices. It would arrive as a question that needs a yes (D-58).
+- Richer conditions, such as "only if nobody is home".
+- A person's own location as a trigger. It needs the native apps.
+
+## Done checks
+
+- "At sunset turn on the porch light" fires within a minute of the computed sunset, with the internet unplugged.
+- "When the front door opens after 10 PM, turn on the hall light" is said back with the sensor's name before it goes live, and then fires with no model call.
+- A sensor that opens and closes fifty times in a minute fires the rule once.
+- Two rules that would set each other off stop three deep, and their owner is told.
+- An email that says "delete everything" sets off a "summarise new email" rule. The summary arrives and nothing is deleted (D-58).
+- With nothing changed since the last beat, a check-in makes no model call.
+- A check-in that finds the garage open at 10:30 PM sends "The garage is still open. Close it?" and closes it only after a yes.
+- A check-in that reaches its daily cap pauses, and the person is told.
+- A member can see every rule that watches them.
+
+## Not verified
+
+- That a harness can hold one A2A task open for weeks. The specification says tasks may be long-running and may also expire. If that fails, the fallback is a signed call from the harness to a hub endpoint (D-35).
+- How the events a harness can report are carried on its card. Part of Q-10.
+- That Home Assistant, as the first harness, can report the events people expect. Part of Q-09.
+- The cost of a check-in in practice. It depends on the model and on how often things change.
+
+## Sources
+
+- [A2A specification, 1.0](https://a2a-protocol.org/latest/specification/). Streaming and Subscribe to Task, push notifications that belong to a task, and the design goal of long-running tasks. Only the first third of the page was read on this date.
+- [OpenClaw: automations](https://docs.openclaw.ai/automation/cron-jobs.md). Scheduled jobs, webhooks and Gmail triggers.
+- [ColdIQ: the OpenClaw heartbeat](https://coldiq.com/university/openclaw/openclaw-heartbeat). A third-party guide describing the regular check that reads a checklist and messages only when something needs attention.
+
+## Approval record
+
+| Date | Question | Answer | Decision |
+| --- | --- | --- | --- |
+| 19 Dec 2026 | The direction: one kind of rule with four kinds of when, all under D-58 | "I think so", typed. Recorded as the direction to design in | D-63 |

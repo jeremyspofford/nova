@@ -266,6 +266,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, from their own device or a shared one. It says who or which device it came from. |
 | D-61 | Build order | Push to the phone is built early, right after the chat app works. Reminders and schedules are built after routines. |
 | D-62 | Rest of the scheduler | The remaining reminder, schedule and push behaviour is approved as starting defaults. What can trigger a schedule besides a clock time is still open. |
+| D-63 | Rules | A rule is a when plus a what. The when can be a phrase, a time, something that happens, or a regular check-in. The detail is still being designed. |
 
 ## Still open
 

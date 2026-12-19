@@ -36,11 +36,12 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
 | Reminders and the scheduler | Closed. D-52 to D-62, with the detail in `docs/design/scheduler-and-notifications.md`. One part is open: what can trigger a schedule besides a clock time (Q-23). |
+| Triggers and proactive behaviour | In progress. The direction is agreed (D-63). A full proposal is in `docs/design/triggers-and-check-ins.md`, all Proposed. Its five questions are asked one at a time, in the order listed there. Question 1 is with the owner. Record each answer in the spec as a decision and in the note's approval record. |
 | Policy | Not opened as a scope. Two decisions landed early. The auto-run setting, which changes HR-12 (D-54): off by default, owner only and for themselves, never on a shared device. And the rule that only a signed-in person's own message is a command (D-58). |
 
 ## Next scopes, suggested order
 
-1. Triggers and proactive behaviour (Q-23). Raised by the owner on 19 Dec 2026 while closing the scheduler. He wants sunset and "when a door opens" to work without Home Assistant, and wants Nova to act reactively and proactively, similar to OpenClaw. A direction is proposed in the Q-23 row of the spec, and one question about it is with the owner.
+1. Triggers and proactive behaviour (Q-23). In progress, see Where things stand.
 2. The two audit blockers that are not yet in the spec. Routing has to resolve to a skill, not only a harness (audit B-1). A harness's own model spend has to be measurable (audit B-2). See `docs/audits/2026-12-18-spec-audit.md`. The owner has not said whether to adopt the audit's proposed questions.
 3. The remaining open questions in the spec, in the order of the milestones they block.
 
@@ -51,7 +52,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - The live task view's layout and the OpenTelemetry event format (C-05).
 - What happens to the worktree of a failed or cancelled coding job (D-51).
 - The fallback address for a user with no domain (Hub address).
-- The direction proposed for Q-23: one kind of rule with four kinds of trigger.
+- The choices in the triggers and check-ins design note.
 - Two smaller auto-run details (D-54): limiting it to chosen harnesses, and marking its actions in the audit log.
 - Two details of D-58: listing it as a hard rule, and giving a harness only the access the task's risk level needs.
 - To revisit once Nova is in daily use: the quiet-hours default (D-59). The owner wants to get a feel for it first.

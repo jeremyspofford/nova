@@ -627,7 +627,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Sixty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-62 from 19 Dec 2026.
+Sixty-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-63 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -693,6 +693,7 @@ Sixty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 20
 | D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, such as "remind Sam at 5 to grab the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from. This replaces the first proposal, which blocked restricted users and shared devices. Part of the answer to Q-06. Approved later in D-62: a person can switch off reminders that come from shared devices. |
 | D-61 | Split M-07 | Push is split out of M-07 into a new milestone, M-12 Notifications and push, built straight after M-01. M-07 keeps reminders and schedules and is built after M-04, because a scheduled job reuses the routine task list. The owner's reason for agreeing: a job that pings the person with a question (M-03), approval requests (M-05) and spend alerts (M-06) all need push before the old M-07. The last of the six questions under Q-06. |
 | D-62 | Rest of the scheduler and notifications design | The owner approved every remaining choice in the [design note](design/scheduler-and-notifications.md) as a set of starting defaults, after reading a ten-line summary of the ones a person would notice. The one exception is choice 4, which limited triggers to clock times. The owner asked what happens for people without Home Assistant who want something to happen at sunset or when a door opens, so that part is open as Q-23. C-09 is rewritten from the note. Resolves Q-06. |
+| D-63 | Direction for triggers and proactive behaviour | A rule is a when plus a what. There are four kinds of when: a phrase, a time including sun times, an event that a harness reports, and a regular check-in. Sunset is worked out by Nova itself. An event rule lives in Nova, so it works with any harness and can cross harnesses. D-58 covers all four: an event or a check-in can only run what the person set up, and anything Nova thinks of on its own is a suggestion that needs a yes. The owner agreed to design in this direction. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md), and Q-23 stays open until it is settled. |
 
 ## Open questions
 
@@ -711,4 +712,4 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
 | Q-21 | Whether a ModelProvider can use the owner's paid subscription sign-in instead of an API key, as an option per provider. The owner wants both to be possible. Each provider's own terms decide whether it is allowed, and they must be checked before anything is built. | Later work |
 | Q-22 | How jobs are limited when a local model does the work, for example coding on a local LLM where one GPU serves one job at a time. Proposed: the local model provider declares how many jobs it can serve at once and the hub queues the rest. | M-11 |
-| Q-23 | Triggers beyond clock times, and proactive behaviour. The owner wants things to happen at sunset or when a door opens without depending on Home Assistant, and wants Nova to behave reactively and proactively, similar to OpenClaw. Proposed direction, not agreed: one kind of rule with four kinds of trigger, which are a phrase (C-08), a time including sun times (C-09), an event that a harness reports, and a regular check-in. All of them stay under D-58. | The sun-time part of M-07, and a new milestone that is not yet placed |
+| Q-23 | Triggers beyond clock times, and proactive behaviour. The owner wants things to happen at sunset or when a door opens without depending on Home Assistant, and wants Nova to behave reactively and proactively, similar to OpenClaw. The direction is agreed (D-63): one kind of rule with four kinds of when. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md) and is being settled with the owner one question at a time. | The sun-time part of M-07, and a new milestone that is not yet placed |
