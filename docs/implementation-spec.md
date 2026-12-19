@@ -64,6 +64,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 ### C-01 API gateway and sessions
 
 - Job: one API for every client. Accepts messages, streams replies over one connection per client, authenticates the device and user.
+- The hub holds each person's conversation, and every device signed in as that person shows the same conversation, live. Ask on one device and carry on from another. The hub's copy is the only one that counts, so a device that was offline catches up from the hub and nothing drifts (D-49).
 - Done when: a message without a valid user ID and device ID is rejected; a reply streams token by token; the same endpoints serve the web app and any future native app.
 
 ### C-02 Router
@@ -103,7 +104,9 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - A user can cancel a running task, by voice or by tapping it in the live task view. The hub sends a cancel to the harness, marks the task cancelled and cancels anything that was waiting on it. Whatever the task already changed stays changed, and Nova tells the user what was done before it stopped (D-44).
 - A task can be cancelled by the person who started it or by an owner (D-48).
 - A task that needs the person's answer pauses while the other tasks keep running. Nova pings the person's phone with the question, and they can answer from any of their devices. If no answer comes within a day, the task is cancelled and the person is told. The day is a default the person can change, including to no limit (D-45, D-46).
-- Proposed, waiting for the owner's yes: a finished result that arrives after the person has moved on goes first to the device the request came from. If it has not been seen there within a minute, it goes to that person's phone as a notification. A task started on a shared device reports back only on that device, because there is no person to notify.
+- A finished result lands in the person's conversation, which every one of their devices shows at once (D-49). It does not belong to the device that asked.
+- Proposed default, as a setting: if the result has not been seen on any of the person's devices within a minute, the hub pushes a notification to their phone. Seeing it on one device marks it seen on all.
+- Proposed: a task started on a shared device reports back only on that device, because there is no person to notify.
 - Proposed, waiting for the owner's yes: limits on how many tasks run at once. Each harness states how many it can run together, for example three for coding and fifty for lights, and the hub has one overall cap. Tasks over a limit wait in the queue and show as waiting in the live task view.
 - Proposed interim: until push notifications exist (M-07), an unseen late result waits in the app and is shown the next time that person opens it.
 - Detail still open: see Q-05.
@@ -234,7 +237,7 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | --- | --- | --- |
 | users | People who can talk to Nova | id, name, role |
 | devices | Registered clients and workers | id, kind (personal, shared, worker), user (required; a shared device points at the general household user), capabilities, device credential, revoked at |
-| conversations, messages | Chat history per user | user, device, text, timestamps |
+| conversations, messages | Chat history per user, shared by all of that user's devices (D-49) | user, device it came from, text, timestamps, seen at |
 | memory\_items | Facts | owner (a user or the shared space), text, source |
 | harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap, key, revoked at |
 | skills | Skills per harness | harness, name, description, risk level, recognises a repeat |
@@ -438,7 +441,7 @@ Behaviour that is a matter of preference is a setting, not a constant in code (D
 
 | Setting | Default | Scope (Proposed) | From |
 | --- | --- | --- | --- |
-| Wait before a late result goes to the phone | Proposed: 1 minute | Per person | Proposed under C-05 |
+| Wait before an unseen result is pushed to the phone | Proposed: 1 minute | Per person | D-49 |
 | How long a task waits for the person's answer | 1 day. Can be set to no limit | Per person | D-45, D-46 |
 | Retry waits | 5, 10, then 20 seconds | Hub-wide | D-41 |
 | Retry limit | Proposed: 3 retries | Hub-wide and per harness | D-41 |
@@ -469,11 +472,12 @@ Done when: the hub starts with one command and passes a health check.
 - [ ] First, prove passkey sign-in inside the installed web app on the owner's iPhone
 - [ ] Sign-in and enrolment: claim the hub, passkeys, join by code, revoke a device, recovery codes and the reset command (D-28 to D-32)
 - [ ] C-01 API with a streaming connection
+- [ ] One conversation per person, shown the same on all of their devices, live (D-49)
 - [ ] Progressive web app client, installable to the home screen (D-03)
 - [ ] Private network access through Tailscale (HR-14)
 - [ ] Permanent hub name and its certificate (D-36, D-37)
 
-Done when: a message typed on the phone gets a streamed answer from the hub, a second device joins by code, and a revoked device is refused.
+Done when: a message typed on the phone gets a streamed answer from the hub, a second device joins by code, the same conversation shows on both devices without a refresh, and a revoked device is refused.
 
 ### M-02 First harness (blocked by Q-09)
 
@@ -569,7 +573,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Forty-eight decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-48 from 19 Dec 2026.
+Forty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-49 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -621,6 +625,7 @@ Forty-eight decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-46 | Settings | Anything that is a matter of preference is a setting with a default, and users choose their own values. Examples from the owner: how long a job waits before it is cancelled, and whether it waits indefinitely for a response. |
 | D-47 | Waiting on a failed job | A job may wait on another job. If the job it waits on fails, it is cancelled and the person is told why. |
 | D-48 | Who can cancel | A job can be cancelled by the person who started it or by an owner. |
+| D-49 | One synced conversation | All the devices paired to the hub under one user work as one. They show the same conversation, in sync, with no drift. Ask on one device and the thread is on the others. Results and questions land in that conversation, not on one device. |
 
 ## Open questions
 
@@ -630,7 +635,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | What is left of the task tracker after D-38 to D-48: where a finished result goes when the person has moved on, and limits on how many tasks run at once. Each has a proposal under C-05 that waits for the owner's yes. Defaults that are still Proposed or Open are listed under Settings. | M-03 |
+| Q-05 | What is left of the task tracker after D-38 to D-49: limits on how many tasks run at once. A proposal under C-05 waits for the owner's yes. Defaults that are still Proposed or Open are listed under Settings. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |

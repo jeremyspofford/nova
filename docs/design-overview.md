@@ -107,6 +107,7 @@ Every skill a harness offers has a risk level:
 Policy connects the two. A guest can flip lights and nothing else. A request above someone’s level does not just fail: the approval goes to the owner’s phone.
 
 - **You sign in per device.** Your phone is you. Someone else’s phone is them, once they sign in. Whatever is said or typed to a personal device comes from its signed-in person.
+- **All your devices are one.** Ask on the Dell and the same conversation is on your phone, live. Nothing drifts, because the hub holds the only copy. Results and questions land in that conversation, not on one device.
 - **Shared devices are a general household user.** A wall dashboard, the home speakers or a voice satellite are not signed in as anyone. Whoever speaks to one is an unknown user with guest access. They can do everyday shared things: add to the grocery list, turn on lights, add to a shared calendar. Sensitive actions need a personal device, or approval on one.
 - **No voice matching.** A voice can be recorded or cloned, so Nova never uses it to decide who you are.
 - **Risky actions always ask first.** A setup change or anything destructive shows what it will do and waits for your yes. An extra Face ID check on top of that is an optional setting.
@@ -226,12 +227,13 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-46 | Settings | Preferences are settings with defaults, and each user picks their own values. |
 | D-47 | Waiting on a failed job | A job that was waiting on a failed job is cancelled, and you are told why. |
 | D-48 | Who can cancel | Whoever started a job, or an owner. |
+| D-49 | One synced conversation | All your devices show the same conversation, in sync. Ask on one, carry on from another. |
 
 ## Still open
 
 Two topics were parked on purpose, and the rest are questions nobody has answered yet.
 
-- [ ] **Task tracker.** Two proposals wait for a yes: where a finished result goes when you have moved on, and limits on how many jobs run at once.
+- [ ] **Task tracker.** One proposal waits for a yes: limits on how many jobs run at once.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
