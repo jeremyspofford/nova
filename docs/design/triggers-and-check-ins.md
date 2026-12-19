@@ -13,6 +13,17 @@ Two things the owner said while closing the scheduler:
 
 The scheduler design had left any trigger that was not a clock time to the harness. That was wrong about sunset and too narrow about the door.
 
+## Works with no harness (D-67, HR-19)
+
+Nothing here may need Home Assistant, or any one harness. Examples in this note use doors and lights because they are easy to picture. An email, a calendar or a code repo would do as well.
+
+| Part | What it needs |
+| --- | --- |
+| A phrase, a reminder, a clock time, a sun time, push and quiet hours | No harness at all |
+| A rule that acts on an outside system | Some harness that can do the action. Any one. With none, Nova says so plainly (D-13) |
+| An event | Something that reports it. Any harness that lists events on its card |
+| A check-in | Its look-ups come from harnesses. With none installed it can only look at what Nova itself holds, such as the person's schedules and conversation |
+
 ## What this covers
 
 - Sun times: "at sunset", "30 minutes before sunrise".
@@ -97,7 +108,7 @@ Thirty-two choices. Six questions are asked one at a time in chat (see Questions
 | 13 | Conditions | In the first build, only time of day and day of the week. "Only if nobody is home" waits for a later build | The smallest thing that works. |
 | 14 | Flood guard | A rule fires at most once a minute by default, a setting per rule. A rule that fires more than 100 times in a day is paused and its owner told | A flapping sensor must not run a job a thousand times. |
 | 15 | Loop guard | Work started by a rule carries the rule's ID. An event caused by a rule's own action does not fire that rule again, and a chain of rules stops three deep | Two rules must not set each other off forever. |
-| 16 | Late events | An event that reaches the hub more than 15 minutes after it happened is logged and not acted on. Same setting as late scheduled jobs | D-52: a late action can be wrong. |
+| 16 | Late events | Revised on 19 Dec 2026 to match D-52. When an event reaches the hub more than 15 minutes after it happened, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told they were skipped. Same setting as late scheduled jobs | A late message is still useful. A late action can be wrong. The first proposal dropped the whole event, which would have lost a "tell me" rule for an email that arrived while the hub was down. |
 | 17 | What comes with an event | Its details, such as who an email is from, go to that rule's tasks as content and nowhere else | D-58, C-07. |
 
 ### Check-ins
@@ -118,7 +129,7 @@ Thirty-two choices. Six questions are asked one at a time in chat (see Questions
 
 | # | Choice | Proposal | Why |
 | --- | --- | --- | --- |
-| 27 | Rules about a person | "Tell me when Sam gets home" is allowed for owners and members. The person being watched can always see every rule that watches them | Useful in a home. No hidden tracking. |
+| 27 | Rules about a person | **Decided (D-66):** "tell me when Sam gets home" is allowed for owners and members. The person being watched can always see every rule that watches them | Useful in a home. No hidden tracking. |
 
 ### Who judges a check-in
 
@@ -138,7 +149,7 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 
 1. Check-ins that cost money with nobody asking (choices 21 to 23). Answered on 19 Dec 2026: D-64.
 2. Which decision model judges a check-in first (choice 30). Answered on 19 Dec 2026: D-65.
-3. Rules about a person (choice 27).
+3. Rules about a person (choice 27). Answered on 19 Dec 2026: D-66.
 4. Late events (choice 16).
 5. Risky actions in an event rule (choice 5).
 6. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
@@ -184,6 +195,7 @@ All Proposed. They join the Settings table in the spec (D-46).
 - Nova suggesting a rule from a pattern it notices. It would arrive as a question that needs a yes (D-58).
 - Richer conditions, such as "only if nobody is home".
 - A person's own location as a trigger. It needs the native apps.
+- A simple signed doorway for events from things that are not full harnesses, such as a script on the home network. It would let more things feed rules without speaking A2A.
 
 ## Done checks
 
@@ -198,12 +210,14 @@ All Proposed. They join the Settings table in the spec (D-46).
 - A watch item that is a plain condition is checked with no model call, and gives the same answer every time.
 - A judgement below the confidence setting goes up to a language model.
 - A member can see every rule that watches them.
+- With no harness registered, a sun-time reminder and a check-in over Nova's own schedules still work.
+- Every check above that needs a harness passes with a stand-in harness that is not Home Assistant.
 
 ## Not verified
 
 - That a harness can hold one A2A task open for weeks. The specification says tasks may be long-running and may also expire. If that fails, the fallback is a signed call from the harness to a hub endpoint (D-35).
 - How the events a harness can report are carried on its card. Part of Q-10.
-- That Home Assistant, as the first harness, can report the events people expect. Part of Q-09.
+- That the first harness in the reference deployment can report events. For the owner that is Home Assistant (Q-09). The design does not depend on it (HR-19).
 - The cost of a check-in in practice. It depends on the model and on how often things change.
 - What Jev returns and what it costs. Taken from research papers and guides, not from the vendor's own API reference, which was not read.
 - That a local model in the Jev style runs fast enough, and judges well enough, on the hub machine.
@@ -225,3 +239,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | The direction: one kind of rule with four kinds of when, all under D-58 | "I think so", typed. Recorded as the direction to design in | D-63 |
 | 19 Dec 2026 | 1. Check-ins that cost money with nobody asking (choices 19, 21 to 23), by voice | "Yeah, I think so." Recorded as the starting default. The owner then asked for a decision model such as Jev to do the judging if possible, which became choices 28 to 32 | D-64 |
 | 19 Dec 2026 | 2. Which decision model first (choice 30), by voice | Yes to hosted Jev first and a local one later, after hearing that it needs the internet, that what it judges leaves the home, and that the facts came from papers and a guide and not the vendor's own reference. The ladder in choices 28, 29, 31 and 32 was not asked and stays Proposed | D-65 |
+| 19 Dec 2026 | 3. Rules about a person (choice 27), by voice | "I think so." Recorded as the starting point. In the same answer the owner said Nova must not expect Home Assistant, or any harness, and must work on its own | D-66, D-67 |

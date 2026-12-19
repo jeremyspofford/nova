@@ -11,7 +11,7 @@ This spec is the source of truth for building Nova. An implementing agent reads 
 - **Decided vs proposed.** Anything in the decision log was agreed with the owner. Anything marked Proposed is a recommendation only. Ask before relying on it.
 - **Changes.** When the owner changes a decision, update this doc first, then the code.
 - **Legacy.** The existing code in github.com/jeremyspofford/nova and earlier Nova notes are not a reference. This is a fresh design.
-- **Scope.** Design for one household first (the reference deployment below), with no assumption in the core that other users have the same devices, models or hosting.
+- **Scope.** Design for one household first (the reference deployment below), with no assumption in the core that other users have the same devices, models, hosting or harnesses. Nova must work with no harness at all (HR-19).
 
 ## Hard rules
 
@@ -37,6 +37,7 @@ No implementation may break these. A task that conflicts with one is wrong, even
 | HR-16 | Harnesses are text only. Speech in and speech out are a hub layer. |
 | HR-17 | A failing or hanging harness fails its own task only. Every harness call has a timeout. |
 | HR-18 | The hub’s API is the product. Every client, web or native, uses the same endpoints. |
+| HR-19 | Nova works on its own. No harness is required, and no feature may depend on one particular harness. Home Assistant is the reference deployment's first harness and nothing more. |
 
 ## Topology
 
@@ -535,7 +536,7 @@ Done when: a message the hub starts on its own reaches the phone as a push with 
 - [ ] A2A client in the hub
 - [ ] C-03 registry: store the card, generate and embed examples
 - [ ] C-02 similarity match with a local EmbeddingProvider
-- [ ] Home Assistant harness registered; pass-through replies
+- [ ] Home Assistant harness registered; pass-through replies. It is the first harness in the reference deployment only, and nothing in the hub may depend on that choice (HR-19)
 
 Done when: “turn on the living room lights” works with zero language model calls.
 
@@ -627,7 +628,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Sixty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-65 from 19 Dec 2026.
+Sixty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-67 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -696,6 +697,8 @@ Sixty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-63 | Direction for triggers and proactive behaviour | A rule is a when plus a what. There are four kinds of when: a phrase, a time including sun times, an event that a harness reports, and a regular check-in. Sunset is worked out by Nova itself. An event rule lives in Nova, so it works with any harness and can cross harnesses. D-58 covers all four: an event or a check-in can only run what the person set up, and anything Nova thinks of on its own is a suggestion that needs a yes. The owner agreed to design in this direction. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md), and Q-23 stays open until it is settled. |
 | D-64 | Check-in starting defaults | A check-in runs every 30 minutes and not during quiet hours. It calls a model only when something on the person's watch list has changed since the last look. It is off until the person adds a first watch item. It has its own small daily spend cap inside D-17. The owner agreed to this as a starting point. He also asked that the judging be done by a decision model such as Jev where possible, or else by some other means that keeps cost low and stays consistent, reliable and fast. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). Part of the answer to Q-23. |
 | D-65 | Jev judges check-ins, hosted first | The yes or no at the heart of a check-in is answered by a decision model. Hosted Jev is the first one. A local model in the same style is added later with the local models milestone (M-11), behind the same interface. The owner accepts that hosted Jev needs the internet and that what it judges leaves the home. Its cost is metered like any other cloud model (D-17). What Jev returns was taken from research papers and a guide, not from the vendor's own API reference, so check that reference before building. Part of the answer to Q-23, and the first use of Jev under Q-03. |
+| D-66 | Rules about a person | A rule that watches a person, such as "tell me when Sam gets home", can be made by owners and members. The person being watched can always see every rule that watches them. The owner agreed to this as a starting point. Part of the answer to Q-23. |
+| D-67 | Nova stands on its own | No harness is required, Home Assistant included. The owner's words: people cannot be expected to have a harness to connect, Nova has to work on its own and then with any harness that gets added, and it has to be generalized, fluid and dynamic, but solid. With no harness installed Nova still chats, remembers, reminds, runs schedules including sun times, and notifies. A harness that is added brings its skills and events by registration (HR-02, D-10). A request that no harness can handle gets a plain answer (D-13). Written in as HR-19. Proposed, not yet agreed: every milestone passes its checks with no harness registered, and the checks that need a harness pass with a stand-in that is not Home Assistant. |
 
 ## Open questions
 

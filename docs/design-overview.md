@@ -71,6 +71,8 @@ The core stays small on purpose. Every feature beyond this list is a harness.
 
 ## Harnesses
 
+**No harness is required.** With none installed Nova still chats, remembers, reminds, runs schedules and pings your phone. Home Assistant is simply the first harness this household uses.
+
 A harness is a separate service that owns one system. The Home Assistant harness owns everything in Home Assistant: switches, groups, scenes, dashboards. The coding harness owns your repos. Each coding job gets its own worktree, cleaned up once the job succeeds.
 
 **The contract is A2A (Agent2Agent)**, an open standard, so nobody writes custom glue. Each harness publishes a card listing its skills. Work goes out as a task that reports working, needs input, completed or failed. [A2A specification](https://a2a-protocol.org/latest/specification/)
@@ -269,6 +271,8 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-63 | Rules | A rule is a when plus a what. The when can be a phrase, a time, something that happens, or a regular check-in. The detail is still being designed. |
 | D-64 | Check-ins | A check-in runs every 30 minutes outside quiet hours, calls a model only when something changed, is off until you add a watch item, and has its own small daily spend cap. A starting point. |
 | D-65 | Who judges a check-in | Jev, a small decision model, answers the yes or no. The hosted one comes first, and a local one later. |
+| D-66 | Rules about a person | Owners and members can make a rule that watches a person. That person can always see every rule that watches them. |
+| D-67 | Nova stands on its own | No harness is required. Nova works alone, and then with any harness that is added. |
 
 ## Still open
 
