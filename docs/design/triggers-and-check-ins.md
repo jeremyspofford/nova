@@ -108,7 +108,7 @@ Thirty-two choices. Six questions are asked one at a time in chat (see Questions
 | 13 | Conditions | In the first build, only time of day and day of the week. "Only if nobody is home" waits for a later build | The smallest thing that works. |
 | 14 | Flood guard | A rule fires at most once a minute by default, a setting per rule. A rule that fires more than 100 times in a day is paused and its owner told | A flapping sensor must not run a job a thousand times. |
 | 15 | Loop guard | Work started by a rule carries the rule's ID. An event caused by a rule's own action does not fire that rule again, and a chain of rules stops three deep | Two rules must not set each other off forever. |
-| 16 | Late events | Revised on 19 Dec 2026 to match D-52. When an event reaches the hub more than 15 minutes after it happened, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told they were skipped. Same setting as late scheduled jobs | A late message is still useful. A late action can be wrong. The first proposal dropped the whole event, which would have lost a "tell me" rule for an email that arrived while the hub was down. |
+| 16 | Late events | **Decided (D-68):** when an event reaches the hub more than 15 minutes after it happened, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told they were skipped. Same setting as late scheduled jobs | Matches D-52. A late message is still useful. A late action can be wrong. The first proposal dropped the whole event, which would have lost a "tell me" rule for an email that arrived while the hub was down. |
 | 17 | What comes with an event | Its details, such as who an email is from, go to that rule's tasks as content and nowhere else | D-58, C-07. |
 
 ### Check-ins
@@ -150,7 +150,7 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 1. Check-ins that cost money with nobody asking (choices 21 to 23). Answered on 19 Dec 2026: D-64.
 2. Which decision model judges a check-in first (choice 30). Answered on 19 Dec 2026: D-65.
 3. Rules about a person (choice 27). Answered on 19 Dec 2026: D-66.
-4. Late events (choice 16).
+4. Late events (choice 16). Answered on 19 Dec 2026: D-68.
 5. Risky actions in an event rule (choice 5).
 6. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
 
@@ -240,3 +240,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | 1. Check-ins that cost money with nobody asking (choices 19, 21 to 23), by voice | "Yeah, I think so." Recorded as the starting default. The owner then asked for a decision model such as Jev to do the judging if possible, which became choices 28 to 32 | D-64 |
 | 19 Dec 2026 | 2. Which decision model first (choice 30), by voice | Yes to hosted Jev first and a local one later, after hearing that it needs the internet, that what it judges leaves the home, and that the facts came from papers and a guide and not the vendor's own reference. The ladder in choices 28, 29, 31 and 32 was not asked and stays Proposed | D-65 |
 | 19 Dec 2026 | 3. Rules about a person (choice 27), by voice | "I think so." Recorded as the starting point. In the same answer the owner said Nova must not expect Home Assistant, or any harness, and must work on its own | D-66, D-67 |
+| 19 Dec 2026 | 4. Late events (choice 16), by voice | Yes: tell late, marked late, and do not act late | D-68 |

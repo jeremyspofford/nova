@@ -37,7 +37,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
 | Reminders and the scheduler | Closed. D-52 to D-62, with the detail in `docs/design/scheduler-and-notifications.md`. One part is open: what can trigger a schedule besides a clock time (Q-23). |
-| Triggers and proactive behaviour | In progress. The direction is agreed (D-63). A full proposal is in `docs/design/triggers-and-check-ins.md`, all Proposed. Its six questions are asked one at a time, in the order listed there. Questions 1 to 3 are answered (D-64 to D-66). Question 4, late events, is with the owner. Record each answer in the spec as a decision and in the note's approval record. |
+| Triggers and proactive behaviour | In progress. The direction is agreed (D-63). A full proposal is in `docs/design/triggers-and-check-ins.md`, all Proposed. Its six questions are asked one at a time, in the order listed there. Questions 1 to 4 are answered (D-64 to D-66, D-68). Question 5, risky actions in an event rule, is with the owner. Record each answer in the spec as a decision and in the note's approval record. |
 | Policy | Not opened as a scope. Two decisions landed early. The auto-run setting, which changes HR-12 (D-54): off by default, owner only and for themselves, never on a shared device. And the rule that only a signed-in person's own message is a command (D-58). |
 
 ## Next scopes, suggested order

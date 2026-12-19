@@ -273,6 +273,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-65 | Who judges a check-in | Jev, a small decision model, answers the yes or no. The hosted one comes first, and a local one later. |
 | D-66 | Rules about a person | Owners and members can make a rule that watches a person. That person can always see every rule that watches them. |
 | D-67 | Nova stands on its own | No harness is required. Nova works alone, and then with any harness that is added. |
+| D-68 | Late events | If Nova hears about something late, it still tells you, marked late. It does not run a late action. |
 
 ## Still open
 

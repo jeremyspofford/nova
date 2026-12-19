@@ -628,7 +628,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Sixty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-67 from 19 Dec 2026.
+Sixty-eight decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-68 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -699,6 +699,7 @@ Sixty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-65 | Jev judges check-ins, hosted first | The yes or no at the heart of a check-in is answered by a decision model. Hosted Jev is the first one. A local model in the same style is added later with the local models milestone (M-11), behind the same interface. The owner accepts that hosted Jev needs the internet and that what it judges leaves the home. Its cost is metered like any other cloud model (D-17). What Jev returns was taken from research papers and a guide, not from the vendor's own API reference, so check that reference before building. Part of the answer to Q-23, and the first use of Jev under Q-03. |
 | D-66 | Rules about a person | A rule that watches a person, such as "tell me when Sam gets home", can be made by owners and members. The person being watched can always see every rule that watches them. The owner agreed to this as a starting point. Part of the answer to Q-23. |
 | D-67 | Nova stands on its own | No harness is required, Home Assistant included. The owner's words: people cannot be expected to have a harness to connect, Nova has to work on its own and then with any harness that gets added, and it has to be generalized, fluid and dynamic, but solid. With no harness installed Nova still chats, remembers, reminds, runs schedules including sun times, and notifies. A harness that is added brings its skills and events by registration (HR-02, D-10). A request that no harness can handle gets a plain answer (D-13). Written in as HR-19. Proposed, not yet agreed: every milestone passes its checks with no harness registered, and the checks that need a harness pass with a stand-in that is not Home Assistant. |
+| D-68 | Late events | When an event reaches the hub more than 15 minutes after it happened, for example because the hub was off, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told. The 15 minutes is the same setting as for late scheduled jobs (D-52). Part of the answer to Q-23. |
 
 ## Open questions
 
