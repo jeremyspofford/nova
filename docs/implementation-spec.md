@@ -97,12 +97,14 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Retries wait longer each time, up to a maximum number of attempts. The owner's example: 5 seconds, then 10, then 20. After the last attempt the task is marked failed, the user is told and given the reason, and it shows as failed in the live task view (D-41). Automatic retries apply only where the harness can recognise a repeat (D-43). Proposed default: three retries, so four attempts in all.
 - The queue lives in the hub's PostgreSQL database. There is no separate queue server, so the one start command holds and the queue moves with the database when the standby is promoted (D-41).
 - The task ID goes out with every attempt, so a harness that already did the job can recognise the repeat and not do it twice. A harness states per skill on its card whether it can do that (D-42).
-- Proposed: a task may wait on another task, for example "find the file, then email it". Everything else runs in parallel. A task that was waiting on a failed task is cancelled, and the user is told why.
+- A task may wait on another task, for example "find the file, then email it". Everything else runs in parallel. A task that was waiting on a failed task is cancelled, and the person is told why (D-47).
 - A harness that cannot track task IDs or recognise a repeat gets one attempt per task, with no automatic retry. If the attempt fails, Nova reports it as failed. If it times out, Nova reports it as timed out, because the job may or may not have gone through (D-43).
 - Proposed: before reporting a timeout, the hub asks the harness for that task's status through A2A, in case the job did finish.
 - A user can cancel a running task, by voice or by tapping it in the live task view. The hub sends a cancel to the harness, marks the task cancelled and cancels anything that was waiting on it. Whatever the task already changed stays changed, and Nova tells the user what was done before it stopped (D-44).
-- Proposed: a task can be cancelled by the person who started it or by an owner.
-- A result or a question that arrives late goes first to the device the request came from. If it has not been seen there within a wait the person can set, one minute by default, it goes to that person's phone as a notification (D-46). A task started on a shared device reports back only on that device, because there is no person to notify (D-45).
+- A task can be cancelled by the person who started it or by an owner (D-48).
+- A task that needs the person's answer pauses while the other tasks keep running. Nova pings the person's phone with the question, and they can answer from any of their devices. If no answer comes within a day, the task is cancelled and the person is told. The day is a default the person can change, including to no limit (D-45, D-46).
+- Proposed, waiting for the owner's yes: a finished result that arrives after the person has moved on goes first to the device the request came from. If it has not been seen there within a minute, it goes to that person's phone as a notification. A task started on a shared device reports back only on that device, because there is no person to notify.
+- Proposed, waiting for the owner's yes: limits on how many tasks run at once. Each harness states how many it can run together, for example three for coding and fifty for lights, and the hub has one overall cap. Tasks over a limit wait in the queue and show as waiting in the live task view.
 - Proposed interim: until push notifications exist (M-07), an unseen late result waits in the app and is shown the next time that person opens it.
 - Detail still open: see Q-05.
 
@@ -436,11 +438,12 @@ Behaviour that is a matter of preference is a setting, not a constant in code (D
 
 | Setting | Default | Scope (Proposed) | From |
 | --- | --- | --- | --- |
-| Wait before a late answer goes to the phone | 1 minute | Per person | D-45 |
-| How long a task waits for the person's answer | Proposed: no limit | Per person | D-46 |
+| Wait before a late result goes to the phone | Proposed: 1 minute | Per person | Proposed under C-05 |
+| How long a task waits for the person's answer | 1 day. Can be set to no limit | Per person | D-45, D-46 |
 | Retry waits | 5, 10, then 20 seconds | Hub-wide | D-41 |
 | Retry limit | Proposed: 3 retries | Hub-wide and per harness | D-41 |
 | Time limit for a task | Open | Hub-wide and per harness | HR-17 |
+| Tasks running at once | Open | Hub-wide cap, and per harness | Proposed under C-05 |
 | Fresh device unlock before risky actions | Proposed: off | Per person, and an owner can require it | D-27 |
 | Reply mode | Pass-through | Per harness | D-06 |
 | Daily spend caps | Open | Hub-wide and per harness, owner only | D-17 |
@@ -490,7 +493,7 @@ Done when: “turn on the living room lights” works with zero language model c
 - [ ] Live task view page in the app (D-39)
 - [ ] Task queue in PostgreSQL: IDs, acknowledgments, retries with growing waits, maximum attempts, failed list (D-40 to D-43)
 - [ ] Cancel a running task by voice or from the task view (D-44)
-- [ ] Late results and questions: the requesting device first, then the person's phone (D-45)
+- [ ] A task that needs an answer: pause it, ping the person's phone, cancel after the wait (D-45)
 - [ ] Settings store and a settings page, starting with the task tracker settings (D-46)
 
 Done when: a two-job message produces two tasks that finish independently.
@@ -566,7 +569,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Forty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-46 from 19 Dec 2026.
+Forty-eight decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-48 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -614,8 +617,10 @@ Forty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 20
 | D-42 | Task ID on every attempt | The task ID is sent with every attempt so a harness can recognise a repeat and not do the job twice. A harness states per skill whether it can. |
 | D-43 | Harnesses that cannot track task IDs | A harness that cannot manage task IDs or tell that a job was already tried gets one attempt and no automatic retry. A failure is reported once as failed, and a timeout as timed out. |
 | D-44 | Cancelling a job | A running job can be cancelled by voice or from the live task view. The hub tells the harness to stop, marks the job cancelled and cancels anything that was waiting on it. What the job already changed stays changed, and Nova reports what was done before it stopped. |
-| D-45 | Late answers | A result or a question that arrives after the person has moved on goes first to the device they asked from. If it is not seen there within a minute, it goes to their phone as a notification. The minute is a default the person can change. A job started on a shared device reports back only on that device. |
-| D-46 | Settings | Anything that is a matter of preference is a setting with a default, and users choose their own values. Examples from the owner: how long before a late answer moves on, and how long a job waits for a response, including waiting indefinitely. |
+| D-45 | A job that needs an answer | A job that needs the person's answer pauses while the other jobs keep running. Nova pings the person's phone with the question, and they can answer from any of their devices. With no answer in a day, the job is cancelled and the person is told. |
+| D-46 | Settings | Anything that is a matter of preference is a setting with a default, and users choose their own values. Examples from the owner: how long a job waits before it is cancelled, and whether it waits indefinitely for a response. |
+| D-47 | Waiting on a failed job | A job may wait on another job. If the job it waits on fails, it is cancelled and the person is told why. |
+| D-48 | Who can cancel | A job can be cancelled by the person who started it or by an owner. |
 
 ## Open questions
 
@@ -625,7 +630,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | What is left of the task tracker after D-38 to D-46: two rules that are Proposed under C-05 and wait for the owner's yes. A task waiting on a failed task is cancelled, and a task can be cancelled by the person who started it or by an owner. Defaults that are still Proposed or Open are listed under Settings. | M-03 |
+| Q-05 | What is left of the task tracker after D-38 to D-48: where a finished result goes when the person has moved on, and limits on how many tasks run at once. Each has a proposal under C-05 that waits for the owner's yes. Defaults that are still Proposed or Open are listed under Settings. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
