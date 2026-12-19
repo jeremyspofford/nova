@@ -10,8 +10,8 @@ This repo is a fresh build from the design docs. No code exists yet.
 - [Design overview](docs/design-overview.md): the short human version.
 - [Spec audit, 18 Dec 2026](docs/audits/2026-12-18-spec-audit.md): findings and proposals, not decisions.
 - [M-00 design note](docs/design/m-00-foundations.md): approved by the owner on 19 Dec 2026 (D-23).
-- [Scheduler and notifications design note](docs/design/scheduler-and-notifications.md): approved by the owner on 19 Dec 2026 (D-52 to D-62), except triggers beyond clock times (Q-23).
-- [Triggers and check-ins design note](docs/design/triggers-and-check-ins.md): the direction is agreed (D-63). The detail is Proposed (Q-23).
+- [Scheduler and notifications design note](docs/design/scheduler-and-notifications.md): approved by the owner on 19 Dec 2026 (D-52 to D-62). Triggers beyond clock times are in the next note.
+- [Triggers and check-ins design note](docs/design/triggers-and-check-ins.md): approved by the owner on 19 Dec 2026 (D-63 to D-74). A short list of builder's details is still Proposed, under C-16 in the spec.
 - [Design session handoff](docs/design-session-handoff.md): where the design stands and how a new chat picks it up.
 
 ## Status

@@ -47,7 +47,43 @@ flowchart TD
 - **Your conversation first, then your phone.** The push travels through Apple or Google, encrypted so they cannot read it. With no internet there is no push, though any open Nova app still shows the message.
 - **Quiet hours are yours to set.** By default your own reminders and money or security alerts still buzz, and the rest waits.
 - **Shared devices can schedule whatever they can already do.** A reminder set on one is for the household. Anyone can set a reminder for someone else, and it says who it came from.
-- **Still open:** what can trigger a schedule besides a clock time, such as sunset or a door opening.
+- **Sunset counts as a time.** Nova works out sunrise and sunset itself from where the home is, so "at sunset" needs no extra kit and works with the internet down. An owner sets the home's town once.
+
+## Rules, events and check-ins
+
+Nova can also act when something happens, and look in on things for you. Everything it does on its own is a rule: a when plus a what.
+
+| When | Example |
+| --- | --- |
+| You say it | "Good night" |
+| A time | "6:30 every weekday", "at sunset" |
+| Something happens | "When the front door opens" |
+| A check-in | Every 30 minutes Nova looks over your watch list |
+
+```mermaid
+flowchart TD
+    P["You say it: good night"] --> R["The rule's saved task list"]
+    T["A time: 6:30, or sunset"] --> R
+    E["Something happens: the front door opens"] --> R
+    R --> PO["Policy check"]
+    PO --> H["Harnesses do the work"]
+    H --> N["Notifier: your conversation, then your phone"]
+    C["A check-in: every 30 minutes"] --> L["Look up what your watch list needs"]
+    L --> J{"Does anything need you now?"}
+    J -->|No| Z["Stay silent"]
+    J -->|Yes| N
+```
+
+- **One Rules page.** Everything Nova does on its own is listed in one place, including rules it wrote for you. A rule runs as the person who made it, and owners can see and cancel any rule.
+- **Say it in plain words.** Nova says the whole rule back before it goes live, so a wrong sensor is caught at once. The action can be a goal, such as "free up disk space, oldest backups first", and the harness works out how each time.
+- **Something has to see the door.** Events come from harnesses. Nova keeps a watch open with the harness, reconnects by itself, and tells an owner if it cannot.
+- **Text that arrives with an event is never a command.** An email that says "delete everything" can set off your "summarise new email" rule. It cannot change what the rule does.
+- **A check-in looks and tells.** You keep a short, private watch list in plain words. Every 30 minutes, outside quiet hours, Nova looks. If nothing needs you, it stays silent. It acts only if you wrote the action in, or after your yes.
+- **Cheapest first.** Nothing changed, nothing runs. A plain test such as "garage open after 10 PM" needs no model and still works with the internet down. Then Jev, a small decision model, answers yes or no. A large model is asked only when Jev is not sure. All of this shares one small daily spend cap.
+- **Ask once, then remember.** You set nothing up. A harness notices the disk is nearly full, and Nova asks: yes, always, or no. "Always" becomes a standing rule. For a risky action Nova first says what that rule will be allowed to do. "No, and stop asking" is remembered too. If something is not worth asking you about, Nova stays quiet.
+- **Safety nets.** A rule fires at most once a minute, a chain of rules stops three deep, and something Nova hears about late is told but not acted on.
+- **Rules about a person are never hidden.** The person being watched can always see them.
+- **Limits.** A check-in can be up to 30 minutes behind, and it is a judgement that can be wrong. If a harness goes quiet, an event can be missed.
 
 ## What lives in the hub
 
@@ -62,7 +98,8 @@ The core stays small on purpose. Every feature beyond this list is a harness.
 | Policy | Roles, risk levels, approvals and confirmations. |
 | Memory | Facts about each person, plus a shared space for the household or company. |
 | Routines | Saved trigger phrases such as “good night”, each with a list of tasks. |
-| Scheduler | Reminders and anything Nova starts on its own, with push to the phone. |
+| Scheduler | Reminders and anything Nova starts on its own, at a clock time or a sun time, with push to the phone. |
+| Rules and check-ins | Things that happen without a message from you: event rules, your watch list, and asking once then remembering. |
 | Voice | Speech to text on the way in, text to speech on the way out. |
 | Vault | Encrypted secrets, handed out per task. |
 | Spend caps | Daily limits on cloud model cost. |
@@ -71,7 +108,7 @@ The core stays small on purpose. Every feature beyond this list is a harness.
 
 ## Harnesses
 
-**No harness is required.** With none installed Nova still chats, remembers, reminds, runs schedules and pings your phone. Home Assistant is simply the first harness this household uses.
+**No harness is required.** With none installed Nova still chats, remembers, reminds, runs schedules, including at sunset, and pings your phone. Home Assistant is simply the first harness this household uses.
 
 A harness is a separate service that owns one system. The Home Assistant harness owns everything in Home Assistant: switches, groups, scenes, dashboards. The coding harness owns your repos. Each coding job gets its own worktree, cleaned up once the job succeeds.
 
@@ -279,17 +316,18 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-71 | Ask once, then remember | You set nothing up. When something comes up, Nova asks once. Say "always" and it becomes a standing rule Nova wrote for you. |
 | D-72 | Build order | Sunset is built with reminders. The part where Nova acts on its own is built right after the spending limits and approval rules. |
 | D-73 | Rules and check-ins | One Rules page. Nova says a rule back before it goes live. A check-in only looks and tells unless you wrote an action in. Cheapest model first. A "no, stop asking" is remembered. Rules cannot flood or loop. |
+| D-74 | Rest of rules and check-ins | The behind-the-scenes parts are approved: one store for every kind of rule, text with an event is never a command, sunset from the home's location, events from harnesses with a watch that reconnects, conditions in plain words, a private watch list, a swappable decision model, actions as goals in words, and judging before Nova asks. One small daily cap covers everything Nova judges with nobody asking. |
+| D-75 | Swappable models | Every model Nova uses can be swapped, local or cloud, any provider, whenever you want. |
 
 ## Still open
 
 Two topics were parked on purpose, and the rest are questions nobody has answered yet.
 
 - [ ] **Local model capacity.** How jobs are limited when a local model does the work, for example coding on a local LLM.
-- [ ] **Triggers and proactive behaviour.** Making things happen at sunset or when a door opens without depending on Home Assistant, and having Nova check in on its own.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
 - [ ] **More than one owner.** Whether a hub can have a second owner.
-- [ ] **Jev.** It answers with a probability for each option, so it can serve as a cheap first pass. It judges check-ins. Whether it also sits in the router is still open.
+- [ ] **Jev.** It answers with a probability for each option, so it can serve as a cheap first pass. It judges check-ins, and it can be swapped for another decision model. Whether it also sits in the router is still open.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
 - [ ] **Harness catalog.** Where published harnesses are listed and how they are trusted.
 - [ ] **Vault recovery.** What happens when the key to the built-in vault is lost.

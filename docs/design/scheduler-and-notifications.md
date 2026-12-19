@@ -1,6 +1,6 @@
 # Scheduler and notifications: design note
 
-Status: Approved by the owner on 19 Dec 2026 as a set of starting defaults (D-52 to D-62), except choice 4, which is open as Q-23. The approval record at the end says which answer settled which choice. Q-06 is closed.
+Status: Approved by the owner on 19 Dec 2026 as a set of starting defaults (D-52 to D-62), except choice 4, which was opened as Q-23 and answered later in the [triggers and check-ins design note](triggers-and-check-ins.md) (D-63 to D-74). The approval record at the end says which answer settled which choice. Q-06 and Q-23 are closed.
 
 Written 19 Dec 2026 against `docs/implementation-spec.md` at commit `1bfc0eb`. Outside facts were checked against the sources at the end on that date.
 
@@ -14,7 +14,7 @@ Written 19 Dec 2026 against `docs/implementation-spec.md` at commit `1bfc0eb`. O
 ## What this does not cover
 
 - Calendar and to-do apps. Those are harnesses.
-- Triggers other than a clock time, such as sunset or a door opening. Choice 4 kept them out and the owner did not accept that. See Q-23.
+- Triggers other than a clock time, such as sunset or a door opening. Choice 4 kept them out and the owner did not accept that. See the [triggers and check-ins design note](triggers-and-check-ins.md), which answered Q-23.
 - Speaking a reminder aloud. That arrives with voice in M-08 and uses the same path (choice 21).
 - Native app notifications. Those arrive with the native apps.
 - Email or text message delivery.
@@ -49,7 +49,7 @@ Thirty-four choices. The ones that are matters of taste were asked one at a time
 | 1 | Where reminders live | Nova keeps its own reminders and schedules in the hub database. A calendar or to-do app is a harness, added later | The hub must be able to start a conversation with no harness installed (C-09). A web app has no way to write into the phone's own reminders app. |
 | 2 | Two kinds | A reminder: Nova says something to a person. A scheduled job: Nova does something, such as a routine | One mechanism covers "remind me at 3" and "every weekday at 6:30 turn on the coffee maker". |
 | 3 | What a scheduled job stores | Its task list, worked out once when the schedule is made, in the same shape as a routine (C-08) | Firing needs no model call (HR-10) and still works with the internet down for local harnesses (HR-15). |
-| 4 | What can trigger a schedule | **Not approved. Open as Q-23.** The proposal was dates and clock times only, with any trigger that depends on a sensor, the sun or a location left to the harness that knows it, for example a Home Assistant automation. The owner asked what happens for people who have no Home Assistant and still want something to happen at sunset or when a door opens | The proposal followed D-12 and HR-02. It was wrong about sunset, which is arithmetic on the date and the home's location and needs no hardware. It was too narrow about the door: some harness has to see the door, but the rule can live in the hub, where it works with any harness and can span more than one. |
+| 4 | What can trigger a schedule | **Not approved. Opened as Q-23, and answered later by D-63 to D-74:** sun times are kinds of time in the scheduler, and events and check-ins are rules in the hub (C-16). The proposal was dates and clock times only, with any trigger that depends on a sensor, the sun or a location left to the harness that knows it, for example a Home Assistant automation. The owner asked what happens for people who have no Home Assistant and still want something to happen at sunset or when a door opens | The proposal followed D-12 and HR-02. It was wrong about sunset, which is arithmetic on the date and the home's location and needs no hardware. It was too narrow about the door: some harness has to see the door, but the rule can live in the hub, where it works with any harness and can span more than one. |
 | 5 | One-off and repeating | "At 3", "in 20 minutes", "tomorrow at 9", "every weekday at 6:30". A repeat is stored as an iCalendar repeat rule (RFC 5545) | It is the format calendars use, so a calendar harness can exchange schedules later. |
 | 6 | Time zones | Each person has a home time zone, a setting that defaults to the hub's. A repeat keeps its local clock time through daylight saving changes. A time the clock change skips fires at the next valid minute. A time that happens twice fires once | "6:30 every weekday" must stay 6:30. |
 | 7 | Reading the time | Rules first with a date parser, a model only when the rules cannot read it (HR-10). Nova always says back the time it understood. If a time could mean two things, Nova asks (HR-11). A bare "at 3" means the next 3 o'clock outside the person's quiet hours | Cheap, works offline, and a wrong time is caught at once. |

@@ -60,7 +60,7 @@ Nova is hub and spoke. One hub, many spokes, and harnesses behind the hub.
 
 ## Hub components
 
-Fifteen components make up the hub core. Each lists its job and the checks that prove it works.
+Sixteen components make up the hub core. Each lists its job and the checks that prove it works.
 
 ### C-01 API gateway and sessions
 
@@ -74,7 +74,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Order: routines (C-08) first, then similarity match against saved examples, then escalation to the planner (C-04).
 - Similarity match returns the top harness, a confidence score and the gap to the second match.
 - Done when: a routine hit dispatches with zero model calls; a high-confidence match dispatches with zero language model calls; a low score or a small gap escalates and never guesses (HR-11); the first pass works with the internet unplugged (HR-15).
-- A decision model such as Jev may sit behind the similarity match later (D-05). Jev is a hosted model that answers a typed question with a probability for each option. Nova does not train it, and it needs the internet, so it can never be the only first pass (HR-15). It is not required and is not part of any wire format. Corrected on 19 Dec 2026: this line used to describe Jev as a classifier that Nova rebuilds from examples.
+- A decision model such as Jev may sit behind the similarity match later (D-05), through the DecisionProvider interface (C-11). Jev is a hosted model that answers a typed question with a probability for each option. Nova does not train it, and it needs the internet, so it can never be the only first pass (HR-15). It is not required and is not part of any wire format. Corrected on 19 Dec 2026: this line used to describe Jev as a classifier that Nova rebuilds from examples.
 
 ### C-03 Capability registry
 
@@ -116,6 +116,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Job: check every task against the sender’s role and the skill’s risk level before dispatch. Route over-level requests to an owner for approval. Require confirmation for destructive actions and setup changes, unless auto-run is on for that person (HR-12, D-54). Enforce harness permissions (HR-13).
 - Done when: a guest device can run an act-level lights skill and is blocked from a setup change; a blocked request produces an approval prompt on the owner’s device.
 - A request that did not come from the person, such as one a harness makes after reading an email, is flagged and needs the person's yes, even with auto-run on (D-58).
+- A rule's firing is checked like any other task, against the role of the rule's owner, each time it fires (C-16). Something a harness raises on its own is never run on the harness's say. It becomes a question to a person (D-71).
 
 ### C-07 Memory
 
@@ -125,20 +126,26 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 ### C-08 Routines
 
 - Job: per-user saved triggers, each with an ordered list of tasks. Checked before any matching. The harness owns the scene; the hub owns the phrase.
+- A routine is one kind of rule: the kind whose when is a phrase. The other kinds are a time (C-09), an event and a check-in (C-16). All of them share one store and one task-list shape (D-63, D-74).
+- A task in the list is words, not a fixed function (D-70, D-74). It can be an exact step, such as "turn on the hall light", or a goal, such as "free up disk space, oldest backups first". It goes to the harness as it is, and the harness works out how each time. The hub holds no knowledge of backups, disks or any other job (HR-01).
+- Consequence, as with D-53: a yes covers the words, not what they will match on the day. What counts as oldest is decided by the harness when the rule fires.
 - Done when: “good night” fires its task list in parallel with no model call; adding a step for a second harness needs no code change.
 
 ### C-09 Scheduler and notifications
 
 - Job: let the hub start a conversation: reminders, scheduled jobs, approval prompts, spend alerts, questions from paused jobs and late results. It has two halves. The scheduler decides when something starts. The notifier decides how it reaches a person.
-- Design: [Scheduler and notifications design note](design/scheduler-and-notifications.md), approved by the owner (D-52 to D-62). The note holds the full detail and the done checks.
+- Design: [Scheduler and notifications design note](design/scheduler-and-notifications.md), approved by the owner (D-52 to D-62). The note holds the full detail and the done checks. Sun times are in the [triggers and check-ins design note](design/triggers-and-check-ins.md) (D-72, D-74).
 
 Scheduler:
 
 - Nova keeps its own reminders and schedules in the hub database. Calendar and to-do apps are harnesses, added later.
 - Two kinds of schedule. A reminder: Nova says something to a person. A scheduled job: Nova does something. A scheduled job stores a task list in the same shape as a routine (C-08), worked out once when the schedule is made, so firing needs no model call (HR-10) and local harnesses still run with the internet down (HR-15).
 - A time is one-off or repeating. A repeat keeps its local clock time through daylight saving changes. Each person has a home time zone.
+- A time can also be a sun time: sunrise or sunset, with an offset, such as "at sunset" or "30 minutes before sunrise". The hub works it out from the date and the home's location. It needs no harness and no internet (D-63, D-72, HR-15, HR-19). Use a maintained library for the arithmetic. Do not write it by hand.
+- The home's location is one hub-wide setting that an owner sets, as a town or a point on a map. Nova asks for it the first time anyone uses a sun time. It stays on the hub (D-74).
+- On a day with no sunrise or no sunset at that location, which happens far north or south, that day's firing is skipped and the person is told once (D-74).
 - Nova always says back the time it understood, and asks when a time could mean two things (HR-11). A bare "at 3" means the next 3 o'clock outside the person's quiet hours.
-- The timer is the `schedules` table. The hub claims each due row and puts the work on the task queue (D-41). Each firing is recorded once under its schedule and due time, so a restart, a retry or a promote cannot fire it twice. Only the serving hub fires. A due schedule starts within 5 seconds.
+- The timer is the `rules` table, which was the `schedules` table before D-74. The hub claims each due row and puts the work on the task queue (D-41). Each firing is recorded once under its schedule and due time, so a restart, a retry or a promote cannot fire it twice. Only the serving hub fires. A due schedule starts within 5 seconds.
 - A firing joins the message lifecycle at the policy check (step 7), as a run for the person who owns the schedule. It carries that person's user ID and the ID of a built-in device named scheduler (HR-04).
 - A schedule belongs to the person who made it and runs as that person. Their role is checked when it is made and again each time it fires (C-06). If the role no longer allows the job, or the person is removed, the schedule pauses and an owner is told.
 - A reminder that came due while the hub was down is still delivered when the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting, and a single schedule can have its own value (D-52, D-46). After an outage a repeating schedule fires once at most, and several late reminders arrive as one message.
@@ -146,15 +153,16 @@ Scheduler:
 - A shared device can schedule anything it is already allowed to do right now, and nothing else. Owners can see every scheduled job in the app and cancel it (D-56).
 - A reminder made on a shared device is a household reminder. Who it reaches is a setting an owner changes: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default (D-57, D-26).
 - Anyone in the home can set a reminder for another person, from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from (D-60).
-- People manage schedules by chat or voice and on a Schedules page in the app. To the router the scheduler is a built-in target with its own skills and example phrases. A reminder's text is private to its person.
+- People manage schedules by chat or voice and on the Rules page in the app, which replaces the Schedules page from D-62 (D-73). To the router the scheduler is a built-in target with its own skills and example phrases. A reminder's text is private to its person.
 - A reminder fires once and is finished. Snooze moves it to a new time.
 - A scheduled job that looks something up delivers its answer. One that acts stays silent when it works and speaks when it fails.
-- Open: what can trigger a schedule besides a clock time, such as sunset or a door opening (Q-23).
+- The scheduler also gives check-ins their beat. The triggers that are not a time, which are events and check-ins, are C-16 (D-63).
 
 Notifier:
 
 - Everything Nova starts on its own takes one path. It is written to the person's conversation first (D-49), then pushed to each of that person's devices that has notifications on. Seeing it on one device marks it seen on all.
 - Four kinds of notice: Set for a time, Needs you, Alert, and For your information. They differ in when they push. The table is in the design note.
+- A check-in that finds something tells the person as a For-your-information notice. If the person marked the watch item urgent, it pushes at once (D-74). A question Nova asks under ask-once is a Needs-you notice (C-16).
 - Quiet hours are a setting each person controls, off until someone sets them. They set the hours, can turn quiet hours off, and can turn them off for specific things (D-55, D-46). The starting default: during quiet hours a reminder set for that time and a money or security alert still push, and everything else waits until quiet hours end. The owner agreed to this as a starting point and expects to adjust it after real use (D-59). The phone's own notification settings and Focus apply on top.
 - A push shows the due time and the text. A per-person setting hides the text on the lock screen. A push never carries a secret (HR-09).
 - Push is standard Web Push from the hub to the installed web app, through the phone maker's push service. The hub only makes outgoing connections, so HR-14 holds. The content is encrypted on the hub. Every push shows a notification, and push is never used to sync data silently. Use a maintained Web Push library.
@@ -170,6 +178,8 @@ Notifier:
 ### C-11 Provider layer
 
 - Job: one interface per kind of back end (see Contracts). Each job in the system, such as planning or wording a reply, points at a provider in config.
+- Every model Nova uses can be swapped per job: local or cloud, any provider, at any time, with no rebuild (D-09, D-75). That covers the decision model too, which has its own interface, DecisionProvider (D-74).
+- Proposed, not asked: whether a swap is made in the app as a setting or in the config file, where it is today (M-00 design note).
 - Done when: swapping the planner from one cloud provider to another is a config change only.
 
 ### C-12 Vault
@@ -181,6 +191,7 @@ Notifier:
 ### C-13 Spend control
 
 - Job: meter cloud model cost per call. Enforce a daily hub-wide cap and a smaller per-harness cap. On a cap, pause that harness and notify the owner (D-17).
+- One more small daily cap sits inside the hub's cap. It covers everything Nova judges with nobody asking: check-ins, conditions that need a judgement, and whether something a harness raised is worth asking about (D-64, D-74). At that cap those three pause and the person is told. Rules that need no judgement keep firing.
 - Done when: a simulated runaway loop is paused at the cap and the owner gets a notification.
 
 ### C-14 Audit log
@@ -192,6 +203,92 @@ Notifier:
 
 - Job: encrypted backups to a user-chosen target; continuous database copy to a standby; manual promote. See Reliability.
 
+### C-16 Rules, events and check-ins
+
+- Job: let things happen without a message from the person. A rule is a when plus a what (D-63). There are four kinds of when: a phrase (C-08), a time (C-09), an event that a harness reports, and a check-in. This component owns what the four share, plus events, check-ins, the judging behind them, and asking once then remembering.
+- Design: [Triggers and check-ins design note](design/triggers-and-check-ins.md), approved by the owner (D-63 to D-74). The note holds the full detail, the limits and the done checks.
+- Nothing here needs a harness, or any one harness (HR-19, D-67). With none installed, phrases, reminders, clock times, sun times, push and quiet hours all work, and a check-in can look at what Nova itself holds, such as the person's schedules and conversation. An event needs some harness that reports it. An action on an outside system needs some harness that can do it, and with none Nova says so plainly (D-13).
+- No code in the hub names a job, such as backups. Nova has no feature per job (D-70).
+
+Rules in general:
+
+- One store and one shape (D-74). A phrase, a reminder, a scheduled job and an event rule are rows in one `rules` table, each with a kind of trigger and a task list in the routine shape (C-08).
+- One way of firing (D-74). Every kind joins the message lifecycle at the policy check (step 7), as a run for the rule's owner. It carries that person's user ID and the ID of a built-in device (HR-04). A phrase, a time or an event fires with no model call (HR-10, HR-15). The one exception is a condition that needs a judgement, below.
+- Who may do what is the same as for schedules (D-74, D-56, D-62). A rule belongs to the person who made it and runs as them. Their role is checked when the rule is made and again each time it fires (C-06). If the role no longer allows it, or the person is removed, the rule pauses and an owner is told. Owners see every rule and can cancel it. The person who made a rule can change or cancel it.
+- One Rules page in the app lists everything Nova does on its own: phrases, schedules, event rules, the person's watch list, and the rules Nova wrote from an "always" (D-73).
+- A rule comes to exist in one of two ways (D-71, D-73). The person says one up front. Or something comes up, Nova asks once and remembers the answer. A third way, Nova suggesting a rule from a pattern it notices, is later work.
+- A rule made up front is the person's own command, given when the rule is made. A change-setup or destructive action in it gets its yes at that moment, and the yes covers every firing. Nova tells the person each time a risky action has run (D-69, D-53).
+- What arrives with an event, or is read during a check-in, is content and never a command (D-58, D-74). It can set a rule off. It cannot change what the rule does. An event's details, such as who an email is from, go to that rule's tasks as content and nowhere else.
+- A rule that watches a person, such as "tell me when Sam gets home", can be made by owners and members. The person being watched can always see every rule that watches them (D-66).
+
+Events:
+
+- A harness reports events (D-74). Its card lists the events it can report, each with a name and a plain description, because the hub learns what exists by registration (HR-02). How the list is carried on the card is part of Q-10.
+- Making an event rule: the person says it in plain words. One model call, when the rule is made, splits it into the when and the what. The harness that owns the event confirms what it will watch, or asks which one. Nova says the whole rule back before it goes live (D-73, HR-07, HR-11). Example: "When the Front Door sensor opens, between 10 PM and 6 AM: turn on the hall light and tell you."
+- For each event that some rule uses, the hub keeps one standing watch open with the harness, and the harness reports each occurrence on it. If a watch drops, the hub reopens it by itself. If it cannot, it tells an owner, so a rule never stops working silently (D-74). How the watch is carried is a builder's detail, under Proposed below.
+- A condition is said in plain words (D-74). The hub checks a simple one by itself, such as a time of day or a day of the week. Anything else, such as "only if nobody is home", becomes a look-up plus the judging ladder below.
+- Flood guard (D-73). A rule fires at most once a minute by default, a setting per rule. A rule that fires more than 100 times in a day is paused and its owner is told.
+- Loop guard (D-73). Work started by a rule carries the rule's ID. An event caused by a rule's own action does not fire that rule again, and a chain of rules stops three deep. The owner of the rules is told.
+- Late events (D-68). When an event reaches the hub more than 15 minutes after it happened, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told they were skipped. It is the same setting as for late scheduled jobs (D-52).
+
+Check-ins:
+
+- Each person can keep a watch list: a short list in plain words, such as "tell me if anything from the school needs a reply". It is private to its person, and its look-ups run with that person's role (D-64, D-74).
+- Off until used. No watch items, no check-ins. Nothing runs or costs until a person adds a first item (D-64).
+- The beat is every 30 minutes and not during quiet hours, a setting per person (D-64). The scheduler provides it (C-09).
+- On each beat the hub runs the look-ups the watch list needs. If nothing changed since the last beat, nothing else runs. If nothing needs the person, Nova stays silent. Silence is the default (D-64, HR-10).
+- A check-in looks and tells (D-73). An action the person wrote into the item runs, for example "if the garage is open after 10 PM, close it". An action Nova thinks of is offered as a question and needs a yes, even with auto-run on (D-58).
+- It tells the person as a For-your-information notice, or at once if the item is marked urgent (D-74, C-09).
+- With no internet and no local model, only the items that need a model are skipped on that beat, and they are not made up later. An item that is a plain condition is still checked (D-74, HR-15). This changes the first proposal, which skipped the whole beat.
+
+Judging:
+
+- One ladder, cheapest first (D-73, D-74). It is the same shape as the router (HR-10).
+  1. Nothing changed since the last look, so nothing runs.
+  2. The thing to judge is a plain condition, such as "the garage is open after 10 PM". The hub compares and no model runs. It gives the same answer every time.
+  3. A decision model answers one yes or no question: does this need the person now.
+  4. Only when the decision model is not sure does a language model get asked (HR-11).
+- When a watch item or a condition is added, one model call turns it into a plain condition wherever its wording allows. Nova says the condition back, so a mistake is caught at once (D-74).
+- The ladder judges three things: a watch item on a beat, a condition on a rule that the hub cannot check by itself, and whether something a harness raised is worth asking the person about.
+- The decision model is reached through the DecisionProvider interface (C-11, D-74). Hosted Jev is the first one (D-65). A local model in the same style is added with M-11, behind the same interface.
+- For a yes or no question, a decision model returns one number: the probability that the answer is yes. Jev returns no separate confidence value for that kind of question, so the cutoff is set on the probability (checked against the vendor's own docs on 19 Dec 2026, see the design note). The answer is used only when the probability is at or above the cutoff for yes, or at or below the cutoff for no. Anything in between goes up to a language model. The cutoffs are a setting, and their values are open (D-73). They are tuned the same way as the router's cutoff (Q-08), and they belong to one provider: swapping the decision model means tuning them again.
+- All of this judging spends money with nobody asking, so it shares one small daily cap (C-13, D-64, D-74).
+
+Ask once, then remember:
+
+- Nobody has to set anything up (D-70, D-71). With no rule behind it, a harness can raise something that needs attention, such as "the disk is nearly full", along with what it could do about it. The idea for what to do comes from the harness, which knows its own system, and not from the hub (HR-01).
+- The hub first passes it through the judging ladder to decide whether it is worth asking the person about now. If it is not, Nova stays quiet (D-74). The trade, which the owner accepted: the judging can be wrong and hold back something the person would have wanted.
+- Otherwise Nova asks the person once, with three answers: yes, yes and always do this, or no (D-71). The first time always needs a yes, even with auto-run on (D-58).
+- "Always" writes a standing rule that Nova made for the person. It shows on the Rules page and can be removed. From then on Nova handles it without asking and says what it did (D-71).
+- Before an "always" is saved for a change-setup or destructive action, Nova says what the standing rule will be allowed to do, and the person confirms (D-74). Example: "From now on, when the disk is low, I will delete the oldest backups without asking. OK?"
+- "No, and stop asking about this" is remembered too, so the same thing is not raised again (D-73).
+
+Limits:
+
+- Something has to see the door. With no harness that reports an event, there is no event. Nova does not talk to devices itself (HR-01).
+- A check-in is not instant, and it is a judgement by a model. It can miss something or ping for nothing.
+- The loop guard needs the harness to say what caused an event. Where a harness cannot, the hub cannot tell that a rule set off its own event, and the flood guard is the backstop.
+- A look-up costs the hub no model call. A harness may still use its own model to answer one, and the hub cannot measure that spend yet (audit B-2).
+- An event that happens while its watch is down can be lost. The late path (D-68) only helps when the harness keeps the event and sends it later.
+- The hub cannot see inside a harness (D-58). A rule limits what a poisoned email can set off. It does not detect one.
+
+Proposed, not yet agreed. These are builder's details under the approved choices. They were not put to the owner:
+
+1. How a watch is carried. A watch is a long-running A2A task. Updates arrive by A2A push to a signed hub endpoint where the harness can reach the hub (D-35), and otherwise over a stream that the hub holds and reopens. Opening a watch has a timeout like any other call (HR-17). An open watch is not a call in flight, so it has no timeout, and the hub checks that it is alive by asking for the task's status. A2A has no way for an agent to speak outside a task, so each harness that can raise things on its own gets one standing watch for that, opened when the harness is approved.
+2. Never twice. Each firing is recorded once under the rule plus the event's ID, as a schedule's firing is recorded under its due time. A2A push may deliver the same update more than once.
+3. What a harness raises carries a short name that the harness reuses for the same kind of thing. An "always" and a "stop asking" then match the next one by harness and name, with no model.
+4. "No, and stop asking" is saved as a rule whose what is to stay quiet, so it shows on the Rules page and can be removed.
+5. Who is asked when a harness raises something: the person it belongs to, if the harness names one, such as the owner of a mailbox. Otherwise the owners.
+6. What the judging holds back is kept on record, where the person can look it up.
+7. A rule's own "tell me" pushes at once, in quiet hours too, like a Set-for-a-time notice, because the person asked for it. Otherwise "when the front door opens between 10 PM and 6 AM, tell me" would wait until morning under the quiet-hours default (D-59).
+8. A watch list belongs to a person, so a shared device cannot add to one. A shared device can make an event rule for anything it may already do, as it can a schedule (D-56).
+9. If the first person to use a sun time is not an owner, Nova says an owner has to set the home's location, and asks an owner. The hub carries its own list of towns, so setting it needs no internet.
+10. When a watch item is added, it is turned once into the look-ups it needs. A look-up is a read-level skill on a harness, called with inputs fixed at that moment, so fetching needs no model on the hub.
+11. What a harness raises is under the same flood guard as a rule, per harness and name.
+12. The starting cutoffs for a yes or no question are the vendor's own suggestion for Jev: yes at 0.7 or above, no at 0.3 or below.
+
+- Done when: the done checks in the design note pass. Every check that needs a harness passes with a stand-in harness that is not Home Assistant (HR-19).
+
 ## Contracts
 
 The hub speaks A2A to every harness and reaches every back end through a provider interface.
@@ -202,6 +299,7 @@ The hub speaks A2A to every harness and reaches every back end through a provide
 - The hub is an A2A client. Each harness is an A2A agent that publishes an agent card listing its skills.
 - Work is sent as a task. The hub tracks the A2A task states working, input-required, completed, failed and canceled. The hub adds its own state for a task that timed out (D-43).
 - An input-required task carries a question. The hub relays it to the user and returns the answer on the same task.
+- An event reaches the hub as an update on a standing watch that the hub opened with the harness (C-16, D-74). A2A 1.0 has no way for an agent to speak outside a task, so anything a harness reports or raises rides on one. The carrying detail is Proposed under C-16.
 - The wire format is A2A, not the format of any classifier. Jev is one possible router implementation inside the hub and never appears on the wire.
 - MCP is a different layer. A harness may use MCP internally to reach its tools. The hub does not speak MCP to harnesses.
 - Each harness gets its own key when the owner approves its install. Calls between the hub and the harness are signed in both directions. The key is tied to the harness's declared permissions, and revoking it cuts the harness off (D-35).
@@ -218,6 +316,7 @@ A2A does not define these. Nova needs them per harness, carried as card extensio
 | Reply mode | pass-through or always-polish | Reply handling |
 | Spend cap | Daily limit | Spend control (C-13) |
 | Recognises a repeated task, per skill | yes or no | Task queue retries (D-42) |
+| Events it can report | A name and a plain description for each | Event rules (C-16, D-74) |
 
 ### Reply handling
 
@@ -232,6 +331,7 @@ A2A does not define these. Nova needs them per harness, carried as card extensio
 | Interface | Purpose | First implementation | Later |
 | --- | --- | --- | --- |
 | ModelProvider | Planning, reply polish, example generation | Claude through the Anthropic API (D-22) | Other clouds, Ollama, local fallback |
+| DecisionProvider | A typed question with a fixed set of answers: yes or no, pick one, or a score. Returns a probability for each answer. Used for the judging in C-16, and perhaps the router later (Q-03) | Hosted Jev (D-65) | A local model in the same style, with M-11 |
 | EmbeddingProvider | Similarity match | A local model on the hub (HR-15) | Cloud options |
 | SpeechToText | Voice in | Open | Local Whisper, cloud |
 | TextToSpeech | Voice out | Open | Local, cloud |
@@ -239,7 +339,9 @@ A2A does not define these. Nova needs them per harness, carried as card extensio
 | VaultBackend | Secret storage | Built-in encrypted vault | 1Password through service account and SDK, Bitwarden |
 | NetworkLayer | Private reachability | Tailscale | Others |
 
-Each job in the hub names its provider in config, so different jobs can use different models.
+Each job in the hub names its provider in config, so different jobs can use different models. Any of them can be swapped at any time, local or cloud (D-75).
+
+DecisionProvider was added on 19 Dec 2026 (D-74), after the M-00 design was approved with seven interfaces. It is defined and first implemented in M-13, not in M-00.
 
 ## Message lifecycle
 
@@ -258,6 +360,8 @@ Every message, typed or spoken, takes these twelve steps in order.
 11. **Deliver.** Each result reaches the client as it lands (D-38), passed through or polished. If the request was spoken, the reply goes through TextToSpeech.
 12. **Record.** Write the audit entry. Save any escalated or user-corrected message as a new routing example for the correct harness, so the router improves.
 
+A run can also start with no message. A schedule that comes due, an event that a rule uses, and an action written into a watch item all join at step 7, as a run for the rule's owner, with that person's user ID and the ID of a built-in device (HR-04). Nothing after step 7 is special, and the run shows in the live task view like any other (C-09, C-16).
+
 No match at step 5 or 6 takes the no-match path: say so plainly, look for a published harness, then offer to build one (D-13). Never send the message to the nearest harness as a guess.
 
 ## Data model
@@ -270,18 +374,19 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | devices | Registered clients and workers | id, kind (personal, shared, worker), user (required; a shared device points at the general household user), capabilities, device credential, revoked at |
 | conversations, messages | Chat history per user, shared by all of that user's devices (D-49) | user, device it came from, text, timestamps, seen at, kind of notice, pushed at |
 | memory\_items | Facts | owner (a user or the shared space), text, source |
-| harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap, key, revoked at |
+| harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap, key, revoked at, events it can report |
 | skills | Skills per harness | harness, name, description, risk level, recognises a repeat |
 | routing\_examples | Phrases for similarity match | text, embedding, harness, positive or negative, origin (generated, escalated, corrected) |
-| routines | Trigger phrases | user, trigger, ordered task list |
+| rules | Everything Nova does on a trigger: routine phrases, reminders, scheduled jobs and event rules (C-08, C-09, C-16). Replaces the `routines` and `schedules` tables (D-74) | owner (a person or the household user), made by (user and device), how it came to exist (said up front, or written from an "always" or a "stop asking"), kind of trigger (phrase, time, event, check-in), kind (reminder or job), text, task list, the phrase, due time or repeat rule with local time and zone, or a sun time with its offset, next due, event subscription, conditions, the person it watches, shortest gap, fired today, late limit, what it reports, status |
+| rule\_firings | One row per firing, so nothing fires twice. Replaces `schedule_firings` | rule, due at, the event that set it off (its ID, when it happened, when it arrived), fired at, outcome, run. Unique on rule plus due at, or on rule plus event |
+| event\_subscriptions | One standing watch per event that some rule uses (C-16) | harness, event name, what is watched, A2A task ID, status, last heard |
+| watch\_items | Each person's watch list (C-16) | person, text, urgent, look-ups, its plain condition if it has one, the rule that holds an action written into it, last result, last told, status |
 | runs | One per user message | user, device, message, status |
 | tasks | One per job in a run. This table is also the task queue (D-41) | run, target, A2A task ID, state, attempts, next attempt at, acknowledged at, last error, stored result, timestamps |
 | approvals | Pending and past approvals | task, requester, approver, outcome |
-| schedules | Reminders and scheduled jobs (C-09) | owner (a person or the household user), made by (user and device), kind (reminder or job), text, task list, kind of trigger (a clock time for now, see Q-23), due time or repeat rule with local time and zone, next due, late limit, what it reports, status |
-| schedule\_firings | One row per firing, so nothing fires twice | schedule, due at, fired at, outcome, run. Unique on schedule plus due at |
 | push\_subscriptions | Where to push for each device | device, address at the push service, keys, created, last success, ended at |
 | secrets | Encrypted secrets | name, scope (which harnesses), ciphertext |
-| spend\_ledger | Model cost per call | harness, provider, cost, timestamp |
+| spend\_ledger | Model cost per call | harness or hub job, provider, cost, timestamp |
 | audit\_log | Append-only record | user, device, action, harness, approver, timestamp |
 | hub\_nodes | Hub instances | address, role (primary or standby), last seen |
 | passkeys | Sign-in credentials per user | user, public key, created, last used |
@@ -320,6 +425,7 @@ Nova is multi-user from the first build (D-14). Memory, routines, approvals and 
 - change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12). The one way around that yes is auto-run (D-54).
 - Auto-run is a setting that lets change-setup and destructive tasks run with no yes (D-54). It is off by default. Only an owner can turn it on, and only for themselves. It never applies on a shared device. Proposed, not yet agreed: it can be limited to chosen harnesses, and every task it lets through is marked in the audit log as run without a yes.
 - Only a message that comes in through a device a person is signed in on counts as a command (D-58). Text that a harness reads or returns, such as an email or a web page, is content and never a command. A yes, and auto-run, cover only what the person asked for themselves. When a harness wants to do something the person never asked for, that request did not come from the person: the hub flags it and it needs the person's yes, even with auto-run on. Proposed, not yet agreed: a harness gets only the access the task's risk level needs, for example a read-only token for a read task (C-12), and this rule is also listed as a hard rule. Limit: the hub cannot see inside a harness. It can flag what a harness asks the hub for, and it can narrow what the harness is able to reach. It cannot detect a harness that misuses access it already holds for the task.
+- A rule made up front is the person's own command, given when the rule is made (D-63, D-69). What arrives with an event, or is read during a check-in, is content. It can set the rule off and can never change what the rule does (D-74). Something a harness raises on its own needs one yes before the first time, and an "always" makes it the person's own standing rule (D-71).
 - Asking for a fresh device unlock, such as Face ID, on top of that yes is an optional setting, not a requirement (D-27). Proposed: off by default, and an owner can turn it on for every user.
 - A personal device is signed in as one user. Every message from it is that user, typed or spoken (D-24). Sign-in and enrolment are described below.
 - A device counts as shared when it is always on and anyone nearby can use it, whoever owns it. A shared device, such as a wall dashboard, a home speaker system or a voice satellite, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. It holds the guest role, because whoever speaks to a shared device is an unknown user (D-33). Its exact allowed list is part of Q-04.
@@ -485,13 +591,20 @@ Behaviour that is a matter of preference is a setting, not a constant in code (D
 | Fresh device unlock before risky actions | Proposed: off | Per person, and an owner can require it | D-27 |
 | Reply mode | Pass-through | Per harness | D-06 |
 | Daily spend caps | Open | Hub-wide and per harness, owner only | D-17 |
-| How late a scheduled job may still run | 15 minutes | Per person, and per schedule | D-52 |
+| How late a scheduled job may still run, or an event may still act | 15 minutes | Per person, and per schedule or rule | D-52, D-68 |
 | Auto-run: risky actions run with no yes | Off | An owner, for themselves. Proposed: also per harness | D-54 |
 | Who a household reminder reaches | The shared devices plus every owner and member | Hub-wide, changed by an owner | D-57, D-62 |
 | Quiet hours: the hours, on or off, and which things they hold back | Off until set. When on, a reminder and a money or security alert still push and the rest waits, as a starting point | Per person | D-55, D-59, D-62 |
 | Home time zone | The hub's time zone | Per person | D-62 |
 | Hide the text of a push on the lock screen | Off | Per person | D-62 |
 | How long the push service keeps an undelivered push | 24 hours | Hub-wide | D-62 |
+| Home location, for sun times | None. Asked for on first use | Hub-wide, owner only | D-74 |
+| Shortest gap between firings of a rule | 1 minute | Per rule | D-73 |
+| Most firings of a rule in a day | 100, a builder's default | Hub-wide, and per rule | D-73 |
+| How deep a chain of rules may go | 3, a builder's default | Hub-wide | D-73 |
+| How often check-ins run | Every 30 minutes, not in quiet hours | Per person | D-64 |
+| Daily spend cap for what Nova judges with nobody asking | Open, with the daily spend caps | Hub-wide and per person, owner only | D-64, D-74 |
+| How sure a decision model must be before its answer is used | Open, tuned with Q-08. Proposed start for Jev: yes at 0.7 or above, no at 0.3 or below | Hub-wide, and per job | D-73 |
 
 New numbers that appear in later design work join this table instead of being fixed in code.
 
@@ -558,7 +671,7 @@ Done when: a two-job message produces two tasks that finish independently.
 
 - [ ] C-07 memory store, private and shared
 - [ ] Context resolution for follow-ups and personal words (HR-07)
-- [ ] C-08 routines store and matcher
+- [ ] C-08 routines store and matcher. A routine is stored as the phrase kind of rule in the `rules` table, so the later kinds need no rename (D-74)
 
 Done when: “good night” runs its routine, and “turn them off” resolves correctly.
 
@@ -567,10 +680,10 @@ Done when: “good night” runs its routine, and “turn them off” resolves c
 Built after M-04, because a scheduled job reuses the routine task list (D-61). Delivery comes from M-12. It covers clock times and sun times (D-72). Events and check-ins arrive in M-13, and the build must leave room for them.
 
 - [ ] C-09 scheduler: reminders and scheduled jobs
-- [ ] Sun times: sunrise and sunset worked out on the hub from the home's location (D-63, D-72). The detail waits on Q-23
+- [ ] Sun times: sunrise and sunset worked out on the hub from the home's location, with the home location setting and the day with no sunset (D-63, D-72, D-74)
 - [ ] Late schedules, the yes for risky jobs, schedules from a shared device, household reminders and reminders for someone else (D-52, D-53, D-56, D-57, D-60)
 
-Done when: “remind me at 3” produces a push notification at 3.
+Done when: “remind me at 3” produces a push notification at 3, and a schedule set for sunset fires within a minute of the computed sunset with the internet unplugged.
 
 ### M-05 Policy (blocked by Q-04, Q-13)
 
@@ -590,13 +703,17 @@ Done when: a shared device can flip a light and cannot create a group.
 
 Done when: a looping harness is paused at its cap, and no secret appears in any log.
 
-### M-13 Events, check-ins and ask-once (blocked by Q-23)
+### M-13 Events, check-ins and ask-once (blocked by Q-10)
 
-Built straight after M-06. This part acts on its own and spends money, so the approval rules (M-05) and the spend caps (M-06) come first (D-72). Design: [Triggers and check-ins design note](design/triggers-and-check-ins.md).
+Built straight after M-06. This part acts on its own and spends money, so the approval rules (M-05) and the spend caps (M-06) come first (D-72). Design: [Triggers and check-ins design note](design/triggers-and-check-ins.md), approved (D-63 to D-74). The component is C-16. Q-10 blocks it because the events a harness can report are carried on its card. Do not rely on a detail listed as Proposed under C-16 before the owner has approved it.
 
-- [ ] Event rules: a harness reports an event and a rule runs its task list (D-63, D-68, D-69)
-- [ ] Check-ins over a person's watch list, judged by a decision model, hosted Jev first (D-64, D-65)
-- [ ] Ask once, then remember (D-71)
+- [ ] First, read the vendor's own API reference for Jev and confirm what it costs (D-65)
+- [ ] DecisionProvider interface, with hosted Jev as its first implementation (D-65, D-74)
+- [ ] Event rules: a harness reports an event and a rule runs its task list, with conditions, the flood guard, the loop guard and late events (D-63, D-68, D-69, D-73, D-74)
+- [ ] Standing watches with a harness, reopened when they drop, and an owner told when one cannot be reopened (D-74)
+- [ ] Check-ins over a person's watch list, with the judging ladder and its own daily cap (D-64, D-65, D-73, D-74)
+- [ ] Ask once, then remember, including "no, and stop asking" (D-71, D-73, D-74)
+- [ ] The Rules page (D-73)
 - [ ] A person can see every rule that watches them (D-66)
 
 Done when: with no rule set up, a stand-in harness reports something that needs attention, Nova asks once, and "always" makes it a standing rule that runs the next time without asking.
@@ -637,10 +754,13 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 - Automatic failover with a third tie-breaker node
 - A decision model such as Jev behind the similarity match (D-05, Q-03)
 - Worker spokes routed by capability
+- Nova suggesting a rule from a pattern it notices. It would arrive as a question that needs a yes (D-58)
+- A person's own location as a trigger. It needs the native apps
+- A simple signed doorway for events from things that are not full harnesses, such as a script on the home network
 
 ## Decision log
 
-Seventy-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-73 from 19 Dec 2026.
+Seventy-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-75 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -705,34 +825,35 @@ Seventy-three decisions, all agreed with the owner. D-01 to D-22 date from 18 De
 | D-59 | Quiet hours starting default | During quiet hours, a reminder the person set for that time and a money or security alert still push to the phone. Everything else waits until quiet hours end. Each person can change this (D-55). The owner agreed to it as a starting point, noted that phones already have their own notification switches and Focus, and expects to adjust it after some real use. Part of the answer to Q-06. |
 | D-60 | Reminders for someone else | Anyone in the home can set a reminder for another person, such as "remind Sam at 5 to grab the parcel", from their own device or a shared one. It lands in that person's conversation, pushes to their devices, and says who or which device it came from. This replaces the first proposal, which blocked restricted users and shared devices. Part of the answer to Q-06. Approved later in D-62: a person can switch off reminders that come from shared devices. |
 | D-61 | Split M-07 | Push is split out of M-07 into a new milestone, M-12 Notifications and push, built straight after M-01. M-07 keeps reminders and schedules and is built after M-04, because a scheduled job reuses the routine task list. The owner's reason for agreeing: a job that pings the person with a question (M-03), approval requests (M-05) and spend alerts (M-06) all need push before the old M-07. The last of the six questions under Q-06. |
-| D-62 | Rest of the scheduler and notifications design | The owner approved every remaining choice in the [design note](design/scheduler-and-notifications.md) as a set of starting defaults, after reading a ten-line summary of the ones a person would notice. The one exception is choice 4, which limited triggers to clock times. The owner asked what happens for people without Home Assistant who want something to happen at sunset or when a door opens, so that part is open as Q-23. C-09 is rewritten from the note. Resolves Q-06. |
-| D-63 | Direction for triggers and proactive behaviour | A rule is a when plus a what. There are four kinds of when: a phrase, a time including sun times, an event that a harness reports, and a regular check-in. Sunset is worked out by Nova itself. An event rule lives in Nova, so it works with any harness and can cross harnesses. D-58 covers all four: an event or a check-in can only run what the person set up, and anything Nova thinks of on its own is a suggestion that needs a yes. The owner agreed to design in this direction. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md), and Q-23 stays open until it is settled. |
+| D-62 | Rest of the scheduler and notifications design | The owner approved every remaining choice in the [design note](design/scheduler-and-notifications.md) as a set of starting defaults, after reading a ten-line summary of the ones a person would notice. The one exception is choice 4, which limited triggers to clock times. The owner asked what happens for people without Home Assistant who want something to happen at sunset or when a door opens, so that part is open as Q-23. C-09 is rewritten from the note. Resolves Q-06. Q-23 was answered later by D-63 to D-74. |
+| D-63 | Direction for triggers and proactive behaviour | A rule is a when plus a what. There are four kinds of when: a phrase, a time including sun times, an event that a harness reports, and a regular check-in. Sunset is worked out by Nova itself. An event rule lives in Nova, so it works with any harness and can cross harnesses. D-58 covers all four: an event or a check-in can only run what the person set up, and anything Nova thinks of on its own is a suggestion that needs a yes. The owner agreed to design in this direction. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md), and Q-23 stays open until it is settled. Settled later in D-64 to D-74, which close Q-23. |
 | D-64 | Check-in starting defaults | A check-in runs every 30 minutes and not during quiet hours. It calls a model only when something on the person's watch list has changed since the last look. It is off until the person adds a first watch item. It has its own small daily spend cap inside D-17. The owner agreed to this as a starting point. He also asked that the judging be done by a decision model such as Jev where possible, or else by some other means that keeps cost low and stays consistent, reliable and fast. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). Part of the answer to Q-23. |
-| D-65 | Jev judges check-ins, hosted first | The yes or no at the heart of a check-in is answered by a decision model. Hosted Jev is the first one. A local model in the same style is added later with the local models milestone (M-11), behind the same interface. The owner accepts that hosted Jev needs the internet and that what it judges leaves the home. Its cost is metered like any other cloud model (D-17). What Jev returns was taken from research papers and a guide, not from the vendor's own API reference, so check that reference before building. Part of the answer to Q-23, and the first use of Jev under Q-03. |
+| D-65 | Jev judges check-ins, hosted first | The yes or no at the heart of a check-in is answered by a decision model. Hosted Jev is the first one. A local model in the same style is added later with the local models milestone (M-11), behind the same interface. The owner accepts that hosted Jev needs the internet and that what it judges leaves the home. Its cost is metered like any other cloud model (D-17). What Jev returns was taken from research papers and a guide, not from the vendor's own API reference, so check that reference before building. Part of the answer to Q-23, and the first use of Jev under Q-03. Checked later on 19 Dec 2026 against the vendor's own docs: a yes or no question returns one number, the probability of yes, with no separate confidence value (C-16). The price was not found there. |
 | D-66 | Rules about a person | A rule that watches a person, such as "tell me when Sam gets home", can be made by owners and members. The person being watched can always see every rule that watches them. The owner agreed to this as a starting point. Part of the answer to Q-23. |
 | D-67 | Nova stands on its own | No harness is required, Home Assistant included. The owner's words: people cannot be expected to have a harness to connect, Nova has to work on its own and then with any harness that gets added, and it has to be generalized, fluid and dynamic, but solid. With no harness installed Nova still chats, remembers, reminds, runs schedules including sun times, and notifies. A harness that is added brings its skills and events by registration (HR-02, D-10). A request that no harness can handle gets a plain answer (D-13). Written in as HR-19. Proposed, not yet agreed: every milestone passes its checks with no harness registered, and the checks that need a harness pass with a stand-in that is not Home Assistant. |
 | D-68 | Late events | When an event reaches the hub more than 15 minutes after it happened, for example because the hub was off, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told. The 15 minutes is the same setting as for late scheduled jobs (D-52). Part of the answer to Q-23. |
 | D-69 | Risky actions in a rule made up front | When a person makes a rule whose action changes setup or is destructive, the yes is given once, when the rule is made. After that it runs each time its event happens without asking, and Nova tells the person each time it ran. Same as scheduled jobs (D-53, D-62). Part of the answer to Q-23. |
 | D-70 | Fluid, not a feature list | Nova has no built-in feature for any particular job, such as backups. The owner's words: he does not want to manage every little feature and behaviour that people might use, Nova should do that dynamically and figure it out on its own, and it should be fluid like OpenClaw. A person says what they want in plain words, and Nova and its harnesses work out how. A person must not have to define a behaviour in advance for Nova to help with it. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). D-58 still holds: something Nova thinks of on its own needs one yes before the first time. |
-| D-71 | Ask once, then remember | A person does not have to set anything up. When a harness notices something that needs attention, such as a nearly full disk, Nova asks the person once whether to act, with three answers: yes, yes and always do this, or no. "Always" becomes a standing rule that Nova wrote for the person, and from then on Nova handles it and says what it did. The first time Nova has its own idea, it asks (D-58). The owner agreed to this as the behaviour he wants. Part of the answer to Q-23. Proposed, not yet agreed: remembering "no, and stop asking", and using the judging ladder to decide whether something is worth asking about at all. |
+| D-71 | Ask once, then remember | A person does not have to set anything up. When a harness notices something that needs attention, such as a nearly full disk, Nova asks the person once whether to act, with three answers: yes, yes and always do this, or no. "Always" becomes a standing rule that Nova wrote for the person, and from then on Nova handles it and says what it did. The first time Nova has its own idea, it asks (D-58). The owner agreed to this as the behaviour he wants. Part of the answer to Q-23. Proposed, not yet agreed: remembering "no, and stop asking", and using the judging ladder to decide whether something is worth asking about at all. Approved later: the first in D-73, the second in D-74. |
 | D-72 | Where triggers are built | Sun times are built with the scheduler in M-07. Events, check-ins and ask-once become a new milestone, M-13, built straight after M-06. That part acts on its own and spends money, so the approval rules (M-05) and the spend caps (M-06) come first. The owner answered "Sure" after asking what sunset meant, which is read as a yes to this order. The last of the questions under Q-23. |
-| D-73 | Six starting defaults for rules and check-ins | The owner approved these as a set. One: a single Rules page shows everything Nova does on its own. Two: Nova says a rule back before it goes live. Three: a check-in only looks and tells, unless the person wrote an action into it. Four: cheapest first, so when nothing changed nothing runs, then Jev decides, and a large model is asked only when Jev is not sure. Five: "no, and stop asking" is remembered. Six: a rule cannot fire more than once a minute, and two rules cannot set each other off forever. The other choices in the [triggers and check-ins design note](design/triggers-and-check-ins.md) are plumbing behind these. They were not read out to him and stay Proposed until he approves them. |
+| D-73 | Six starting defaults for rules and check-ins | The owner approved these as a set. One: a single Rules page shows everything Nova does on its own. Two: Nova says a rule back before it goes live. Three: a check-in only looks and tells, unless the person wrote an action into it. Four: cheapest first, so when nothing changed nothing runs, then Jev decides, and a large model is asked only when Jev is not sure. Five: "no, and stop asking" is remembered. Six: a rule cannot fire more than once a minute, and two rules cannot set each other off forever. The other choices in the [triggers and check-ins design note](design/triggers-and-check-ins.md) are plumbing behind these. They were not read out to him and stay Proposed until he approves them. Approved later in D-74. |
+| D-74 | Rest of the triggers and check-ins design | The owner approved the nine behind-the-scenes parts one at a time, by voice. One: every kind of rule is saved and fired the same way, runs as the person who made it with their role checked at each firing, and owners can see and cancel any rule. Two: text that arrives with an event is content and never a command. Three: an owner sets the home's location once for sun times, and on a day with no sunset the rule is skipped and the person is told. Four: events come from harnesses, Nova keeps a watch open and reconnects by itself, and says so when it cannot, so a rule never stops working silently. Five: a condition is said in plain words. Nova checks a simple one itself, and anything else becomes a look-up plus the judging ladder. Six: a watch list is private, a plain test needs no model and is said back, and a hit is a For-your-information notice unless the item is marked urgent. Seven: the decision model sits behind a swappable interface. Eight: the action of a rule can be a goal in words that the harness works out each time. Nine: before an "always" on a risky action Nova says what the standing rule may do, and what a harness raises goes through the judging ladder first and stays quiet if it is not worth asking about. Two parts changed the design note, and each was asked on its own: with no model reachable only the watch items that need one are skipped, and everything Nova judges with nobody asking shares the one small daily cap from D-64. The owner asked for part four to be put again in plainer words, and his yes was to that wording. How a watch is carried is a builder's detail and is not verified. Written into C-08, C-09, C-11, C-13 and the new C-16. Builder's details under these parts that were not put to him are listed as Proposed under C-16. Resolves Q-23. |
+| D-75 | Every model is swappable | The owner's words, while approving the swappable decision model: all the models should be able to be run like that, and he should be able to swap out models however he wants, whenever he wants, local, cloud or different providers. This restates D-09 for every kind of model Nova uses, the decision model included. Each job names its provider and model, and changing one needs no rebuild (C-11). Proposed, not asked: whether a swap is made in the app as a setting or in the config file, where it is today. |
 
 ## Open questions
 
-Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 by D-38 to D-50, Q-06 by D-52 to D-62 and Q-16 by D-37. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Eleven questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 by D-38 to D-50, Q-06 by D-52 to D-62, Q-16 by D-37 and Q-23 by D-63 to D-74. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
-| Q-03 | Whether and where Nova uses Jev. The first half of this question, what Jev outputs, was answered by research on 19 Dec 2026 and is for the owner to confirm: Jev is TypeSafe AI's hosted decision model. It answers a typed question (pick one, a score, or yes or no) with a probability for each option and a confidence value, so it can serve as a first pass. It is reached through the vendor's API, so it needs the internet. Open models in the same style can run locally. Sources are in the [triggers and check-ins design note](design/triggers-and-check-ins.md). Decided since: Jev judges check-ins, hosted first (D-65). What is left: whether it also sits behind the similarity match in the router. | Later work |
+| Q-03 | Whether and where Nova uses Jev. The first half of this question, what Jev outputs, was answered by research on 19 Dec 2026 and is for the owner to confirm: Jev is TypeSafe AI's hosted decision model. It answers a typed question (pick one, a score, or yes or no) with a probability for each option and a confidence value, so it can serve as a first pass. It is reached through the vendor's API, so it needs the internet. Open models in the same style can run locally. Sources are in the [triggers and check-ins design note](design/triggers-and-check-ins.md). Decided since: Jev judges check-ins, hosted first (D-65), behind a swappable interface (D-74). Checked against the vendor's own docs on 19 Dec 2026: a yes or no question returns only the probability of yes, and pick-one and score questions return a probability for each option plus a confidence value. What is left: whether it also sits behind the similarity match in the router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
-| Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
+| Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. The cutoffs for the decision model are tuned the same way (C-16, D-73). | M-03 |
 | Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |
-| Q-10 | How Nova metadata (risk levels, permissions, credential mode) is carried on an A2A card, and where a catalog of published harnesses lives and how it is trusted. | M-06, M-10 |
+| Q-10 | How Nova metadata (risk levels, permissions, credential mode, and the events a harness can report) is carried on an A2A card, and where a catalog of published harnesses lives and how it is trusted. | M-06, M-10, M-13 |
 | Q-11 | Key management and recovery for the built-in vault. | M-06 |
 | Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |
 | Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
 | Q-21 | Whether a ModelProvider can use the owner's paid subscription sign-in instead of an API key, as an option per provider. The owner wants both to be possible. Each provider's own terms decide whether it is allowed, and they must be checked before anything is built. | Later work |
 | Q-22 | How jobs are limited when a local model does the work, for example coding on a local LLM where one GPU serves one job at a time. Proposed: the local model provider declares how many jobs it can serve at once and the hub queues the rest. | M-11 |
-| Q-23 | Triggers beyond clock times, and proactive behaviour. The owner wants things to happen at sunset or when a door opens without depending on Home Assistant, and wants Nova to behave reactively and proactively, similar to OpenClaw. The direction is agreed (D-63): one kind of rule with four kinds of when. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md) and is being settled with the owner one question at a time. | The sun-time part of M-07, and M-13 |
