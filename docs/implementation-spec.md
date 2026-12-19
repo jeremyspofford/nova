@@ -100,6 +100,8 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Proposed: a task may wait on another task, for example "find the file, then email it". Everything else runs in parallel. A task that was waiting on a failed task is cancelled, and the user is told why.
 - A harness that cannot track task IDs or recognise a repeat gets one attempt per task, with no automatic retry. If the attempt fails, Nova reports it as failed. If it times out, Nova reports it as timed out, because the job may or may not have gone through (D-43).
 - Proposed: before reporting a timeout, the hub asks the harness for that task's status through A2A, in case the job did finish.
+- A user can cancel a running task, by voice or by tapping it in the live task view. The hub sends a cancel to the harness, marks the task cancelled and cancels anything that was waiting on it. Whatever the task already changed stays changed, and Nova tells the user what was done before it stopped (D-44).
+- Proposed: a task can be cancelled by the person who started it or by an owner.
 - Detail still open: see Q-05.
 
 ### C-06 Policy engine
@@ -160,7 +162,7 @@ The hub speaks A2A to every harness and reaches every back end through a provide
 
 - Standard: Agent2Agent, stable 1.0 released March 2026. [A2A specification](https://a2a-protocol.org/latest/specification/). Use an official SDK. Do not hand-roll the protocol.
 - The hub is an A2A client. Each harness is an A2A agent that publishes an agent card listing its skills.
-- Work is sent as a task. The hub tracks the A2A task states working, input-required, completed and failed.
+- Work is sent as a task. The hub tracks the A2A task states working, input-required, completed, failed and canceled. The hub adds its own state for a task that timed out (D-43).
 - An input-required task carries a question. The hub relays it to the user and returns the answer on the same task.
 - The wire format is A2A, not the format of any classifier. Jev is one possible router implementation inside the hub and never appears on the wire.
 - MCP is a different layer. A harness may use MCP internally to reach its tools. The hub does not speak MCP to harnesses.
@@ -462,7 +464,8 @@ Done when: “turn on the living room lights” works with zero language model c
 - [ ] C-05 task tracker with parallel dispatch and needs-input relay
 - [ ] Results delivered as they land (D-38)
 - [ ] Live task view page in the app (D-39)
-- [ ] Task queue in PostgreSQL: IDs, acknowledgments, retries with growing waits, maximum attempts, failed list (D-40 to D-42)
+- [ ] Task queue in PostgreSQL: IDs, acknowledgments, retries with growing waits, maximum attempts, failed list (D-40 to D-43)
+- [ ] Cancel a running task by voice or from the task view (D-44)
 
 Done when: a two-job message produces two tasks that finish independently.
 
@@ -537,7 +540,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Forty-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-43 from 19 Dec 2026.
+Forty-four decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-44 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -584,6 +587,7 @@ Forty-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-41 | Task queue and retries | Every task is queued with its own ID and must be acknowledged when done. A task that is not acknowledged goes back on the queue. Retries wait longer each time, for example 5, 10, then 20 seconds, up to a maximum number of attempts. After that the user is told it failed and why. The queue lives in the hub's PostgreSQL database, with no separate queue server. |
 | D-42 | Task ID on every attempt | The task ID is sent with every attempt so a harness can recognise a repeat and not do the job twice. A harness states per skill whether it can. |
 | D-43 | Harnesses that cannot track task IDs | A harness that cannot manage task IDs or tell that a job was already tried gets one attempt and no automatic retry. A failure is reported once as failed, and a timeout as timed out. |
+| D-44 | Cancelling a job | A running job can be cancelled by voice or from the live task view. The hub tells the harness to stop, marks the job cancelled and cancels anything that was waiting on it. What the job already changed stays changed, and Nova reports what was done before it stopped. |
 
 ## Open questions
 
@@ -593,7 +597,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | Task tracker detail still open after D-38 to D-43: cancelling a running task, where a question or a late result goes, whether a task waiting on a failed task is cancelled, and the maximum number of attempts. | M-03 |
+| Q-05 | Task tracker detail still open after D-38 to D-44: where a question or a late result goes, whether a task waiting on a failed task is cancelled, and the maximum number of attempts. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
