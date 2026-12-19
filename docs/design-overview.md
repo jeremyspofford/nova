@@ -278,6 +278,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-70 | Fluid, not a feature list | Nova has no feature per job. You say what you want in plain words, and Nova and its harnesses work out how. |
 | D-71 | Ask once, then remember | You set nothing up. When something comes up, Nova asks once. Say "always" and it becomes a standing rule Nova wrote for you. |
 | D-72 | Build order | Sunset is built with reminders. The part where Nova acts on its own is built right after the spending limits and approval rules. |
+| D-73 | Rules and check-ins | One Rules page. Nova says a rule back before it goes live. A check-in only looks and tells unless you wrote an action in. Cheapest model first. A "no, stop asking" is remembered. Rules cannot flood or loop. |
 
 ## Still open
 

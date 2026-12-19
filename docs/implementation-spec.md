@@ -640,7 +640,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Seventy-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-72 from 19 Dec 2026.
+Seventy-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-73 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -716,6 +716,7 @@ Seventy-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-70 | Fluid, not a feature list | Nova has no built-in feature for any particular job, such as backups. The owner's words: he does not want to manage every little feature and behaviour that people might use, Nova should do that dynamically and figure it out on its own, and it should be fluid like OpenClaw. A person says what they want in plain words, and Nova and its harnesses work out how. A person must not have to define a behaviour in advance for Nova to help with it. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). D-58 still holds: something Nova thinks of on its own needs one yes before the first time. |
 | D-71 | Ask once, then remember | A person does not have to set anything up. When a harness notices something that needs attention, such as a nearly full disk, Nova asks the person once whether to act, with three answers: yes, yes and always do this, or no. "Always" becomes a standing rule that Nova wrote for the person, and from then on Nova handles it and says what it did. The first time Nova has its own idea, it asks (D-58). The owner agreed to this as the behaviour he wants. Part of the answer to Q-23. Proposed, not yet agreed: remembering "no, and stop asking", and using the judging ladder to decide whether something is worth asking about at all. |
 | D-72 | Where triggers are built | Sun times are built with the scheduler in M-07. Events, check-ins and ask-once become a new milestone, M-13, built straight after M-06. That part acts on its own and spends money, so the approval rules (M-05) and the spend caps (M-06) come first. The owner answered "Sure" after asking what sunset meant, which is read as a yes to this order. The last of the questions under Q-23. |
+| D-73 | Six starting defaults for rules and check-ins | The owner approved these as a set. One: a single Rules page shows everything Nova does on its own. Two: Nova says a rule back before it goes live. Three: a check-in only looks and tells, unless the person wrote an action into it. Four: cheapest first, so when nothing changed nothing runs, then Jev decides, and a large model is asked only when Jev is not sure. Five: "no, and stop asking" is remembered. Six: a rule cannot fire more than once a minute, and two rules cannot set each other off forever. The other choices in the [triggers and check-ins design note](design/triggers-and-check-ins.md) are plumbing behind these. They were not read out to him and stay Proposed until he approves them. |
 
 ## Open questions
 
