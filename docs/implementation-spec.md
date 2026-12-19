@@ -102,6 +102,8 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Proposed: before reporting a timeout, the hub asks the harness for that task's status through A2A, in case the job did finish.
 - A user can cancel a running task, by voice or by tapping it in the live task view. The hub sends a cancel to the harness, marks the task cancelled and cancels anything that was waiting on it. Whatever the task already changed stays changed, and Nova tells the user what was done before it stopped (D-44).
 - Proposed: a task can be cancelled by the person who started it or by an owner.
+- A result or a question that arrives late goes first to the device the request came from. If it has not been seen there within a minute, it goes to that person's phone as a notification. A task started on a shared device reports back only on that device, because there is no person to notify (D-45).
+- Proposed interim: until push notifications exist (M-07), an unseen late result waits in the app and is shown the next time that person opens it.
 - Detail still open: see Q-05.
 
 ### C-06 Policy engine
@@ -466,6 +468,7 @@ Done when: “turn on the living room lights” works with zero language model c
 - [ ] Live task view page in the app (D-39)
 - [ ] Task queue in PostgreSQL: IDs, acknowledgments, retries with growing waits, maximum attempts, failed list (D-40 to D-43)
 - [ ] Cancel a running task by voice or from the task view (D-44)
+- [ ] Late results and questions: the requesting device first, then the person's phone (D-45)
 
 Done when: a two-job message produces two tasks that finish independently.
 
@@ -540,7 +543,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Forty-four decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-44 from 19 Dec 2026.
+Forty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-45 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -588,6 +591,7 @@ Forty-four decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-42 | Task ID on every attempt | The task ID is sent with every attempt so a harness can recognise a repeat and not do the job twice. A harness states per skill whether it can. |
 | D-43 | Harnesses that cannot track task IDs | A harness that cannot manage task IDs or tell that a job was already tried gets one attempt and no automatic retry. A failure is reported once as failed, and a timeout as timed out. |
 | D-44 | Cancelling a job | A running job can be cancelled by voice or from the live task view. The hub tells the harness to stop, marks the job cancelled and cancels anything that was waiting on it. What the job already changed stays changed, and Nova reports what was done before it stopped. |
+| D-45 | Late answers | A result or a question that arrives after the person has moved on goes first to the device they asked from. If it is not seen there within a minute, it goes to their phone as a notification. A job started on a shared device reports back only on that device. |
 
 ## Open questions
 
@@ -597,7 +601,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | Task tracker detail still open after D-38 to D-44: where a question or a late result goes, whether a task waiting on a failed task is cancelled, and the maximum number of attempts. | M-03 |
+| Q-05 | What is left of the task tracker after D-38 to D-45: three rules that are Proposed under C-05 and wait for the owner's yes. A task waiting on a failed task is cancelled, the default is three retries, and a task can be cancelled by the person who started it or by an owner. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
