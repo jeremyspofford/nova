@@ -33,7 +33,8 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Hub address | Closed. D-36 and D-37. |
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
-| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Question 1 is answered (D-52). Question 2 is next. Record each answer in the spec as a decision and in the note's approval record. |
+| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1 and 2 are answered (D-52, D-53). Question 3 is partly answered (D-55): the defaults for what pushes through quiet hours still need a firm yes. Question 4 is next. Record each answer in the spec as a decision and in the note's approval record. |
+| Policy | Not opened as a scope. One decision landed early: the auto-run setting, which changes HR-12 (D-54). Its limits are Proposed. |
 
 ## Next scopes, suggested order
 
@@ -48,7 +49,9 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - The live task view's layout and the OpenTelemetry event format (C-05).
 - What happens to the worktree of a failed or cancelled coding job (D-51).
 - The fallback address for a user with no domain (Hub address).
-- The thirty-four choices in the scheduler and notifications design note.
+- The choices still marked Proposed in the scheduler and notifications design note.
+- The limits on auto-run (D-54): its default, who switches it on, and where it applies.
+- Two short answers from the owner's voice call on 19 Dec, a "Yes" and an "Obviously", reached the chat without the questions they answered. Nothing was recorded from them. Ask what they approved.
 
 ## Not verified
 

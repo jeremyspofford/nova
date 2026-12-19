@@ -30,7 +30,7 @@ No implementation may break these. A task that conflicts with one is wrong, even
 | HR-09 | No secret passes through a language model’s context, logs or traces. |
 | HR-10 | Cheap path first: routines, then similarity match, then a language model only on escalation. |
 | HR-11 | The router never guesses on a close call. It escalates to a model or asks the user. |
-| HR-12 | Destructive actions and permanent setup changes need confirmation from a user whose role allows them. |
+| HR-12 | Destructive actions and permanent setup changes need confirmation from a user whose role allows them. The only way to run one without that confirmation is the auto-run setting (D-54). |
 | HR-13 | A harness can touch only what its declared and approved permissions cover. The hub enforces this, not the harness. |
 | HR-14 | The hub is never exposed to the open internet. Remote access goes through a private network layer. |
 | HR-15 | The fast path (routines, similarity match, embeddings) works with no internet connection. |
@@ -113,7 +113,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 
 ### C-06 Policy engine
 
-- Job: check every task against the sender’s role and the skill’s risk level before dispatch. Route over-level requests to an owner for approval. Require confirmation for destructive actions and setup changes (HR-12). Enforce harness permissions (HR-13).
+- Job: check every task against the sender’s role and the skill’s risk level before dispatch. Route over-level requests to an owner for approval. Require confirmation for destructive actions and setup changes, unless auto-run is on for that person (HR-12, D-54). Enforce harness permissions (HR-13).
 - Done when: a guest device can run an act-level lights skill and is blocked from a setup change; a blocked request produces an approval prompt on the owner’s device.
 
 ### C-07 Memory
@@ -130,6 +130,8 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 
 - Job: let the hub start a conversation: reminders, scheduled routines, approval prompts, spend alerts. Deliver by push to the client.
 - A reminder that came due while the hub was down is still delivered when the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting, and a single schedule can have its own value (D-52, D-46).
+- A change-setup or destructive scheduled job gets its yes when it is scheduled, from the person who schedules it. It then runs at its time without asking again (D-53, HR-12).
+- Quiet hours are a setting each person controls. They set the hours, can turn quiet hours off, and can turn them off for specific things (D-55, D-46). Which things push through by default is still Proposed in the design note.
 - The rest of the detail is still open: see Q-06.
 - Proposed design: [Scheduler and notifications design note](design/scheduler-and-notifications.md). Nothing in it is decided until it enters the decision log.
 
@@ -222,7 +224,7 @@ Every message, typed or spoken, takes these twelve steps in order.
 4. **Routine check.** If the message matches one of this user’s routine triggers, load its task list and go to step 7 (C-08).
 5. **Similarity match.** Compare the message with stored examples. A high score with a clear gap to the second match becomes a single task for that harness (C-02).
 6. **Escalate.** Otherwise the planner model splits the message into tasks, each with a target, or returns a clarifying question (C-04).
-7. **Policy check.** Each task is checked against the sender’s role and the skill’s risk level. Over-level tasks wait for owner approval. Destructive actions and setup changes wait for confirmation (C-06).
+7. **Policy check.** Each task is checked against the sender’s role and the skill’s risk level. Over-level tasks wait for owner approval. Destructive actions and setup changes wait for confirmation, unless auto-run is on (C-06, D-54).
 8. **Spend check.** Tasks that need cloud model calls are checked against the caps (C-13).
 9. **Dispatch.** Tasks go out in parallel over A2A. Each carries only the memory facts and secrets it needs (C-05, C-12).
 10. **Track.** The task tracker follows each task. A needs-input question is relayed to the user and the answer returned.
@@ -286,7 +288,8 @@ Nova is multi-user from the first build (D-14). Memory, routines, approvals and 
 
 - Policy maps each role to the highest risk level it may use, per harness or per skill. The default mapping is open (Q-04).
 - A request above the sender’s level creates an approval request on an owner’s personal device. It does not silently fail.
-- change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12).
+- change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12). The one way around that yes is auto-run (D-54).
+- Auto-run is a setting that lets change-setup and destructive tasks run with no yes (D-54). Proposed, not yet agreed: it is off by default; only an owner switches it on, for one person at a time; it can be limited to chosen harnesses; it never applies on a shared device; it removes only the person's own yes and never the owner approval for a request above someone's role; and every task it lets through is marked in the audit log as run without a yes.
 - Asking for a fresh device unlock, such as Face ID, on top of that yes is an optional setting, not a requirement (D-27). Proposed: off by default, and an owner can turn it on for every user.
 - A personal device is signed in as one user. Every message from it is that user, typed or spoken (D-24). Sign-in and enrolment are described below.
 - A device counts as shared when it is always on and anyone nearby can use it, whoever owns it. A shared device, such as a wall dashboard, a home speaker system or a voice satellite, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. It holds the guest role, because whoever speaks to a shared device is an unknown user (D-33). Its exact allowed list is part of Q-04.
@@ -438,7 +441,7 @@ Both are enforced in the hub, never left to a harness.
 Behaviour that is a matter of preference is a setting, not a constant in code (D-46). Every setting has a default that works without anyone touching it.
 
 - Settings are hub state. They live in the database and are changed in the app, not in a file (HR-03). The config file from M-00 holds deployment wiring only, such as the database address and which provider serves each job.
-- A setting never switches off a hard rule. The yes required by HR-12 cannot be turned off.
+- A setting never switches off a hard rule. HR-12 names its own exception: the auto-run setting removes the yes it requires (D-54). No other setting can.
 - Proposed: a person changes the settings that only affect them. An owner changes hub-wide settings and can limit what others may choose.
 
 | Setting | Default | Scope (Proposed) | From |
@@ -453,6 +456,8 @@ Behaviour that is a matter of preference is a setting, not a constant in code (D
 | Reply mode | Pass-through | Per harness | D-06 |
 | Daily spend caps | Open | Hub-wide and per harness, owner only | D-17 |
 | How late a scheduled job may still run | 15 minutes | Per person, and per schedule | D-52 |
+| Auto-run: risky actions run with no yes | Proposed: off | Proposed: per person and per harness, switched on by an owner | D-54 |
+| Quiet hours: the hours, on or off, and which things they hold back | Proposed: off. When on, a reminder and an alert still push and the rest waits | Per person | D-55 |
 
 New numbers that appear in later design work join this table instead of being fixed in code.
 
@@ -516,7 +521,7 @@ Done when: “good night” runs its routine, and “turn them off” resolves c
 ### M-05 Policy (blocked by Q-04, Q-13)
 
 - [ ] Roles, risk levels on skills, C-06 checks
-- [ ] Approval requests to an owner device; confirmations for setup changes and destructive actions
+- [ ] Approval requests to an owner device; confirmations for setup changes and destructive actions; the auto-run setting (D-54)
 - [ ] Shared devices acting as the general household user at guest level (D-26, D-33)
 - [ ] C-14 audit log
 
@@ -577,7 +582,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Fifty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-52 from 19 Dec 2026.
+Fifty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-55 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -607,7 +612,7 @@ Fifty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 20
 | D-24 | Sign-in model | People sign in per device. A personal device is signed in as one user, and everything said or typed to it is that user. Reference deployment: the owner's iPhone and his Dell are his; his spouse's phone is hers once she signs in. The hub is a box with no microphone or speaker, so nobody signs in on it. The mechanism is D-28 to D-33. |
 | D-25 | No voice identification | Nova does not identify or authenticate people by voice, because a voice can be fooled. |
 | D-26 | Shared devices | A shared device such as a wall dashboard or a home speaker system acts as a general household user, not as a person. It is limited to everyday shared actions, for example adding to a grocery list, turning on lights or adding to a shared calendar. |
-| D-27 | Re-check on risky actions | A fresh device unlock, such as Face ID, before a change-setup or destructive action is an optional setting. The owner keeps his devices locked when not in use, so it is not required. The yes required by HR-12 stays. The default and who can force it are Proposed: off by default, and an owner can require it for every user. |
+| D-27 | Re-check on risky actions | A fresh device unlock, such as Face ID, before a change-setup or destructive action is an optional setting. The owner keeps his devices locked when not in use, so it is not required. The yes required by HR-12 stays, unless auto-run is on (D-54). The default and who can force it are Proposed: off by default, and an owner can require it for every user. |
 | D-28 | Sign-in method | Passkeys. No passwords. Signing in is the device's own unlock, such as Face ID. |
 | D-29 | Claiming the hub | At install the hub prints a one-time code. The first device to enter it becomes the owner. |
 | D-30 | Joining | One flow for every device: the new device shows a short code and a QR code, and a device that is already signed in approves it after seeing what is joining and as whom. Works for a computer with no camera and for a headless machine. |
@@ -633,6 +638,9 @@ Fifty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 20
 | D-50 | No fixed limit on jobs | The hub sets no hard limit on how many jobs run at once. A coding agent that runs on remote servers raises no resource concern. A limit exists only where a harness or a model provider declares one, or an owner sets one. |
 | D-51 | Coding jobs use worktrees | The coding harness runs each job in its own git worktree and removes the worktree after the job has completed successfully. The owner expects to use Claude Code as the coding agent. Proposed: the worktree of a failed or cancelled job is kept until someone has looked at it. |
 | D-52 | Late schedules | When the hub was down at the time something was due: a reminder is still delivered once the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting that can also be set per schedule. First answer to Q-06. |
+| D-53 | Yes for a risky scheduled job | A scheduled job that changes setup or is destructive gets its yes when it is scheduled, from the person who schedules it. It then runs at its time without asking again. The owner's reason: asking for something at a set time is the request, so the approval belongs at that moment. The owner chose this over the proposal to ask when the job comes due. Second answer to Q-06. |
+| D-54 | Auto-run | A setting lets destructive actions and setup changes run with no yes. The owner asked for a way to bypass that approval, such as an auto-run or no-approvals mode. HR-12 now names auto-run as its one exception, which changes the part of D-27 that said the yes always stays. Proposed, not yet agreed: off by default; only an owner switches it on, for one person at a time; it can be limited to chosen harnesses; it never applies on a shared device; it removes only the person's own yes, never the owner approval for a request above someone's role; each task it lets through is marked in the audit log. |
+| D-55 | Quiet hours are each person's setting | Each person can set their quiet hours, turn quiet hours off, and turn them off for specific things. Follows D-46. Part of the answer to Q-06. Still Proposed: quiet hours are off until someone sets them, which things push through by default, and that a specific thing means a kind of notice or a single schedule. |
 
 ## Open questions
 
@@ -642,7 +650,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. Decided so far: late schedules (D-52). | M-07 |
+| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. Decided so far: late schedules (D-52), when a risky scheduled job gets its yes (D-53), and that quiet hours are each person's setting (D-55). | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
 | Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |

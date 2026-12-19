@@ -72,7 +72,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | --- | --- | --- | --- |
 | 15 | Whose it is | A schedule belongs to the person who made it and runs as that person. Their role is checked when it is made and again each time it fires (C-06). If the role no longer allows the job, or the person is removed, the schedule pauses and an owner is told | A role can change between making and firing. |
 | 16 | Device on a firing | A firing carries its owner's user ID and the ID of a built-in device named scheduler, and records the device the schedule was made on. A schedule made on a shared device keeps that device's lower ceiling (D-31) | Keeps HR-04 true with nobody at a device. |
-| 17 | Risky jobs | Read and act jobs run unattended. A change-setup or destructive job asks for the yes when it comes due, not when it is scheduled, and waits under D-45 | HR-12 wants a person's yes for what is about to happen. Weeks can pass between scheduling and firing. |
+| 17 | Risky jobs | **Decided (D-53):** read and act jobs run unattended. A change-setup or destructive job gets its yes when it is scheduled, from the person who schedules it, and then runs at its time without asking again. With auto-run on for that person (D-54), no yes is needed at all. **Still Proposed:** the yes at setup covers every repeat of a repeating job; changing what the job does needs a new yes; Nova tells the person each time a risky scheduled job has run | The owner's reason: asking for something at a set time is the request, so the approval belongs at that moment. Consequence: the yes covers the instruction, not what it will match on the day. "Delete the old backup files" approved on Monday deletes whatever counts as old on Friday. |
 | 18 | Who can change or cancel | The person who made it, or an owner, as in D-48. Owners can see every scheduled job, because jobs act on the home. A reminder's text is private to its person, like private memory | Matches the task rules and the memory rules. |
 | 19 | Shared devices | A reminder made on a shared device is a household reminder (D-26). It shows on the shared devices and is pushed to every owner and member. A scheduled job cannot be made on a shared device | A visitor should not be able to schedule the lights for 3 AM. Part of Q-04. |
 | 20 | Reminders for someone else | Owners and members can set a reminder for another person, such as "remind Sam at 5 to collect the parcel". It lands in that person's conversation and says who it is from. Restricted users and shared devices cannot | Useful at home, with a limit on who can ping whom. |
@@ -83,7 +83,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | --- | --- | --- | --- |
 | 21 | One path | Everything Nova starts on its own goes the same way. First the message is written into the person's conversation (D-49), which every open device shows live. Then a push goes to that person's devices. The conversation is the record. A push is a nudge with a short text and a link | One place to reason about delivery. Covers reminders, questions (D-45), late results, approvals and alerts. |
 | 22 | Four kinds of notice | Set for a time, Needs you, Alert, For your information. See the table below | Push timing and quiet hours can differ by kind, with no rule per feature. |
-| 23 | Quiet hours | A per-person setting, off by default. During quiet hours, For-your-information notices are held and arrive as one summary when quiet hours end. Needs-you notices are held too. Set-for-a-time and Alert notices still push. Everything is in the conversation the whole time | Nothing a person asked for at a set time is swallowed, and money and security alerts are not delayed. |
+| 23 | Quiet hours | **Decided (D-55):** quiet hours are a setting each person controls. They set the hours, can turn quiet hours off, and can turn them off for specific things. **Still Proposed:** off until someone sets them. By default, For-your-information notices are held and arrive as one summary when quiet hours end, Needs-you notices are held too, and Set-for-a-time and Alert notices still push. A specific thing means a kind of notice or a single schedule. Everything is in the conversation the whole time | Nothing a person asked for at a set time is swallowed, and money and security alerts are not delayed. The owner's first reaction to these defaults was "probably", which is not yet a yes. |
 | 24 | Which devices | Every device of that person with notifications switched on. Seeing a message on one device marks it seen on all | Person first (D-49). |
 | 25 | After a reminder fires | It is finished. Snooze moves it to a new time, by a button in the app or by saying so. No "done" state and no repeating until answered in the first build | The smallest thing that works. Repeating until answered can be added as a setting later. |
 | 26 | What a push shows | The due time and the text: "3:00 PM: call the dentist". A per-person setting hides the text on the lock screen. Never a secret (HR-09) | The due time makes a late push explain itself. |
@@ -118,8 +118,8 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 Asked in chat, one at a time, in this order. Each answer becomes a decision in the spec.
 
 1. Late firings (choice 13). Answered on 19 Dec 2026: D-52.
-2. Risky scheduled jobs (choice 17).
-3. Quiet hours (choices 22 and 23).
+2. Risky scheduled jobs (choice 17). Answered on 19 Dec 2026: D-53.
+3. Quiet hours (choices 22 and 23). Partly answered on 19 Dec 2026: D-55. The defaults still need a firm yes.
 4. Household reminders from a shared device (choice 19).
 5. Reminders for someone else (choice 20).
 6. Splitting M-07 (choice 34).
@@ -176,6 +176,8 @@ All Proposed. They join the Settings table in the spec (D-46).
 - A repeat at 6:30 stays at 6:30 local time across a daylight saving change.
 - With the internet unplugged, a scheduled routine for a local harness still runs, the reminder shows in an open app, and the push goes out on reconnect.
 - A scheduled job above the person's level is refused when it is made. Lowering the role later pauses the schedule.
+- A destructive job that got its yes when it was scheduled runs at its time with no second question (D-53).
+- A person changes their quiet hours, turns them off, and exempts one kind of notice, all in the app (D-55).
 - With quiet hours on, a For-your-information notice at 2 AM sends no push and appears in the morning summary. A reminder set for 6 AM still pushes.
 - No push is ever sent without a visible notification.
 
@@ -205,3 +207,6 @@ All Proposed. They join the Settings table in the spec (D-46).
 | Date | Question | Answer | Decision |
 | --- | --- | --- | --- |
 | 19 Dec 2026 | 1. Late firings (choice 13) | As proposed: the reminder arrives late and marked, the job is skipped past 15 minutes and the person is told. The two parts about repeats and about grouping late reminders were not asked and stay Proposed | D-52 |
+| 19 Dec 2026 | 2. Risky scheduled jobs (choice 17) | Not as proposed. The owner chose the yes at scheduling time, with no second ask when the job comes due. Repeats, edits and the after-run notice were not asked and stay Proposed | D-53 |
+| 19 Dec 2026 | Not a listed question. The owner raised it while answering question 2 | A setting that lets risky actions run with no yes. It changes HR-12. Its limits are Proposed | D-54 |
+| 19 Dec 2026 | 3. Quiet hours (choices 22 and 23), by voice | Each person sets their own quiet hours, can turn them off, and can turn them off for specific things. On the proposed defaults the owner said "probably", so they stay Proposed | D-55 |
