@@ -77,7 +77,7 @@ The owner picked B (D-63). The check-in is the bounded version of D: it looks an
 
 ## Choices that need your approval
 
-Thirty-two choices. Six questions are asked one at a time in chat (see Questions for the owner). The rest follow from decisions already made and go to the owner as a set.
+Thirty-seven choices. Seven questions are asked one at a time in chat (see Questions for the owner). The rest follow from decisions already made and go to the owner as a set.
 
 ### Rules in general
 
@@ -87,7 +87,7 @@ Thirty-two choices. Six questions are asked one at a time in chat (see Questions
 | 2 | One store | Routines, schedules and the new kinds share one task-list shape and one table with a kind of trigger | A builder's detail. The `schedules` table already has a kind of trigger. |
 | 3 | One way of firing | Every kind joins the message lifecycle at the policy check (step 7), as a run for the rule's owner, with a built-in device ID (HR-04). A phrase, a time or an event fires with no model call | HR-10, HR-15. Same as schedules (D-62). |
 | 4 | Who may do what | The same as schedules. A rule belongs to its maker and runs as them. Their role is checked again at each firing. Owners see every rule and can cancel it. A shared device can make a rule for anything it may already do | D-56, D-62. No second set of rules. |
-| 5 | Risky actions | The yes is given when the rule is made and covers every firing. Nova tells the person each time a risky action has run | D-53, D-62. |
+| 5 | Risky actions | **Decided (D-69):** for a rule made up front, the yes is given when the rule is made and covers every firing. Nova tells the person each time a risky action has run | D-53, D-62. |
 | 6 | Events and check-ins are not commands | Whatever text arrives with an event, or is read during a check-in, is content. The task list was fixed by the person when the rule was made | D-58. |
 
 ### Sun times
@@ -103,7 +103,7 @@ Thirty-two choices. Six questions are asked one at a time in chat (see Questions
 | # | Choice | Proposal | Why |
 | --- | --- | --- | --- |
 | 10 | Who reports | A harness. Its card lists the events it can report, each with a name and a plain description. This joins the Nova metadata on a harness, and its carrier is Q-10 | HR-02: the hub learns what exists by registration. |
-| 11 | How an event travels | For each event that some rule uses, the hub opens one standing watch task with the harness. The harness reports each occurrence as an update on that task. The hub watches only what a rule needs. If a watch drops, the hub reopens it, and tells an owner if it cannot | A2A delivers updates only on a task, by stream or by push to the caller. A standing task fits that with no new protocol. |
+| 11 | How an event travels | For each event that some rule uses, the hub opens one standing watch task with the harness. The harness reports each occurrence as an update on that task. If a watch drops, the hub reopens it, and tells an owner if it cannot. A harness can also raise something on its own with no rule behind it, see choice 36 | A2A delivers updates only on a task, by stream or by push to the caller. A standing task fits that with no new protocol. |
 | 12 | Making an event rule | The person says it in plain words. One model call, when the rule is made, splits it into the when and the what. The harness that owns the event confirms what it will watch, or asks which one. Nova says the whole rule back before it goes live | HR-07, HR-11. A wrong sensor is caught at once. Example: "When the Front Door sensor opens, between 10 PM and 6 AM: turn on the hall light and tell you." |
 | 13 | Conditions | In the first build, only time of day and day of the week. "Only if nobody is home" waits for a later build | The smallest thing that works. |
 | 14 | Flood guard | A rule fires at most once a minute by default, a setting per rule. A rule that fires more than 100 times in a day is paused and its owner told | A flapping sensor must not run a job a thousand times. |
@@ -143,6 +143,18 @@ The owner's aim, stated on 19 Dec 2026: use a decision model such as Jev for thi
 | 31 | A provider interface for decisions | A new interface next to ModelProvider: ask a typed question (pick one, a score, or yes or no) and get back a probability for each option and a confidence value. Each job names its provider in config (C-11), so a check-in, and later the router, can each use a different one | Swappable, like every other back end (D-09). |
 | 32 | When it is not sure | A setting for how confident the decision model must be before its answer is used. Below that, the question goes up to a language model. The value is tuned the same way as the router's cutoff (Q-08) | A decision model can be wrong. HR-11 says never guess on a close call. |
 
+### Fluid by default
+
+Added on 19 Dec 2026 after the owner said the design was heading towards rigid (D-70). He described the flow he expects: Nova notices the disk is low, asks whether to delete the old backups, he says yes, and Nova keeps doing that in future. Nothing set up in advance.
+
+| # | Choice | Proposal | Why |
+| --- | --- | --- | --- |
+| 33 | A task is words, not a fixed function | The what of a rule can be a goal, such as "free up disk space, oldest backups first". It goes to the harness as it is, and the harness works out how each time. Nova holds no knowledge of backups, disks or any other job | D-70, HR-01. The harness is an agent. This is where the fluidity lives. |
+| 34 | Three ways a rule comes to exist | The person says one up front. Or something comes up and Nova asks once, then remembers the answer (choice 35). Or, later, Nova notices a pattern and suggests one | Nobody has to think of every rule in advance. |
+| 35 | Ask once, then remember | When something comes up that no rule covers, Nova asks in the moment, with three answers: yes, yes and always do this, or no. "Always" writes a standing rule on the Rules page, which the person can remove. For a risky action Nova says what the standing rule will be allowed to do | This is the flow the owner described. It keeps D-58: the first time needs a yes. After "always" it is the person's own rule. |
+| 36 | A harness can speak up on its own | With no rule behind it, a harness can raise something that needs attention, such as "the disk is nearly full", along with what it could do about it. The hub passes it to the same judging ladder as a check-in (choice 28) to decide whether to bother the person | Reactive without a rule. The harness knows its own system, so the idea for what to do comes from it, not from the hub (HR-01). |
+| 37 | Remembering a no | "No, and stop asking about this" is remembered too | Otherwise fluid becomes nagging. |
+
 ## Questions for the owner
 
 Asked in chat, one at a time, in this order. Each answer becomes a decision in the spec.
@@ -151,8 +163,9 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 2. Which decision model judges a check-in first (choice 30). Answered on 19 Dec 2026: D-65.
 3. Rules about a person (choice 27). Answered on 19 Dec 2026: D-66.
 4. Late events (choice 16). Answered on 19 Dec 2026: D-68.
-5. Risky actions in an event rule (choice 5).
-6. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
+5. Risky actions in an event rule (choice 5). Answered on 19 Dec 2026: D-69.
+6. Ask once, then remember (choice 35).
+7. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
 
 Then the remaining choices as a set.
 
@@ -210,6 +223,9 @@ All Proposed. They join the Settings table in the spec (D-46).
 - A watch item that is a plain condition is checked with no model call, and gives the same answer every time.
 - A judgement below the confidence setting goes up to a language model.
 - A member can see every rule that watches them.
+- With no rule set up, a harness reports a nearly full disk and offers to delete old backups. Nova asks once. "Yes, always" creates a standing rule, and the next time it runs without asking and says what it did.
+- "No, and stop asking" is remembered, and the same thing is not raised again.
+- No code in the hub names a job such as backups.
 - With no harness registered, a sun-time reminder and a check-in over Nova's own schedules still work.
 - Every check above that needs a harness passes with a stand-in harness that is not Home Assistant.
 
@@ -241,3 +257,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | 2. Which decision model first (choice 30), by voice | Yes to hosted Jev first and a local one later, after hearing that it needs the internet, that what it judges leaves the home, and that the facts came from papers and a guide and not the vendor's own reference. The ladder in choices 28, 29, 31 and 32 was not asked and stays Proposed | D-65 |
 | 19 Dec 2026 | 3. Rules about a person (choice 27), by voice | "I think so." Recorded as the starting point. In the same answer the owner said Nova must not expect Home Assistant, or any harness, and must work on its own | D-66, D-67 |
 | 19 Dec 2026 | 4. Late events (choice 16), by voice | Yes: tell late, marked late, and do not act late | D-68 |
+| 19 Dec 2026 | 5. Risky actions in an event rule (choice 5), by voice | Yes. The owner then said the design sounded rigid, that he does not want to manage every feature and behaviour, and that Nova should work things out on its own. That became D-70 and choices 33 to 37 | D-69, D-70 |

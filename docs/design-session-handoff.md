@@ -25,6 +25,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - A preference becomes a setting with a default (D-46), not a constant.
 - The hub's real address is configuration. Never write it in this repo.
 - Nova works on its own (HR-19, D-67). Home Assistant is the owner's first harness and not a requirement, and neither is any other harness. Do not design a feature that needs one, and take examples from more than one kind of harness.
+- Keep Nova fluid (D-70). No feature per job, and nothing the owner has to define or manage in advance. Prefer: the person says it in plain words, Nova and the harnesses work out how, and Nova asks once and remembers. When a proposal adds a rule, a guard or a setting, say what it would cost in fluidity.
 - No em dashes in docs or commit messages.
 
 ## Where things stand
@@ -35,9 +36,9 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Sign-in and devices | Closed. D-24 to D-35. One item parked: whether a hub can have a second owner (Q-13). |
 | Hub address | Closed. D-36 and D-37. |
 | Task tracker | Closed. D-38 to D-50. |
-| Coding harness | One rule so far: worktrees (D-51). |
+| Coding harness | One rule so far: worktrees (D-51). On 19 Dec 2026 the owner asked that it drive coding-agent command-line tools in headless mode, such as Claude Code with `claude -p`, Codex and Gemini's, and read back the files they changed. He was told yes in outline. Not designed. Not verified: each tool's flags, what Gemini's tool is called now, and whether a subscription sign-in may be used (Q-21). |
 | Reminders and the scheduler | Closed. D-52 to D-62, with the detail in `docs/design/scheduler-and-notifications.md`. One part is open: what can trigger a schedule besides a clock time (Q-23). |
-| Triggers and proactive behaviour | In progress. The direction is agreed (D-63). A full proposal is in `docs/design/triggers-and-check-ins.md`, all Proposed. Its six questions are asked one at a time, in the order listed there. Questions 1 to 4 are answered (D-64 to D-66, D-68). Question 5, risky actions in an event rule, is with the owner. Record each answer in the spec as a decision and in the note's approval record. |
+| Triggers and proactive behaviour | In progress. The direction is agreed (D-63). A full proposal is in `docs/design/triggers-and-check-ins.md`, all Proposed. Its six questions are asked one at a time, in the order listed there. Questions 1 to 5 are answered (D-64 to D-66, D-68, D-69). Question 6, ask once then remember, is with the owner. It came out of the owner's concern that the design was turning rigid (D-70). Record each answer in the spec as a decision and in the note's approval record. |
 | Policy | Not opened as a scope. Two decisions landed early. The auto-run setting, which changes HR-12 (D-54): off by default, owner only and for themselves, never on a shared device. And the rule that only a signed-in person's own message is a command (D-58). |
 
 ## Next scopes, suggested order

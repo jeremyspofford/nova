@@ -628,7 +628,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Sixty-eight decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-68 from 19 Dec 2026.
+Seventy decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-70 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -700,6 +700,8 @@ Sixty-eight decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-66 | Rules about a person | A rule that watches a person, such as "tell me when Sam gets home", can be made by owners and members. The person being watched can always see every rule that watches them. The owner agreed to this as a starting point. Part of the answer to Q-23. |
 | D-67 | Nova stands on its own | No harness is required, Home Assistant included. The owner's words: people cannot be expected to have a harness to connect, Nova has to work on its own and then with any harness that gets added, and it has to be generalized, fluid and dynamic, but solid. With no harness installed Nova still chats, remembers, reminds, runs schedules including sun times, and notifies. A harness that is added brings its skills and events by registration (HR-02, D-10). A request that no harness can handle gets a plain answer (D-13). Written in as HR-19. Proposed, not yet agreed: every milestone passes its checks with no harness registered, and the checks that need a harness pass with a stand-in that is not Home Assistant. |
 | D-68 | Late events | When an event reaches the hub more than 15 minutes after it happened, for example because the hub was off, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told. The 15 minutes is the same setting as for late scheduled jobs (D-52). Part of the answer to Q-23. |
+| D-69 | Risky actions in a rule made up front | When a person makes a rule whose action changes setup or is destructive, the yes is given once, when the rule is made. After that it runs each time its event happens without asking, and Nova tells the person each time it ran. Same as scheduled jobs (D-53, D-62). Part of the answer to Q-23. |
+| D-70 | Fluid, not a feature list | Nova has no built-in feature for any particular job, such as backups. The owner's words: he does not want to manage every little feature and behaviour that people might use, Nova should do that dynamically and figure it out on its own, and it should be fluid like OpenClaw. A person says what they want in plain words, and Nova and its harnesses work out how. A person must not have to define a behaviour in advance for Nova to help with it. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). D-58 still holds: something Nova thinks of on its own needs one yes before the first time. |
 
 ## Open questions
 
