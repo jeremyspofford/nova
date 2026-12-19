@@ -63,7 +63,7 @@ A harness is a separate service that owns one system. The Home Assistant harness
 
 **Limits on every harness:**
 
-- You approve the install.
+- You approve the install. It then gets its own key, the hub and the harness sign every call to each other, and revoking the key cuts it off.
 - It declares what it may touch, like app permissions on a phone. The hub enforces that.
 - It runs isolated with a timeout. If it crashes, one task fails and the hub carries on.
 - It never calls another harness directly. It asks through the hub.
@@ -136,6 +136,7 @@ The new device always shows the code. A device that is already signed in always 
 - **Owners add people. People add their own devices.** Only an owner can add a person and pick the role. After that, a person adds their own devices and the owner just gets a notice.
 - **Only an owner adds a shared device,** such as the dashboard.
 - **A role is a ceiling.** The device can lower what you may do and never raise it. An owner talking to the kitchen dashboard gets household access.
+- **Signed in stays signed in.** A device stays signed in until you revoke it. No expiry and no logging in again.
 - **A lost phone is one tap.** Revoke that one device from any of your others. Nothing else changes.
 - **Locked out completely?** Recovery codes from setup. As a last resort, a reset command run on the hub box itself.
 - **Guests bring nothing.** A visitor does not join with their own phone. They talk to a dashboard, speaker or satellite that is already on, and Nova treats them as an unknown user with guest access.
@@ -208,6 +209,8 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-31 | People and devices | Owners add people and shared devices. People add their own devices. A role is a ceiling the device can only lower. |
 | D-32 | Lost device and lockout | Revoke one device from any other. Recovery codes, plus a reset on the hub box. |
 | D-33 | Guests | No guest devices. Visitors use the shared devices in the home as an unknown user. |
+| D-34 | Staying signed in | A device stays signed in until it is revoked. |
+| D-35 | Harness identity | Each harness gets its own key at install. Calls are signed both ways, and revoking the key cuts it off. |
 
 ## Still open
 
@@ -217,7 +220,7 @@ Two topics were parked on purpose, and the rest are questions nobody has answere
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Permanent hub address.** A passkey is tied to the address you open Nova at, so that address can never change.
-- [ ] **Last sign-in details.** How long a device stays signed in, and whether there can be more than one owner.
+- [ ] **More than one owner.** Whether a hub can have a second owner.
 - [ ] **Jev.** What it outputs today (a label, or a label with a score), which decides how it fits in the router.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
 - [ ] **Harness catalog.** Where published harnesses are listed and how they are trusted.

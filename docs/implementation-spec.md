@@ -154,6 +154,7 @@ The hub speaks A2A to every harness and reaches every back end through a provide
 - An input-required task carries a question. The hub relays it to the user and returns the answer on the same task.
 - The wire format is A2A, not the format of any classifier. Jev is one possible router implementation inside the hub and never appears on the wire.
 - MCP is a different layer. A harness may use MCP internally to reach its tools. The hub does not speak MCP to harnesses.
+- Each harness gets its own key when the owner approves its install. Calls between the hub and the harness are signed in both directions. The key is tied to the harness's declared permissions, and revoking it cuts the harness off (D-35).
 
 ### Nova metadata on a harness (Proposed)
 
@@ -218,7 +219,7 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | devices | Registered clients and workers | id, kind (personal, shared, worker), user (required; a shared device points at the general household user), capabilities, device credential, revoked at |
 | conversations, messages | Chat history per user | user, device, text, timestamps |
 | memory\_items | Facts | owner (a user or the shared space), text, source |
-| harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap |
+| harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap, key, revoked at |
 | skills | Skills per harness | harness, name, description, risk level |
 | routing\_examples | Phrases for similarity match | text, embedding, harness, positive or negative, origin (generated, escalated, corrected) |
 | routines | Trigger phrases | user, trigger, ordered task list |
@@ -273,7 +274,7 @@ Nova is multi-user from the first build (D-14). Memory, routines, approvals and 
 
 ### Sign-in and enrolment
 
-Decided on 19 Dec 2026 (D-28 to D-33). Nova has no passwords.
+Decided on 19 Dec 2026 (D-28 to D-34). Nova has no passwords.
 
 **Claiming the hub (D-29)**
 
@@ -283,6 +284,7 @@ Decided on 19 Dec 2026 (D-28 to D-33). Nova has no passwords.
 **Signing in (D-28)**
 
 - A person signs in with a passkey. On a phone that is the device's own unlock, such as Face ID.
+- A signed-in device stays signed in until it is revoked. There is no expiry and no periodic re-login (D-34).
 - The hub works out the user and the device from the signed-in session. It never trusts a user ID or a device ID sent in a request.
 
 **Adding a device (D-30)**
@@ -403,7 +405,7 @@ Design: [M-00 design note](design/m-00-foundations.md), approved by the owner (D
 
 Done when: the hub starts with one command and passes a health check.
 
-### M-01 Chat path (blocked by Q-13, Q-16)
+### M-01 Chat path (blocked by Q-16)
 
 - [ ] First, prove passkey sign-in inside the installed web app on the owner's iPhone
 - [ ] Sign-in and enrolment: claim the hub, passkeys, join by code, revoke a device, recovery codes and the reset command (D-28 to D-32)
@@ -438,7 +440,7 @@ Done when: a two-job message produces two tasks that finish independently.
 
 Done when: “good night” runs its routine, and “turn them off” resolves correctly.
 
-### M-05 Policy (blocked by Q-04)
+### M-05 Policy (blocked by Q-04, Q-13)
 
 - [ ] Roles, risk levels on skills, C-06 checks
 - [ ] Approval requests to an owner device; confirmations for setup changes and destructive actions
@@ -450,7 +452,7 @@ Done when: a shared device can flip a light and cannot create a group.
 ### M-06 Safety rails (blocked by Q-10, Q-11)
 
 - [ ] C-12 vault, built-in back end
-- [ ] Declared permissions enforced by the hub; install approval screen
+- [ ] Declared permissions enforced by the hub; install approval screen; a key per harness with calls signed both ways (D-35)
 - [ ] C-13 spend caps with pause and notify
 - [ ] Registration replay that reports routing conflicts
 
@@ -500,7 +502,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Thirty-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-33 from 19 Dec 2026.
+Thirty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-35 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -537,10 +539,12 @@ Thirty-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec
 | D-31 | People and devices | Roles belong to people. Devices are personal or shared. Only an owner adds a person and picks the role. A member adds their own devices without owner approval, and the owner gets a notice. Only an owner adds a shared device. The role is a ceiling that the device kind can lower and never raise. |
 | D-32 | Lost device and lockout | Any of a user's other devices, or an owner, can revoke one device without changing anything else. Owner lockout is covered by recovery codes from setup, plus a reset command run on the hub machine itself. |
 | D-33 | Guests | No guest devices and no guest pass. Visitors use the shared devices already in the home, which treat whoever is speaking as an unknown user at guest level. |
+| D-34 | Staying signed in | A signed-in device stays signed in until it is revoked. No expiry and no periodic re-login. |
+| D-35 | Harness identity | Each harness gets its own key at install approval. Calls between the hub and the harness are signed both ways. The key is tied to the harness's declared permissions, and revoking it cuts the harness off. |
 
 ## Open questions
 
-Twelve questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-13 was mostly resolved by D-28 to D-33 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Twelve questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
@@ -554,5 +558,5 @@ Twelve questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-1
 | Q-10 | How Nova metadata (risk levels, permissions, credential mode) is carried on an A2A card, and where a catalog of published harnesses lives and how it is trusted. | M-06, M-10 |
 | Q-11 | Key management and recovery for the built-in vault. | M-06 |
 | Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |
-| Q-13 | What is left of sign-in after D-28 to D-33: how long a device stays signed in before it must sign in again, and whether a hub can have more than one owner. | M-01 |
+| Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
 | Q-16 | One permanent address for the hub. Passkeys (D-28) and the installed web app are tied to the address Nova is opened at, and that address needs a valid certificate. It must not change, including when the standby is promoted (D-15). Options: a domain the owner controls, or the private network's own name for the hub. | M-01 |
