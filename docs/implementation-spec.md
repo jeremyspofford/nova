@@ -94,15 +94,12 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - The hub publishes every task and every state change as a live event, and a page in the app draws them as a visual log (D-39). Proposed layout: one card per request, tasks as boxes with lines for what waits on what, colour for status, and a tap on a box for its input, result, time and cost. Proposed: events are also recorded in the OpenTelemetry format, so an existing trace viewer can be pointed at them for deep debugging.
 - A failed task never stops the other tasks of the same message. They carry on and report as they land (D-40).
 - Every task goes on a queue with its own ID. Whatever picks it up must acknowledge it when it is done. With no acknowledgment in time, the task goes back on the queue (D-41).
-- Retries wait longer each time, up to a maximum number of attempts. The owner's example: 5 seconds, then 10, then 20. After the last attempt the task is marked failed, the user is told and given the reason, and it shows as failed in the live task view (D-41).
+- Retries wait longer each time, up to a maximum number of attempts. The owner's example: 5 seconds, then 10, then 20. After the last attempt the task is marked failed, the user is told and given the reason, and it shows as failed in the live task view (D-41). Automatic retries apply only where the harness can recognise a repeat (D-43). Proposed default: three retries, so four attempts in all.
 - The queue lives in the hub's PostgreSQL database. There is no separate queue server, so the one start command holds and the queue moves with the database when the standby is promoted (D-41).
 - The task ID goes out with every attempt, so a harness that already did the job can recognise the repeat and not do it twice. A harness states per skill on its card whether it can do that (D-42).
 - Proposed: a task may wait on another task, for example "find the file, then email it". Everything else runs in parallel. A task that was waiting on a failed task is cancelled, and the user is told why.
-- Proposed, for a harness that cannot recognise a repeat. This is the open part of Q-05:
-    - The hub tracks each attempt itself: never delivered, delivered and acknowledged, or delivered and then silent.
-    - A task that was never delivered, or that only reads, is retried as normal.
-    - A task that was delivered, changes something and then goes silent is marked unknown, not failed. The hub asks the harness for that task's status through A2A. If the harness cannot say, Nova asks the user before it tries again.
-    - The hub keeps each task's result. If only the reply was lost, it returns the stored result and does not call the harness again.
+- A harness that cannot track task IDs or recognise a repeat gets one attempt per task, with no automatic retry. If the attempt fails, Nova reports it as failed. If it times out, Nova reports it as timed out, because the job may or may not have gone through (D-43).
+- Proposed: before reporting a timeout, the hub asks the harness for that task's status through A2A, in case the job did finish.
 - Detail still open: see Q-05.
 
 ### C-06 Policy engine
@@ -540,7 +537,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Forty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-42 from 19 Dec 2026.
+Forty-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-43 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -586,6 +583,7 @@ Forty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 20
 | D-40 | One failure stays one failure | When one job in a message fails, the other jobs still go through and report as they land. |
 | D-41 | Task queue and retries | Every task is queued with its own ID and must be acknowledged when done. A task that is not acknowledged goes back on the queue. Retries wait longer each time, for example 5, 10, then 20 seconds, up to a maximum number of attempts. After that the user is told it failed and why. The queue lives in the hub's PostgreSQL database, with no separate queue server. |
 | D-42 | Task ID on every attempt | The task ID is sent with every attempt so a harness can recognise a repeat and not do the job twice. A harness states per skill whether it can. |
+| D-43 | Harnesses that cannot track task IDs | A harness that cannot manage task IDs or tell that a job was already tried gets one attempt and no automatic retry. A failure is reported once as failed, and a timeout as timed out. |
 
 ## Open questions
 
@@ -595,7 +593,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | Task tracker detail still open after D-38 to D-42. First: what Nova does with a harness that cannot recognise a repeated task, which the owner flagged as very important. A proposal is under C-05. Then: whether a task waiting on a failed task is cancelled, the maximum number of attempts, cancelling a running task, and where a question or a late result goes. | M-03 |
+| Q-05 | Task tracker detail still open after D-38 to D-43: cancelling a running task, where a question or a late result goes, whether a task waiting on a failed task is cancelled, and the maximum number of attempts. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
