@@ -1,0 +1,477 @@
+# Nova implementation spec
+
+Dec 18, 2026 · @Jeremy L Spofford
+
+## Purpose and how to use this doc
+
+This spec is the source of truth for building Nova. An implementing agent reads it to create tasks, track them, and check finished work against it. The shorter companion doc, Nova system design overview, is for human review.
+
+- **IDs.** Hard rules are HR-nn, components C-nn, decisions D-nn, open questions Q-nn, milestones M-nn. Reference these IDs in tasks, commits and pull requests.
+- **Order.** Build in the milestone order under Build order. Do not start a milestone while a question that blocks it is open.
+- **Decided vs proposed.** Anything in the decision log was agreed with the owner. Anything marked Proposed is a recommendation only. Ask before relying on it.
+- **Changes.** When the owner changes a decision, update this doc first, then the code.
+- **Legacy.** The existing code in github.com/jeremyspofford/nova and earlier Nova notes are not a reference. This is a fresh design.
+- **Scope.** Design for one household first (the reference deployment below), with no assumption in the core that other users have the same devices, models or hosting.
+
+## Hard rules
+
+No implementation may break these. A task that conflicts with one is wrong, even if it passes tests.
+
+| ID | Rule |
+| --- | --- |
+| HR-01 | The hub routes, tracks, remembers and enforces. It never performs domain work itself. |
+| HR-02 | The hub core knows nothing about specific hardware, models or harnesses. All are discovered by registration or set in config. |
+| HR-03 | The hub process is stateless. All state lives in one database. |
+| HR-04 | Every message carries a user ID and a device ID from day one, even with a single user. |
+| HR-05 | Clients hold no logic. They send messages and stream replies. The one exception is the optional offline chat mode, which never makes routing or memory decisions. |
+| HR-06 | Harnesses never call each other. A harness that needs another asks through the hub. |
+| HR-07 | Every message the hub sends to a harness is self-contained: follow-ups and personal references are resolved before it leaves. |
+| HR-08 | A harness owns facts about its own system. The hub owns facts about users and anything that spans harnesses. No harness keeps private memory about a user that the hub cannot see. |
+| HR-09 | No secret passes through a language model’s context, logs or traces. |
+| HR-10 | Cheap path first: routines, then similarity match, then a language model only on escalation. |
+| HR-11 | The router never guesses on a close call. It escalates to a model or asks the user. |
+| HR-12 | Destructive actions and permanent setup changes need confirmation from a user whose role allows them. |
+| HR-13 | A harness can touch only what its declared and approved permissions cover. The hub enforces this, not the harness. |
+| HR-14 | The hub is never exposed to the open internet. Remote access goes through a private network layer. |
+| HR-15 | The fast path (routines, similarity match, embeddings) works with no internet connection. |
+| HR-16 | Harnesses are text only. Speech in and speech out are a hub layer. |
+| HR-17 | A failing or hanging harness fails its own task only. Every harness call has a timeout. |
+| HR-18 | The hub’s API is the product. Every client, web or native, uses the same endpoints. |
+
+## Topology
+
+Nova is hub and spoke. One hub, many spokes, and harnesses behind the hub.
+
+| Node | Role | Reference deployment | Notes |
+| --- | --- | --- | --- |
+| Hub | Routes, tracks, remembers, enforces | Beelink mini PC, always on | Stateless process over one database (HR-03) |
+| Standby hub | Takes over when promoted | Dell XPS desktop | Optional. Needs a second machine |
+| Client spoke, personal | Where a person talks to Nova | iPhone 14 Pro, progressive web app | Full trust for its signed-in user |
+| Client spoke, shared | Tablet or speaker anyone can use | None yet | Own device identity, low-trust role |
+| Worker spoke | A device that does jobs for Nova | None yet | Registers capabilities such as “has a GPU” or “can run a browser” |
+| Harness | Owns one external system and does the work | Home Assistant harness first, coding harness second | Separate service, speaks A2A, local or remote |
+| Providers | Swappable back ends | Cloud frontier model first | Models, embeddings, speech, storage, vault back end, private network |
+
+- Clients and workers use the same registration handshake with different roles.
+- The hub routes work to workers by capability, never by device name (HR-02).
+- Reference private network is Tailscale. It is a swappable piece (HR-14).
+- Client order: progressive web app first, then native iOS and Android (D-03).
+
+## Hub components
+
+Fifteen components make up the hub core. Each lists its job and the checks that prove it works.
+
+### C-01 API gateway and sessions
+
+- Job: one API for every client. Accepts messages, streams replies over one connection per client, authenticates the device and user.
+- Done when: a message without a valid user ID and device ID is rejected; a reply streams token by token; the same endpoints serve the web app and any future native app.
+
+### C-02 Router
+
+- Job: decide where a message goes. Three exits: proxy to a harness, let Nova answer itself, or ask the user what they meant.
+- Order: routines (C-08) first, then similarity match against saved examples, then escalation to the planner (C-04).
+- Similarity match returns the top harness, a confidence score and the gap to the second match.
+- Done when: a routine hit dispatches with zero model calls; a high-confidence match dispatches with zero language model calls; a low score or a small gap escalates and never guesses (HR-11); the first pass works with the internet unplugged (HR-15).
+- A trained classifier such as Jev may sit behind the similarity match later. It is rebuilt in the background as examples accumulate. It is not required and is not part of any wire format.
+
+### C-03 Capability registry
+
+- Job: the durable record of every harness: its A2A card, skills, risk level per skill, declared permissions, credential mode, reply mode, status.
+- On registration: store the card, then make one model call to generate about twenty positive example phrases and a few near misses, embed them, store them.
+- On registration: replay every stored example through the router and report any that now route to a different harness. Show conflicts to the owner before the harness goes live.
+- Done when: a newly registered harness is routable without a restart or retraining; a deliberately overlapping harness produces a conflict report.
+
+### C-04 Planner
+
+- Job: on escalation, a language model splits a message into separate tasks, each tagged with a target harness, or with the hub itself for conversation, or returns a clarifying question.
+- Done when: “turn off the lights and remind me about the dentist” yields two tasks with two targets.
+
+### C-05 Task tracker
+
+- Job: one run per user message, one or more tasks per run. Dispatch tasks in parallel without waiting on each other, follow each to a final state, relay needs-input questions to the user and answers back.
+- Done when: a slow task does not delay a fast one; open tasks survive a hub restart because they live in the database.
+- Detail still open: see Q-05.
+
+### C-06 Policy engine
+
+- Job: check every task against the sender’s role and the skill’s risk level before dispatch. Route over-level requests to an owner for approval. Require confirmation for destructive actions and setup changes (HR-12). Enforce harness permissions (HR-13).
+- Done when: a guest device can run an act-level lights skill and is blocked from a setup change; a blocked request produces an approval prompt on the owner’s device.
+
+### C-07 Memory
+
+- Job: store facts per user plus a shared space. Resolve follow-ups and personal references so outgoing messages are self-contained (HR-07). Attach only the facts a task needs.
+- Done when: “turn them off” after a lights command leaves the hub as a complete command; one user’s private fact is never attached to another user’s task.
+
+### C-08 Routines
+
+- Job: per-user saved triggers, each with an ordered list of tasks. Checked before any matching. The harness owns the scene; the hub owns the phrase.
+- Done when: “good night” fires its task list in parallel with no model call; adding a step for a second harness needs no code change.
+
+### C-09 Scheduler and notifications
+
+- Job: let the hub start a conversation: reminders, scheduled routines, approval prompts, spend alerts. Deliver by push to the client.
+- Detail still open: see Q-06.
+
+### C-10 Voice layer
+
+- Job: speech to text on the way in, text to speech on the way out, both through provider interfaces. Harnesses never see audio (HR-16).
+- Done when: a spoken command takes the same path as a typed one after transcription, and every harness reply can be spoken in one voice.
+
+### C-11 Provider layer
+
+- Job: one interface per kind of back end (see Contracts). Each job in the system, such as planning or wording a reply, points at a provider in config.
+- Done when: swapping the planner from one cloud provider to another is a config change only.
+
+### C-12 Vault
+
+- Job: store secrets encrypted, release them per task to the harness whose permissions cover them, prefer short-lived scoped tokens. Pluggable back end with a built-in default (D-18).
+- Done when: no secret value appears in any model prompt, log line or trace (HR-09); revoking a secret in one place cuts off every harness that used it.
+- Use a proven encryption library. Do not write cryptography by hand.
+
+### C-13 Spend control
+
+- Job: meter cloud model cost per call. Enforce a daily hub-wide cap and a smaller per-harness cap. On a cap, pause that harness and notify the owner (D-17).
+- Done when: a simulated runaway loop is paused at the cap and the owner gets a notification.
+
+### C-14 Audit log
+
+- Job: append-only record of who asked, what ran, on which harness, and who approved.
+- Done when: every dispatched task and every approval has an entry that names a user and a device.
+
+### C-15 Replication and backup
+
+- Job: encrypted backups to a user-chosen target; continuous database copy to a standby; manual promote. See Reliability.
+
+## Contracts
+
+The hub speaks A2A to every harness and reaches every back end through a provider interface.
+
+### Hub to harness: A2A
+
+- Standard: Agent2Agent, stable 1.0 released March 2026. [A2A specification](https://a2a-protocol.org/latest/specification/). Use an official SDK. Do not hand-roll the protocol.
+- The hub is an A2A client. Each harness is an A2A agent that publishes an agent card listing its skills.
+- Work is sent as a task. The hub tracks the A2A task states working, input-required, completed and failed.
+- An input-required task carries a question. The hub relays it to the user and returns the answer on the same task.
+- The wire format is A2A, not the format of any classifier. Jev is one possible router implementation inside the hub and never appears on the wire.
+- MCP is a different layer. A harness may use MCP internally to reach its tools. The hub does not speak MCP to harnesses.
+
+### Nova metadata on a harness (Proposed)
+
+A2A does not define these. Nova needs them per harness, carried as card extensions or collected at install. The exact carrier is open (Q-10).
+
+| Field | Values | Used by |
+| --- | --- | --- |
+| Risk level per skill | read, act, change-setup, destructive | Policy (C-06) |
+| Declared permissions | Systems and addresses the harness may touch | Policy, install approval |
+| Credential mode | hub-vault or self-held | Vault (C-12), install screen |
+| Reply mode | pass-through or always-polish | Reply handling |
+| Spend cap | Daily limit | Spend control (C-13) |
+
+### Reply handling
+
+- A harness reply has a status, an optional short message for the human, and optional raw data.
+- Default is pass-through: the hub sends the harness message to the client unchanged (D-06).
+- If the message is missing or unreadable, a small model writes one sentence from the status and data.
+- Reply mode is set per harness, so a trusted harness passes through and an unproven one is always polished.
+- The hub rewrites in its own words only when it combines answers from more than one harness.
+
+### Provider interfaces
+
+| Interface | Purpose | First implementation | Later |
+| --- | --- | --- | --- |
+| ModelProvider | Planning, reply polish, example generation | One cloud frontier provider (Q-02) | Other clouds, Ollama, local fallback |
+| EmbeddingProvider | Similarity match | A local model on the hub (HR-15) | Cloud options |
+| SpeechToText | Voice in | Open | Local Whisper, cloud |
+| TextToSpeech | Voice out | Open | Local, cloud |
+| StorageTarget | Backups | Local folder and S3-compatible bucket | NAS, second machine |
+| VaultBackend | Secret storage | Built-in encrypted vault | 1Password through service account and SDK, Bitwarden |
+| NetworkLayer | Private reachability | Tailscale | Others |
+
+Each job in the hub names its provider in config, so different jobs can use different models.
+
+## Message lifecycle
+
+Every message, typed or spoken, takes these twelve steps in order.
+
+1. **Receive.** The client sends text or audio with a user ID and device ID over its streaming connection (C-01).
+2. **Transcribe.** Audio goes through SpeechToText. From here on, spoken and typed messages are identical.
+3. **Resolve context.** The hub rewrites follow-ups and personal references into a self-contained message using the conversation and memory (C-07, HR-07). Method is open (Q-07).
+4. **Routine check.** If the message matches one of this user’s routine triggers, load its task list and go to step 7 (C-08).
+5. **Similarity match.** Compare the message with stored examples. A high score with a clear gap to the second match becomes a single task for that harness (C-02).
+6. **Escalate.** Otherwise the planner model splits the message into tasks, each with a target, or returns a clarifying question (C-04).
+7. **Policy check.** Each task is checked against the sender’s role and the skill’s risk level. Over-level tasks wait for owner approval. Destructive actions and setup changes wait for confirmation (C-06).
+8. **Spend check.** Tasks that need cloud model calls are checked against the caps (C-13).
+9. **Dispatch.** Tasks go out in parallel over A2A. Each carries only the memory facts and secrets it needs (C-05, C-12).
+10. **Track.** The task tracker follows each task. A needs-input question is relayed to the user and the answer returned.
+11. **Deliver.** Each result reaches the client as it lands, passed through or polished. If the request was spoken, the reply goes through TextToSpeech.
+12. **Record.** Write the audit entry. Save any escalated or user-corrected message as a new routing example for the correct harness, so the router improves.
+
+No match at step 5 or 6 takes the no-match path: say so plainly, look for a published harness, then offer to build one (D-13). Never send the message to the nearest harness as a guess.
+
+## Data model
+
+One database holds all hub state (HR-03). These are the logical tables. Names and columns are a starting point, and the engine is open (Q-01).
+
+| Table | Holds | Key fields |
+| --- | --- | --- |
+| users | People who can talk to Nova | id, name, role |
+| devices | Registered clients and workers | id, kind (personal, shared, worker), user or low-trust role, capabilities |
+| conversations, messages | Chat history per user | user, device, text, timestamps |
+| memory\_items | Facts | owner (a user or the shared space), text, source |
+| harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap |
+| skills | Skills per harness | harness, name, description, risk level |
+| routing\_examples | Phrases for similarity match | text, embedding, harness, positive or negative, origin (generated, escalated, corrected) |
+| routines | Trigger phrases | user, trigger, ordered task list |
+| runs | One per user message | user, device, message, status |
+| tasks | One per job in a run | run, target, A2A task ID, state, timestamps |
+| approvals | Pending and past approvals | task, requester, approver, outcome |
+| schedules | Reminders and timed routines | user, when, what to run |
+| secrets | Encrypted secrets | name, scope (which harnesses), ciphertext |
+| spend\_ledger | Model cost per call | harness, provider, cost, timestamp |
+| audit\_log | Append-only record | user, device, action, harness, approver, timestamp |
+| hub\_nodes | Hub instances | address, role (primary or standby), last seen |
+
+Proposed, not decided: PostgreSQL with the pgvector extension, because one engine then covers relational data, vector search for routing examples, and streaming replication to the standby.
+
+## Identity, roles and approvals
+
+Nova is multi-user from the first build (D-14). Memory, routines, approvals and audit entries all key off the user ID.
+
+### Roles
+
+| Role | Home example | Office label |
+| --- | --- | --- |
+| owner | The account owner | admin |
+| member | Spouse | staff |
+| restricted | Child | contractor |
+| guest | Visitor | visitor |
+
+### Risk levels on skills
+
+| Level | Meaning | Example |
+| --- | --- | --- |
+| read | Looks something up | “What’s the temperature?” |
+| act | Changes current state | “Turn on the lights.” |
+| change-setup | Changes configuration permanently | “Put the Christmas lights in one group.” |
+| destructive | Cannot be undone | “Delete that branch.” |
+
+### Rules
+
+- Policy maps each role to the highest risk level it may use, per harness or per skill. The default mapping is open (Q-04).
+- A request above the sender’s level creates an approval request on an owner’s personal device. It does not silently fail.
+- change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12).
+- A shared device has its own device identity and a low-trust role. Anyone in the room can use what that role allows.
+- Sensitive actions must come from a personal device or be approved on one.
+- Voice recognition is never used to authenticate a person for a gated action.
+- Each user has private memory. One shared space holds household or company facts. Private facts never attach to another user’s task.
+- The audit log records who asked, what ran and who approved. It is required for business use.
+
+## Reliability
+
+Backup works with one machine and is for everyone. Standby needs a second machine and is optional. The bar is the AWS Well-Architected pillars: reliability, security, performance, cost, operations, sustainability (D-20).
+
+### Failure behavior
+
+| Failure | Required behavior |
+| --- | --- |
+| Internet down | Routines, similarity match and local harnesses keep working (HR-15). Requests that need a cloud model fail cleanly with a plain message. Nothing hangs. |
+| Internet down, hub can run a local model | The hub uses a local fallback model for planning and replies. Offered at setup only if a hardware check passes (D-19). |
+| Client cannot reach hub | The client shows offline, queues requests that need the hub, and sends the queue on reconnect. |
+| Harness crash or hang | That task fails at its timeout. Other tasks and the hub continue (HR-17). |
+| Hub disk lost, single machine | Install Nova on a new machine and restore from backup. |
+| Hub machine lost, standby present | An owner promotes the standby from a personal device. |
+
+### Backup
+
+- The user picks a StorageTarget at setup: a local folder, a NAS, an S3-compatible bucket or a second machine (D-16).
+- Data is encrypted on the hub before it leaves, so a remote target never holds readable data.
+- A target on the same disk as the hub is allowed, with a warning at setup that a dead disk takes both.
+- Restore must be tested: a backup is only done when a restore onto a clean machine has passed.
+- Reference deployment: S3 for backup.
+
+### Standby and promote
+
+- The database copies continuously to the standby. The standby runs a hub process that is ready but not serving.
+- Clients and harnesses hold an ordered list of hub addresses and try the next one when the first does not answer.
+- Promotion is manual: one action by an owner from a personal device (D-15).
+- Fencing: when the old primary comes back, it must rejoin as the standby and never as a second primary. Two primaries writing at once would split memory.
+- Automatic failover is out of scope until a third node exists as a tie-breaker. A two-node automatic design is not acceptable.
+- Reference deployment: the Dell XPS desktop as standby.
+
+### On-device model on the phone (later, optional)
+
+- Native apps may offer a small on-device model when the device can run it and the user opts in.
+- It is an offline chat mode only. It cannot reach harnesses or memory and is labeled as offline in the client.
+- It never makes routing or memory decisions (HR-05).
+
+## Cost controls and secrets
+
+Both are enforced in the hub, never left to a harness.
+
+### Spend caps (D-17)
+
+- Meter every cloud model call with its cost, provider and the harness or hub job that caused it.
+- Two limits: a daily cap for the whole hub and a smaller daily cap per harness. Both are configurable.
+- At a per-harness cap, pause that harness and notify the owner. At the hub cap, pause all cloud model use. The local fast path keeps working.
+- An owner can raise a cap or resume a harness from a personal device.
+
+### Secrets (D-18)
+
+- All secrets the hub hands out live in the vault (C-12). The vault is an interface with a built-in encrypted default.
+- External managers are back ends behind the same interface. Connect them through their SDK or service account in hub code. Never fetch a secret through an MCP tool call, because the value would land in model context (HR-09).
+- A harness receives only secrets within its approved permissions, at task time.
+- Prefer short-lived, scoped tokens over the real key wherever the target system supports them.
+- A remote harness hosted by a third party holds its own credentials. It must declare credential mode self-held, and the install screen must show that.
+- Scrub secrets from logs, traces, error messages and audit entries.
+- Key recovery for the built-in vault is open (Q-11).
+
+## Build order
+
+Twelve milestones, each ending in something the owner can try. The order is Proposed. Confirm it with the owner before creating tasks.
+
+### M-00 Foundations (blocked by Q-01, Q-02)
+
+- [ ] Repo layout, config system, database with migrations
+- [ ] Provider interfaces from Contracts, with one ModelProvider implemented
+- [ ] Users and devices tables; every request carries both IDs (HR-04)
+
+Done when: the hub starts with one command and passes a health check.
+
+### M-01 Chat path
+
+- [ ] C-01 API with a streaming connection
+- [ ] Progressive web app client, installable to the home screen (D-03)
+- [ ] Private network access through Tailscale (HR-14)
+
+Done when: a message typed on the phone gets a streamed answer from the hub.
+
+### M-02 First harness (blocked by Q-09)
+
+- [ ] A2A client in the hub
+- [ ] C-03 registry: store the card, generate and embed examples
+- [ ] C-02 similarity match with a local EmbeddingProvider
+- [ ] Home Assistant harness registered; pass-through replies
+
+Done when: “turn on the living room lights” works with zero language model calls.
+
+### M-03 Escalation and parallel tasks (blocked by Q-05, Q-08)
+
+- [ ] Confidence score and gap check; escalate or ask (HR-11)
+- [ ] C-04 planner
+- [ ] C-05 task tracker with parallel dispatch and needs-input relay
+
+Done when: a two-job message produces two tasks that finish independently.
+
+### M-04 Memory and routines (blocked by Q-07)
+
+- [ ] C-07 memory store, private and shared
+- [ ] Context resolution for follow-ups and personal words (HR-07)
+- [ ] C-08 routines store and matcher
+
+Done when: “good night” runs its routine, and “turn them off” resolves correctly.
+
+### M-05 Policy (blocked by Q-04)
+
+- [ ] Roles, risk levels on skills, C-06 checks
+- [ ] Approval requests to an owner device; confirmations for setup changes and destructive actions
+- [ ] Shared device identity with a low-trust role
+- [ ] C-14 audit log
+
+Done when: a guest device can flip a light and cannot create a group.
+
+### M-06 Safety rails (blocked by Q-10, Q-11)
+
+- [ ] C-12 vault, built-in back end
+- [ ] Declared permissions enforced by the hub; install approval screen
+- [ ] C-13 spend caps with pause and notify
+- [ ] Registration replay that reports routing conflicts
+
+Done when: a looping harness is paused at its cap, and no secret appears in any log.
+
+### M-07 Scheduler and push (blocked by Q-06)
+
+- [ ] C-09 scheduler
+- [ ] Web push to the installed web app
+
+Done when: “remind me at 3” produces a push notification at 3.
+
+### M-08 Voice
+
+- [ ] SpeechToText and TextToSpeech providers; C-10 layer
+
+Done when: a spoken command and its spoken reply work through any harness.
+
+### M-09 Backup and standby
+
+- [ ] StorageTarget implementations; encrypted backup; tested restore
+- [ ] Database replication to a standby; hub address list in clients and harnesses
+- [ ] Manual promote with fencing of the old primary
+
+Done when: the primary is unplugged, an owner promotes the standby, and the phone keeps working.
+
+### M-10 Second harness and no-match path
+
+- [ ] Coding harness registered
+- [ ] No-match path: say so, search a catalog, offer to build
+
+Done when: a request no harness handles gets an honest answer and an offer.
+
+### M-11 Local models and offline
+
+- [ ] Ollama ModelProvider; hardware check and optional local fallback model
+- [ ] Clean failure messages when the cloud is unreachable; client offline queue
+
+Done when: with the internet unplugged, routines and lights work and a reasoning request fails cleanly or uses the fallback.
+
+### Later, not scheduled
+
+- Native iOS and Android apps, with the optional on-device model
+- Automatic failover with a third tie-breaker node
+- A trained classifier such as Jev rebuilt in the background from routing examples
+- Worker spokes routed by capability
+
+## Decision log
+
+Twenty decisions, all agreed with the owner on 18 Dec 2026.
+
+| ID | Decision | Detail |
+| --- | --- | --- |
+| D-01 | Hub and spoke | Hub on the always-on Beelink mini PC. iPhone 14 Pro is a spoke, a simple chat client for now. |
+| D-02 | Repo and legacy | Nova lives under the owner’s personal GitHub, not Aria Labs. Fresh design; existing repo content and old notes are ignored. |
+| D-03 | Client order | Progressive web app first, then native iOS and Android. |
+| D-04 | Harness contract | A2A between the hub and every harness. |
+| D-05 | Routing | Cheap decision first, language model only on escalation. A decision model such as Jev is an option for the first pass. |
+| D-06 | Reply style | Harness replies pass through unchanged by default. |
+| D-07 | Voice | Voice is a hub layer. Harnesses are text only. |
+| D-08 | Concurrency | Work runs async and in parallel. |
+| D-09 | Model providers | Multiple providers selectable by the user. Start with cloud frontier models, then build and test local models. |
+| D-10 | Capability learning | Adding a harness records what it does and when to use it once, so the router knows immediately. |
+| D-11 | Memory split | Harness owns its domain facts. Hub owns user facts and anything cross-harness. No private user memory in a harness. |
+| D-12 | Routines | The trigger phrase and task list live in the hub. Scenes and groups live in the harness. |
+| D-13 | Extensibility | Tiny hub core, every feature a plug-in harness, a defined no-match path, install approval and declared permissions enforced by the hub. |
+| D-14 | Multi-user | User ID on every message from the start. Roles mapped to risk levels, approvals to the owner, shared devices low trust, audit log for business. |
+| D-15 | Standby hub | A second machine can take over. Manual one-tap promote first. Automatic failover later with a tie-breaker. |
+| D-16 | Backup location | Users choose where backups and databases live. A second machine is not assumed. |
+| D-17 | Spend caps | Hard caps: daily hub-wide and smaller per-harness. A hit pauses that harness and notifies the owner. |
+| D-18 | Vault | Secrets vault is an interface. Built-in vault is the default; external managers such as 1Password are back ends. |
+| D-19 | Offline | Local fast path. Hub local fallback model when the machine is capable. Optional on-device model in the client when the device is capable and the user wants it. |
+| D-20 | Quality bar | Resilient, fault tolerant, performant; designed against the AWS Well-Architected pillars. |
+
+## Open questions
+
+Twelve questions are unanswered. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+
+| ID | Question | Blocks |
+| --- | --- | --- |
+| Q-01 | Language, framework and database for the hub. Proposed database: PostgreSQL with pgvector. | M-00 |
+| Q-02 | Which cloud provider first: Claude, Gemini, OpenAI or OpenRouter. | M-00 |
+| Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
+| Q-04 | Default mapping of roles to risk levels, per harness. | M-05 |
+| Q-05 | Task tracker detail: when the user hears each result, how dependent tasks are ordered, what happens to siblings when one fails. Parked by the owner for a later session. | M-03 |
+| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
+| Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
+| Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
+| Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |
+| Q-10 | How Nova metadata (risk levels, permissions, credential mode) is carried on an A2A card, and where a catalog of published harnesses lives and how it is trusted. | M-06, M-10 |
+| Q-11 | Key management and recovery for the built-in vault. | M-06 |
+| Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |

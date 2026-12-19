@@ -1,9 +1,24 @@
-node_modules/
-dist/
-.tmp/
-.worktrees/
-.playwright-mcp/
-*:Zone.Identifier
-.claude/settings.local.json
+# Secrets and local config
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+
+# Local data
+*.db
+*.sqlite
+*.sqlite3
+
+# Tool and editor state
+.claude/settings.local.json
+.claude/worktrees/
+.worktrees/
+.playwright-mcp/
+.DS_Store
+*:Zone.Identifier
+
+# Build and scratch output
+.tmp/
+dist/
+node_modules/
