@@ -325,12 +325,28 @@ This is the only join flow. The new device always shows the code and a signed-in
 - Approving a join therefore also issues a credential that lives only on that device. Revoking a device cancels that credential, which is what makes D-32 true.
 - A shared device holds only a device credential. Nobody signs in on it.
 - Join codes are short lived. Proposed: eight characters, valid for ten minutes, single use.
-- A passkey is tied to the address Nova is opened at. If that address changes, every passkey stops working (Q-16).
+- A passkey is tied to the address Nova is opened at. If that address changes, every passkey stops working, which is why the hub has one permanent name (D-36).
 - An installed web app on an iPhone keeps its own storage, apart from Safari, so sign-in has to happen inside the installed app.
 
 **Not verified**
 
 - Passkey sign-in inside an installed web app on the owner's iPhone. Problems with passkeys on pages opened from a Home Screen icon have been reported ([Apple developer forum thread](https://developer.apple.com/forums/thread/815784)). M-01 starts by proving it on the real phone. Proposed fallback if it fails: a key held by the web app itself, behind the phone's own lock.
+
+### Hub address
+
+Decided (D-36): the hub is reached at one permanent name, a subdomain of a domain the owner controls. The name is configuration and is not written in this repo.
+
+Proposed, not yet approved (Q-16):
+
+- The name is in public DNS and points at the hub's address on the private network. Anyone can look the name up. Only devices on the private network can reach it, so HR-14 holds.
+- The certificate is issued by proving control of the domain through DNS, so the hub never has to be reachable from the internet. That needs an API token for the DNS host, kept in the secrets manager, and an internet connection at renewal.
+- With a standby, the name lists the addresses of both machines and only the active hub answers. Promoting the standby then changes nothing in DNS and works with the internet down. Both machines need the certificate and its key.
+- A user with no domain falls back to the private network's own name for the hub. That name belongs to one machine, so it supports a single hub and no standby.
+
+Not verified:
+
+- That the installed web app on an iPhone moves to the second address quickly when the first refuses the connection.
+- That a publicly visible name, including its entry in public certificate logs, is acceptable to the owner. Hiding the name needs DNS that only answers on the private network, which is more setup on every device.
 
 ## Reliability
 
@@ -502,7 +518,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Thirty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-35 from 19 Dec 2026.
+Thirty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-36 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -541,10 +557,11 @@ Thirty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-33 | Guests | No guest devices and no guest pass. Visitors use the shared devices already in the home, which treat whoever is speaking as an unknown user at guest level. |
 | D-34 | Staying signed in | A signed-in device stays signed in until it is revoked. No expiry and no periodic re-login. |
 | D-35 | Harness identity | Each harness gets its own key at install approval. Calls between the hub and the harness are signed both ways. The key is tied to the harness's declared permissions, and revoking it cuts the harness off. |
+| D-36 | Hub address | The hub is reached at one permanent name, a subdomain of a domain the owner controls. It never changes, because passkeys (D-28) are tied to it. How it is wired is Q-16. |
 
 ## Open questions
 
-Twelve questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Thirteen questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
@@ -559,4 +576,5 @@ Twelve questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-1
 | Q-11 | Key management and recovery for the built-in vault. | M-06 |
 | Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |
 | Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
-| Q-16 | One permanent address for the hub. Passkeys (D-28) and the installed web app are tied to the address Nova is opened at, and that address needs a valid certificate. It must not change, including when the standby is promoted (D-15). Options: a domain the owner controls, or the private network's own name for the hub. | M-01 |
+| Q-16 | How the hub's permanent name (D-36) is wired: how it points at the hub privately, how its certificate is issued and renewed, and how it follows a promote to the standby (D-15). A mechanism is Proposed under Hub address and waits for the owner's approval. | M-01 |
+| Q-21 | Whether a ModelProvider can use the owner's paid subscription sign-in instead of an API key, as an option per provider. The owner wants both to be possible. Each provider's own terms decide whether it is allowed, and they must be checked before anything is built. | Later work |

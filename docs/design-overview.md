@@ -139,6 +139,7 @@ The new device always shows the code. A device that is already signed in always 
 - **Signed in stays signed in.** A device stays signed in until you revoke it. No expiry and no logging in again.
 - **A lost phone is one tap.** Revoke that one device from any of your others. Nothing else changes.
 - **Locked out completely?** Recovery codes from setup. As a last resort, a reset command run on the hub box itself.
+- **One address, forever.** A passkey is tied to the address you open Nova at. So Nova lives at one name on your own domain, and that name never changes.
 - **Guests bring nothing.** A visitor does not join with their own phone. They talk to a dashboard, speaker or satellite that is already on, and Nova treats them as an unknown user with guest access.
 
 ## When things break
@@ -211,6 +212,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-33 | Guests | No guest devices. Visitors use the shared devices in the home as an unknown user. |
 | D-34 | Staying signed in | A device stays signed in until it is revoked. |
 | D-35 | Harness identity | Each harness gets its own key at install. Calls are signed both ways, and revoking the key cuts it off. |
+| D-36 | Hub address | One permanent name on a domain you own. |
 
 ## Still open
 
@@ -219,7 +221,8 @@ Two topics were parked on purpose, and the rest are questions nobody has answere
 - [ ] **Task tracker.** How one message with several jobs is tracked, and when you hear each result.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
-- [ ] **Permanent hub address.** A passkey is tied to the address you open Nova at, so that address can never change.
+- [ ] **How the hub's address is wired.** How the name points at the hub privately, how its certificate renews, and how it follows a move to the standby. A proposal is in the spec.
+- [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
 - [ ] **More than one owner.** Whether a hub can have a second owner.
 - [ ] **Jev.** What it outputs today (a label, or a label with a score), which decides how it fits in the router.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
