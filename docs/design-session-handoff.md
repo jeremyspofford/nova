@@ -19,6 +19,8 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - Think person first, not device first. All of a person's devices are one synced client (D-49).
 - Push back when the owner is wrong.
 - When the owner is on a voice call, do not ask design questions from the chat side as well. Write down what the call decides.
+- On a voice call, ask only the question: short, direct, one at a time. No status report and no second topic in the same breath. Status goes in the chat.
+- A short spoken answer such as "yes" reaches the chat without its question. Read the voice transcript to see what it answered before recording it.
 - Anything the owner has not said yes to is marked Proposed.
 - A preference becomes a setting with a default (D-46), not a constant.
 - The hub's real address is configuration. Never write it in this repo.
@@ -33,8 +35,8 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Hub address | Closed. D-36 and D-37. |
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
-| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1 and 2 are answered (D-52, D-53). Question 3 is partly answered (D-55): the defaults for what pushes through quiet hours still need a firm yes. Question 4 is next. Record each answer in the spec as a decision and in the note's approval record. |
-| Policy | Not opened as a scope. One decision landed early: the auto-run setting, which changes HR-12 (D-54). Its limits are Proposed. |
+| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1, 2 and 4 are answered (D-52, D-53, D-56, D-57). Question 3 is partly answered (D-55): the defaults for what pushes through quiet hours got a "probably" and still need a firm yes. Question 5 was asked on the voice call and is not yet answered. Question 6 has not been asked. Record each answer in the spec as a decision and in the note's approval record. |
+| Policy | Not opened as a scope. One decision landed early: the auto-run setting, which changes HR-12 (D-54). It is off by default, owner only and for themselves, and never on a shared device. One proposal is waiting: only a signed-in person's own message can start or approve an action. |
 
 ## Next scopes, suggested order
 
@@ -50,8 +52,8 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - What happens to the worktree of a failed or cancelled coding job (D-51).
 - The fallback address for a user with no domain (Hub address).
 - The choices still marked Proposed in the scheduler and notifications design note.
-- The limits on auto-run (D-54): its default, who switches it on, and where it applies.
-- Two short answers from the owner's voice call on 19 Dec, a "Yes" and an "Obviously", reached the chat without the questions they answered. Nothing was recorded from them. Ask what they approved.
+- Two smaller auto-run details (D-54): limiting it to chosen harnesses, and marking its actions in the audit log.
+- The proposed rule that only a signed-in person's own message can start or approve an action, raised by the owner on 19 Dec. It is under Rules in the spec.
 
 ## Not verified
 

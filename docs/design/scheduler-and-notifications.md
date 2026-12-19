@@ -73,8 +73,8 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | 15 | Whose it is | A schedule belongs to the person who made it and runs as that person. Their role is checked when it is made and again each time it fires (C-06). If the role no longer allows the job, or the person is removed, the schedule pauses and an owner is told | A role can change between making and firing. |
 | 16 | Device on a firing | A firing carries its owner's user ID and the ID of a built-in device named scheduler, and records the device the schedule was made on. A schedule made on a shared device keeps that device's lower ceiling (D-31) | Keeps HR-04 true with nobody at a device. |
 | 17 | Risky jobs | **Decided (D-53):** read and act jobs run unattended. A change-setup or destructive job gets its yes when it is scheduled, from the person who schedules it, and then runs at its time without asking again. With auto-run on for that person (D-54), no yes is needed at all. **Still Proposed:** the yes at setup covers every repeat of a repeating job; changing what the job does needs a new yes; Nova tells the person each time a risky scheduled job has run | The owner's reason: asking for something at a set time is the request, so the approval belongs at that moment. Consequence: the yes covers the instruction, not what it will match on the day. "Delete the old backup files" approved on Monday deletes whatever counts as old on Friday. |
-| 18 | Who can change or cancel | The person who made it, or an owner, as in D-48. Owners can see every scheduled job, because jobs act on the home. A reminder's text is private to its person, like private memory | Matches the task rules and the memory rules. |
-| 19 | Shared devices | A reminder made on a shared device is a household reminder (D-26). It shows on the shared devices and is pushed to every owner and member. A scheduled job cannot be made on a shared device | A visitor should not be able to schedule the lights for 3 AM. Part of Q-04. |
+| 18 | Who can change or cancel | **Decided (D-56):** owners can see every scheduled job in the app and cancel it. **Still Proposed:** the person who made a schedule can change or cancel it, as in D-48. A reminder's text is private to its person, like private memory | Matches the task rules and the memory rules. Jobs act on the home, so owners see them all. |
+| 19 | Shared devices | **Decided (D-56, D-57):** a shared device can schedule anything it is already allowed to do right now, and nothing else. A reminder made on a shared device is a household reminder. Who it reaches is a setting: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member, which is the default. **Still Proposed:** an owner changes that setting, and the person asking can name who a reminder is for | The owner's reason: blocking schedules from a shared device takes away what a smart home should do, such as "turn off the kitchen lights in 30 minutes" said to the kitchen speaker. A prank schedule is handled by owners seeing and cancelling every scheduled job. What a shared device may do at all is Q-04. |
 | 20 | Reminders for someone else | Owners and members can set a reminder for another person, such as "remind Sam at 5 to collect the parcel". It lands in that person's conversation and says who it is from. Restricted users and shared devices cannot | Useful at home, with a limit on who can ping whom. |
 
 ### Reaching the person
@@ -120,8 +120,8 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 1. Late firings (choice 13). Answered on 19 Dec 2026: D-52.
 2. Risky scheduled jobs (choice 17). Answered on 19 Dec 2026: D-53.
 3. Quiet hours (choices 22 and 23). Partly answered on 19 Dec 2026: D-55. The defaults still need a firm yes.
-4. Household reminders from a shared device (choice 19).
-5. Reminders for someone else (choice 20).
+4. Household reminders from a shared device (choice 19). Answered on 19 Dec 2026: D-56 and D-57.
+5. Reminders for someone else (choice 20). Asked on the voice call on 19 Dec 2026. Not yet answered.
 6. Splitting M-07 (choice 34).
 
 Then the remaining choices as a set.
@@ -159,6 +159,7 @@ All Proposed. They join the Settings table in the spec (D-46).
 | Late limit for a scheduled job | 15 minutes | Per person, and per schedule |
 | Hide the text on the lock screen | Off | Per person |
 | How long the push service keeps an undelivered push | 24 hours | Hub-wide |
+| Who a household reminder reaches (D-57) | The shared devices plus every owner and member | Hub-wide |
 
 ## What this changes elsewhere, once approved
 
@@ -178,6 +179,8 @@ All Proposed. They join the Settings table in the spec (D-46).
 - A scheduled job above the person's level is refused when it is made. Lowering the role later pauses the schedule.
 - A destructive job that got its yes when it was scheduled runs at its time with no second question (D-53).
 - A person changes their quiet hours, turns them off, and exempts one kind of notice, all in the app (D-55).
+- Said to a shared device, "turn off the kitchen lights in 30 minutes" is scheduled and runs. "Delete the old backups on Friday" said to the same device is refused (D-56).
+- A household reminder reaches the shared devices and every owner and member by default, and only the shared devices once the setting is narrowed (D-57).
 - With quiet hours on, a For-your-information notice at 2 AM sends no push and appears in the morning summary. A reminder set for 6 AM still pushes.
 - No push is ever sent without a visible notification.
 
@@ -210,3 +213,5 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | 2. Risky scheduled jobs (choice 17) | Not as proposed. The owner chose the yes at scheduling time, with no second ask when the job comes due. Repeats, edits and the after-run notice were not asked and stay Proposed | D-53 |
 | 19 Dec 2026 | Not a listed question. The owner raised it while answering question 2 | A setting that lets risky actions run with no yes. It changes HR-12. Its limits are Proposed | D-54 |
 | 19 Dec 2026 | 3. Quiet hours (choices 22 and 23), by voice | Each person sets their own quiet hours, can turn them off, and can turn them off for specific things. On the proposed defaults the owner said "probably", so they stay Proposed | D-55 |
+| 19 Dec 2026 | Auto-run limits, by voice | Yes to: off by default, only an owner can turn it on and only for themselves, never on a shared device | D-54 |
+| 19 Dec 2026 | 4. Household reminders from a shared device (choice 19), by voice | Not as proposed. The owner rejected the ban on scheduling from a shared device: it can schedule whatever it may do right now. On who a household reminder reaches, the owner asked for a choice, and agreed to the default of the shared devices plus every owner and member | D-56, D-57 |

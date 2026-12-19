@@ -110,7 +110,7 @@ Policy connects the two. A guest can flip lights and nothing else. A request abo
 - **All your devices are one.** Ask on the Dell and the same conversation is on your phone, live. Nothing drifts, because the hub holds the only copy. Results and questions land in that conversation, not on one device.
 - **Shared devices are a general household user.** A wall dashboard, the home speakers or a voice satellite are not signed in as anyone. Whoever speaks to one is an unknown user with guest access. They can do everyday shared things: add to the grocery list, turn on lights, add to a shared calendar. Sensitive actions need a personal device, or approval on one.
 - **No voice matching.** A voice can be recorded or cloned, so Nova never uses it to decide who you are.
-- **Risky actions ask first.** A setup change or anything destructive shows what it will do and waits for your yes. An extra Face ID check on top of that is an optional setting. So is auto-run, which switches the asking off so risky actions run straight away.
+- **Risky actions ask first.** A setup change or anything destructive shows what it will do and waits for your yes. An extra Face ID check on top of that is an optional setting. So is auto-run, which an owner can turn on for themselves so their risky actions run straight away. It never applies on a shared device.
 - **Memory is private per person**, with one shared space for the household or company.
 - **Offices get an audit log:** who asked, what ran, who approved.
 
@@ -232,8 +232,10 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-51 | Worktrees | Each coding job runs in its own worktree, removed once the job succeeds. |
 | D-52 | Late schedules | A reminder missed while the hub was down still arrives, marked late. A scheduled job more than 15 minutes late is skipped, and you are told. The 15 minutes is a setting. |
 | D-53 | Yes for a risky scheduled job | A risky job you schedule gets your yes when you set it up, then runs at its time without asking again. |
-| D-54 | Auto-run | A setting lets risky actions run with no yes. The limits on it are still proposals. |
+| D-54 | Auto-run | A setting lets risky actions run with no yes. It is off by default, only an owner can turn it on, for themselves, and it never applies on a shared device. |
 | D-55 | Quiet hours | You set your own quiet hours, turn them off, or turn them off for specific things. |
+| D-56 | Scheduling from a shared device | A shared device can schedule anything it is already allowed to do right now. Owners can see and cancel every scheduled job. |
+| D-57 | Household reminders | A reminder made on a shared device is for the household. A setting picks who it reaches. By default that is the shared devices plus every owner and member. |
 
 ## Still open
 
