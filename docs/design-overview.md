@@ -106,11 +106,39 @@ Every skill a harness offers has a risk level:
 Policy connects the two. A guest can flip lights and nothing else. A request above someone’s level does not just fail: the approval goes to the owner’s phone.
 
 - **You sign in per device.** Your phone is you. Someone else’s phone is them, once they sign in. Whatever is said or typed to a personal device comes from its signed-in person.
-- **Shared devices are a general household user.** A wall dashboard or the home speakers are not signed in as anyone. They can do everyday shared things: add to the grocery list, turn on lights, add to a shared calendar. Sensitive actions need a personal device, or approval on one.
+- **Shared devices are a general household user.** A wall dashboard, the home speakers or a voice satellite are not signed in as anyone. Whoever speaks to one is an unknown user with guest access. They can do everyday shared things: add to the grocery list, turn on lights, add to a shared calendar. Sensitive actions need a personal device, or approval on one.
 - **No voice matching.** A voice can be recorded or cloned, so Nova never uses it to decide who you are.
 - **Risky actions always ask first.** A setup change or anything destructive shows what it will do and waits for your yes. An extra Face ID check on top of that is an optional setting.
 - **Memory is private per person**, with one shared space for the household or company.
 - **Offices get an audit log:** who asked, what ran, who approved.
+
+## Signing in
+
+No passwords. You sign in with a passkey, which on a phone is just Face ID.
+
+```mermaid
+sequenceDiagram
+    participant N as New device
+    participant H as Hub
+    participant T as Your signed-in phone
+    N->>H: I want to join
+    H-->>N: Show this code
+    T->>H: Scan or type the code
+    H-->>T: Dell wants to join as Sam. Allow?
+    T->>H: Allow
+    H-->>N: You are signed in
+```
+
+The new device always shows the code. A device that is already signed in always approves.
+
+- **The first device claims the hub.** At install the hub prints a one-time code. The first device to enter it becomes the owner.
+- **One way in after that.** It works for a phone, a computer with no camera and a box with no screen.
+- **Owners add people. People add their own devices.** Only an owner can add a person and pick the role. After that, a person adds their own devices and the owner just gets a notice.
+- **Only an owner adds a shared device,** such as the dashboard.
+- **A role is a ceiling.** The device can lower what you may do and never raise it. An owner talking to the kitchen dashboard gets household access.
+- **A lost phone is one tap.** Revoke that one device from any of your others. Nothing else changes.
+- **Locked out completely?** Recovery codes from setup. As a last resort, a reset command run on the hub box itself.
+- **Guests bring nothing.** A visitor does not join with their own phone. They talk to a dashboard, speaker or satellite that is already on, and Nova treats them as an unknown user with guest access.
 
 ## When things break
 
@@ -174,6 +202,12 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-25 | Voice | No voice matching to identify people. |
 | D-26 | Shared devices | A wall dashboard or home speaker acts as a general household user, limited to everyday shared actions. |
 | D-27 | Re-check | An extra device unlock before risky actions is an optional setting. |
+| D-28 | Sign-in method | Passkeys. No passwords. |
+| D-29 | Claiming the hub | A one-time code printed at install. The first device to enter it is the owner. |
+| D-30 | Joining | The new device shows a code and a signed-in device approves. One flow for everything. |
+| D-31 | People and devices | Owners add people and shared devices. People add their own devices. A role is a ceiling the device can only lower. |
+| D-32 | Lost device and lockout | Revoke one device from any other. Recovery codes, plus a reset on the hub box. |
+| D-33 | Guests | No guest devices. Visitors use the shared devices in the home as an unknown user. |
 
 ## Still open
 
@@ -182,7 +216,8 @@ Two topics were parked on purpose, and the rest are questions nobody has answere
 - [ ] **Task tracker.** How one message with several jobs is tracked, and when you hear each result.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
-- [ ] **Sign-in.** How a device signs in as a person, how a new device is approved, and what happens when a phone is lost.
+- [ ] **Permanent hub address.** A passkey is tied to the address you open Nova at, so that address can never change.
+- [ ] **Last sign-in details.** How long a device stays signed in, and whether there can be more than one owner.
 - [ ] **Jev.** What it outputs today (a label, or a label with a score), which decides how it fits in the router.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
 - [ ] **Harness catalog.** Where published harnesses are listed and how they are trusted.

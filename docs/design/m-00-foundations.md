@@ -20,7 +20,7 @@ Decided already: Python with FastAPI on PostgreSQL with pgvector (D-21), and Cla
 
 - No chat, no streaming to a client, no web app, no Tailscale. Those are M-01.
 - No router, registry, harness or A2A code. Those start in M-02.
-- No real authentication. The sign-in model is decided (D-24). How a device signs in is open (Q-13).
+- No real authentication. Sign-in is decided (D-24, D-28 to D-33) and is built in M-01.
 - No vault, no spend caps, no policy. Those are M-05 and M-06.
 
 ## Choices that need your approval
@@ -36,7 +36,7 @@ Decided already: Python with FastAPI on PostgreSQL with pgvector (D-21), and Cla
 | 7 | Config | A TOML file for non-secret settings. The hub reads secrets from environment variables, which a secrets manager fills at start. Both are read through pydantic-settings | Keeps config out of the database (HR-02 separates config from state) and secrets out of files on disk. Reading the environment works the same on one machine, in a cloud or in a cluster. |
 | 8 | One command | `docker compose up` starts PostgreSQL and the hub; the hub applies migrations, then serves. Compose is only the launcher for one machine: the hub image must run unchanged without it | Meets "starts with one command" on any machine with Docker, and keeps a later move to AWS, GCP or Kubernetes open. |
 | 9 | Where the API key lives until the vault exists | In the owner's secrets manager. It reaches the hub only as the environment variable `ANTHROPIC_API_KEY`, injected at start. Never in the database, a config file, a `.env` file or logs | The vault is M-06. This is an explicit interim rule, to be replaced by C-12. One unlock token for the secrets manager still has to exist on the machine. |
-| 10 | Identity in M-00 | User ID and device ID are read in one place and checked against the tables. Real sign-in replaces that one place in M-01. Until then the hub listens on localhost only | Meets HR-04 now. The sign-in model is decided (D-24); how a device signs in is Q-13. |
+| 10 | Identity in M-00 | User ID and device ID are read in one place and checked against the tables. Real sign-in replaces that one place in M-01. Until then the hub listens on localhost only | Meets HR-04 now. Sign-in is decided (D-24, D-28 to D-33) and is built in M-01. |
 | 11 | Shared devices in the schema | `devices.user_id` is required. A shared device points at a general household user, never at a person (D-26). | Keeps HR-04 literally true. Whether all shared devices use one general user or each has its own is part of Q-04. |
 | 12 | Record model usage from the first call | Add the `spend_ledger` table in M-00 and write one row per model call | Not in the spec's M-00 list. Model calls start costing money in M-00, and every call already passes through one place. Caps stay in M-06. |
 | 13 | Message ID on every request | Reserve a client-made message ID in the request format from the start | Cheap now, and it is what later stops a resent message running twice (audit finding MJ-10). |

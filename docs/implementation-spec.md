@@ -215,7 +215,7 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | Table | Holds | Key fields |
 | --- | --- | --- |
 | users | People who can talk to Nova | id, name, role |
-| devices | Registered clients and workers | id, kind (personal, shared, worker), user (required; a shared device points at the general household user), capabilities |
+| devices | Registered clients and workers | id, kind (personal, shared, worker), user (required; a shared device points at the general household user), capabilities, device credential, revoked at |
 | conversations, messages | Chat history per user | user, device, text, timestamps |
 | memory\_items | Facts | owner (a user or the shared space), text, source |
 | harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap |
@@ -230,6 +230,9 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | spend\_ledger | Model cost per call | harness, provider, cost, timestamp |
 | audit\_log | Append-only record | user, device, action, harness, approver, timestamp |
 | hub\_nodes | Hub instances | address, role (primary or standby), last seen |
+| passkeys | Sign-in credentials per user | user, public key, created, last used |
+| join\_requests | Pending requests to join | code, expiry, device name, kind asked for, approved by |
+| recovery\_codes | One-time codes for a locked-out owner | user, hashed code, used at |
 
 PostgreSQL with pgvector was chosen because one engine then covers relational data, vector search for routing examples, and streaming replication to the standby (D-21).
 
@@ -261,12 +264,71 @@ Nova is multi-user from the first build (D-14). Memory, routines, approvals and 
 - A request above the sender’s level creates an approval request on an owner’s personal device. It does not silently fail.
 - change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12).
 - Asking for a fresh device unlock, such as Face ID, on top of that yes is an optional setting, not a requirement (D-27). Proposed: off by default, and an owner can turn it on for every user.
-- A personal device is signed in as one user. Every message from it is that user, typed or spoken (D-24). How a device signs in is open (Q-13).
-- A device counts as shared when it is always on and anyone nearby can use it, whoever owns it. A shared device, such as a wall dashboard or a home speaker system, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. Its role and exact allowed list are part of Q-04.
+- A personal device is signed in as one user. Every message from it is that user, typed or spoken (D-24). Sign-in and enrolment are described below.
+- A device counts as shared when it is always on and anyone nearby can use it, whoever owns it. A shared device, such as a wall dashboard, a home speaker system or a voice satellite, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. It holds the guest role, because whoever speaks to a shared device is an unknown user (D-33). Its exact allowed list is part of Q-04.
 - Sensitive actions must come from a personal device or be approved on one.
 - Nova does not identify or authenticate people by voice (D-25). A voice can be recorded or cloned, so who is speaking is decided only by which device is signed in.
 - Each user has private memory. One shared space holds household or company facts. Private facts never attach to another user’s task.
 - The audit log records who asked, what ran and who approved. It is required for business use.
+
+### Sign-in and enrolment
+
+Decided on 19 Dec 2026 (D-28 to D-33). Nova has no passwords.
+
+**Claiming the hub (D-29)**
+
+1. At install the hub prints a one-time code on the hub machine.
+2. The first device to enter that code becomes the owner's first personal device. The code then stops working.
+
+**Signing in (D-28)**
+
+- A person signs in with a passkey. On a phone that is the device's own unlock, such as Face ID.
+- The hub works out the user and the device from the signed-in session. It never trusts a user ID or a device ID sent in a request.
+
+**Adding a device (D-30)**
+
+1. The new device opens Nova and shows a short code, with a QR code of the same value.
+2. On a device that is already signed in, the person scans the QR code or types the code.
+3. That device shows what is joining and as whom, for example "Dell wants to join as Sam. Allow?", and the person allows or refuses.
+4. The new device is signed in.
+
+This is the only join flow. The new device always shows the code and a signed-in device always approves. It covers a phone, a computer with no camera, and a headless machine that prints the code in a terminal.
+
+**Who can add what (D-31)**
+
+| Adding | Who approves | Result |
+| --- | --- | --- |
+| A new person | An owner, who names the person and picks the role | A new user. The joining device is that person's first personal device |
+| Another device for yourself | You, on any of your signed-in devices. No owner approval is needed, and the owner gets a notice | A personal device signed in as you |
+| A shared device | An owner | A shared device that acts as the general household user (D-26) |
+
+- Roles belong to people. A device only has a kind: personal or shared.
+- The person's role sets the most a request may do. The device kind can lower that and never raise it. An owner speaking to a shared dashboard gets the household user's access.
+
+**Losing a device and getting locked out (D-32)**
+
+- Every device is its own record. Any of that user's other devices, or an owner, can revoke it. Nothing else has to change.
+- An owner who loses every device uses a recovery code issued at setup.
+- As a last resort, a reset command run on the hub machine itself restores owner access. Whoever controls the box controls Nova.
+
+**Guests (D-33)**
+
+- Visitors do not join the hub with their own devices. There is no guest pass.
+- A visitor uses the shared devices already in the home, such as a dashboard, a speaker or a voice satellite. Whoever speaks to a shared device is an unknown user and gets guest-level access.
+- Someone who needs Nova on their own device is added by an owner as a person, with a role the owner picks.
+
+**How it is built (Proposed)**
+
+- A passkey proves the person. On Apple devices a passkey syncs to the person's other Apple devices through iCloud Keychain, so it cannot stand for one device. Source: [Apple, About the security of passkeys](https://support.apple.com/en-ge/102195).
+- Approving a join therefore also issues a credential that lives only on that device. Revoking a device cancels that credential, which is what makes D-32 true.
+- A shared device holds only a device credential. Nobody signs in on it.
+- Join codes are short lived. Proposed: eight characters, valid for ten minutes, single use.
+- A passkey is tied to the address Nova is opened at. If that address changes, every passkey stops working (Q-16).
+- An installed web app on an iPhone keeps its own storage, apart from Safari, so sign-in has to happen inside the installed app.
+
+**Not verified**
+
+- Passkey sign-in inside an installed web app on the owner's iPhone. Problems with passkeys on pages opened from a Home Screen icon have been reported ([Apple developer forum thread](https://developer.apple.com/forums/thread/815784)). M-01 starts by proving it on the real phone. Proposed fallback if it fails: a key held by the web app itself, behind the phone's own lock.
 
 ## Reliability
 
@@ -341,13 +403,15 @@ Design: [M-00 design note](design/m-00-foundations.md), approved by the owner (D
 
 Done when: the hub starts with one command and passes a health check.
 
-### M-01 Chat path (blocked by Q-13)
+### M-01 Chat path (blocked by Q-13, Q-16)
 
+- [ ] First, prove passkey sign-in inside the installed web app on the owner's iPhone
+- [ ] Sign-in and enrolment: claim the hub, passkeys, join by code, revoke a device, recovery codes and the reset command (D-28 to D-32)
 - [ ] C-01 API with a streaming connection
 - [ ] Progressive web app client, installable to the home screen (D-03)
 - [ ] Private network access through Tailscale (HR-14)
 
-Done when: a message typed on the phone gets a streamed answer from the hub.
+Done when: a message typed on the phone gets a streamed answer from the hub, a second device joins by code, and a revoked device is refused.
 
 ### M-02 First harness (blocked by Q-09)
 
@@ -378,10 +442,10 @@ Done when: “good night” runs its routine, and “turn them off” resolves c
 
 - [ ] Roles, risk levels on skills, C-06 checks
 - [ ] Approval requests to an owner device; confirmations for setup changes and destructive actions
-- [ ] Shared device identity with a low-trust role
+- [ ] Shared devices acting as the general household user at guest level (D-26, D-33)
 - [ ] C-14 audit log
 
-Done when: a guest device can flip a light and cannot create a group.
+Done when: a shared device can flip a light and cannot create a group.
 
 ### M-06 Safety rails (blocked by Q-10, Q-11)
 
@@ -436,7 +500,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Twenty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-27 from 19 Dec 2026.
+Thirty-three decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-33 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -463,19 +527,25 @@ Twenty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec
 | D-21 | Tech stack | The hub is written in Python with the FastAPI framework. The database is PostgreSQL with the pgvector extension. Resolves Q-01. |
 | D-22 | First cloud provider | Claude, through the Anthropic API, is the first ModelProvider. Other providers follow behind the same interface (D-09). Resolves Q-02. |
 | D-23 | M-00 design approved | The sixteen choices in the [M-00 design note](design/m-00-foundations.md) are approved, with two changes: secrets reach the hub from a secrets manager at start, and the hub image must run without Compose. M-00 is built first. |
-| D-24 | Sign-in model | People sign in per device. A personal device is signed in as one user, and everything said or typed to it is that user. Reference deployment: the owner's iPhone and his Dell are his; his spouse's phone is hers once she signs in. The hub is a box with no microphone or speaker, so nobody signs in on it. The mechanism is Q-13. |
+| D-24 | Sign-in model | People sign in per device. A personal device is signed in as one user, and everything said or typed to it is that user. Reference deployment: the owner's iPhone and his Dell are his; his spouse's phone is hers once she signs in. The hub is a box with no microphone or speaker, so nobody signs in on it. The mechanism is D-28 to D-33. |
 | D-25 | No voice identification | Nova does not identify or authenticate people by voice, because a voice can be fooled. |
 | D-26 | Shared devices | A shared device such as a wall dashboard or a home speaker system acts as a general household user, not as a person. It is limited to everyday shared actions, for example adding to a grocery list, turning on lights or adding to a shared calendar. |
 | D-27 | Re-check on risky actions | A fresh device unlock, such as Face ID, before a change-setup or destructive action is an optional setting. The owner keeps his devices locked when not in use, so it is not required. The yes required by HR-12 stays. The default and who can force it are Proposed: off by default, and an owner can require it for every user. |
+| D-28 | Sign-in method | Passkeys. No passwords. Signing in is the device's own unlock, such as Face ID. |
+| D-29 | Claiming the hub | At install the hub prints a one-time code. The first device to enter it becomes the owner. |
+| D-30 | Joining | One flow for every device: the new device shows a short code and a QR code, and a device that is already signed in approves it after seeing what is joining and as whom. Works for a computer with no camera and for a headless machine. |
+| D-31 | People and devices | Roles belong to people. Devices are personal or shared. Only an owner adds a person and picks the role. A member adds their own devices without owner approval, and the owner gets a notice. Only an owner adds a shared device. The role is a ceiling that the device kind can lower and never raise. |
+| D-32 | Lost device and lockout | Any of a user's other devices, or an owner, can revoke one device without changing anything else. Owner lockout is covered by recovery codes from setup, plus a reset command run on the hub machine itself. |
+| D-33 | Guests | No guest devices and no guest pass. Visitors use the shared devices already in the home, which treat whoever is speaking as an unknown user at guest level. |
 
 ## Open questions
 
-Eleven questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Twelve questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Q-13 was mostly resolved by D-28 to D-33 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
-| Q-04 | Default mapping of roles to risk levels, per harness. Includes the role and exact allowed list of the general household user that shared devices act as (D-26), and whether all shared devices use one such user or each has its own. | M-05 |
+| Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
 | Q-05 | Task tracker detail: when the user hears each result, how dependent tasks are ordered, what happens to siblings when one fails. Parked by the owner for a later session. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
@@ -484,4 +554,5 @@ Eleven questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Eac
 | Q-10 | How Nova metadata (risk levels, permissions, credential mode) is carried on an A2A card, and where a catalog of published harnesses lives and how it is trusted. | M-06, M-10 |
 | Q-11 | Key management and recovery for the built-in vault. | M-06 |
 | Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |
-| Q-13 | How a device signs in as a user (D-24): the method, enrolling the first device at install, approving later devices, how long a sign-in lasts, and what happens when a device is lost. Passkeys with owner approval of each new device are Proposed. | M-01 |
+| Q-13 | What is left of sign-in after D-28 to D-33: how long a device stays signed in before it must sign in again, and whether a hub can have more than one owner. | M-01 |
+| Q-16 | One permanent address for the hub. Passkeys (D-28) and the installed web app are tied to the address Nova is opened at, and that address needs a valid certificate. It must not change, including when the standby is promoted (D-15). Options: a domain the owner controls, or the private network's own name for the hub. | M-01 |
