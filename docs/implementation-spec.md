@@ -46,8 +46,8 @@ Nova is hub and spoke. One hub, many spokes, and harnesses behind the hub.
 | --- | --- | --- | --- |
 | Hub | Routes, tracks, remembers, enforces | Beelink mini PC, always on | Stateless process over one database (HR-03) |
 | Standby hub | Takes over when promoted | Dell XPS desktop | Optional. Needs a second machine |
-| Client spoke, personal | Where a person talks to Nova | iPhone 14 Pro, progressive web app | Full trust for its signed-in user |
-| Client spoke, shared | Tablet or speaker anyone can use | None yet | Own device identity, low-trust role |
+| Client spoke, personal | Where a person talks to Nova | The owner's iPhone 14 Pro (progressive web app), his Dell and the hub itself | Signed in as one user. Every message from it is that user (D-24) |
+| Client spoke, shared | Wall dashboard or home speaker system anyone can use | None yet | Not signed in as a person. Acts as the general household user (D-26) |
 | Worker spoke | A device that does jobs for Nova | None yet | Registers capabilities such as “has a GPU” or “can run a browser” |
 | Harness | Owns one external system and does the work | Home Assistant harness first, coding harness second | Separate service, speaks A2A, local or remote |
 | Providers | Swappable back ends | Cloud frontier model first | Models, embeddings, speech, storage, vault back end, private network |
@@ -215,7 +215,7 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | Table | Holds | Key fields |
 | --- | --- | --- |
 | users | People who can talk to Nova | id, name, role |
-| devices | Registered clients and workers | id, kind (personal, shared, worker), user or low-trust role, capabilities |
+| devices | Registered clients and workers | id, kind (personal, shared, worker), user (required; a shared device points at the general household user), capabilities |
 | conversations, messages | Chat history per user | user, device, text, timestamps |
 | memory\_items | Facts | owner (a user or the shared space), text, source |
 | harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap |
@@ -260,9 +260,10 @@ Nova is multi-user from the first build (D-14). Memory, routines, approvals and 
 - Policy maps each role to the highest risk level it may use, per harness or per skill. The default mapping is open (Q-04).
 - A request above the sender’s level creates an approval request on an owner’s personal device. It does not silently fail.
 - change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12).
-- A shared device has its own device identity and a low-trust role. Anyone in the room can use what that role allows.
+- A personal device is signed in as one user. Every message from it is that user, typed or spoken (D-24). How a device signs in is open (Q-13).
+- A shared device, such as a wall dashboard or a home speaker system, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. Its role and exact allowed list are part of Q-04.
 - Sensitive actions must come from a personal device or be approved on one.
-- Voice recognition is never used to authenticate a person for a gated action.
+- Nova does not identify or authenticate people by voice (D-25). A voice can be recorded or cloned, so who is speaking is decided only by which device is signed in.
 - Each user has private memory. One shared space holds household or company facts. Private facts never attach to another user’s task.
 - The audit log records who asked, what ran and who approved. It is required for business use.
 
@@ -327,9 +328,11 @@ Both are enforced in the hub, never left to a harness.
 
 ## Build order
 
-Twelve milestones, each ending in something the owner can try. The order is Proposed. Confirm it with the owner before creating tasks.
+Twelve milestones, each ending in something the owner can try. M-00 is approved and is built first (D-23). The order of M-01 to M-11 is Proposed. Confirm it with the owner before creating tasks for them.
 
 ### M-00 Foundations
+
+Design: [M-00 design note](design/m-00-foundations.md), approved by the owner (D-23).
 
 - [ ] Repo layout, config system, database with migrations
 - [ ] Provider interfaces from Contracts, with one ModelProvider implemented
@@ -337,7 +340,7 @@ Twelve milestones, each ending in something the owner can try. The order is Prop
 
 Done when: the hub starts with one command and passes a health check.
 
-### M-01 Chat path
+### M-01 Chat path (blocked by Q-13)
 
 - [ ] C-01 API with a streaming connection
 - [ ] Progressive web app client, installable to the home screen (D-03)
@@ -432,7 +435,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Twenty-two decisions, all agreed with the owner on 18 Dec 2026.
+Twenty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-26 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -458,15 +461,19 @@ Twenty-two decisions, all agreed with the owner on 18 Dec 2026.
 | D-20 | Quality bar | Resilient, fault tolerant, performant; designed against the AWS Well-Architected pillars. |
 | D-21 | Tech stack | The hub is written in Python with the FastAPI framework. The database is PostgreSQL with the pgvector extension. Resolves Q-01. |
 | D-22 | First cloud provider | Claude, through the Anthropic API, is the first ModelProvider. Other providers follow behind the same interface (D-09). Resolves Q-02. |
+| D-23 | M-00 design approved | The sixteen choices in the [M-00 design note](design/m-00-foundations.md) are approved, with two changes: secrets reach the hub from a secrets manager at start, and the hub image must run without Compose. M-00 is built first. |
+| D-24 | Sign-in model | People sign in per device. A personal device is signed in as one user, and everything said or typed to it is that user. Reference deployment: the owner's iPhone, his Dell and the hub itself are his; his spouse's phone is hers once she signs in. The mechanism is Q-13. |
+| D-25 | No voice identification | Nova does not identify or authenticate people by voice, because a voice can be fooled. |
+| D-26 | Shared devices | A shared device such as a wall dashboard or a home speaker system acts as a general household user, not as a person. It is limited to everyday shared actions, for example adding to a grocery list, turning on lights or adding to a shared calendar. |
 
 ## Open questions
 
-Ten questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Eleven questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
-| Q-04 | Default mapping of roles to risk levels, per harness. | M-05 |
+| Q-04 | Default mapping of roles to risk levels, per harness. Includes the role and exact allowed list of the general household user that shared devices act as (D-26), and whether all shared devices use one such user or each has its own. | M-05 |
 | Q-05 | Task tracker detail: when the user hears each result, how dependent tasks are ordered, what happens to siblings when one fails. Parked by the owner for a later session. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
@@ -475,3 +482,4 @@ Ten questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Each n
 | Q-10 | How Nova metadata (risk levels, permissions, credential mode) is carried on an A2A card, and where a catalog of published harnesses lives and how it is trusted. | M-06, M-10 |
 | Q-11 | Key management and recovery for the built-in vault. | M-06 |
 | Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |
+| Q-13 | How a device signs in as a user (D-24): the method, enrolling the first device at install, approving later devices, how long a sign-in lasts, and what happens when a device is lost. Passkeys with owner approval of each new device are Proposed. | M-01 |

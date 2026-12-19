@@ -1,6 +1,6 @@
 # M-00 Foundations: design note
 
-Status: Proposed. Every choice in this note needs the owner's approval before it is built. Nothing has been built.
+Status: Approved by the owner on 19 Dec 2026 (D-23), with two changes to the original proposal: secrets reach the hub from a secrets manager at start (choices 7 and 9), and the hub image must run without Compose (choice 8). Nothing has been built.
 
 Written 18 Dec 2026 against `docs/implementation-spec.md` at commit `fe8289c`. Version numbers were checked against the package indexes and official docs on that date.
 
@@ -20,7 +20,7 @@ Decided already: Python with FastAPI on PostgreSQL with pgvector (D-21), and Cla
 
 - No chat, no streaming to a client, no web app, no Tailscale. Those are M-01.
 - No router, registry, harness or A2A code. Those start in M-02.
-- No real authentication. That needs an owner decision first (audit finding B-3).
+- No real authentication. The sign-in model is decided (D-24). How a device signs in is open (Q-13).
 - No vault, no spend caps, no policy. Those are M-05 and M-06.
 
 ## Choices that need your approval
@@ -33,11 +33,11 @@ Decided already: Python with FastAPI on PostgreSQL with pgvector (D-21), and Cla
 | 4 | Database | PostgreSQL 18 with pgvector 1.0, image `pgvector/pgvector:1.0.0-pg18` | PostgreSQL 19 is one month old. 18 is the mature version. |
 | 5 | Database access | SQLAlchemy 2.1 async with the psycopg 3 driver | One driver and one URL for both the hub and the migration tool. |
 | 6 | Migrations | Alembic, async setup | The standard migration tool for SQLAlchemy. |
-| 7 | Config | A TOML file for non-secret settings, environment variables for secrets, read through pydantic-settings | Keeps config out of the database (HR-02 separates config from state) and secrets out of files in git. |
-| 8 | One command | `docker compose up` starts PostgreSQL and the hub; the hub applies migrations, then serves | Meets "starts with one command" on any machine with Docker. |
-| 9 | Where the API key lives until the vault exists | Environment variable `ANTHROPIC_API_KEY` only, never in the database, config file or logs | The vault is M-06. This is an explicit interim rule, to be replaced by C-12. |
-| 10 | Identity in M-00 | User ID and device ID are read in one place and checked against the tables. Real sign-in replaces that one place in M-01. | Meets HR-04 now without guessing the answer to audit finding B-3. |
-| 11 | Shared devices in the schema | `devices.user_id` is required. A shared device would get its own low-trust user. | Keeps HR-04 literally true. Depends on your answer to audit finding MJ-1. |
+| 7 | Config | A TOML file for non-secret settings. The hub reads secrets from environment variables, which a secrets manager fills at start. Both are read through pydantic-settings | Keeps config out of the database (HR-02 separates config from state) and secrets out of files on disk. Reading the environment works the same on one machine, in a cloud or in a cluster. |
+| 8 | One command | `docker compose up` starts PostgreSQL and the hub; the hub applies migrations, then serves. Compose is only the launcher for one machine: the hub image must run unchanged without it | Meets "starts with one command" on any machine with Docker, and keeps a later move to AWS, GCP or Kubernetes open. |
+| 9 | Where the API key lives until the vault exists | In the owner's secrets manager. It reaches the hub only as the environment variable `ANTHROPIC_API_KEY`, injected at start. Never in the database, a config file, a `.env` file or logs | The vault is M-06. This is an explicit interim rule, to be replaced by C-12. One unlock token for the secrets manager still has to exist on the machine. |
+| 10 | Identity in M-00 | User ID and device ID are read in one place and checked against the tables. Real sign-in replaces that one place in M-01. Until then the hub listens on localhost only | Meets HR-04 now. The sign-in model is decided (D-24); how a device signs in is Q-13. |
+| 11 | Shared devices in the schema | `devices.user_id` is required. A shared device points at a general household user, never at a person (D-26). | Keeps HR-04 literally true. Whether all shared devices use one general user or each has its own is part of Q-04. |
 | 12 | Record model usage from the first call | Add the `spend_ledger` table in M-00 and write one row per model call | Not in the spec's M-00 list. Model calls start costing money in M-00, and every call already passes through one place. Caps stay in M-06. |
 | 13 | Message ID on every request | Reserve a client-made message ID in the request format from the start | Cheap now, and it is what later stops a resent message running twice (audit finding MJ-10). |
 | 14 | Tests and checks | pytest, ruff for lint and format, mypy for types, a real PostgreSQL in tests | Standard current tooling. mypy is the conservative type checker. |
@@ -87,7 +87,9 @@ Harnesses are separate services (HR-06, HR-17), so each will be its own package 
 ## Config
 
 - `config/nova.toml` holds non-secret settings: database address, log level, and which provider and model each hub job uses.
-- Secrets come only from environment variables. `.env` is git-ignored.
+- Secrets come only from environment variables, filled at start by a secrets manager. In the reference deployment no real secret is stored in a file on disk. `.env` stays git-ignored.
+- The hub does not know which secrets manager filled its environment, so the choice of manager needs no code.
+- Whether Nova also documents a plain `.env` fallback for users without a secrets manager is not decided.
 - Each job names its provider and model in config, so swapping a job to another provider is a config change only (C-11 done check).
 - Model IDs and prices live in config, never in code. HR-02: the hub core knows no specific model.
 
@@ -190,11 +192,13 @@ The Claude implementation uses the official `anthropic` package with its async c
 - **Standby:** pin the PostgreSQL major version and the pgvector version in `compose.yaml`, because a standby must match both. No other replication setting is needed yet.
 - **Multi-user:** every table that will hold user data gets a user column from its first migration.
 
-## Done checks, proposed
+## Done checks
 
 The spec's check is "the hub starts with one command and passes a health check". These make it testable:
 
 - `docker compose up` on a clean machine brings up PostgreSQL and the hub with no other step.
+- The hub image also starts without Compose, given only environment variables and a database address.
+- The hub listens on localhost only.
 - Migrations apply to an empty database and `/readyz` returns success.
 - A request with no user ID or device ID is rejected. So is one with a revoked device, or a device that belongs to another user (HR-04).
 - A test call through the provider wrapper with a fake transport returns text and writes one ledger row.
@@ -230,9 +234,9 @@ M-00 is small and mostly sequential, so one agent should build it and a separate
 - Python 3.15 support in the Anthropic SDK, A2A SDK and httpx is undeclared, not known to be broken. 3.14 avoids the question.
 - Nothing here has been run.
 
-## What I need from you
+## Approval record
 
-1. Approve or change the sixteen choices in the table.
-2. Answer audit finding MJ-1 (shared devices), or accept choice 11 as provisional.
-3. Say whether continuous integration (choice 15) and the spend ledger in M-00 (choice 12) are in.
-4. Confirm the build order, which the spec still marks Proposed.
+- 19 Dec 2026: the owner approved all sixteen choices (D-23), with the changes to choices 7, 8 and 9 shown in the table.
+- Continuous integration (choice 15) and the spend ledger in M-00 (choice 12) are in.
+- Shared devices: the owner's direction is a general household user (D-26). Choice 11 follows it.
+- Build order: M-00 is built first. The order of M-01 to M-11 is still Proposed in the spec.

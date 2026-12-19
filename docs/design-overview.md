@@ -105,7 +105,9 @@ Every skill a harness offers has a risk level:
 
 Policy connects the two. A guest can flip lights and nothing else. A request above someone’s level does not just fail: the approval goes to the owner’s phone.
 
-- **Shared devices are low trust.** A kitchen tablet cannot tell you from a guest, so it can do lights and music only. Sensitive actions need a personal device, or approval on one.
+- **You sign in per device.** Your phone is you. Someone else’s phone is them, once they sign in. Whatever is said or typed to a personal device comes from its signed-in person.
+- **Shared devices are a general household user.** A wall dashboard or the home speakers are not signed in as anyone. They can do everyday shared things: add to the grocery list, turn on lights, add to a shared calendar. Sensitive actions need a personal device, or approval on one.
+- **No voice matching.** A voice can be recorded or cloned, so Nova never uses it to decide who you are.
 - **Memory is private per person**, with one shared space for the household or company.
 - **Offices get an audit log:** who asked, what ran, who approved.
 
@@ -140,7 +142,7 @@ You pick where backups go: a folder, a NAS, any S3-compatible bucket or a second
 
 ## Decisions so far
 
-All agreed on 18 Dec 2026. The IDs match the implementation spec.
+All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 
 | ID | Topic | Decision |
 | --- | --- | --- |
@@ -166,6 +168,10 @@ All agreed on 18 Dec 2026. The IDs match the implementation spec.
 | D-20 | Quality bar | Resilient, fault tolerant and performant, checked against the AWS Well-Architected pillars. |
 | D-21 | Tech stack | The hub is written in Python with FastAPI, on PostgreSQL with pgvector. |
 | D-22 | First cloud provider | Claude, through the Anthropic API. Other providers plug in later. |
+| D-23 | First milestone | The foundations design is approved and is built first. Secrets come from a secrets manager at start, and the hub image must run without Compose. |
+| D-24 | Sign-in | People sign in per device. A personal device is one person. |
+| D-25 | Voice | No voice matching to identify people. |
+| D-26 | Shared devices | A wall dashboard or home speaker acts as a general household user, limited to everyday shared actions. |
 
 ## Still open
 
@@ -173,7 +179,8 @@ Two topics were parked on purpose, and the rest are questions nobody has answere
 
 - [ ] **Task tracker.** How one message with several jobs is tracked, and when you hear each result.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
-- [ ] **Default permissions.** Exactly what each role can do out of the box.
+- [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
+- [ ] **Sign-in.** How a device signs in as a person, how a new device is approved, and what happens when a phone is lost.
 - [ ] **Jev.** What it outputs today (a label, or a label with a score), which decides how it fits in the router.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
 - [ ] **Harness catalog.** Where published harnesses are listed and how they are trusted.
