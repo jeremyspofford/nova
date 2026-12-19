@@ -230,6 +230,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-49 | One synced conversation | All your devices show the same conversation, in sync. Ask on one, carry on from another. |
 | D-50 | No fixed job limit | No hard cap on jobs running at once. A limit exists only where a harness or a model declares one, or you set one. |
 | D-51 | Worktrees | Each coding job runs in its own worktree, removed once the job succeeds. |
+| D-52 | Late schedules | A reminder missed while the hub was down still arrives, marked late. A scheduled job more than 15 minutes late is skipped, and you are told. The 15 minutes is a setting. |
 
 ## Still open
 

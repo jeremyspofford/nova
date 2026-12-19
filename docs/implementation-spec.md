@@ -129,7 +129,8 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 ### C-09 Scheduler and notifications
 
 - Job: let the hub start a conversation: reminders, scheduled routines, approval prompts, spend alerts. Deliver by push to the client.
-- Detail still open: see Q-06.
+- A reminder that came due while the hub was down is still delivered when the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting, and a single schedule can have its own value (D-52, D-46).
+- The rest of the detail is still open: see Q-06.
 - Proposed design: [Scheduler and notifications design note](design/scheduler-and-notifications.md). Nothing in it is decided until it enters the decision log.
 
 ### C-10 Voice layer
@@ -451,6 +452,7 @@ Behaviour that is a matter of preference is a setting, not a constant in code (D
 | Fresh device unlock before risky actions | Proposed: off | Per person, and an owner can require it | D-27 |
 | Reply mode | Pass-through | Per harness | D-06 |
 | Daily spend caps | Open | Hub-wide and per harness, owner only | D-17 |
+| How late a scheduled job may still run | 15 minutes | Per person, and per schedule | D-52 |
 
 New numbers that appear in later design work join this table instead of being fixed in code.
 
@@ -575,7 +577,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Fifty-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-51 from 19 Dec 2026.
+Fifty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-52 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -630,6 +632,7 @@ Fifty-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 20
 | D-49 | One synced conversation | All the devices paired to the hub under one user work as one. They show the same conversation, in sync, with no drift. Ask on one device and the thread is on the others. Results and questions land in that conversation, not on one device. |
 | D-50 | No fixed limit on jobs | The hub sets no hard limit on how many jobs run at once. A coding agent that runs on remote servers raises no resource concern. A limit exists only where a harness or a model provider declares one, or an owner sets one. |
 | D-51 | Coding jobs use worktrees | The coding harness runs each job in its own git worktree and removes the worktree after the job has completed successfully. The owner expects to use Claude Code as the coding agent. Proposed: the worktree of a failed or cancelled job is kept until someone has looked at it. |
+| D-52 | Late schedules | When the hub was down at the time something was due: a reminder is still delivered once the hub is back, marked with the time it was due. A scheduled job that is more than 15 minutes late is skipped, and the person is told it was skipped. The 15 minutes is a setting that can also be set per schedule. First answer to Q-06. |
 
 ## Open questions
 
@@ -639,7 +642,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. | M-07 |
+| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. Decided so far: late schedules (D-52). | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
 | Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |

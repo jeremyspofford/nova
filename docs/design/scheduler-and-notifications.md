@@ -1,6 +1,6 @@
 # Scheduler and notifications: design note
 
-Status: Proposed. Nothing in this note is decided until it enters the decision log in `docs/implementation-spec.md`. It proposes an answer to Q-06, which blocks M-07.
+Status: Proposed, apart from the choices listed in the approval record at the end. Nothing in this note is decided until it enters the decision log in `docs/implementation-spec.md`. It proposes an answer to Q-06, which blocks M-07.
 
 Written 19 Dec 2026 against `docs/implementation-spec.md` at commit `1bfc0eb`. Outside facts were checked against the sources at the end on that date.
 
@@ -63,7 +63,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 | 10 | Never twice | Each firing is written once under a key of schedule plus due time. The database refuses a second row with that key | A restart, a retry or a promote cannot fire the same occurrence twice. |
 | 11 | Which hub fires | Only the serving hub. A standby never fires | Follows the fencing rule under Standby and promote. |
 | 12 | How exact | A due schedule starts within 5 seconds on the hub. How fast the push then arrives is up to the push service | States what the hub can promise. |
-| 13 | Late firings | When the hub was down at the due time: a reminder is still delivered, marked with the time it was due. A scheduled job runs only if it is no more than 15 minutes late. Otherwise it is skipped and the person is told. A repeat fires once at most for the gap. Several late reminders arrive as one message | A late reminder is still useful. A late action can be wrong, such as lights coming on at 2 AM. |
+| 13 | Late firings | **Decided (D-52):** when the hub was down at the due time, a reminder is still delivered, marked with the time it was due. A scheduled job runs only if it is no more than 15 minutes late. Otherwise it is skipped and the person is told. The 15 minutes is a setting, also per schedule. **Still Proposed:** a repeat fires once at most for the gap, and several late reminders arrive as one message | A late reminder is still useful. A late action can be wrong, such as lights coming on at 2 AM. |
 | 14 | A job that fails | The normal task rules: retries where the harness allows them, then the person is told (D-40 to D-43) | No second set of rules. |
 
 ### Who may do what
@@ -117,7 +117,7 @@ Thirty-four choices. The ones that are matters of taste are asked one at a time 
 
 Asked in chat, one at a time, in this order. Each answer becomes a decision in the spec.
 
-1. Late firings (choice 13).
+1. Late firings (choice 13). Answered on 19 Dec 2026: D-52.
 2. Risky scheduled jobs (choice 17).
 3. Quiet hours (choices 22 and 23).
 4. Household reminders from a shared device (choice 19).
@@ -202,4 +202,6 @@ All Proposed. They join the Settings table in the spec (D-46).
 
 ## Approval record
 
-None yet.
+| Date | Question | Answer | Decision |
+| --- | --- | --- | --- |
+| 19 Dec 2026 | 1. Late firings (choice 13) | As proposed: the reminder arrives late and marked, the job is skipped past 15 minutes and the person is told. The two parts about repeats and about grouping late reminders were not asked and stay Proposed | D-52 |
