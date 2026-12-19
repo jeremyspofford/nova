@@ -47,7 +47,7 @@ The core stays small on purpose. Every feature beyond this list is a harness.
 
 ## Harnesses
 
-A harness is a separate service that owns one system. The Home Assistant harness owns everything in Home Assistant: switches, groups, scenes, dashboards. The coding harness owns your repos.
+A harness is a separate service that owns one system. The Home Assistant harness owns everything in Home Assistant: switches, groups, scenes, dashboards. The coding harness owns your repos. Each coding job gets its own worktree, cleaned up once the job succeeds.
 
 **The contract is A2A (Agent2Agent)**, an open standard, so nobody writes custom glue. Each harness publishes a card listing its skills. Work goes out as a task that reports working, needs input, completed or failed. [A2A specification](https://a2a-protocol.org/latest/specification/)
 
@@ -228,12 +228,14 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-47 | Waiting on a failed job | A job that was waiting on a failed job is cancelled, and you are told why. |
 | D-48 | Who can cancel | Whoever started a job, or an owner. |
 | D-49 | One synced conversation | All your devices show the same conversation, in sync. Ask on one, carry on from another. |
+| D-50 | No fixed job limit | No hard cap on jobs running at once. A limit exists only where a harness or a model declares one, or you set one. |
+| D-51 | Worktrees | Each coding job runs in its own worktree, removed once the job succeeds. |
 
 ## Still open
 
 Two topics were parked on purpose, and the rest are questions nobody has answered yet.
 
-- [ ] **Task tracker.** One proposal waits for a yes: limits on how many jobs run at once.
+- [ ] **Local model capacity.** How jobs are limited when a local model does the work, for example coding on a local LLM.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.

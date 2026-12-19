@@ -1,0 +1,55 @@
+# Design session handoff
+
+Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nova design. Nothing here needs the owner to restate context.
+
+## How to resume
+
+1. Attach the repo `jeremyspofford/nova` with push access and check out the `rebuild` branch.
+2. Read `CLAUDE.md`, then `docs/implementation-spec.md`, then `docs/design-overview.md`.
+3. Start on the first item under Next scopes, unless the owner names another.
+
+## Working agreement with the owner
+
+- Design happens in chat. Building happens in Claude Code on the owner's machine. This repo is the bridge.
+- One scope at a time. Stay on it until it is fleshed out and written into the docs, then move on.
+- Update the spec first, then the overview, then the README. Docs-only commits go straight to `rebuild`. Ask before pushing to `main`.
+- One question at a time, in plain words, with a concrete example and one recommended pick. No jargon.
+- Never ask the owner something that is already decided. Check the decision log first.
+- A yes only approves the question it answers. If it is unclear which question a yes belongs to, ask.
+- Think person first, not device first. All of a person's devices are one synced client (D-49).
+- Push back when the owner is wrong.
+- When the owner is on a voice call, do not ask design questions from the chat side as well. Write down what the call decides.
+- Anything the owner has not said yes to is marked Proposed.
+- A preference becomes a setting with a default (D-46), not a constant.
+- The hub's real address is configuration. Never write it in this repo.
+- No em dashes in docs or commit messages.
+
+## Where things stand
+
+| Scope | State |
+| --- | --- |
+| Foundations (M-00) | Design approved (D-23). Building it is Claude Code's job. |
+| Sign-in and devices | Closed. D-24 to D-35. One item parked: whether a hub can have a second owner (Q-13). |
+| Hub address | Closed. D-36 and D-37. |
+| Task tracker | Closed. D-38 to D-50. |
+| Coding harness | One rule so far: worktrees (D-51). |
+
+## Next scopes, suggested order
+
+1. Reminders and the scheduler (Q-06). Parked by the owner on 18 Dec, now next.
+2. The two audit blockers that are not yet in the spec. Routing has to resolve to a skill, not only a harness (audit B-1). A harness's own model spend has to be measurable (audit B-2). See `docs/audits/2026-12-18-spec-audit.md`. The owner has not said whether to adopt the audit's proposed questions.
+3. The remaining open questions in the spec, in the order of the milestones they block.
+
+## Waiting for the owner's yes
+
+- The order of milestones M-01 to M-11.
+- Defaults marked Proposed in the Settings section of the spec.
+- The live task view's layout and the OpenTelemetry event format (C-05).
+- What happens to the worktree of a failed or cancelled coding job (D-51).
+- The fallback address for a user with no domain (Hub address).
+
+## Not verified
+
+- Passkey sign-in inside the installed web app on the owner's iPhone. M-01 starts by testing it.
+- That the installed web app reaches the standby's address after a promote. M-09 tests it.
+- The outside claims in the 18 Dec audit and the version numbers in the M-00 design note.

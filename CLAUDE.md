@@ -7,6 +7,7 @@ Rules for any Claude session working in this repo.
 - `docs/implementation-spec.md` is the source of truth.
 - `docs/design-overview.md` is the short human version.
 - Keep both in sync when a decision changes. Update the spec first, then the overview, then the code.
+- `docs/design-session-handoff.md` says where the design stands and how a new design chat picks it up. Keep it current when a scope closes.
 
 ## Rules
 

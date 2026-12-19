@@ -107,9 +107,9 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - A finished result lands in the person's conversation, which every one of their devices shows at once (D-49). It does not belong to the device that asked.
 - Proposed default, as a setting: if the result has not been seen on any of the person's devices within a minute, the hub pushes a notification to their phone. Seeing it on one device marks it seen on all.
 - Proposed: a task started on a shared device reports back only on that device, because there is no person to notify.
-- Proposed, waiting for the owner's yes: limits on how many tasks run at once. Each harness states how many it can run together, for example three for coding and fifty for lights, and the hub has one overall cap. Tasks over a limit wait in the queue and show as waiting in the live task view.
+- The hub sets no fixed limit on how many tasks run at once (D-50). Work that runs on remote servers does not need one. A limit exists only where a harness or a model provider declares one, or where an owner sets one in Settings. Tasks over a declared limit wait in the queue and show as waiting in the live task view. Cloud cost is guarded by the spend caps (D-17), not by a limit on tasks.
+- Open: how tasks are limited when a local model does the work (Q-22).
 - Proposed interim: until push notifications exist (M-07), an unseen late result waits in the app and is shown the next time that person opens it.
-- Detail still open: see Q-05.
 
 ### C-06 Policy engine
 
@@ -446,7 +446,7 @@ Behaviour that is a matter of preference is a setting, not a constant in code (D
 | Retry waits | 5, 10, then 20 seconds | Hub-wide | D-41 |
 | Retry limit | Proposed: 3 retries | Hub-wide and per harness | D-41 |
 | Time limit for a task | Open | Hub-wide and per harness | HR-17 |
-| Tasks running at once | Open | Hub-wide cap, and per harness | Proposed under C-05 |
+| Limit on tasks running at once | None. A harness or a model provider may declare one, and an owner may set one | Hub-wide, and per harness | D-50 |
 | Fresh device unlock before risky actions | Proposed: off | Per person, and an owner can require it | D-27 |
 | Reply mode | Pass-through | Per harness | D-06 |
 | Daily spend caps | Open | Hub-wide and per harness, owner only | D-17 |
@@ -488,7 +488,7 @@ Done when: a message typed on the phone gets a streamed answer from the hub, a s
 
 Done when: “turn on the living room lights” works with zero language model calls.
 
-### M-03 Escalation and parallel tasks (blocked by Q-05, Q-08)
+### M-03 Escalation and parallel tasks (blocked by Q-08)
 
 - [ ] Confidence score and gap check; escalate or ask (HR-11)
 - [ ] C-04 planner
@@ -553,11 +553,12 @@ Done when: the primary is unplugged, an owner promotes the standby, and the phon
 ### M-10 Second harness and no-match path
 
 - [ ] Coding harness registered
+- [ ] Each coding job runs in its own git worktree, removed after the job completes successfully (D-51)
 - [ ] No-match path: say so, search a catalog, offer to build
 
 Done when: a request no harness handles gets an honest answer and an offer.
 
-### M-11 Local models and offline
+### M-11 Local models and offline (blocked by Q-22)
 
 - [ ] Ollama ModelProvider; hardware check and optional local fallback model
 - [ ] Clean failure messages when the cloud is unreachable; client offline queue
@@ -573,7 +574,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Forty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-49 from 19 Dec 2026.
+Fifty-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-51 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -626,16 +627,17 @@ Forty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-47 | Waiting on a failed job | A job may wait on another job. If the job it waits on fails, it is cancelled and the person is told why. |
 | D-48 | Who can cancel | A job can be cancelled by the person who started it or by an owner. |
 | D-49 | One synced conversation | All the devices paired to the hub under one user work as one. They show the same conversation, in sync, with no drift. Ask on one device and the thread is on the others. Results and questions land in that conversation, not on one device. |
+| D-50 | No fixed limit on jobs | The hub sets no hard limit on how many jobs run at once. A coding agent that runs on remote servers raises no resource concern. A limit exists only where a harness or a model provider declares one, or an owner sets one. |
+| D-51 | Coding jobs use worktrees | The coding harness runs each job in its own git worktree and removes the worktree after the job has completed successfully. The owner expects to use Claude Code as the coding agent. Proposed: the worktree of a failed or cancelled job is kept until someone has looked at it. |
 
 ## Open questions
 
-Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-16 by D-37. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 by D-38 to D-50 and Q-16 by D-37. Q-13 was mostly resolved by D-28 to D-34 and is narrowed to what is left. Q-14, Q-15 and Q-17 to Q-20 are IDs proposed in the 18 Dec audit and are not adopted. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | What is left of the task tracker after D-38 to D-49: limits on how many tasks run at once. A proposal under C-05 waits for the owner's yes. Defaults that are still Proposed or Open are listed under Settings. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
@@ -645,3 +647,4 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | Q-12 | Which of the owner’s devices act as worker spokes, and what jobs they take. | Later work |
 | Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
 | Q-21 | Whether a ModelProvider can use the owner's paid subscription sign-in instead of an API key, as an option per provider. The owner wants both to be possible. Each provider's own terms decide whether it is allowed, and they must be checked before anything is built. | Later work |
+| Q-22 | How jobs are limited when a local model does the work, for example coding on a local LLM where one GPU serves one job at a time. Proposed: the local model provider declares how many jobs it can serve at once and the hub queues the rest. | M-11 |
