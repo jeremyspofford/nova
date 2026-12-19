@@ -115,6 +115,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 
 - Job: check every task against the sender’s role and the skill’s risk level before dispatch. Route over-level requests to an owner for approval. Require confirmation for destructive actions and setup changes, unless auto-run is on for that person (HR-12, D-54). Enforce harness permissions (HR-13).
 - Done when: a guest device can run an act-level lights skill and is blocked from a setup change; a blocked request produces an approval prompt on the owner’s device.
+- A request that did not come from the person, such as one a harness makes after reading an email, is flagged and needs the person's yes, even with auto-run on (D-58).
 
 ### C-07 Memory
 
@@ -292,7 +293,7 @@ Nova is multi-user from the first build (D-14). Memory, routines, approvals and 
 - A request above the sender’s level creates an approval request on an owner’s personal device. It does not silently fail.
 - change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12). The one way around that yes is auto-run (D-54).
 - Auto-run is a setting that lets change-setup and destructive tasks run with no yes (D-54). It is off by default. Only an owner can turn it on, and only for themselves. It never applies on a shared device. Proposed, not yet agreed: it can be limited to chosen harnesses, and every task it lets through is marked in the audit log as run without a yes.
-- Proposed, raised by the owner on 19 Dec 2026 and not yet agreed: only a message from a signed-in person can start or approve an action. Text that a harness reads or returns, such as an email or a web page, is data and never an instruction. A yes, and auto-run, cover only what the person asked for. A request a harness makes through the hub on its own (HR-06) is never treated as the person's, so it never counts as a yes and never gets auto-run. A harness gets only the access the task's risk level needs, for example a read-only token for a read task (C-12). Limit: the hub cannot see inside a harness, so this contains the damage from a poisoned input and does not detect one.
+- Only a message that comes in through a device a person is signed in on counts as a command (D-58). Text that a harness reads or returns, such as an email or a web page, is content and never a command. A yes, and auto-run, cover only what the person asked for themselves. When a harness wants to do something the person never asked for, that request did not come from the person: the hub flags it and it needs the person's yes, even with auto-run on. Proposed, not yet agreed: a harness gets only the access the task's risk level needs, for example a read-only token for a read task (C-12), and this rule is also listed as a hard rule. Limit: the hub cannot see inside a harness. It can flag what a harness asks the hub for, and it can narrow what the harness is able to reach. It cannot detect a harness that misuses access it already holds for the task.
 - Asking for a fresh device unlock, such as Face ID, on top of that yes is an optional setting, not a requirement (D-27). Proposed: off by default, and an owner can turn it on for every user.
 - A personal device is signed in as one user. Every message from it is that user, typed or spoken (D-24). Sign-in and enrolment are described below.
 - A device counts as shared when it is always on and anyone nearby can use it, whoever owns it. A shared device, such as a wall dashboard, a home speaker system or a voice satellite, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. It holds the guest role, because whoever speaks to a shared device is an unknown user (D-33). Its exact allowed list is part of Q-04.
@@ -525,7 +526,7 @@ Done when: “good night” runs its routine, and “turn them off” resolves c
 ### M-05 Policy (blocked by Q-04, Q-13)
 
 - [ ] Roles, risk levels on skills, C-06 checks
-- [ ] Approval requests to an owner device; confirmations for setup changes and destructive actions; the auto-run setting (D-54)
+- [ ] Approval requests to an owner device; confirmations for setup changes and destructive actions; the auto-run setting (D-54); flagging requests that did not come from the person (D-58)
 - [ ] Shared devices acting as the general household user at guest level (D-26, D-33)
 - [ ] C-14 audit log
 
@@ -586,7 +587,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Fifty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-57 from 19 Dec 2026.
+Fifty-eight decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-58 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -647,6 +648,7 @@ Fifty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-55 | Quiet hours are each person's setting | Each person can set their quiet hours, turn quiet hours off, and turn them off for specific things. Follows D-46. Part of the answer to Q-06. Still Proposed: quiet hours are off until someone sets them, which things push through by default, and that a specific thing means a kind of notice or a single schedule. |
 | D-56 | Scheduling from a shared device | A shared device can schedule anything it is already allowed to do right now, and nothing it is not. It can turn lights on now, so it can schedule lights. It cannot delete things or change setup now, so it cannot schedule those. Owners can see every scheduled job in the app and cancel it. The owner's reason: blocking schedules from a shared device takes away what a smart home should be able to do. This replaces the proposal that a shared device could not schedule jobs. Part of the answer to Q-06. |
 | D-57 | Who a household reminder reaches | A reminder made on a shared device is a household reminder. Who it reaches is a setting with three choices: the shared devices only, the shared devices plus chosen people, or the shared devices plus every owner and member. The default is the shared devices plus every owner and member. Proposed, not yet agreed: an owner changes the setting, and the person asking can name who a reminder is for. Part of the answer to Q-06. |
+| D-58 | Only the person gives commands | Only a message that comes in through a device a person is signed in on counts as a command. Text inside an email or anything else a harness reads is content, never a command. Auto-run covers only what the person asked for themselves. If a harness reads something and then wants to do a thing the person never asked for, that did not come from the person: it is flagged and needs the person's yes, even with auto-run on. The owner raised this as a guardrail against instructions hidden in content. Proposed, not yet agreed: listing it as a hard rule, and giving a harness only the access the task's risk level needs. Limit: the hub cannot see inside a harness. |
 
 ## Open questions
 

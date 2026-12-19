@@ -111,6 +111,7 @@ Policy connects the two. A guest can flip lights and nothing else. A request abo
 - **Shared devices are a general household user.** A wall dashboard, the home speakers or a voice satellite are not signed in as anyone. Whoever speaks to one is an unknown user with guest access. They can do everyday shared things: add to the grocery list, turn on lights, add to a shared calendar. Sensitive actions need a personal device, or approval on one.
 - **No voice matching.** A voice can be recorded or cloned, so Nova never uses it to decide who you are.
 - **Risky actions ask first.** A setup change or anything destructive shows what it will do and waits for your yes. An extra Face ID check on top of that is an optional setting. So is auto-run, which an owner can turn on for themselves so their risky actions run straight away. It never applies on a shared device.
+- **Only you give commands.** Nova acts on what comes in through a device you are signed in on. Text inside an email or a web page is just content. If a harness reads something and then wants to do a thing you never asked for, Nova flags it and asks you first, even with auto-run on. Nova cannot see inside a harness, so this limits the damage from a poisoned email. It does not detect one.
 - **Memory is private per person**, with one shared space for the household or company.
 - **Offices get an audit log:** who asked, what ran, who approved.
 
@@ -236,6 +237,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-55 | Quiet hours | You set your own quiet hours, turn them off, or turn them off for specific things. |
 | D-56 | Scheduling from a shared device | A shared device can schedule anything it is already allowed to do right now. Owners can see and cancel every scheduled job. |
 | D-57 | Household reminders | A reminder made on a shared device is for the household. A setting picks who it reaches. By default that is the shared devices plus every owner and member. |
+| D-58 | Only you give commands | Only a message from a device you are signed in on is a command. Anything a harness wants to do that you never asked for is flagged and needs your yes, even with auto-run on. |
 
 ## Still open
 
