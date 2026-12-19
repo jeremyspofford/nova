@@ -66,7 +66,7 @@ The owner picked B (D-63). The check-in is the bounded version of D: it looks an
 
 ## Choices that need your approval
 
-Twenty-seven choices. Five are asked one at a time in chat (see Questions for the owner). The rest follow from decisions already made and go to the owner as a set.
+Thirty-two choices. Six questions are asked one at a time in chat (see Questions for the owner). The rest follow from decisions already made and go to the owner as a set.
 
 ### Rules in general
 
@@ -105,11 +105,11 @@ Twenty-seven choices. Five are asked one at a time in chat (see Questions for th
 | # | Choice | Proposal | Why |
 | --- | --- | --- | --- |
 | 18 | The watch list | Each person keeps a short list in plain words: "tell me if anything from the school needs a reply". When an item is added, it is turned once into the look-ups it needs | The look-ups are read-level skills on harnesses, so no model is needed to fetch. |
-| 19 | The beat | On each beat the hub runs the look-ups. Only if something changed since the last beat does it call a model, which decides one thing: does this need the person now. If not, Nova stays silent | HR-10. Silence is the default. Most beats cost nothing. |
+| 19 | The beat | **Decided (D-64):** on each beat the hub runs the look-ups, and a model is called only if something changed since the last beat. **Still Proposed:** what does the judging, see choices 28 to 32. If nothing needs the person, Nova stays silent | HR-10. Silence is the default. Most beats cost nothing. |
 | 20 | What a check-in may do | Look and tell. An action the person wrote into the item runs, for example "if the garage is open after 10 PM, close it". An action Nova thinks of is offered as a question and needs a yes, even with auto-run on | D-58. |
-| 21 | How often | Every 30 minutes, and not during quiet hours. A setting per person | A starting point to adjust after use. |
-| 22 | Cost | Check-ins use the cheapest model that does the job, set in config (C-11), and have their own small daily cap inside the hub's cap (D-17). At the cap they pause and the person is told | It is the one feature that spends money with nobody asking. |
-| 23 | Off until used | No watch items, no check-ins | Nothing runs or costs until a person adds an item. |
+| 21 | How often | **Decided (D-64):** every 30 minutes, and not during quiet hours. A setting per person | A starting point to adjust after use. |
+| 22 | Cost | **Decided (D-64):** check-ins have their own small daily cap inside the hub's cap (D-17). At the cap they pause and the person is told. Which model does the judging is choices 28 to 32 | It is the one feature that spends money with nobody asking. |
+| 23 | Off until used | **Decided (D-64):** no watch items, no check-ins | Nothing runs or costs until a person adds an item. |
 | 24 | No model, no check-in | With no internet and no local model, a beat is skipped and not made up later | Same as other model work. |
 | 25 | How it tells you | As a For-your-information notice, unless the item says it is urgent. Quiet hours and the kinds of notice apply | D-55, D-59, D-62. |
 | 26 | Privacy | A watch list is private to its person, and its look-ups run with that person's role | Same as reminders and memory. |
@@ -120,15 +120,28 @@ Twenty-seven choices. Five are asked one at a time in chat (see Questions for th
 | --- | --- | --- | --- |
 | 27 | Rules about a person | "Tell me when Sam gets home" is allowed for owners and members. The person being watched can always see every rule that watches them | Useful in a home. No hidden tracking. |
 
+### Who judges a check-in
+
+The owner's aim, stated on 19 Dec 2026: use a decision model such as Jev for this if possible, or else find another way that keeps cost low and stays consistent, reliable and fast.
+
+| # | Choice | Proposal | Why |
+| --- | --- | --- | --- |
+| 28 | A ladder, cheapest first | Step 1: nothing changed, so nothing runs. Step 2: the watch item is a plain condition, such as "the garage is open after 10 PM", so the hub compares and no model runs. Step 3: a decision model answers one yes or no question, "does this need the person now". Step 4: only when the decision model is not confident does a language model get asked | The same shape as the router (HR-10). A plain condition gives the same answer every time, which is the most consistent and the cheapest. |
+| 29 | Plain conditions | When an item is added, one model call turns it into a condition the hub can check by itself, wherever the item allows it. Nova says the condition back | Worked out once, like a scheduled job (D-62). |
+| 30 | Which decision model first | Hosted Jev first. A local model in the same style is added with the local models milestone (M-11), behind the same interface | Jev is what the owner asked for, costs very little, and matches starting on cloud models (D-09). The trade: it needs the internet, and what is being judged leaves the home. |
+| 31 | A provider interface for decisions | A new interface next to ModelProvider: ask a typed question (pick one, a score, or yes or no) and get back a probability for each option and a confidence value. Each job names its provider in config (C-11), so a check-in, and later the router, can each use a different one | Swappable, like every other back end (D-09). |
+| 32 | When it is not sure | A setting for how confident the decision model must be before its answer is used. Below that, the question goes up to a language model. The value is tuned the same way as the router's cutoff (Q-08) | A decision model can be wrong. HR-11 says never guess on a close call. |
+
 ## Questions for the owner
 
 Asked in chat, one at a time, in this order. Each answer becomes a decision in the spec.
 
-1. Check-ins that cost money with nobody asking (choices 21 to 23).
-2. Rules about a person (choice 27).
-3. Late events (choice 16).
-4. Risky actions in an event rule (choice 5).
-5. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
+1. Check-ins that cost money with nobody asking (choices 21 to 23). Answered on 19 Dec 2026: D-64.
+2. Which decision model judges a check-in first (choice 30).
+3. Rules about a person (choice 27).
+4. Late events (choice 16).
+5. Risky actions in an event rule (choice 5).
+6. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
 
 Then the remaining choices as a set.
 
@@ -138,6 +151,7 @@ Then the remaining choices as a set.
 - **A harness that cannot report events can only be asked.** The fallback is a check-in or a scheduled look-up, which notices later than an event would.
 - **A check-in is not instant.** At 30 minutes it can be up to 30 minutes behind. Anything that must be instant should be an event rule.
 - **A check-in is a judgement by a model.** It can miss something or ping for nothing. The item text is how the person tunes it.
+- **A decision model is fast and cheap, and it is not always right.** Published tests of Jev and models like it report that an answer can follow an option's name more than its definition, and they question how far the confidence value can be trusted. That is why the ladder keeps a language model above it, and why the wording of each yes or no question matters.
 - **The hub cannot see inside a harness** (D-58). A rule limits what a poisoned email can set off. It does not detect one.
 
 ## Data model changes
@@ -163,6 +177,7 @@ All Proposed. They join the Settings table in the spec (D-46).
 | Most firings of a rule in a day | 100 | Hub-wide, and per rule |
 | How often check-ins run | Every 30 minutes, not in quiet hours | Per person |
 | Daily spend cap for check-ins | Open, with D-17 | Hub-wide and per person, owner only |
+| How confident a decision model must be before its answer is used | Open, tuned with Q-08 | Hub-wide, and per job |
 
 ## Later, not in this design
 
@@ -180,6 +195,8 @@ All Proposed. They join the Settings table in the spec (D-46).
 - With nothing changed since the last beat, a check-in makes no model call.
 - A check-in that finds the garage open at 10:30 PM sends "The garage is still open. Close it?" and closes it only after a yes.
 - A check-in that reaches its daily cap pauses, and the person is told.
+- A watch item that is a plain condition is checked with no model call, and gives the same answer every time.
+- A judgement below the confidence setting goes up to a language model.
 - A member can see every rule that watches them.
 
 ## Not verified
@@ -188,11 +205,17 @@ All Proposed. They join the Settings table in the spec (D-46).
 - How the events a harness can report are carried on its card. Part of Q-10.
 - That Home Assistant, as the first harness, can report the events people expect. Part of Q-09.
 - The cost of a check-in in practice. It depends on the model and on how often things change.
+- What Jev returns and what it costs. Taken from research papers and guides, not from the vendor's own API reference, which was not read.
+- That a local model in the Jev style runs fast enough, and judges well enough, on the hub machine.
 
 ## Sources
 
 - [A2A specification, 1.0](https://a2a-protocol.org/latest/specification/). Streaming and Subscribe to Task, push notifications that belong to a task, and the design goal of long-running tasks. Only the first third of the page was read on this date.
 - [OpenClaw: automations](https://docs.openclaw.ai/automation/cron-jobs.md). Scheduled jobs, webhooks and Gmail triggers.
+- [Type-Safe Is Not Error-Free, arXiv 2609.26758](https://arxiv.org/pdf/2609.26758). Jev answers with a probability for each option, has three question types, and is closed and reached through an API. Also the finding about option names.
+- [Can the Confidence and Decisions of System 1 Models Be Trusted, arXiv 2611.12521](https://arxiv.org/pdf/2611.12521). Open models in the same style, runnable locally through Ollama.
+- [The Hitchhiker's Guide to System 1 Models, arXiv 2610.33775](https://arxiv.org/pdf/2610.33775). Release in September 2026 and the price per million input tokens.
+- [Vercel: classify, route and score with Jev](https://vercel.com/kb/guide/typesafe-jev-and-ai-sdk). Typed choices, scores and probabilities, with a confidence value.
 - [ColdIQ: the OpenClaw heartbeat](https://coldiq.com/university/openclaw/openclaw-heartbeat). A third-party guide describing the regular check that reads a checklist and messages only when something needs attention.
 
 ## Approval record
@@ -200,3 +223,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | Date | Question | Answer | Decision |
 | --- | --- | --- | --- |
 | 19 Dec 2026 | The direction: one kind of rule with four kinds of when, all under D-58 | "I think so", typed. Recorded as the direction to design in | D-63 |
+| 19 Dec 2026 | 1. Check-ins that cost money with nobody asking (choices 19, 21 to 23), by voice | "Yeah, I think so." Recorded as the starting default. The owner then asked for a decision model such as Jev to do the judging if possible, which became choices 28 to 32 | D-64 |

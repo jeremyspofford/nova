@@ -36,7 +36,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
 | Reminders and the scheduler | Closed. D-52 to D-62, with the detail in `docs/design/scheduler-and-notifications.md`. One part is open: what can trigger a schedule besides a clock time (Q-23). |
-| Triggers and proactive behaviour | In progress. The direction is agreed (D-63). A full proposal is in `docs/design/triggers-and-check-ins.md`, all Proposed. Its five questions are asked one at a time, in the order listed there. Question 1 is with the owner. Record each answer in the spec as a decision and in the note's approval record. |
+| Triggers and proactive behaviour | In progress. The direction is agreed (D-63). A full proposal is in `docs/design/triggers-and-check-ins.md`, all Proposed. Its six questions are asked one at a time, in the order listed there. Question 1 is answered (D-64). Question 2, which decision model judges a check-in first, is with the owner. Record each answer in the spec as a decision and in the note's approval record. |
 | Policy | Not opened as a scope. Two decisions landed early. The auto-run setting, which changes HR-12 (D-54): off by default, owner only and for themselves, never on a shared device. And the rule that only a signed-in person's own message is a command (D-58). |
 
 ## Next scopes, suggested order
@@ -63,3 +63,4 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - That the installed web app reaches the standby's address after a promote. M-09 tests it.
 - The outside claims in the 18 Dec audit and the version numbers in the M-00 design note.
 - Push to the installed web app on the owner's iPhone, and the other items under Not verified in the scheduler and notifications design note.
+- What Jev returns and costs (Q-03). Taken from research papers and guides on 19 Dec 2026, not from the vendor's own API reference. The owner had said he did not know what Jev returns.
