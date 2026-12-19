@@ -130,6 +130,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 
 - Job: let the hub start a conversation: reminders, scheduled routines, approval prompts, spend alerts. Deliver by push to the client.
 - Detail still open: see Q-06.
+- Proposed design: [Scheduler and notifications design note](design/scheduler-and-notifications.md). Nothing in it is decided until it enters the decision log.
 
 ### C-10 Voice layer
 
@@ -638,7 +639,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
+| Q-06 | Scheduler and reminder design, including push delivery and quiet hours. In progress since 19 Dec 2026. A proposed answer is in the [design note](design/scheduler-and-notifications.md) and is being settled with the owner one question at a time. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |
 | Q-09 | Home Assistant harness: build one or adopt an existing A2A agent, and which model it uses for long jobs such as a dashboard redesign. | M-02 |

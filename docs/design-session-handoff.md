@@ -33,10 +33,11 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Hub address | Closed. D-36 and D-37. |
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
+| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Record each answer in the spec as a decision and in the note's approval record. |
 
 ## Next scopes, suggested order
 
-1. Reminders and the scheduler (Q-06). Parked by the owner on 18 Dec, now next.
+1. Reminders and the scheduler (Q-06). In progress, see Where things stand.
 2. The two audit blockers that are not yet in the spec. Routing has to resolve to a skill, not only a harness (audit B-1). A harness's own model spend has to be measurable (audit B-2). See `docs/audits/2026-12-18-spec-audit.md`. The owner has not said whether to adopt the audit's proposed questions.
 3. The remaining open questions in the spec, in the order of the milestones they block.
 
@@ -47,9 +48,11 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - The live task view's layout and the OpenTelemetry event format (C-05).
 - What happens to the worktree of a failed or cancelled coding job (D-51).
 - The fallback address for a user with no domain (Hub address).
+- The thirty-four choices in the scheduler and notifications design note.
 
 ## Not verified
 
 - Passkey sign-in inside the installed web app on the owner's iPhone. M-01 starts by testing it.
 - That the installed web app reaches the standby's address after a promote. M-09 tests it.
 - The outside claims in the 18 Dec audit and the version numbers in the M-00 design note.
+- Push to the installed web app on the owner's iPhone, and the other items under Not verified in the scheduler and notifications design note.
