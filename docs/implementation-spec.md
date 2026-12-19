@@ -497,7 +497,7 @@ New numbers that appear in later design work join this table instead of being fi
 
 ## Build order
 
-Thirteen milestones, each ending in something the owner can try. They are listed in build order. A milestone's number is its name, not its position: M-12 was added on 19 Dec 2026 and is built third. M-00 is approved and is built first (D-23). Two positions are decided (D-61): M-12 comes straight after M-01, and M-07 comes after M-04. The rest of the order is Proposed. Confirm it with the owner before creating tasks for those milestones.
+Fourteen milestones, each ending in something the owner can try. They are listed in build order. A milestone's number is its name, not its position: M-12 and M-13 were added on 19 Dec 2026. M-00 is approved and is built first (D-23). Three positions are decided: M-12 comes straight after M-01 and M-07 comes after M-04 (D-61), and M-13 comes straight after M-06 (D-72). The rest of the order is Proposed. Confirm it with the owner before creating tasks for those milestones.
 
 ### M-00 Foundations
 
@@ -564,9 +564,10 @@ Done when: “good night” runs its routine, and “turn them off” resolves c
 
 ### M-07 Scheduler
 
-Built after M-04, because a scheduled job reuses the routine task list (D-61). Delivery comes from M-12. Clock-time schedules only until Q-23 is answered, and the build must leave room for other kinds of trigger.
+Built after M-04, because a scheduled job reuses the routine task list (D-61). Delivery comes from M-12. It covers clock times and sun times (D-72). Events and check-ins arrive in M-13, and the build must leave room for them.
 
 - [ ] C-09 scheduler: reminders and scheduled jobs
+- [ ] Sun times: sunrise and sunset worked out on the hub from the home's location (D-63, D-72). The detail waits on Q-23
 - [ ] Late schedules, the yes for risky jobs, schedules from a shared device, household reminders and reminders for someone else (D-52, D-53, D-56, D-57, D-60)
 
 Done when: “remind me at 3” produces a push notification at 3.
@@ -588,6 +589,17 @@ Done when: a shared device can flip a light and cannot create a group.
 - [ ] Registration replay that reports routing conflicts
 
 Done when: a looping harness is paused at its cap, and no secret appears in any log.
+
+### M-13 Events, check-ins and ask-once (blocked by Q-23)
+
+Built straight after M-06. This part acts on its own and spends money, so the approval rules (M-05) and the spend caps (M-06) come first (D-72). Design: [Triggers and check-ins design note](design/triggers-and-check-ins.md).
+
+- [ ] Event rules: a harness reports an event and a rule runs its task list (D-63, D-68, D-69)
+- [ ] Check-ins over a person's watch list, judged by a decision model, hosted Jev first (D-64, D-65)
+- [ ] Ask once, then remember (D-71)
+- [ ] A person can see every rule that watches them (D-66)
+
+Done when: with no rule set up, a stand-in harness reports something that needs attention, Nova asks once, and "always" makes it a standing rule that runs the next time without asking.
 
 ### M-08 Voice
 
@@ -628,7 +640,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Seventy-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-71 from 19 Dec 2026.
+Seventy-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-72 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -703,6 +715,7 @@ Seventy-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-69 | Risky actions in a rule made up front | When a person makes a rule whose action changes setup or is destructive, the yes is given once, when the rule is made. After that it runs each time its event happens without asking, and Nova tells the person each time it ran. Same as scheduled jobs (D-53, D-62). Part of the answer to Q-23. |
 | D-70 | Fluid, not a feature list | Nova has no built-in feature for any particular job, such as backups. The owner's words: he does not want to manage every little feature and behaviour that people might use, Nova should do that dynamically and figure it out on its own, and it should be fluid like OpenClaw. A person says what they want in plain words, and Nova and its harnesses work out how. A person must not have to define a behaviour in advance for Nova to help with it. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). D-58 still holds: something Nova thinks of on its own needs one yes before the first time. |
 | D-71 | Ask once, then remember | A person does not have to set anything up. When a harness notices something that needs attention, such as a nearly full disk, Nova asks the person once whether to act, with three answers: yes, yes and always do this, or no. "Always" becomes a standing rule that Nova wrote for the person, and from then on Nova handles it and says what it did. The first time Nova has its own idea, it asks (D-58). The owner agreed to this as the behaviour he wants. Part of the answer to Q-23. Proposed, not yet agreed: remembering "no, and stop asking", and using the judging ladder to decide whether something is worth asking about at all. |
+| D-72 | Where triggers are built | Sun times are built with the scheduler in M-07. Events, check-ins and ask-once become a new milestone, M-13, built straight after M-06. That part acts on its own and spends money, so the approval rules (M-05) and the spend caps (M-06) come first. The owner answered "Sure" after asking what sunset meant, which is read as a yes to this order. The last of the questions under Q-23. |
 
 ## Open questions
 
@@ -721,4 +734,4 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 | Q-13 | What is left of sign-in after D-28 to D-34: whether a hub can have more than one owner. | M-05 |
 | Q-21 | Whether a ModelProvider can use the owner's paid subscription sign-in instead of an API key, as an option per provider. The owner wants both to be possible. Each provider's own terms decide whether it is allowed, and they must be checked before anything is built. | Later work |
 | Q-22 | How jobs are limited when a local model does the work, for example coding on a local LLM where one GPU serves one job at a time. Proposed: the local model provider declares how many jobs it can serve at once and the hub queues the rest. | M-11 |
-| Q-23 | Triggers beyond clock times, and proactive behaviour. The owner wants things to happen at sunset or when a door opens without depending on Home Assistant, and wants Nova to behave reactively and proactively, similar to OpenClaw. The direction is agreed (D-63): one kind of rule with four kinds of when. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md) and is being settled with the owner one question at a time. | The sun-time part of M-07, and a new milestone that is not yet placed |
+| Q-23 | Triggers beyond clock times, and proactive behaviour. The owner wants things to happen at sunset or when a door opens without depending on Home Assistant, and wants Nova to behave reactively and proactively, similar to OpenClaw. The direction is agreed (D-63): one kind of rule with four kinds of when. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md) and is being settled with the owner one question at a time. | The sun-time part of M-07, and M-13 |

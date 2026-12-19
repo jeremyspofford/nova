@@ -277,6 +277,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-69 | Risky rules | A rule with a risky action gets your yes once, when you make it. Then it runs each time and tells you. |
 | D-70 | Fluid, not a feature list | Nova has no feature per job. You say what you want in plain words, and Nova and its harnesses work out how. |
 | D-71 | Ask once, then remember | You set nothing up. When something comes up, Nova asks once. Say "always" and it becomes a standing rule Nova wrote for you. |
+| D-72 | Build order | Sunset is built with reminders. The part where Nova acts on its own is built right after the spending limits and approval rules. |
 
 ## Still open
 

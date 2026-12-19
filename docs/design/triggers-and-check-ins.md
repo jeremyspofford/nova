@@ -94,7 +94,7 @@ Thirty-seven choices. Seven questions are asked one at a time in chat (see Quest
 
 | # | Choice | Proposal | Why |
 | --- | --- | --- | --- |
-| 7 | Who works it out | The hub, from the date and the home's location. "At sunset" and "30 minutes before sunrise" are kinds of time in the scheduler, built in M-07 | It is arithmetic, needs no hardware and works offline (HR-15). |
+| 7 | Who works it out | The hub, from the date and the home's location. "At sunset" and "30 minutes before sunrise" are kinds of time in the scheduler. **Decided (D-72):** built in M-07 | It is arithmetic, needs no hardware and works offline (HR-15). |
 | 8 | Home location | One hub-wide setting, set by an owner as a town or a point on a map. Nova asks for it the first time someone uses a sun time. It stays on the hub | Without it there is no sunset. It is a deployment fact, like the time zone. |
 | 9 | A day with no sunset | Far north or south, some days have none. That day's firing is skipped and the person is told once | Rare, but it must not fail silently. |
 
@@ -105,7 +105,7 @@ Thirty-seven choices. Seven questions are asked one at a time in chat (see Quest
 | 10 | Who reports | A harness. Its card lists the events it can report, each with a name and a plain description. This joins the Nova metadata on a harness, and its carrier is Q-10 | HR-02: the hub learns what exists by registration. |
 | 11 | How an event travels | For each event that some rule uses, the hub opens one standing watch task with the harness. The harness reports each occurrence as an update on that task. If a watch drops, the hub reopens it, and tells an owner if it cannot. A harness can also raise something on its own with no rule behind it, see choice 36 | A2A delivers updates only on a task, by stream or by push to the caller. A standing task fits that with no new protocol. |
 | 12 | Making an event rule | The person says it in plain words. One model call, when the rule is made, splits it into the when and the what. The harness that owns the event confirms what it will watch, or asks which one. Nova says the whole rule back before it goes live | HR-07, HR-11. A wrong sensor is caught at once. Example: "When the Front Door sensor opens, between 10 PM and 6 AM: turn on the hall light and tell you." |
-| 13 | Conditions | In the first build, only time of day and day of the week. "Only if nobody is home" waits for a later build | The smallest thing that works. |
+| 13 | Conditions | Revised on 19 Dec 2026 for D-70. A condition is said in plain words. The hub checks a simple one by itself, such as a time of day or a day of the week. Anything else, such as "only if nobody is home", becomes a look-up plus the judging ladder (choice 28), the same as a check-in | The first proposal allowed only time conditions in the first build. That was the kind of limit the owner asked to avoid. |
 | 14 | Flood guard | A rule fires at most once a minute by default, a setting per rule. A rule that fires more than 100 times in a day is paused and its owner told | A flapping sensor must not run a job a thousand times. |
 | 15 | Loop guard | Work started by a rule carries the rule's ID. An event caused by a rule's own action does not fire that rule again, and a chain of rules stops three deep | Two rules must not set each other off forever. |
 | 16 | Late events | **Decided (D-68):** when an event reaches the hub more than 15 minutes after it happened, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told they were skipped. Same setting as late scheduled jobs | Matches D-52. A late message is still useful. A late action can be wrong. The first proposal dropped the whole event, which would have lost a "tell me" rule for an email that arrived while the hub was down. |
@@ -165,7 +165,7 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 4. Late events (choice 16). Answered on 19 Dec 2026: D-68.
 5. Risky actions in an event rule (choice 5). Answered on 19 Dec 2026: D-69.
 6. Ask once, then remember (choice 35). Answered on 19 Dec 2026: D-71.
-7. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
+7. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps. Answered on 19 Dec 2026: D-72.
 
 Then the remaining choices as a set.
 
@@ -259,3 +259,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | 4. Late events (choice 16), by voice | Yes: tell late, marked late, and do not act late | D-68 |
 | 19 Dec 2026 | 5. Risky actions in an event rule (choice 5), by voice | Yes. The owner then said the design sounded rigid, that he does not want to manage every feature and behaviour, and that Nova should work things out on its own. That became D-70 and choices 33 to 37 | D-69, D-70 |
 | 19 Dec 2026 | 6. Ask once, then remember (choices 35 and 36), by voice | "I think so." Recorded as the behaviour the owner wants. Remembering a no, and the judging ladder for what is worth asking, were not asked and stay Proposed | D-71 |
+| 19 Dec 2026 | 7. Where this is built, by voice | "Sure", after the owner asked what sunset meant and had it explained. Read as a yes to the order: sun times in M-07, the rest as M-13 straight after M-06 | D-72 |
