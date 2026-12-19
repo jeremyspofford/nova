@@ -210,7 +210,7 @@ No match at step 5 or 6 takes the no-match path: say so plainly, look for a publ
 
 ## Data model
 
-One database holds all hub state (HR-03). These are the logical tables. Names and columns are a starting point, and the engine is open (Q-01).
+One database holds all hub state (HR-03). These are the logical tables. Names and columns are a starting point. The engine is PostgreSQL with the pgvector extension (D-21).
 
 | Table | Holds | Key fields |
 | --- | --- | --- |
@@ -231,7 +231,7 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | audit\_log | Append-only record | user, device, action, harness, approver, timestamp |
 | hub\_nodes | Hub instances | address, role (primary or standby), last seen |
 
-Proposed, not decided: PostgreSQL with the pgvector extension, because one engine then covers relational data, vector search for routing examples, and streaming replication to the standby.
+PostgreSQL with pgvector was chosen because one engine then covers relational data, vector search for routing examples, and streaming replication to the standby (D-21).
 
 ## Identity, roles and approvals
 
@@ -329,7 +329,7 @@ Both are enforced in the hub, never left to a harness.
 
 Twelve milestones, each ending in something the owner can try. The order is Proposed. Confirm it with the owner before creating tasks.
 
-### M-00 Foundations (blocked by Q-01, Q-02)
+### M-00 Foundations (blocked by Q-02)
 
 - [ ] Repo layout, config system, database with migrations
 - [ ] Provider interfaces from Contracts, with one ModelProvider implemented
@@ -432,7 +432,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Twenty decisions, all agreed with the owner on 18 Dec 2026.
+Twenty-one decisions, all agreed with the owner on 18 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -456,14 +456,14 @@ Twenty decisions, all agreed with the owner on 18 Dec 2026.
 | D-18 | Vault | Secrets vault is an interface. Built-in vault is the default; external managers such as 1Password are back ends. |
 | D-19 | Offline | Local fast path. Hub local fallback model when the machine is capable. Optional on-device model in the client when the device is capable and the user wants it. |
 | D-20 | Quality bar | Resilient, fault tolerant, performant; designed against the AWS Well-Architected pillars. |
+| D-21 | Tech stack | The hub is written in Python with the FastAPI framework. The database is PostgreSQL with the pgvector extension. Resolves Q-01. |
 
 ## Open questions
 
-Twelve questions are unanswered. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Eleven questions are unanswered. Q-01 was resolved by D-21. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
-| Q-01 | Language, framework and database for the hub. Proposed database: PostgreSQL with pgvector. | M-00 |
 | Q-02 | Which cloud provider first: Claude, Gemini, OpenAI or OpenRouter. | M-00 |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. | M-05 |

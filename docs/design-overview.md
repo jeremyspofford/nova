@@ -15,65 +15,13 @@ Four goals shape every choice:
 
 ## The big picture
 
-```mermaid
-flowchart TB
-    subgraph Clients["Clients: send messages, show replies"]
-        Phone["Phone (web app)"]
-        Shared["Shared tablet or speaker"]
-        Native["Native apps (later)"]
-    end
-
-    subgraph Hub["Hub core: decides, remembers, enforces"]
-        Router["Router"]
-        Registry["Capability registry"]
-        Planner["Planner"]
-        Tracker["Task tracker"]
-        Policy["Policy"]
-        Memory["Memory"]
-        Routines["Routines"]
-        Scheduler["Scheduler"]
-        Voice["Voice"]
-        Vault["Vault"]
-        Spend["Spend caps"]
-        Audit["Audit log"]
-    end
-
-    subgraph Harnesses["Harnesses: separate services that do the work"]
-        HA["Home Assistant harness"]
-        Code["Coding harness"]
-        More["Any other harness"]
-    end
-
-    Phone --> Hub
-    Shared --> Hub
-    Native --> Hub
-    Hub -->|A2A task| HA
-    Hub -->|A2A task| Code
-    Hub -->|A2A task| More
-```
-
-*Every message goes through the hub; harnesses do the work.*
+![Nova architecture: clients, hub core, harnesses](diagrams/architecture.png)
 
 Devices at the top only send messages and show replies. The hub in the middle decides, remembers and enforces. Harnesses at the bottom are separate services that do the actual work, and the hub talks to all of them the same way.
 
 ## How a message flows
 
-```mermaid
-flowchart TD
-    A["1. Message arrives at the hub"] --> B{"2. Matches a routine?"}
-    B -->|Yes| C["3. Load the routine's task list"]
-    B -->|No| D{"4. Clear similarity match?"}
-    D -->|Yes| E["5. One task for the matched harness"]
-    D -->|"No: unclear or several jobs"| F["6. Planner model splits it into tasks"]
-    C --> G["7. Policy check on every task"]
-    E --> G
-    F --> G
-    G -->|"Above the sender's role"| H["Owner approves on their phone"]
-    H --> I["8. Harnesses run the tasks in parallel and reply"]
-    G -->|Allowed| I
-```
-
-*Only unclear messages reach a language model. Steps 2 to 5 run on the hub with no language model.*
+![Message routing: 8 steps, 2 decisions](diagrams/message-routing.png)
 
 Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval.
 
@@ -163,16 +111,7 @@ Policy connects the two. A guest can flip lights and nothing else. A request abo
 
 ## When things break
 
-```mermaid
-flowchart LR
-    Phone["Phone"] -->|talks to| Hub["Hub (primary)"]
-    Hub -->|encrypted backups| Backup["Backup target: folder, NAS, S3 bucket or second machine"]
-    Hub -->|continuous database copy| Standby["Standby hub (optional second machine)"]
-    Phone -.->|after a one-tap promote| Standby
-    Backup -.->|restore onto a new machine| Hub
-```
-
-*A backup protects the data; a standby keeps Nova running.*
+![Backup and standby: 4 nodes](diagrams/backup-and-standby.png)
 
 Backup and standby are different promises. Backup means you can get your data back, and it works with one machine. Standby means Nova keeps running, and it needs a second machine. Everyone gets backup; standby is an add-on.
 
@@ -225,6 +164,7 @@ All agreed on 18 Dec 2026. The IDs match the implementation spec.
 | D-18 | Secrets | Vault is an interface with a built-in default. |
 | D-19 | Offline | The fast path runs locally. A local fallback model and an on-device phone model are optional, when the hardware allows. |
 | D-20 | Quality bar | Resilient, fault tolerant and performant, checked against the AWS Well-Architected pillars. |
+| D-21 | Tech stack | The hub is written in Python with FastAPI, on PostgreSQL with pgvector. |
 
 ## Still open
 
@@ -234,7 +174,6 @@ Two topics were parked on purpose, and the rest are questions nobody has answere
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box.
 - [ ] **Jev.** What it outputs today (a label, or a label with a score), which decides how it fits in the router.
-- [ ] **Tech stack.** Language, framework and database for the hub.
 - [ ] **First cloud provider.** Claude, Gemini, OpenAI or OpenRouter.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
 - [ ] **Harness catalog.** Where published harnesses are listed and how they are trusted.
