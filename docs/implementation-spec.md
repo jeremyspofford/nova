@@ -44,9 +44,9 @@ Nova is hub and spoke. One hub, many spokes, and harnesses behind the hub.
 
 | Node | Role | Reference deployment | Notes |
 | --- | --- | --- | --- |
-| Hub | Routes, tracks, remembers, enforces | Beelink mini PC, always on | Stateless process over one database (HR-03) |
+| Hub | Routes, tracks, remembers, enforces | Beelink mini PC, always on. No microphone or speaker; reached only through other devices | Stateless process over one database (HR-03). Nobody signs in on the hub itself (D-24) |
 | Standby hub | Takes over when promoted | Dell XPS desktop | Optional. Needs a second machine |
-| Client spoke, personal | Where a person talks to Nova | The owner's iPhone 14 Pro (progressive web app), his Dell and the hub itself | Signed in as one user. Every message from it is that user (D-24) |
+| Client spoke, personal | Where a person talks to Nova | The owner's iPhone 14 Pro (progressive web app) and his Dell | Signed in as one user. Every message from it is that user (D-24) |
 | Client spoke, shared | Wall dashboard or home speaker system anyone can use | None yet | Not signed in as a person. Acts as the general household user (D-26) |
 | Worker spoke | A device that does jobs for Nova | None yet | Registers capabilities such as “has a GPU” or “can run a browser” |
 | Harness | Owns one external system and does the work | Home Assistant harness first, coding harness second | Separate service, speaks A2A, local or remote |
@@ -260,8 +260,9 @@ Nova is multi-user from the first build (D-14). Memory, routines, approvals and 
 - Policy maps each role to the highest risk level it may use, per harness or per skill. The default mapping is open (Q-04).
 - A request above the sender’s level creates an approval request on an owner’s personal device. It does not silently fail.
 - change-setup and destructive tasks show what they are about to do and wait for a yes, even for the owner (HR-12).
+- Asking for a fresh device unlock, such as Face ID, on top of that yes is an optional setting, not a requirement (D-27). Proposed: off by default, and an owner can turn it on for every user.
 - A personal device is signed in as one user. Every message from it is that user, typed or spoken (D-24). How a device signs in is open (Q-13).
-- A shared device, such as a wall dashboard or a home speaker system, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. Its role and exact allowed list are part of Q-04.
+- A device counts as shared when it is always on and anyone nearby can use it, whoever owns it. A shared device, such as a wall dashboard or a home speaker system, is not signed in as a person. It acts as a general household user limited to everyday shared actions (D-26). The owner's examples: add an item to a grocery list, turn on lights in the home, add a reminder or an event to a shared calendar. Its role and exact allowed list are part of Q-04.
 - Sensitive actions must come from a personal device or be approved on one.
 - Nova does not identify or authenticate people by voice (D-25). A voice can be recorded or cloned, so who is speaking is decided only by which device is signed in.
 - Each user has private memory. One shared space holds household or company facts. Private facts never attach to another user’s task.
@@ -435,7 +436,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Twenty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-26 from 19 Dec 2026.
+Twenty-seven decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-27 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -462,9 +463,10 @@ Twenty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-21 | Tech stack | The hub is written in Python with the FastAPI framework. The database is PostgreSQL with the pgvector extension. Resolves Q-01. |
 | D-22 | First cloud provider | Claude, through the Anthropic API, is the first ModelProvider. Other providers follow behind the same interface (D-09). Resolves Q-02. |
 | D-23 | M-00 design approved | The sixteen choices in the [M-00 design note](design/m-00-foundations.md) are approved, with two changes: secrets reach the hub from a secrets manager at start, and the hub image must run without Compose. M-00 is built first. |
-| D-24 | Sign-in model | People sign in per device. A personal device is signed in as one user, and everything said or typed to it is that user. Reference deployment: the owner's iPhone, his Dell and the hub itself are his; his spouse's phone is hers once she signs in. The mechanism is Q-13. |
+| D-24 | Sign-in model | People sign in per device. A personal device is signed in as one user, and everything said or typed to it is that user. Reference deployment: the owner's iPhone and his Dell are his; his spouse's phone is hers once she signs in. The hub is a box with no microphone or speaker, so nobody signs in on it. The mechanism is Q-13. |
 | D-25 | No voice identification | Nova does not identify or authenticate people by voice, because a voice can be fooled. |
 | D-26 | Shared devices | A shared device such as a wall dashboard or a home speaker system acts as a general household user, not as a person. It is limited to everyday shared actions, for example adding to a grocery list, turning on lights or adding to a shared calendar. |
+| D-27 | Re-check on risky actions | A fresh device unlock, such as Face ID, before a change-setup or destructive action is an optional setting. The owner keeps his devices locked when not in use, so it is not required. The yes required by HR-12 stays. The default and who can force it are Proposed: off by default, and an owner can require it for every user. |
 
 ## Open questions
 

@@ -108,6 +108,7 @@ Policy connects the two. A guest can flip lights and nothing else. A request abo
 - **You sign in per device.** Your phone is you. Someone else’s phone is them, once they sign in. Whatever is said or typed to a personal device comes from its signed-in person.
 - **Shared devices are a general household user.** A wall dashboard or the home speakers are not signed in as anyone. They can do everyday shared things: add to the grocery list, turn on lights, add to a shared calendar. Sensitive actions need a personal device, or approval on one.
 - **No voice matching.** A voice can be recorded or cloned, so Nova never uses it to decide who you are.
+- **Risky actions always ask first.** A setup change or anything destructive shows what it will do and waits for your yes. An extra Face ID check on top of that is an optional setting.
 - **Memory is private per person**, with one shared space for the household or company.
 - **Offices get an audit log:** who asked, what ran, who approved.
 
@@ -172,6 +173,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-24 | Sign-in | People sign in per device. A personal device is one person. |
 | D-25 | Voice | No voice matching to identify people. |
 | D-26 | Shared devices | A wall dashboard or home speaker acts as a general household user, limited to everyday shared actions. |
+| D-27 | Re-check | An extra device unlock before risky actions is an optional setting. |
 
 ## Still open
 
