@@ -11,4 +11,4 @@ This repo is a fresh build from the design docs. No code exists yet.
 
 ## Status
 
-Milestone M-00 (Foundations) has not started. It is blocked by open question Q-02. The stack is Python with FastAPI on PostgreSQL with pgvector (D-21).
+Milestone M-00 (Foundations) has not started. No open question blocks it. The stack is Python with FastAPI on PostgreSQL with pgvector (D-21), and Claude is the first model provider (D-22). The build order is still Proposed and needs the owner to confirm it.

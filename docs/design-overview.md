@@ -165,6 +165,7 @@ All agreed on 18 Dec 2026. The IDs match the implementation spec.
 | D-19 | Offline | The fast path runs locally. A local fallback model and an on-device phone model are optional, when the hardware allows. |
 | D-20 | Quality bar | Resilient, fault tolerant and performant, checked against the AWS Well-Architected pillars. |
 | D-21 | Tech stack | The hub is written in Python with FastAPI, on PostgreSQL with pgvector. |
+| D-22 | First cloud provider | Claude, through the Anthropic API. Other providers plug in later. |
 
 ## Still open
 
@@ -174,7 +175,6 @@ Two topics were parked on purpose, and the rest are questions nobody has answere
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box.
 - [ ] **Jev.** What it outputs today (a label, or a label with a score), which decides how it fits in the router.
-- [ ] **First cloud provider.** Claude, Gemini, OpenAI or OpenRouter.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
 - [ ] **Harness catalog.** Where published harnesses are listed and how they are trusted.
 - [ ] **Vault recovery.** What happens when the key to the built-in vault is lost.

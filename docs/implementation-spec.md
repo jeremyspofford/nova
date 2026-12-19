@@ -179,7 +179,7 @@ A2A does not define these. Nova needs them per harness, carried as card extensio
 
 | Interface | Purpose | First implementation | Later |
 | --- | --- | --- | --- |
-| ModelProvider | Planning, reply polish, example generation | One cloud frontier provider (Q-02) | Other clouds, Ollama, local fallback |
+| ModelProvider | Planning, reply polish, example generation | Claude through the Anthropic API (D-22) | Other clouds, Ollama, local fallback |
 | EmbeddingProvider | Similarity match | A local model on the hub (HR-15) | Cloud options |
 | SpeechToText | Voice in | Open | Local Whisper, cloud |
 | TextToSpeech | Voice out | Open | Local, cloud |
@@ -329,7 +329,7 @@ Both are enforced in the hub, never left to a harness.
 
 Twelve milestones, each ending in something the owner can try. The order is Proposed. Confirm it with the owner before creating tasks.
 
-### M-00 Foundations (blocked by Q-02)
+### M-00 Foundations
 
 - [ ] Repo layout, config system, database with migrations
 - [ ] Provider interfaces from Contracts, with one ModelProvider implemented
@@ -432,7 +432,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Twenty-one decisions, all agreed with the owner on 18 Dec 2026.
+Twenty-two decisions, all agreed with the owner on 18 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -457,14 +457,14 @@ Twenty-one decisions, all agreed with the owner on 18 Dec 2026.
 | D-19 | Offline | Local fast path. Hub local fallback model when the machine is capable. Optional on-device model in the client when the device is capable and the user wants it. |
 | D-20 | Quality bar | Resilient, fault tolerant, performant; designed against the AWS Well-Architected pillars. |
 | D-21 | Tech stack | The hub is written in Python with the FastAPI framework. The database is PostgreSQL with the pgvector extension. Resolves Q-01. |
+| D-22 | First cloud provider | Claude, through the Anthropic API, is the first ModelProvider. Other providers follow behind the same interface (D-09). Resolves Q-02. |
 
 ## Open questions
 
-Eleven questions are unanswered. Q-01 was resolved by D-21. Each names what it blocks. Do not resolve these by assumption; ask the owner.
+Ten questions are unanswered. Q-01 was resolved by D-21 and Q-02 by D-22. Each names what it blocks. Do not resolve these by assumption; ask the owner.
 
 | ID | Question | Blocks |
 | --- | --- | --- |
-| Q-02 | Which cloud provider first: Claude, Gemini, OpenAI or OpenRouter. | M-00 |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. | M-05 |
 | Q-05 | Task tracker detail: when the user hears each result, how dependent tasks are ordered, what happens to siblings when one fails. Parked by the owner for a later session. | M-03 |
