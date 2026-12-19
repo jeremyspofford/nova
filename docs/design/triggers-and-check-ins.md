@@ -169,6 +169,17 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 
 Then the remaining choices as a set.
 
+The set was put to the owner on 19 Dec 2026 and is not yet answered. He was given six things a person would notice, and asked for a yes to all of it as starting defaults, or the numbers to change:
+
+1. One Rules page shows everything Nova does on its own, including rules it wrote from an "always" (choices 1 and 34).
+2. Nova says a rule back before it goes live (choice 12).
+3. A check-in looks and tells. It acts only if the person wrote the action in, or after a yes (choice 20).
+4. The cost ladder: nothing changed, nothing runs. A plain condition needs no model. Then Jev. A large model only when Jev is not sure (choices 28, 29 and 32).
+5. "No, and stop asking" is remembered (choice 37).
+6. Two safety nets: a rule cannot fire more than once a minute, and two rules cannot set each other off forever (choices 14 and 15).
+
+Everything else was described to him as plumbing.
+
 ## Limits to accept
 
 - **Something has to see the door.** With no harness that owns a door sensor, there is no door event. Nova does not talk to devices itself.

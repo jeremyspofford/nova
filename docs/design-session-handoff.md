@@ -43,7 +43,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 
 ## Next scopes, suggested order
 
-1. Triggers and proactive behaviour (Q-23). In progress, see Where things stand.
+1. Triggers and proactive behaviour (Q-23). In progress, see Where things stand. Pick up here: ask the owner for his answer on the six remaining items, which are listed word for word under Questions for the owner in `docs/design/triggers-and-check-ins.md`. Ask it as one direct question.
 2. The two audit blockers that are not yet in the spec. Routing has to resolve to a skill, not only a harness (audit B-1). A harness's own model spend has to be measurable (audit B-2). See `docs/audits/2026-12-18-spec-audit.md`. The owner has not said whether to adopt the audit's proposed questions.
 3. The remaining open questions in the spec, in the order of the milestones they block.
 
