@@ -627,7 +627,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Sixty-four decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-64 from 19 Dec 2026.
+Sixty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-65 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -695,6 +695,7 @@ Sixty-four decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-62 | Rest of the scheduler and notifications design | The owner approved every remaining choice in the [design note](design/scheduler-and-notifications.md) as a set of starting defaults, after reading a ten-line summary of the ones a person would notice. The one exception is choice 4, which limited triggers to clock times. The owner asked what happens for people without Home Assistant who want something to happen at sunset or when a door opens, so that part is open as Q-23. C-09 is rewritten from the note. Resolves Q-06. |
 | D-63 | Direction for triggers and proactive behaviour | A rule is a when plus a what. There are four kinds of when: a phrase, a time including sun times, an event that a harness reports, and a regular check-in. Sunset is worked out by Nova itself. An event rule lives in Nova, so it works with any harness and can cross harnesses. D-58 covers all four: an event or a check-in can only run what the person set up, and anything Nova thinks of on its own is a suggestion that needs a yes. The owner agreed to design in this direction. The detail is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md), and Q-23 stays open until it is settled. |
 | D-64 | Check-in starting defaults | A check-in runs every 30 minutes and not during quiet hours. It calls a model only when something on the person's watch list has changed since the last look. It is off until the person adds a first watch item. It has its own small daily spend cap inside D-17. The owner agreed to this as a starting point. He also asked that the judging be done by a decision model such as Jev where possible, or else by some other means that keeps cost low and stays consistent, reliable and fast. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). Part of the answer to Q-23. |
+| D-65 | Jev judges check-ins, hosted first | The yes or no at the heart of a check-in is answered by a decision model. Hosted Jev is the first one. A local model in the same style is added later with the local models milestone (M-11), behind the same interface. The owner accepts that hosted Jev needs the internet and that what it judges leaves the home. Its cost is metered like any other cloud model (D-17). What Jev returns was taken from research papers and a guide, not from the vendor's own API reference, so check that reference before building. Part of the answer to Q-23, and the first use of Jev under Q-03. |
 
 ## Open questions
 
@@ -702,7 +703,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22, Q-05 b
 
 | ID | Question | Blocks |
 | --- | --- | --- |
-| Q-03 | Whether and where Nova uses Jev. The first half of this question, what Jev outputs, was answered by research on 19 Dec 2026 and is for the owner to confirm: Jev is TypeSafe AI's hosted decision model. It answers a typed question (pick one, a score, or yes or no) with a probability for each option and a confidence value, so it can serve as a first pass. It is reached through the vendor's API, so it needs the internet. Open models in the same style can run locally. Sources are in the [triggers and check-ins design note](design/triggers-and-check-ins.md). What is left: whether it sits behind the similarity match in the router, and whether it judges check-ins (D-64). | Later work |
+| Q-03 | Whether and where Nova uses Jev. The first half of this question, what Jev outputs, was answered by research on 19 Dec 2026 and is for the owner to confirm: Jev is TypeSafe AI's hosted decision model. It answers a typed question (pick one, a score, or yes or no) with a probability for each option and a confidence value, so it can serve as a first pass. It is reached through the vendor's API, so it needs the internet. Open models in the same style can run locally. Sources are in the [triggers and check-ins design note](design/triggers-and-check-ins.md). Decided since: Jev judges check-ins, hosted first (D-65). What is left: whether it also sits behind the similarity match in the router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |

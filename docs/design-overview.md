@@ -268,6 +268,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-62 | Rest of the scheduler | The remaining reminder, schedule and push behaviour is approved as starting defaults. What can trigger a schedule besides a clock time is still open. |
 | D-63 | Rules | A rule is a when plus a what. The when can be a phrase, a time, something that happens, or a regular check-in. The detail is still being designed. |
 | D-64 | Check-ins | A check-in runs every 30 minutes outside quiet hours, calls a model only when something changed, is off until you add a watch item, and has its own small daily spend cap. A starting point. |
+| D-65 | Who judges a check-in | Jev, a small decision model, answers the yes or no. The hosted one comes first, and a local one later. |
 
 ## Still open
 
@@ -278,7 +279,7 @@ Two topics were parked on purpose, and the rest are questions nobody has answere
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
 - [ ] **More than one owner.** Whether a hub can have a second owner.
-- [ ] **Jev.** It answers with a probability for each option, so it can serve as a cheap first pass. Whether Nova uses it in the router, and to judge check-ins, is still open.
+- [ ] **Jev.** It answers with a probability for each option, so it can serve as a cheap first pass. It judges check-ins. Whether it also sits in the router is still open.
 - [ ] **Home Assistant harness.** Build one, or adopt an existing A2A agent.
 - [ ] **Harness catalog.** Where published harnesses are listed and how they are trusted.
 - [ ] **Vault recovery.** What happens when the key to the built-in vault is lost.

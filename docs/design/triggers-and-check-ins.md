@@ -128,7 +128,7 @@ The owner's aim, stated on 19 Dec 2026: use a decision model such as Jev for thi
 | --- | --- | --- | --- |
 | 28 | A ladder, cheapest first | Step 1: nothing changed, so nothing runs. Step 2: the watch item is a plain condition, such as "the garage is open after 10 PM", so the hub compares and no model runs. Step 3: a decision model answers one yes or no question, "does this need the person now". Step 4: only when the decision model is not confident does a language model get asked | The same shape as the router (HR-10). A plain condition gives the same answer every time, which is the most consistent and the cheapest. |
 | 29 | Plain conditions | When an item is added, one model call turns it into a condition the hub can check by itself, wherever the item allows it. Nova says the condition back | Worked out once, like a scheduled job (D-62). |
-| 30 | Which decision model first | Hosted Jev first. A local model in the same style is added with the local models milestone (M-11), behind the same interface | Jev is what the owner asked for, costs very little, and matches starting on cloud models (D-09). The trade: it needs the internet, and what is being judged leaves the home. |
+| 30 | Which decision model first | **Decided (D-65):** hosted Jev first. A local model in the same style is added with the local models milestone (M-11), behind the same interface | Jev is what the owner asked for, costs very little, and matches starting on cloud models (D-09). The trade, which the owner accepts: it needs the internet, and what is being judged leaves the home. |
 | 31 | A provider interface for decisions | A new interface next to ModelProvider: ask a typed question (pick one, a score, or yes or no) and get back a probability for each option and a confidence value. Each job names its provider in config (C-11), so a check-in, and later the router, can each use a different one | Swappable, like every other back end (D-09). |
 | 32 | When it is not sure | A setting for how confident the decision model must be before its answer is used. Below that, the question goes up to a language model. The value is tuned the same way as the router's cutoff (Q-08) | A decision model can be wrong. HR-11 says never guess on a close call. |
 
@@ -137,7 +137,7 @@ The owner's aim, stated on 19 Dec 2026: use a decision model such as Jev for thi
 Asked in chat, one at a time, in this order. Each answer becomes a decision in the spec.
 
 1. Check-ins that cost money with nobody asking (choices 21 to 23). Answered on 19 Dec 2026: D-64.
-2. Which decision model judges a check-in first (choice 30).
+2. Which decision model judges a check-in first (choice 30). Answered on 19 Dec 2026: D-65.
 3. Rules about a person (choice 27).
 4. Late events (choice 16).
 5. Risky actions in an event rule (choice 5).
@@ -224,3 +224,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | --- | --- | --- | --- |
 | 19 Dec 2026 | The direction: one kind of rule with four kinds of when, all under D-58 | "I think so", typed. Recorded as the direction to design in | D-63 |
 | 19 Dec 2026 | 1. Check-ins that cost money with nobody asking (choices 19, 21 to 23), by voice | "Yeah, I think so." Recorded as the starting default. The owner then asked for a decision model such as Jev to do the judging if possible, which became choices 28 to 32 | D-64 |
+| 19 Dec 2026 | 2. Which decision model first (choice 30), by voice | Yes to hosted Jev first and a local one later, after hearing that it needs the internet, that what it judges leaves the home, and that the facts came from papers and a guide and not the vendor's own reference. The ladder in choices 28, 29, 31 and 32 was not asked and stays Proposed | D-65 |
