@@ -628,7 +628,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Seventy decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-70 from 19 Dec 2026.
+Seventy-one decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-71 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -702,6 +702,7 @@ Seventy decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026
 | D-68 | Late events | When an event reaches the hub more than 15 minutes after it happened, for example because the hub was off, the parts of the rule that tell a person still run, marked late. The parts that act are skipped, and the person is told. The 15 minutes is the same setting as for late scheduled jobs (D-52). Part of the answer to Q-23. |
 | D-69 | Risky actions in a rule made up front | When a person makes a rule whose action changes setup or is destructive, the yes is given once, when the rule is made. After that it runs each time its event happens without asking, and Nova tells the person each time it ran. Same as scheduled jobs (D-53, D-62). Part of the answer to Q-23. |
 | D-70 | Fluid, not a feature list | Nova has no built-in feature for any particular job, such as backups. The owner's words: he does not want to manage every little feature and behaviour that people might use, Nova should do that dynamically and figure it out on its own, and it should be fluid like OpenClaw. A person says what they want in plain words, and Nova and its harnesses work out how. A person must not have to define a behaviour in advance for Nova to help with it. How that is done is Proposed in the [triggers and check-ins design note](design/triggers-and-check-ins.md). D-58 still holds: something Nova thinks of on its own needs one yes before the first time. |
+| D-71 | Ask once, then remember | A person does not have to set anything up. When a harness notices something that needs attention, such as a nearly full disk, Nova asks the person once whether to act, with three answers: yes, yes and always do this, or no. "Always" becomes a standing rule that Nova wrote for the person, and from then on Nova handles it and says what it did. The first time Nova has its own idea, it asks (D-58). The owner agreed to this as the behaviour he wants. Part of the answer to Q-23. Proposed, not yet agreed: remembering "no, and stop asking", and using the judging ladder to decide whether something is worth asking about at all. |
 
 ## Open questions
 

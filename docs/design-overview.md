@@ -276,6 +276,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-68 | Late events | If Nova hears about something late, it still tells you, marked late. It does not run a late action. |
 | D-69 | Risky rules | A rule with a risky action gets your yes once, when you make it. Then it runs each time and tells you. |
 | D-70 | Fluid, not a feature list | Nova has no feature per job. You say what you want in plain words, and Nova and its harnesses work out how. |
+| D-71 | Ask once, then remember | You set nothing up. When something comes up, Nova asks once. Say "always" and it becomes a standing rule Nova wrote for you. |
 
 ## Still open
 

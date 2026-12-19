@@ -151,8 +151,8 @@ Added on 19 Dec 2026 after the owner said the design was heading towards rigid (
 | --- | --- | --- | --- |
 | 33 | A task is words, not a fixed function | The what of a rule can be a goal, such as "free up disk space, oldest backups first". It goes to the harness as it is, and the harness works out how each time. Nova holds no knowledge of backups, disks or any other job | D-70, HR-01. The harness is an agent. This is where the fluidity lives. |
 | 34 | Three ways a rule comes to exist | The person says one up front. Or something comes up and Nova asks once, then remembers the answer (choice 35). Or, later, Nova notices a pattern and suggests one | Nobody has to think of every rule in advance. |
-| 35 | Ask once, then remember | When something comes up that no rule covers, Nova asks in the moment, with three answers: yes, yes and always do this, or no. "Always" writes a standing rule on the Rules page, which the person can remove. For a risky action Nova says what the standing rule will be allowed to do | This is the flow the owner described. It keeps D-58: the first time needs a yes. After "always" it is the person's own rule. |
-| 36 | A harness can speak up on its own | With no rule behind it, a harness can raise something that needs attention, such as "the disk is nearly full", along with what it could do about it. The hub passes it to the same judging ladder as a check-in (choice 28) to decide whether to bother the person | Reactive without a rule. The harness knows its own system, so the idea for what to do comes from it, not from the hub (HR-01). |
+| 35 | Ask once, then remember | **Decided (D-71):** when something comes up that no rule covers, Nova asks in the moment, with three answers: yes, yes and always do this, or no. "Always" writes a standing rule, which the person can see on the Rules page and remove. **Still Proposed:** for a risky action Nova says what the standing rule will be allowed to do | This is the flow the owner described. It keeps D-58: the first time needs a yes. After "always" it is the person's own rule. |
+| 36 | A harness can speak up on its own | **Decided (D-71):** with no rule behind it, a harness can raise something that needs attention, such as "the disk is nearly full", along with what it could do about it, and Nova asks the person. **Still Proposed:** the hub passes it through the same judging ladder as a check-in (choice 28) to decide whether it is worth asking about | Reactive without a rule. The harness knows its own system, so the idea for what to do comes from it, not from the hub (HR-01). |
 | 37 | Remembering a no | "No, and stop asking about this" is remembered too | Otherwise fluid becomes nagging. |
 
 ## Questions for the owner
@@ -164,7 +164,7 @@ Asked in chat, one at a time, in this order. Each answer becomes a decision in t
 3. Rules about a person (choice 27). Answered on 19 Dec 2026: D-66.
 4. Late events (choice 16). Answered on 19 Dec 2026: D-68.
 5. Risky actions in an event rule (choice 5). Answered on 19 Dec 2026: D-69.
-6. Ask once, then remember (choice 35).
+6. Ask once, then remember (choice 35). Answered on 19 Dec 2026: D-71.
 7. Where this is built: sun times in M-07, and events and check-ins as a new milestone after M-06, because check-ins need the spend caps.
 
 Then the remaining choices as a set.
@@ -258,3 +258,4 @@ All Proposed. They join the Settings table in the spec (D-46).
 | 19 Dec 2026 | 3. Rules about a person (choice 27), by voice | "I think so." Recorded as the starting point. In the same answer the owner said Nova must not expect Home Assistant, or any harness, and must work on its own | D-66, D-67 |
 | 19 Dec 2026 | 4. Late events (choice 16), by voice | Yes: tell late, marked late, and do not act late | D-68 |
 | 19 Dec 2026 | 5. Risky actions in an event rule (choice 5), by voice | Yes. The owner then said the design sounded rigid, that he does not want to manage every feature and behaviour, and that Nova should work things out on its own. That became D-70 and choices 33 to 37 | D-69, D-70 |
+| 19 Dec 2026 | 6. Ask once, then remember (choices 35 and 36), by voice | "I think so." Recorded as the behaviour the owner wants. Remembering a no, and the judging ladder for what is worth asking, were not asked and stay Proposed | D-71 |
