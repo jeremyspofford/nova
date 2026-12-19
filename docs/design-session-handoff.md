@@ -35,7 +35,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 | Hub address | Closed. D-36 and D-37. |
 | Task tracker | Closed. D-38 to D-50. |
 | Coding harness | One rule so far: worktrees (D-51). |
-| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1, 2 and 4 are answered (D-52, D-53, D-56, D-57). Question 3 is partly answered (D-55): the defaults for what pushes through quiet hours got a "probably" and still need a firm yes. Question 5 was asked on the voice call and is not yet answered. Question 6 has not been asked. Record each answer in the spec as a decision and in the note's approval record. |
+| Reminders and the scheduler | In progress. A full proposal is in `docs/design/scheduler-and-notifications.md`, all Proposed. Its six questions are being asked one at a time, in the order listed there. Questions 1 to 4 are answered (D-52, D-53, D-55 to D-57, D-59). Question 5 is asked and not yet answered, with a widened proposal. Question 6 has not been asked. Record each answer in the spec as a decision and in the note's approval record. |
 | Policy | Not opened as a scope. Two decisions landed early. The auto-run setting, which changes HR-12 (D-54): off by default, owner only and for themselves, never on a shared device. And the rule that only a signed-in person's own message is a command (D-58). |
 
 ## Next scopes, suggested order
@@ -54,6 +54,7 @@ Status on 19 Dec 2026. Read this first when a new chat or agent picks up the Nov
 - The choices still marked Proposed in the scheduler and notifications design note.
 - Two smaller auto-run details (D-54): limiting it to chosen harnesses, and marking its actions in the audit log.
 - Two details of D-58: listing it as a hard rule, and giving a harness only the access the task's risk level needs.
+- To revisit once Nova is in daily use: the quiet-hours default (D-59). The owner wants to get a feel for it first.
 
 ## Not verified
 

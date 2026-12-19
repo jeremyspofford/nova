@@ -238,6 +238,7 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-56 | Scheduling from a shared device | A shared device can schedule anything it is already allowed to do right now. Owners can see and cancel every scheduled job. |
 | D-57 | Household reminders | A reminder made on a shared device is for the household. A setting picks who it reaches. By default that is the shared devices plus every owner and member. |
 | D-58 | Only you give commands | Only a message from a device you are signed in on is a command. Anything a harness wants to do that you never asked for is flagged and needs your yes, even with auto-run on. |
+| D-59 | Quiet hours default | During quiet hours your own reminders and money or security alerts still buzz. Everything else waits. A starting point, to adjust after real use. |
 
 ## Still open
 
