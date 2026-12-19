@@ -92,7 +92,17 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Done when: a slow task does not delay a fast one; open tasks survive a hub restart because they live in the database.
 - Results are delivered as they land, quick ones first. Nova never waits for the slowest task before answering (D-38).
 - The hub publishes every task and every state change as a live event, and a page in the app draws them as a visual log (D-39). Proposed layout: one card per request, tasks as boxes with lines for what waits on what, colour for status, and a tap on a box for its input, result, time and cost. Proposed: events are also recorded in the OpenTelemetry format, so an existing trace viewer can be pointed at them for deep debugging.
-- Proposed: a task may wait on another task, for example "find the file, then email it". Everything else runs in parallel.
+- A failed task never stops the other tasks of the same message. They carry on and report as they land (D-40).
+- Every task goes on a queue with its own ID. Whatever picks it up must acknowledge it when it is done. With no acknowledgment in time, the task goes back on the queue (D-41).
+- Retries wait longer each time, up to a maximum number of attempts. The owner's example: 5 seconds, then 10, then 20. After the last attempt the task is marked failed, the user is told and given the reason, and it shows as failed in the live task view (D-41).
+- The queue lives in the hub's PostgreSQL database. There is no separate queue server, so the one start command holds and the queue moves with the database when the standby is promoted (D-41).
+- The task ID goes out with every attempt, so a harness that already did the job can recognise the repeat and not do it twice. A harness states per skill on its card whether it can do that (D-42).
+- Proposed: a task may wait on another task, for example "find the file, then email it". Everything else runs in parallel. A task that was waiting on a failed task is cancelled, and the user is told why.
+- Proposed, for a harness that cannot recognise a repeat. This is the open part of Q-05:
+    - The hub tracks each attempt itself: never delivered, delivered and acknowledged, or delivered and then silent.
+    - A task that was never delivered, or that only reads, is retried as normal.
+    - A task that was delivered, changes something and then goes silent is marked unknown, not failed. The hub asks the harness for that task's status through A2A. If the harness cannot say, Nova asks the user before it tries again.
+    - The hub keeps each task's result. If only the reply was lost, it returns the stored result and does not call the harness again.
 - Detail still open: see Q-05.
 
 ### C-06 Policy engine
@@ -170,6 +180,7 @@ A2A does not define these. Nova needs them per harness, carried as card extensio
 | Credential mode | hub-vault or self-held | Vault (C-12), install screen |
 | Reply mode | pass-through or always-polish | Reply handling |
 | Spend cap | Daily limit | Spend control (C-13) |
+| Recognises a repeated task, per skill | yes or no | Task queue retries (D-42) |
 
 ### Reply handling
 
@@ -223,11 +234,11 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | conversations, messages | Chat history per user | user, device, text, timestamps |
 | memory\_items | Facts | owner (a user or the shared space), text, source |
 | harnesses | Registered harnesses | A2A card, status, declared permissions, credential mode, reply mode, spend cap, key, revoked at |
-| skills | Skills per harness | harness, name, description, risk level |
+| skills | Skills per harness | harness, name, description, risk level, recognises a repeat |
 | routing\_examples | Phrases for similarity match | text, embedding, harness, positive or negative, origin (generated, escalated, corrected) |
 | routines | Trigger phrases | user, trigger, ordered task list |
 | runs | One per user message | user, device, message, status |
-| tasks | One per job in a run | run, target, A2A task ID, state, timestamps |
+| tasks | One per job in a run. This table is also the task queue (D-41) | run, target, A2A task ID, state, attempts, next attempt at, acknowledged at, last error, stored result, timestamps |
 | approvals | Pending and past approvals | task, requester, approver, outcome |
 | schedules | Reminders and timed routines | user, when, what to run |
 | secrets | Encrypted secrets | name, scope (which harnesses), ciphertext |
@@ -454,6 +465,7 @@ Done when: “turn on the living room lights” works with zero language model c
 - [ ] C-05 task tracker with parallel dispatch and needs-input relay
 - [ ] Results delivered as they land (D-38)
 - [ ] Live task view page in the app (D-39)
+- [ ] Task queue in PostgreSQL: IDs, acknowledgments, retries with growing waits, maximum attempts, failed list (D-40 to D-42)
 
 Done when: a two-job message produces two tasks that finish independently.
 
@@ -528,7 +540,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Thirty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-39 from 19 Dec 2026.
+Forty-two decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-42 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -571,6 +583,9 @@ Thirty-nine decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 
 | D-37 | Hub address wiring | The name is in public DNS and points at the hub's private-network address. The certificate renews by DNS proof of domain control, with the DNS host's API token kept in the secrets manager. The name lists both hub machines and only the active one answers, so a promote changes nothing in DNS. The owner accepts that the name is publicly visible. Resolves Q-16. |
 | D-38 | Results as they land | For a message with several jobs, Nova reports each result as soon as it is ready and does not wait for the slowest job. |
 | D-39 | Live task view | The app has a page that shows task flows as they happen: tasks as they are created, what each is doing, its status and its result. It is a visual log. The layout and the event format are Proposed under C-05. |
+| D-40 | One failure stays one failure | When one job in a message fails, the other jobs still go through and report as they land. |
+| D-41 | Task queue and retries | Every task is queued with its own ID and must be acknowledged when done. A task that is not acknowledged goes back on the queue. Retries wait longer each time, for example 5, 10, then 20 seconds, up to a maximum number of attempts. After that the user is told it failed and why. The queue lives in the hub's PostgreSQL database, with no separate queue server. |
+| D-42 | Task ID on every attempt | The task ID is sent with every attempt so a harness can recognise a repeat and not do the job twice. A harness states per skill whether it can. |
 
 ## Open questions
 
@@ -580,7 +595,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | Task tracker detail still open after D-38 and D-39: how a task that waits on another is ordered, what happens to the other tasks when one fails, cancelling a running task, and where a question or a late result goes. | M-03 |
+| Q-05 | Task tracker detail still open after D-38 to D-42. First: what Nova does with a harness that cannot recognise a repeated task, which the owner flagged as very important. A proposal is under C-05. Then: whether a task waiting on a failed task is cancelled, the maximum number of attempts, cancelling a running task, and where a question or a late result goes. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |

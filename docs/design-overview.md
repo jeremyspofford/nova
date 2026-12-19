@@ -23,7 +23,7 @@ Devices at the top only send messages and show replies. The hub in the middle de
 
 ![Message routing: 8 steps, 2 decisions](diagrams/message-routing.png)
 
-Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval. You hear each result as it lands, without waiting for the slowest job, and a live page in the app shows every task, its status and its result.
+Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval. You hear each result as it lands, without waiting for the slowest job, and a live page in the app shows every task, its status and its result. If one job fails, the others still go through. Nova retries the failed one, waiting longer each time, and after the last try it tells you what failed and why.
 
 ## What lives in the hub
 
@@ -216,12 +216,15 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-37 | Address wiring | A public name that points at the hub's private address. The certificate renews itself. The name lists both hub machines, so promoting the standby changes nothing. |
 | D-38 | Results | You hear each result as it lands. |
 | D-39 | Live task view | A page in the app shows every task, what it is doing, its status and its result. |
+| D-40 | Failures | One failed job never stops the others. |
+| D-41 | Queue and retries | Every job is queued with an ID and must be acknowledged. Retries wait longer each time, up to a limit. Then you are told what failed and why. |
+| D-42 | Task IDs | The ID goes out with every try, so a harness can spot a repeat and not do a job twice. |
 
 ## Still open
 
 Two topics were parked on purpose, and the rest are questions nobody has answered yet.
 
-- [ ] **Task tracker.** What happens to the other jobs when one fails, cancelling a job, and where a question or a late result goes.
+- [ ] **Task tracker.** What Nova does when a harness cannot tell it has seen a job before. Then cancelling a job, and where a question or a late result goes.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
