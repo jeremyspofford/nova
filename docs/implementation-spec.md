@@ -102,7 +102,7 @@ Fifteen components make up the hub core. Each lists its job and the checks that 
 - Proposed: before reporting a timeout, the hub asks the harness for that task's status through A2A, in case the job did finish.
 - A user can cancel a running task, by voice or by tapping it in the live task view. The hub sends a cancel to the harness, marks the task cancelled and cancels anything that was waiting on it. Whatever the task already changed stays changed, and Nova tells the user what was done before it stopped (D-44).
 - Proposed: a task can be cancelled by the person who started it or by an owner.
-- A result or a question that arrives late goes first to the device the request came from. If it has not been seen there within a minute, it goes to that person's phone as a notification. A task started on a shared device reports back only on that device, because there is no person to notify (D-45).
+- A result or a question that arrives late goes first to the device the request came from. If it has not been seen there within a wait the person can set, one minute by default, it goes to that person's phone as a notification (D-46). A task started on a shared device reports back only on that device, because there is no person to notify (D-45).
 - Proposed interim: until push notifications exist (M-07), an unseen late result waits in the app and is shown the next time that person opens it.
 - Detail still open: see Q-05.
 
@@ -249,6 +249,7 @@ One database holds all hub state (HR-03). These are the logical tables. Names an
 | passkeys | Sign-in credentials per user | user, public key, created, last used |
 | join\_requests | Pending requests to join | code, expiry, device name, kind asked for, approved by |
 | recovery\_codes | One-time codes for a locked-out owner | user, hashed code, used at |
+| settings | Preferences, each with a default (D-46) | scope (hub, person or harness), key, value |
 
 PostgreSQL with pgvector was chosen because one engine then covers relational data, vector search for routing examples, and streaming replication to the standby (D-21).
 
@@ -425,6 +426,27 @@ Both are enforced in the hub, never left to a harness.
 - Scrub secrets from logs, traces, error messages and audit entries.
 - Key recovery for the built-in vault is open (Q-11).
 
+## Settings
+
+Behaviour that is a matter of preference is a setting, not a constant in code (D-46). Every setting has a default that works without anyone touching it.
+
+- Settings are hub state. They live in the database and are changed in the app, not in a file (HR-03). The config file from M-00 holds deployment wiring only, such as the database address and which provider serves each job.
+- A setting never switches off a hard rule. The yes required by HR-12 cannot be turned off.
+- Proposed: a person changes the settings that only affect them. An owner changes hub-wide settings and can limit what others may choose.
+
+| Setting | Default | Scope (Proposed) | From |
+| --- | --- | --- | --- |
+| Wait before a late answer goes to the phone | 1 minute | Per person | D-45 |
+| How long a task waits for the person's answer | Proposed: no limit | Per person | D-46 |
+| Retry waits | 5, 10, then 20 seconds | Hub-wide | D-41 |
+| Retry limit | Proposed: 3 retries | Hub-wide and per harness | D-41 |
+| Time limit for a task | Open | Hub-wide and per harness | HR-17 |
+| Fresh device unlock before risky actions | Proposed: off | Per person, and an owner can require it | D-27 |
+| Reply mode | Pass-through | Per harness | D-06 |
+| Daily spend caps | Open | Hub-wide and per harness, owner only | D-17 |
+
+New numbers that appear in later design work join this table instead of being fixed in code.
+
 ## Build order
 
 Twelve milestones, each ending in something the owner can try. M-00 is approved and is built first (D-23). The order of M-01 to M-11 is Proposed. Confirm it with the owner before creating tasks for them.
@@ -469,6 +491,7 @@ Done when: “turn on the living room lights” works with zero language model c
 - [ ] Task queue in PostgreSQL: IDs, acknowledgments, retries with growing waits, maximum attempts, failed list (D-40 to D-43)
 - [ ] Cancel a running task by voice or from the task view (D-44)
 - [ ] Late results and questions: the requesting device first, then the person's phone (D-45)
+- [ ] Settings store and a settings page, starting with the task tracker settings (D-46)
 
 Done when: a two-job message produces two tasks that finish independently.
 
@@ -543,7 +566,7 @@ Done when: with the internet unplugged, routines and lights work and a reasoning
 
 ## Decision log
 
-Forty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-45 from 19 Dec 2026.
+Forty-six decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2026, D-23 to D-46 from 19 Dec 2026.
 
 | ID | Decision | Detail |
 | --- | --- | --- |
@@ -591,7 +614,8 @@ Forty-five decisions, all agreed with the owner. D-01 to D-22 date from 18 Dec 2
 | D-42 | Task ID on every attempt | The task ID is sent with every attempt so a harness can recognise a repeat and not do the job twice. A harness states per skill whether it can. |
 | D-43 | Harnesses that cannot track task IDs | A harness that cannot manage task IDs or tell that a job was already tried gets one attempt and no automatic retry. A failure is reported once as failed, and a timeout as timed out. |
 | D-44 | Cancelling a job | A running job can be cancelled by voice or from the live task view. The hub tells the harness to stop, marks the job cancelled and cancels anything that was waiting on it. What the job already changed stays changed, and Nova reports what was done before it stopped. |
-| D-45 | Late answers | A result or a question that arrives after the person has moved on goes first to the device they asked from. If it is not seen there within a minute, it goes to their phone as a notification. A job started on a shared device reports back only on that device. |
+| D-45 | Late answers | A result or a question that arrives after the person has moved on goes first to the device they asked from. If it is not seen there within a minute, it goes to their phone as a notification. The minute is a default the person can change. A job started on a shared device reports back only on that device. |
+| D-46 | Settings | Anything that is a matter of preference is a setting with a default, and users choose their own values. Examples from the owner: how long before a late answer moves on, and how long a job waits for a response, including waiting indefinitely. |
 
 ## Open questions
 
@@ -601,7 +625,7 @@ Twelve questions are unanswered. Q-01 was resolved by D-21, Q-02 by D-22 and Q-1
 | --- | --- | --- |
 | Q-03 | What Jev outputs today: a label only, or a label with a score. Decides whether it can serve as a first-pass router. | Later work |
 | Q-04 | Default mapping of roles to risk levels, per harness. Includes the exact allowed list of the general household user that shared devices act as (D-26), which holds the guest role (D-33), and whether all shared devices use one such user or each has its own. | M-05 |
-| Q-05 | What is left of the task tracker after D-38 to D-45: three rules that are Proposed under C-05 and wait for the owner's yes. A task waiting on a failed task is cancelled, the default is three retries, and a task can be cancelled by the person who started it or by an owner. | M-03 |
+| Q-05 | What is left of the task tracker after D-38 to D-46: two rules that are Proposed under C-05 and wait for the owner's yes. A task waiting on a failed task is cancelled, and a task can be cancelled by the person who started it or by an owner. Defaults that are still Proposed or Open are listed under Settings. | M-03 |
 | Q-06 | Scheduler and reminder design, including push delivery and quiet hours. Parked by the owner for a later session. | M-07 |
 | Q-07 | How follow-ups and personal references are resolved: rules, a small model, or both, and whether that step may call a cloud model. | M-04 |
 | Q-08 | Confidence and gap thresholds for the similarity match, and how they are tuned. | M-03 |

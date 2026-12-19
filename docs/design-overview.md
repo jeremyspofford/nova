@@ -23,7 +23,7 @@ Devices at the top only send messages and show replies. The hub in the middle de
 
 ![Message routing: 8 steps, 2 decisions](diagrams/message-routing.png)
 
-Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval. You hear each result as it lands, without waiting for the slowest job, and a live page in the app shows every task, its status and its result. If one job fails, the others still go through. Nova retries the failed one, waiting longer each time, and after the last try it tells you what failed and why. A harness that cannot tell it has seen a job before gets one try only, so nothing is ever done twice. You can cancel a running job by voice or by tapping it, and Nova tells you what it had already done. A late answer goes to the device you asked from, then to your phone if you have not seen it within a minute.
+Routines are checked first, then a similarity match against saved example phrases. Both run on the hub with no language model, so “good night” and “turn on the lights” are instant and work offline. Only a message that is unclear, or holds several jobs, goes to the planner, which splits it into tasks that run in parallel. Every task passes the policy check before a harness sees it, and a request above your role goes to the owner for approval. You hear each result as it lands, without waiting for the slowest job, and a live page in the app shows every task, its status and its result. If one job fails, the others still go through. Nova retries the failed one, waiting longer each time, and after the last try it tells you what failed and why. A harness that cannot tell it has seen a job before gets one try only, so nothing is ever done twice. You can cancel a running job by voice or by tapping it, and Nova tells you what it had already done. A late answer goes to the device you asked from, then to your phone if you have not seen it within a minute. That minute, like the other wait times and limits, is a setting you can change.
 
 ## What lives in the hub
 
@@ -43,6 +43,7 @@ The core stays small on purpose. Every feature beyond this list is a harness.
 | Vault | Encrypted secrets, handed out per task. |
 | Spend caps | Daily limits on cloud model cost. |
 | Audit log | Who asked, what ran, who approved. |
+| Settings | Your preferences, each with a default: wait times, retry limits and the like. |
 
 ## Harnesses
 
@@ -222,12 +223,13 @@ All agreed on 18 and 19 Dec 2026. The IDs match the implementation spec.
 | D-43 | No ID tracking | A harness that cannot track task IDs gets one try. A failure or a timeout is reported once. |
 | D-44 | Cancelling | You can cancel a running job by voice or from the task view. What it already changed stays changed. |
 | D-45 | Late answers | A late result or question goes to the device you asked from, then to your phone after a minute. A shared device only reports back on itself. |
+| D-46 | Settings | Preferences are settings with defaults, and each user picks their own values. |
 
 ## Still open
 
 Two topics were parked on purpose, and the rest are questions nobody has answered yet.
 
-- [ ] **Task tracker.** Three small defaults wait for a yes: the retry limit, who can cancel a job, and cancelling a job that was waiting on a failed one.
+- [ ] **Task tracker.** Two small rules wait for a yes: who can cancel a job, and cancelling a job that was waiting on a failed one.
 - [ ] **Scheduler and reminders.** How Nova starts a conversation hours later, including push to the phone.
 - [ ] **Default permissions.** Exactly what each role can do out of the box, including the general household user on shared devices.
 - [ ] **Subscriptions instead of API keys.** Whether Nova can use a paid AI subscription for model access, where the provider allows it.
